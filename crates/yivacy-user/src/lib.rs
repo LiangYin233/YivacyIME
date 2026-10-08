@@ -9,8 +9,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use yivacy_types::{CandidateSource, CommitResult, ErrorCode, YivacyError};
+use yivacy_types::{
+    CandidateSource, CommitResult, ErrorCode, LearningEvent as RuntimeLearningEvent, LearningSink,
+    YivacyError,
+};
 
 const SCHEMA_VERSION: i32 = 1;
 const DEFAULT_QUEUE_CAPACITY: usize = 4096;
@@ -95,6 +99,50 @@ pub struct LearningStore {
     sender: SyncSender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
     stats: QueueCounters,
+}
+
+/// Adapts a mutable SQLite-backed store to the runtime's thread-safe sink trait.
+pub struct LearningSinkAdapter {
+    store: Mutex<LearningStore>,
+}
+
+impl LearningSinkAdapter {
+    pub fn new(store: LearningStore) -> Arc<Self> {
+        Arc::new(Self {
+            store: Mutex::new(store),
+        })
+    }
+
+    pub fn flush(&self) -> Result<(), YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .flush()
+    }
+
+    pub fn stats(&self) -> Result<QueueStats, YivacyError> {
+        Ok(self
+            .store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .stats())
+    }
+}
+
+impl LearningSink for LearningSinkAdapter {
+    fn record(&self, event: RuntimeLearningEvent) -> bool {
+        let event = LearningEvent {
+            profile_id: event.profile_id,
+            code: event.code,
+            text: event.text,
+            source: event.source,
+            timestamp_bucket: event.timestamp_bucket,
+        };
+        self.store
+            .try_lock()
+            .map(|mut store| store.record(event))
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Default)]
@@ -346,7 +394,7 @@ fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use super::{LearningEvent, LearningStore};
+    use super::{LearningEvent, LearningSinkAdapter, LearningStore};
     use std::sync::atomic::{AtomicU64, Ordering};
     use yivacy_types::{CandidateSource, CommitResult};
 
@@ -425,6 +473,29 @@ mod tests {
         assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 0);
         assert_eq!(store.overlay().frequency("table", "shu", "数"), 1);
         drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn runtime_sink_adapter_forwards_commit_events_to_store() {
+        let path = path("adapter");
+        let adapter =
+            LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+        assert!(yivacy_types::LearningSink::record(
+            adapter.as_ref(),
+            yivacy_types::LearningEvent {
+                profile_id: "pinyin".to_owned(),
+                code: "shu".to_owned(),
+                text: "数".to_owned(),
+                source: CandidateSource::Dictionary,
+                timestamp_bucket: 1,
+            }
+        ));
+        adapter.flush().expect("adapter should flush");
+        assert_eq!(adapter.stats().expect("stats should work").accepted, 1);
+        drop(adapter);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));

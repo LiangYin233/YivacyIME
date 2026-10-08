@@ -267,6 +267,21 @@ pub struct CommitResult {
     pub candidate_id: u32,
 }
 
+/// Successful commit payload forwarded to the optional local learning sink.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LearningEvent {
+    pub profile_id: String,
+    pub code: String,
+    pub text: String,
+    pub source: CandidateSource,
+    pub timestamp_bucket: i64,
+}
+
+/// Thread-safe, non-blocking consumer for successful commit events.
+pub trait LearningSink: Send + Sync {
+    fn record(&self, event: LearningEvent) -> bool;
+}
+
 /// Immutable output of a single session revision.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Snapshot {

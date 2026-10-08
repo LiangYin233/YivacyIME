@@ -6,16 +6,17 @@ use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_input::InputBuffer;
 use yivacy_profile::{InputProfile, SegmentationMode};
 use yivacy_types::{
-    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, Segment,
-    SegmentKind, Snapshot, SnapshotStatus, YivacyError,
+    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
+    LearningSink, Segment, SegmentKind, Snapshot, SnapshotStatus, YivacyError,
 };
 
 const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
 
 /// Process-shared immutable dictionary and built-in profile registry.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Engine {
     dictionary: Arc<MemoryDictionary>,
+    learning_sink: Option<Arc<dyn LearningSink>>,
 }
 
 impl Engine {
@@ -28,7 +29,17 @@ impl Engine {
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
         Self {
             dictionary: Arc::new(dictionary),
+            learning_sink: None,
         }
+    }
+
+    /// Attaches a non-blocking commit sink used by local learning storage.
+    pub fn with_learning_sink<S>(mut self, sink: Arc<S>) -> Self
+    where
+        S: LearningSink + 'static,
+    {
+        self.learning_sink = Some(sink);
+        self
     }
 
     /// Opens one verified `.yvp` pack as an immutable engine snapshot.
@@ -70,6 +81,7 @@ impl Engine {
         let profile = InputProfile::builtin(profile_id)?;
         Ok(Session {
             dictionary: Arc::clone(&self.dictionary),
+            learning_sink: self.learning_sink.clone(),
             profile,
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
@@ -109,6 +121,7 @@ impl Default for Engine {
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
     dictionary: Arc<MemoryDictionary>,
+    learning_sink: Option<Arc<dyn LearningSink>>,
     profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
@@ -159,6 +172,7 @@ impl Session {
         let mut draft_selection = self.selected_candidate_id;
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
+        let code_before_action = self.input.as_string();
 
         match action {
             Action::Key(stroke) => {
@@ -312,6 +326,16 @@ impl Session {
         self.revision = next_revision;
         self.snapshot = snapshot.clone();
 
+        if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
+            let _ = sink.record(LearningEvent {
+                profile_id: self.profile.id.clone(),
+                code: code_before_action,
+                text: commit.text.clone(),
+                source: commit.source,
+                timestamp_bucket: 0,
+            });
+        }
+
         Ok(HandleResult {
             snapshot,
             committed,
@@ -410,8 +434,21 @@ mod tests {
     use super::Engine;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-    use yivacy_types::{Action, CandidateSource, ErrorCode, KeyStroke, SnapshotStatus};
+    use yivacy_types::{
+        Action, CandidateSource, ErrorCode, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
+    };
+
+    #[derive(Default)]
+    struct RecordingSink(Mutex<Vec<LearningEvent>>);
+
+    impl LearningSink for RecordingSink {
+        fn record(&self, event: LearningEvent) -> bool {
+            self.0.lock().expect("sink lock should work").push(event);
+            true
+        }
+    }
 
     fn type_code(session: &mut super::Session, code: &str) {
         for key in code.chars() {
@@ -591,6 +628,23 @@ mod tests {
         assert_eq!(session.snapshot().candidates[0].score_q16, 42 << 16);
         assert_eq!(session.snapshot().cursor_utf16, 2);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn learning_sink_receives_only_successful_commit_events() {
+        let sink = Arc::new(RecordingSink::default());
+        let engine = Engine::new().with_learning_sink(Arc::clone(&sink));
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "shu");
+        assert!(sink.0.lock().expect("sink lock should work").is_empty());
+        session
+            .handle(session.snapshot().revision, Action::Commit)
+            .expect("commit should work");
+        let events = sink.0.lock().expect("sink lock should work");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].profile_id, "pinyin");
+        assert_eq!(events[0].code, "shu");
+        assert_eq!(events[0].text, "书");
     }
 
     #[test]

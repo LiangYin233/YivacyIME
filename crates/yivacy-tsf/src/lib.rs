@@ -6,8 +6,12 @@
 
 mod bridge;
 
+#[cfg(windows)]
+mod transport;
+
 pub use bridge::{
-    composition_update, virtual_key, CompositionUpdate, TsfAction, TsfKeyEvent, TsfSessionBridge,
+    candidate_snapshot, composition_update, virtual_key, CompositionUpdate, TsfAction, TsfKeyEvent,
+    TsfSessionBridge,
 };
 
 #[cfg(not(windows))]
@@ -18,14 +22,18 @@ pub fn platform_available() -> bool {
 
 #[cfg(windows)]
 mod windows_tsf {
-    use super::{composition_update, CompositionUpdate, TsfKeyEvent, TsfSessionBridge};
+    use super::transport::CandidateTransport;
+    use super::{
+        candidate_snapshot, composition_update, CompositionUpdate, TsfAction, TsfKeyEvent,
+        TsfSessionBridge,
+    };
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
     use windows::Win32::Foundation::{
-        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, S_FALSE, S_OK,
+        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
@@ -41,6 +49,7 @@ mod windows_tsf {
         GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END, TF_ES_SYNC, TF_SELECTION,
         TF_SELECTIONSTYLE,
     };
+    use yivacy_settings::{CandidateAction, ScreenRect};
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -80,12 +89,108 @@ mod windows_tsf {
         contexts: RefCell<HashMap<usize, ContextSession>>,
         thread_manager: RefCell<Option<ITfThreadMgr>>,
         thread_id: Cell<u32>,
+        transport: CandidateTransport,
     }
 
     struct ContextSession {
         _context: ITfContext,
+        context_id: String,
         bridge: TsfSessionBridge,
         composition: Rc<RefCell<Option<ITfComposition>>>,
+    }
+
+    impl TextService {
+        /// Applies UI actions on the TSF thread so the runtime session and COM
+        /// composition remain owned by the same thread as keyboard callbacks.
+        fn apply_pending_candidate_actions(&self) {
+            for action in self.transport.drain_actions() {
+                let (context_id, revision) = match &action {
+                    CandidateAction::Select {
+                        context_id,
+                        revision,
+                        ..
+                    }
+                    | CandidateAction::Page {
+                        context_id,
+                        revision,
+                        ..
+                    }
+                    | CandidateAction::Cancel {
+                        context_id,
+                        revision,
+                    } => (context_id.as_str(), *revision),
+                };
+                let key =
+                    self.contexts.borrow().iter().find_map(|(key, session)| {
+                        (session.context_id == context_id).then_some(*key)
+                    });
+                let Some(key) = key else {
+                    continue;
+                };
+
+                let (context, composition, context_id, checkpoint, composition_checkpoint, update) = {
+                    let mut contexts = self.contexts.borrow_mut();
+                    let Some(session) = contexts.get_mut(&key) else {
+                        continue;
+                    };
+                    let checkpoint = session.bridge.clone();
+                    let composition_checkpoint = session.composition.borrow().clone();
+                    let result = match action {
+                        CandidateAction::Select { candidate_id, .. } => {
+                            session.bridge.commit_candidate(revision, candidate_id)
+                        }
+                        CandidateAction::Page { delta, .. } => session
+                            .bridge
+                            .handle_action(revision, TsfAction::Page { delta }),
+                        CandidateAction::Cancel { .. } => {
+                            session.bridge.handle_action(revision, TsfAction::Cancel)
+                        }
+                    };
+                    let Ok(result) = result else {
+                        continue;
+                    };
+                    (
+                        session._context.clone(),
+                        Rc::clone(&session.composition),
+                        session.context_id.clone(),
+                        checkpoint,
+                        composition_checkpoint,
+                        composition_update(&result.snapshot),
+                    )
+                };
+
+                let anchor = match request_update(
+                    &context,
+                    self.thread_id.get(),
+                    update,
+                    Rc::clone(&composition),
+                ) {
+                    Ok(anchor) => anchor,
+                    Err(_) => {
+                        if let Some(session) = self.contexts.borrow_mut().get_mut(&key) {
+                            session.bridge = checkpoint;
+                            session
+                                .composition
+                                .borrow_mut()
+                                .clone_from(&composition_checkpoint);
+                        }
+                        continue;
+                    }
+                };
+                let anchor = ScreenRect {
+                    left: anchor.left,
+                    top: anchor.top,
+                    right: anchor.right,
+                    bottom: anchor.bottom,
+                };
+                let snapshot = self.contexts.borrow().get(&key).and_then(|session| {
+                    candidate_snapshot(session.bridge.snapshot(), &context_id, anchor).ok()
+                });
+                if let Some(snapshot) = snapshot {
+                    let _ = self.transport.send_snapshot(snapshot);
+                }
+            }
+        }
     }
 
     impl ITfTextInputProcessor_Impl for TextService_Impl {
@@ -144,6 +249,7 @@ mod windows_tsf {
                     key,
                     ContextSession {
                         _context: context,
+                        context_id: format!("ctx-{key:016x}"),
                         bridge,
                         composition: Rc::new(RefCell::new(None)),
                     },
@@ -170,6 +276,7 @@ mod windows_tsf {
             wparam: windows::Win32::Foundation::WPARAM,
             lparam: windows::Win32::Foundation::LPARAM,
         ) -> windows::core::Result<windows::core::BOOL> {
+            self.apply_pending_candidate_actions();
             let event = normalize_key(wparam, lparam);
             let context = context.ok()?.clone();
             let key = context_key(&context);
@@ -184,6 +291,7 @@ mod windows_tsf {
                     key,
                     ContextSession {
                         _context: context.clone(),
+                        context_id: format!("ctx-{key:016x}"),
                         bridge,
                         composition: Rc::new(RefCell::new(None)),
                     },
@@ -201,23 +309,34 @@ mod windows_tsf {
             };
             let update = composition_update(&result.snapshot);
             let composition = Rc::clone(&context_session.composition);
+            let context_id = context_session.context_id.clone();
             drop(contexts);
-            if request_update(
+            let anchor = match request_update(
                 &context,
                 self.thread_id.get(),
                 update,
                 Rc::clone(&composition),
-            )
-            .is_err()
-            {
-                if let Some(context_session) = self.contexts.borrow_mut().get_mut(&key) {
-                    context_session.bridge = checkpoint;
-                    context_session
-                        .composition
-                        .borrow_mut()
-                        .clone_from(&composition_checkpoint);
+            ) {
+                Ok(anchor) => anchor,
+                Err(_) => {
+                    if let Some(context_session) = self.contexts.borrow_mut().get_mut(&key) {
+                        context_session.bridge = checkpoint;
+                        context_session
+                            .composition
+                            .borrow_mut()
+                            .clone_from(&composition_checkpoint);
+                    }
+                    return Ok(false.into());
                 }
-                return Ok(false.into());
+            };
+            let anchor = ScreenRect {
+                left: anchor.left,
+                top: anchor.top,
+                right: anchor.right,
+                bottom: anchor.bottom,
+            };
+            if let Ok(snapshot) = candidate_snapshot(&result.snapshot, &context_id, anchor) {
+                let _ = self.transport.send_snapshot(snapshot);
             }
             Ok(true.into())
         }
@@ -245,11 +364,18 @@ mod windows_tsf {
         context: ITfContext,
         update: CompositionUpdate,
         composition: Rc<RefCell<Option<ITfComposition>>>,
+        anchor: Rc<RefCell<RECT>>,
     }
 
     impl ITfEditSession_Impl for EditSession_Impl {
         fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
-            apply_update(&self.context, ec, &self.update, &self.composition)
+            apply_update(
+                &self.context,
+                ec,
+                &self.update,
+                &self.composition,
+                &self.anchor,
+            )
         }
     }
 
@@ -258,11 +384,13 @@ mod windows_tsf {
         thread_id: u32,
         update: CompositionUpdate,
         composition: Rc<RefCell<Option<ITfComposition>>>,
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<RECT> {
+        let anchor = Rc::new(RefCell::new(RECT::default()));
         let edit_session: ITfEditSession = EditSession {
             context: context.clone(),
             update,
             composition,
+            anchor: Rc::clone(&anchor),
         }
         .into();
         unsafe {
@@ -270,7 +398,8 @@ mod windows_tsf {
                 context.RequestEditSession(thread_id, &edit_session, TF_ES_SYNC)?;
             session_result.ok()?;
         }
-        Ok(())
+        let rect = *anchor.borrow();
+        Ok(rect)
     }
 
     fn context_key(context: &ITfContext) -> usize {
@@ -282,6 +411,7 @@ mod windows_tsf {
         ec: u32,
         update: &CompositionUpdate,
         composition: &Rc<RefCell<Option<ITfComposition>>>,
+        anchor: &Rc<RefCell<RECT>>,
     ) -> windows::core::Result<()> {
         let current = if let Some(current) = composition.borrow().as_ref() {
             current.clone()
@@ -315,6 +445,7 @@ mod windows_tsf {
         };
 
         let range: ITfRange = unsafe { current.GetRange()? };
+        let text_ext_range = range.clone();
         if let Some(commit) = &update.commit_utf16 {
             unsafe { range.SetText(ec, 0, commit)? };
             unsafe { current.EndComposition(ec)? };
@@ -336,6 +467,13 @@ mod windows_tsf {
                 },
             };
             unsafe { context.SetSelection(ec, &[selection])? };
+        }
+        if let Ok(view) = unsafe { context.GetActiveView() } {
+            let mut rect = RECT::default();
+            let mut clipped = false.into();
+            if unsafe { view.GetTextExt(ec, &text_ext_range, &mut rect, &mut clipped) }.is_ok() {
+                *anchor.borrow_mut() = rect;
+            }
         }
         Ok(())
     }
@@ -411,6 +549,7 @@ mod windows_tsf {
                 contexts: RefCell::new(HashMap::new()),
                 thread_manager: RefCell::new(None),
                 thread_id: Cell::new(0),
+                transport: CandidateTransport::start(),
             }
             .into();
             // SAFETY: the caller supplies a valid COM IID and output slot.

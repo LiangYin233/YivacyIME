@@ -208,7 +208,7 @@ Idle -> Composing -> CandidateVisible -> Selecting -> Commit -> Idle
 
 平台宿主只发送 `Action`，不直接改代码缓冲和候选排序。
 
-## 5. Windows 前端选择：Rust 优先，便于 Agent 持续开发
+## 5. Windows 前端：Rust TSF 与 Tauri 候选窗
 
 ### 5.1 技术决策
 
@@ -223,14 +223,15 @@ TSF 的 COM 类使用 `#[implement(...)]` 和显式 `DllGetClassObject`/`DllCanU
 
 ### 5.2 TSF 宿主职责
 
-实现范围：
+TSF 实现范围：
 
 - `ITfTextInputProcessor`/`ITfTextInputProcessorEx`：激活、停用、线程绑定。
 - `ITfKeyEventSink`：将 `OnTestKeyDown`、`OnKeyDown`、`OnKeyUp` 转为 `Action`。
 - `ITfContextComposition`、`ITfComposition`：创建、更新和结束组合串。
 - 焦点、文档上下文和 session 生命周期管理。
-- 自绘候选窗口：Rust Win32 `CreateWindowExW`，首版使用 GDI/DirectWrite 绘制，读取 `ITfContextView::GetTextExt` 定位，支持 DPI、键盘选词和分页。
 - COM 类工厂、语言 profile 注册、卸载和故障保护。
+
+候选窗口使用独立的 Tauri 2/WebView2 进程。TSF 只通过版本化命名管道发送不可变候选快照和屏幕锚点，Tauri 前端负责候选列表布局、主题、DPI、鼠标点击和显示隐藏；动作回传时携带 `context_id`、`revision` 和 `candidate_id`，由 TSF/runtime 再次校验。
 
 处理流程：
 

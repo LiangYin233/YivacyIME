@@ -14,6 +14,7 @@ pub const MAX_DEADLINE_MS: u32 = 60_000;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 pub const MAX_CONTEXT_ID_BYTES: usize = 128;
+pub const CANDIDATE_PIPE_NAME: &str = r"\\.\pipe\YivacyIME-Candidate-v1";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]
@@ -78,6 +79,14 @@ pub enum CandidateAction {
         context_id: String,
         revision: u64,
     },
+}
+
+/// Messages exchanged by the TSF transport and the Tauri candidate process.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum CandidateWireMessage {
+    Snapshot(CandidateSnapshot),
+    Action(CandidateAction),
 }
 
 impl CandidateSnapshot {
@@ -183,6 +192,33 @@ pub fn decode_candidate_action(bytes: &[u8]) -> Result<CandidateAction, Protocol
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)?;
     action.validate()?;
     Ok(action)
+}
+
+pub fn encode_candidate_message(
+    message: &CandidateWireMessage,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    let bytes = match message {
+        CandidateWireMessage::Snapshot(snapshot) => encode_candidate_snapshot(snapshot)?,
+        CandidateWireMessage::Action(action) => encode_candidate_action(action)?,
+    };
+    let message = serde_json::to_vec(message).map_err(|_| ProtocolErrorCode::InvalidJson)?;
+    if message.len() > MAX_REQUEST_BYTES || bytes.len() > MAX_REQUEST_BYTES {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    Ok(message)
+}
+
+pub fn decode_candidate_message(bytes: &[u8]) -> Result<CandidateWireMessage, ProtocolErrorCode> {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    let message: CandidateWireMessage =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidJson)?;
+    match &message {
+        CandidateWireMessage::Snapshot(snapshot) => snapshot.validate()?,
+        CandidateWireMessage::Action(action) => action.validate()?,
+    }
+    Ok(message)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -434,5 +470,15 @@ mod tests {
             snapshot.validate(),
             Err(ProtocolErrorCode::InvalidCandidateSnapshot)
         );
+    }
+
+    #[test]
+    fn candidate_wire_message_round_trips_and_reuses_validation() {
+        let message = CandidateWireMessage::Action(CandidateAction::Cancel {
+            context_id: "ctx-1".to_owned(),
+            revision: 3,
+        });
+        let bytes = encode_candidate_message(&message).expect("wire message should encode");
+        assert_eq!(decode_candidate_message(&bytes).unwrap(), message);
     }
 }

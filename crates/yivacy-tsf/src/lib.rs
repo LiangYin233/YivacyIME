@@ -1,12 +1,14 @@
 //! Minimal TSF COM service and current-user registration helpers.
 //!
-//! This M0 boundary implements TSF profile registration, COM class activation,
-//! apartment-threaded service lifetime, and unregistration of product-owned keys.
-//! Key sinks, composition updates, and the candidate-window UI remain later milestones.
+//! This boundary implements TSF profile registration, COM class activation,
+//! apartment-threaded service lifetime, key routing, and UTF-16 composition updates.
+//! Candidate-window painting and the settings process remain separate UI milestones.
 
 mod bridge;
 
-pub use bridge::{virtual_key, TsfAction, TsfKeyEvent, TsfSessionBridge};
+pub use bridge::{
+    composition_update, virtual_key, CompositionUpdate, TsfAction, TsfKeyEvent, TsfSessionBridge,
+};
 
 #[cfg(not(windows))]
 /// Portable placeholder retained so `cargo test --workspace` can run on CI hosts.
@@ -16,18 +18,27 @@ pub fn platform_available() -> bool {
 
 #[cfg(windows)]
 mod windows_tsf {
+    use super::{composition_update, CompositionUpdate, TsfKeyEvent, TsfSessionBridge};
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use windows::core::{implement, Interface, Ref, GUID, HRESULT};
+    use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
     use windows::Win32::Foundation::{
-        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, S_FALSE, S_OK,
+        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+    };
     use windows::Win32::UI::TextServices::{
-        CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr,
-        ITfInputProcessorProfiles, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
-        GUID_TFCAT_TIP_KEYBOARD,
+        CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr, ITfComposition,
+        ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl,
+        ITfInputProcessorProfiles, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
+        ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
+        GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END, TF_ES_SYNC, TF_SELECTION,
+        TF_SELECTIONSTYLE,
     };
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
@@ -60,25 +71,253 @@ mod windows_tsf {
         }
     }
 
-    #[implement(ITfTextInputProcessor)]
+    #[implement(ITfTextInputProcessor, ITfKeyEventSink)]
     struct TextService {
         _lifetime: ObjectLifetime,
+        engine: yivacy_runtime::Engine,
+        session: RefCell<Option<TsfSessionBridge>>,
+        thread_manager: RefCell<Option<ITfThreadMgr>>,
+        thread_id: Cell<u32>,
+        composition: Rc<RefCell<Option<ITfComposition>>>,
     }
 
     impl ITfTextInputProcessor_Impl for TextService_Impl {
         fn Activate(
             &self,
             thread_manager: Ref<ITfThreadMgr>,
-            _thread_id: u32,
+            thread_id: u32,
         ) -> windows::core::Result<()> {
-            // M0 verifies TSF activation has a valid thread manager. The per-document
-            // Session and key sink are connected in the next host milestone.
-            let _manager = thread_manager.ok()?;
+            let manager = thread_manager.ok()?.clone();
+            let session = TsfSessionBridge::new(&self.engine, "pinyin")
+                .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+            let key_sink: ITfKeyEventSink = self.to_interface();
+            let keystroke_manager: ITfKeystrokeMgr = manager.cast()?;
+            unsafe { keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)? };
+            self.thread_manager.borrow_mut().replace(manager);
+            self.thread_id.set(thread_id);
+            self.session.borrow_mut().replace(session);
             Ok(())
         }
 
         fn Deactivate(&self) -> windows::core::Result<()> {
+            let manager = self.thread_manager.borrow_mut().take();
+            let thread_id = self.thread_id.replace(0);
+            self.session.borrow_mut().take();
+            self.composition.borrow_mut().take();
+            if let Some(manager) = manager {
+                let keystroke_manager: ITfKeystrokeMgr = manager.cast()?;
+                unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id)? };
+            }
             Ok(())
+        }
+    }
+
+    impl ITfKeyEventSink_Impl for TextService_Impl {
+        fn OnSetFocus(&self, _foreground: windows::core::BOOL) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn OnTestKeyDown(
+            &self,
+            _context: Ref<ITfContext>,
+            wparam: windows::Win32::Foundation::WPARAM,
+            lparam: windows::Win32::Foundation::LPARAM,
+        ) -> windows::core::Result<windows::core::BOOL> {
+            let event = normalize_key(wparam, lparam);
+            let consumed = self
+                .session
+                .borrow()
+                .as_ref()
+                .is_some_and(|session| session.test_key(event));
+            Ok(consumed.into())
+        }
+
+        fn OnTestKeyUp(
+            &self,
+            _context: Ref<ITfContext>,
+            _wparam: windows::Win32::Foundation::WPARAM,
+            _lparam: windows::Win32::Foundation::LPARAM,
+        ) -> windows::core::Result<windows::core::BOOL> {
+            Ok(false.into())
+        }
+
+        fn OnKeyDown(
+            &self,
+            context: Ref<ITfContext>,
+            wparam: windows::Win32::Foundation::WPARAM,
+            lparam: windows::Win32::Foundation::LPARAM,
+        ) -> windows::core::Result<windows::core::BOOL> {
+            let event = normalize_key(wparam, lparam);
+            let mut session_ref = self.session.borrow_mut();
+            let Some(session) = session_ref.as_mut() else {
+                return Ok(false.into());
+            };
+            let revision = session.snapshot().revision;
+            let Some(result) = session
+                .handle_key(revision, event)
+                .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?
+            else {
+                return Ok(false.into());
+            };
+            let update = composition_update(&result.snapshot);
+            let context = context.ok()?.clone();
+            request_update(
+                &context,
+                self.thread_id.get(),
+                update,
+                Rc::clone(&self.composition),
+            )?;
+            Ok(true.into())
+        }
+
+        fn OnKeyUp(
+            &self,
+            _context: Ref<ITfContext>,
+            _wparam: windows::Win32::Foundation::WPARAM,
+            _lparam: windows::Win32::Foundation::LPARAM,
+        ) -> windows::core::Result<windows::core::BOOL> {
+            Ok(false.into())
+        }
+
+        fn OnPreservedKey(
+            &self,
+            _context: Ref<ITfContext>,
+            _guid: *const GUID,
+        ) -> windows::core::Result<windows::core::BOOL> {
+            Ok(false.into())
+        }
+    }
+
+    #[implement(ITfEditSession)]
+    struct EditSession {
+        context: ITfContext,
+        update: CompositionUpdate,
+        composition: Rc<RefCell<Option<ITfComposition>>>,
+    }
+
+    impl ITfEditSession_Impl for EditSession_Impl {
+        fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+            apply_update(&self.context, ec, &self.update, &self.composition)
+        }
+    }
+
+    fn request_update(
+        context: &ITfContext,
+        thread_id: u32,
+        update: CompositionUpdate,
+        composition: Rc<RefCell<Option<ITfComposition>>>,
+    ) -> windows::core::Result<()> {
+        let edit_session: ITfEditSession = EditSession {
+            context: context.clone(),
+            update,
+            composition,
+        }
+        .into();
+        unsafe {
+            let session_result =
+                context.RequestEditSession(thread_id, &edit_session, TF_ES_SYNC)?;
+            session_result.ok()?;
+        }
+        Ok(())
+    }
+
+    fn apply_update(
+        context: &ITfContext,
+        ec: u32,
+        update: &CompositionUpdate,
+        composition: &Rc<RefCell<Option<ITfComposition>>>,
+    ) -> windows::core::Result<()> {
+        let current = if let Some(current) = composition.borrow().as_ref() {
+            current.clone()
+        } else if update.preedit_utf16.is_empty() && update.commit_utf16.is_none() {
+            return Ok(());
+        } else {
+            let mut selections = [TF_SELECTION {
+                range: std::mem::ManuallyDrop::new(None),
+                style: TF_SELECTIONSTYLE {
+                    ase: TF_AE_NONE,
+                    fInterimChar: false.into(),
+                },
+            }];
+            let mut fetched = 0;
+            unsafe { context.GetSelection(ec, 0, &mut selections, &mut fetched)? };
+            if fetched == 0 {
+                return Err(windows::core::Error::from_hresult(E_FAIL));
+            }
+            let range = unsafe { std::mem::ManuallyDrop::take(&mut selections[0].range) }
+                .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+            let composition_context: ITfContextComposition = context.cast()?;
+            let started = unsafe {
+                composition_context.StartComposition(
+                    ec,
+                    &range,
+                    None::<&windows::Win32::UI::TextServices::ITfCompositionSink>,
+                )?
+            };
+            composition.borrow_mut().replace(started.clone());
+            started
+        };
+
+        let range: ITfRange = unsafe { current.GetRange()? };
+        if let Some(commit) = &update.commit_utf16 {
+            unsafe { range.SetText(ec, 0, commit)? };
+            unsafe { current.EndComposition(ec)? };
+            composition.borrow_mut().take();
+        } else if update.end_composition {
+            unsafe {
+                range.SetText(ec, 0, &[])?;
+                current.EndComposition(ec)?;
+            }
+            composition.borrow_mut().take();
+        } else {
+            unsafe { range.SetText(ec, 0, &update.preedit_utf16)? };
+            unsafe { range.Collapse(ec, TF_ANCHOR_END)? };
+            let selection = TF_SELECTION {
+                range: std::mem::ManuallyDrop::new(Some(range)),
+                style: TF_SELECTIONSTYLE {
+                    ase: TF_AE_NONE,
+                    fInterimChar: false.into(),
+                },
+            };
+            unsafe { context.SetSelection(ec, &[selection])? };
+        }
+        Ok(())
+    }
+
+    fn normalize_key(
+        wparam: windows::Win32::Foundation::WPARAM,
+        _lparam: windows::Win32::Foundation::LPARAM,
+    ) -> TsfKeyEvent {
+        let virtual_key = u16::try_from(wparam.0).unwrap_or_default();
+        let unicode = ascii_from_virtual_key(virtual_key);
+        let mut modifiers = 0u16;
+        if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+            modifiers |= yivacy_types::Modifiers::SHIFT;
+        }
+        if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+            modifiers |= yivacy_types::Modifiers::CONTROL;
+        }
+        if unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
+            modifiers |= yivacy_types::Modifiers::ALT;
+        }
+        if unsafe { GetKeyState(VK_LWIN.0 as i32) } < 0 {
+            modifiers |= yivacy_types::Modifiers::SUPER;
+        }
+        TsfKeyEvent {
+            virtual_key,
+            unicode,
+            modifiers: yivacy_types::Modifiers(modifiers),
+            timestamp_ms: 0,
+        }
+    }
+
+    fn ascii_from_virtual_key(virtual_key: u16) -> Option<char> {
+        if (b'A' as u16..=b'Z' as u16).contains(&virtual_key) {
+            char::from_u32(u32::from(virtual_key + 32))
+        } else if (b'0' as u16..=b'9' as u16).contains(&virtual_key) {
+            char::from_u32(u32::from(virtual_key))
+        } else {
+            None
         }
     }
 
@@ -112,6 +351,11 @@ mod windows_tsf {
             }
             let service: ITfTextInputProcessor = TextService {
                 _lifetime: ObjectLifetime::new(),
+                engine: yivacy_runtime::Engine::new(),
+                session: RefCell::new(None),
+                thread_manager: RefCell::new(None),
+                thread_id: Cell::new(0),
+                composition: Rc::new(RefCell::new(None)),
             }
             .into();
             // SAFETY: the caller supplies a valid COM IID and output slot.

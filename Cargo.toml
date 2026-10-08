@@ -70,6 +70,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_Storage_FileSystem",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_TextServices",
 ] }
 windows-core = { version = "=0.62.2" }

@@ -120,6 +120,7 @@ impl Default for Engine {
 }
 
 /// A single-thread-owned, deterministic input state machine.
+#[derive(Clone)]
 pub struct Session {
     dictionary: Arc<MemoryDictionary>,
     learning_sink: Option<Arc<dyn LearningSink>>,

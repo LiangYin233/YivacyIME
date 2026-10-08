@@ -11,6 +11,8 @@
 
 ## 2. 按键处理顺序
 
+当前 `yivacy-tsf` 已实现 COM activation、每个 `ITfContext` 独立 session、`ITfKeyEventSink` 的 TestKey/KeyDown 路由，以及同步 edit session。候选窗口仍使用后续 UI 模块接入同一份不可变 snapshot。
+
 ```text
 OnTestKeyDown
   -> 判断 profile 是否消费
@@ -149,4 +151,3 @@ cargo xtask unregister --dev
 ```
 
 harness 不依赖 Office 或浏览器，先覆盖状态机和 UTF-16 边界；应用兼容测试再使用真实宿主。
-

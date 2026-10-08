@@ -94,6 +94,7 @@ impl TsfAction {
 }
 
 /// Session-owned bridge used by the Windows key sink and portable harnesses.
+#[derive(Clone)]
 pub struct TsfSessionBridge {
     session: Session,
 }

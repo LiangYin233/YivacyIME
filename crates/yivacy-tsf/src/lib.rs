@@ -20,6 +20,7 @@ pub fn platform_available() -> bool {
 mod windows_tsf {
     use super::{composition_update, CompositionUpdate, TsfKeyEvent, TsfSessionBridge};
     use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
@@ -52,6 +53,7 @@ mod windows_tsf {
     const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
     static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
     static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
+    const MAX_CONTEXT_SESSIONS: usize = 128;
 
     /// Keeps the COM DLL loaded while an implementation object is alive.
     struct ObjectLifetime;
@@ -75,9 +77,14 @@ mod windows_tsf {
     struct TextService {
         _lifetime: ObjectLifetime,
         engine: yivacy_runtime::Engine,
-        session: RefCell<Option<TsfSessionBridge>>,
+        contexts: RefCell<HashMap<usize, ContextSession>>,
         thread_manager: RefCell<Option<ITfThreadMgr>>,
         thread_id: Cell<u32>,
+    }
+
+    struct ContextSession {
+        _context: ITfContext,
+        bridge: TsfSessionBridge,
         composition: Rc<RefCell<Option<ITfComposition>>>,
     }
 
@@ -88,22 +95,19 @@ mod windows_tsf {
             thread_id: u32,
         ) -> windows::core::Result<()> {
             let manager = thread_manager.ok()?.clone();
-            let session = TsfSessionBridge::new(&self.engine, "pinyin")
-                .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
             let key_sink: ITfKeyEventSink = self.to_interface();
             let keystroke_manager: ITfKeystrokeMgr = manager.cast()?;
             unsafe { keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)? };
             self.thread_manager.borrow_mut().replace(manager);
             self.thread_id.set(thread_id);
-            self.session.borrow_mut().replace(session);
+            self.contexts.borrow_mut().clear();
             Ok(())
         }
 
         fn Deactivate(&self) -> windows::core::Result<()> {
             let manager = self.thread_manager.borrow_mut().take();
             let thread_id = self.thread_id.replace(0);
-            self.session.borrow_mut().take();
-            self.composition.borrow_mut().take();
+            self.contexts.borrow_mut().clear();
             if let Some(manager) = manager {
                 let keystroke_manager: ITfKeystrokeMgr = manager.cast()?;
                 unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id)? };
@@ -119,16 +123,35 @@ mod windows_tsf {
 
         fn OnTestKeyDown(
             &self,
-            _context: Ref<ITfContext>,
+            context: Ref<ITfContext>,
             wparam: windows::Win32::Foundation::WPARAM,
             lparam: windows::Win32::Foundation::LPARAM,
         ) -> windows::core::Result<windows::core::BOOL> {
             let event = normalize_key(wparam, lparam);
-            let consumed = self
-                .session
-                .borrow()
-                .as_ref()
-                .is_some_and(|session| session.test_key(event));
+            let Ok(context) = context.ok() else {
+                return Ok(false.into());
+            };
+            let context = context.clone();
+            let key = context_key(&context);
+            let mut contexts = self.contexts.borrow_mut();
+            if !contexts.contains_key(&key) {
+                if contexts.len() >= MAX_CONTEXT_SESSIONS {
+                    return Ok(false.into());
+                }
+                let bridge = TsfSessionBridge::new(&self.engine, "pinyin")
+                    .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+                contexts.insert(
+                    key,
+                    ContextSession {
+                        _context: context,
+                        bridge,
+                        composition: Rc::new(RefCell::new(None)),
+                    },
+                );
+            }
+            let consumed = contexts
+                .get(&key)
+                .is_some_and(|session| session.bridge.test_key(event));
             Ok(consumed.into())
         }
 
@@ -148,25 +171,54 @@ mod windows_tsf {
             lparam: windows::Win32::Foundation::LPARAM,
         ) -> windows::core::Result<windows::core::BOOL> {
             let event = normalize_key(wparam, lparam);
-            let mut session_ref = self.session.borrow_mut();
-            let Some(session) = session_ref.as_mut() else {
+            let context = context.ok()?.clone();
+            let key = context_key(&context);
+            let mut contexts = self.contexts.borrow_mut();
+            if !contexts.contains_key(&key) {
+                if contexts.len() >= MAX_CONTEXT_SESSIONS {
+                    return Ok(false.into());
+                }
+                let bridge = TsfSessionBridge::new(&self.engine, "pinyin")
+                    .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
+                contexts.insert(
+                    key,
+                    ContextSession {
+                        _context: context.clone(),
+                        bridge,
+                        composition: Rc::new(RefCell::new(None)),
+                    },
+                );
+            }
+            let Some(context_session) = contexts.get_mut(&key) else {
                 return Ok(false.into());
             };
-            let revision = session.snapshot().revision;
-            let Some(result) = session
-                .handle_key(revision, event)
-                .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?
-            else {
-                return Ok(false.into());
+            let checkpoint = context_session.bridge.clone();
+            let composition_checkpoint = context_session.composition.borrow().clone();
+            let revision = context_session.bridge.snapshot().revision;
+            let result = match context_session.bridge.handle_key(revision, event) {
+                Ok(Some(result)) => result,
+                Ok(None) | Err(_) => return Ok(false.into()),
             };
             let update = composition_update(&result.snapshot);
-            let context = context.ok()?.clone();
-            request_update(
+            let composition = Rc::clone(&context_session.composition);
+            drop(contexts);
+            if request_update(
                 &context,
                 self.thread_id.get(),
                 update,
-                Rc::clone(&self.composition),
-            )?;
+                Rc::clone(&composition),
+            )
+            .is_err()
+            {
+                if let Some(context_session) = self.contexts.borrow_mut().get_mut(&key) {
+                    context_session.bridge = checkpoint;
+                    context_session
+                        .composition
+                        .borrow_mut()
+                        .clone_from(&composition_checkpoint);
+                }
+                return Ok(false.into());
+            }
             Ok(true.into())
         }
 
@@ -219,6 +271,10 @@ mod windows_tsf {
             session_result.ok()?;
         }
         Ok(())
+    }
+
+    fn context_key(context: &ITfContext) -> usize {
+        Interface::as_raw(context) as usize
     }
 
     fn apply_update(
@@ -352,10 +408,9 @@ mod windows_tsf {
             let service: ITfTextInputProcessor = TextService {
                 _lifetime: ObjectLifetime::new(),
                 engine: yivacy_runtime::Engine::new(),
-                session: RefCell::new(None),
+                contexts: RefCell::new(HashMap::new()),
                 thread_manager: RefCell::new(None),
                 thread_id: Cell::new(0),
-                composition: Rc::new(RefCell::new(None)),
             }
             .into();
             // SAFETY: the caller supplies a valid COM IID and output slot.

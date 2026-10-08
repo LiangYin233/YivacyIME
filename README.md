@@ -63,8 +63,8 @@ On Windows, `cargo xtask register --dev` and `cargo xtask unregister --dev` only
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
-- `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, and module lifetime counters.
-- `yivacy-tsf` exposes a platform-neutral key/composition bridge; the Windows adapter can apply immutable UTF-16 composition updates without reimplementing core state.
+- `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, module lifetime counters, per-context key sinks, and synchronous edit sessions.
+- `yivacy-tsf` exposes a platform-neutral key/composition bridge; the Windows adapter routes each context through its own core session and applies immutable UTF-16 composition and commit updates without reimplementing core state. A failed edit session restores the checkpoint and returns the key to the host.
 - `yivacy-settings` validates the versioned settings IPC request envelope, deadlines, request ids, and path aliases before a platform transport schedules work.
 - The JSON harness and core unit suite run without network access or launching a host application.
 

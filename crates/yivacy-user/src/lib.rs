@@ -1,0 +1,432 @@
+//! Local user learning storage.
+//!
+//! The input hot path only updates an in-memory overlay and performs a bounded
+//! non-blocking queue send. A single writer thread owns SQLite and enables WAL;
+//! uncommitted preedit text never enters this crate.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::thread::{self, JoinHandle};
+use yivacy_types::{CandidateSource, CommitResult, ErrorCode, YivacyError};
+
+const SCHEMA_VERSION: i32 = 1;
+const DEFAULT_QUEUE_CAPACITY: usize = 4096;
+const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
+
+/// One successful explicit commit accepted by the learning layer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LearningEvent {
+    pub profile_id: String,
+    pub code: String,
+    pub text: String,
+    pub source: CandidateSource,
+    pub timestamp_bucket: i64,
+}
+
+impl LearningEvent {
+    /// Creates a learning event from a runtime commit result. Callers must only
+    /// invoke this after the host accepted the commit.
+    pub fn from_commit(
+        profile_id: impl Into<String>,
+        code: impl Into<String>,
+        commit: &CommitResult,
+        timestamp_bucket: i64,
+    ) -> Self {
+        Self {
+            profile_id: profile_id.into(),
+            code: code.into(),
+            text: commit.text.clone(),
+            source: commit.source,
+            timestamp_bucket,
+        }
+    }
+}
+
+/// Immutable user frequency overlay used by ranking before SQLite catches up.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UserOverlay {
+    counts: BTreeMap<(String, String, String), i64>,
+}
+
+impl UserOverlay {
+    pub fn increment(&mut self, event: &LearningEvent) {
+        let key = (
+            event.profile_id.clone(),
+            event.code.clone(),
+            event.text.clone(),
+        );
+        let count = self.counts.entry(key).or_default();
+        *count = count.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
+    }
+
+    pub fn frequency(&self, profile_id: &str, code: &str, text: &str) -> i64 {
+        self.counts
+            .get(&(profile_id.to_owned(), code.to_owned(), text.to_owned()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.counts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.counts.is_empty()
+    }
+
+    fn clear_profile(&mut self, profile_id: &str) {
+        self.counts
+            .retain(|(profile, _, _), _| profile != profile_id);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct QueueStats {
+    pub accepted: u64,
+    pub dropped: u64,
+}
+
+/// Non-blocking learning writer with an in-memory overlay.
+pub struct LearningStore {
+    overlay: UserOverlay,
+    sender: SyncSender<WriterMessage>,
+    writer: Option<JoinHandle<()>>,
+    stats: QueueCounters,
+}
+
+#[derive(Default)]
+struct QueueCounters {
+    accepted: AtomicU64,
+    dropped: AtomicU64,
+}
+
+impl LearningStore {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
+        Self::open_with_capacity(path, DEFAULT_QUEUE_CAPACITY)
+    }
+
+    pub fn open_with_capacity(
+        path: impl AsRef<Path>,
+        capacity: usize,
+    ) -> Result<Self, YivacyError> {
+        if capacity == 0 {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        let path = path.as_ref().to_path_buf();
+        let overlay = load_overlay(&path)?;
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let writer = thread::Builder::new()
+            .name("yivacy-user-writer".to_owned())
+            .spawn(move || writer_loop(path, receiver))
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        Ok(Self {
+            overlay,
+            sender,
+            writer: Some(writer),
+            stats: QueueCounters::default(),
+        })
+    }
+
+    pub fn overlay(&self) -> &UserOverlay {
+        &self.overlay
+    }
+
+    pub fn record(&mut self, event: LearningEvent) -> bool {
+        self.overlay.increment(&event);
+        match self.sender.try_send(WriterMessage::Event(event)) {
+            Ok(()) => {
+                self.stats.accepted.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Err(TrySendError::Full(_)) => {
+                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+        }
+    }
+
+    pub fn stats(&self) -> QueueStats {
+        QueueStats {
+            accepted: self.stats.accepted.load(Ordering::Relaxed),
+            dropped: self.stats.dropped.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Waits for the writer to flush all queued events. Intended for shutdown
+    /// and tests; input callbacks should only call `record`.
+    pub fn flush(&mut self) -> Result<(), YivacyError> {
+        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
+        self.sender
+            .send(WriterMessage::Flush(ack_sender))
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        ack_receiver
+            .recv()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+    }
+
+    pub fn clear_profile(&mut self, profile_id: &str) -> Result<(), YivacyError> {
+        self.flush()?;
+        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
+        self.sender
+            .send(WriterMessage::Clear {
+                profile_id: profile_id.to_owned(),
+                ack: ack_sender,
+            })
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        ack_receiver
+            .recv()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
+        self.overlay.clear_profile(profile_id);
+        Ok(())
+    }
+}
+
+impl Drop for LearningStore {
+    fn drop(&mut self) {
+        let _ = self.sender.send(WriterMessage::Shutdown);
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+enum WriterMessage {
+    Event(LearningEvent),
+    Flush(SyncSender<Result<(), YivacyError>>),
+    Clear {
+        profile_id: String,
+        ack: SyncSender<Result<(), YivacyError>>,
+    },
+    Shutdown,
+}
+
+fn writer_loop(path: PathBuf, receiver: mpsc::Receiver<WriterMessage>) {
+    let mut connection = match open_connection(&path) {
+        Ok(connection) => connection,
+        Err(_) => return,
+    };
+    let mut last_error = None;
+    while let Ok(message) = receiver.recv() {
+        match message {
+            WriterMessage::Event(event) => {
+                if let Err(error) = write_event(&mut connection, &event) {
+                    last_error = Some(error);
+                }
+            }
+            WriterMessage::Flush(ack) => {
+                let result = last_error.take().map_or(Ok(()), Err);
+                let _ = ack.send(result);
+            }
+            WriterMessage::Clear { profile_id, ack } => {
+                let result = connection
+                    .execute(
+                        "DELETE FROM user_entry WHERE profile_id = ?1",
+                        params![profile_id],
+                    )
+                    .map(|_| ())
+                    .map_err(|_| YivacyError::new(ErrorCode::Io));
+                let _ = ack.send(result);
+            }
+            WriterMessage::Shutdown => break,
+        }
+    }
+}
+
+fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    }
+    let connection = Connection::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    connection
+        .pragma_update(None, "journal_mode", "WAL")
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
+             CREATE TABLE IF NOT EXISTS user_entry (\
+               profile_id TEXT NOT NULL, code TEXT NOT NULL, text TEXT NOT NULL,\
+               frequency INTEGER NOT NULL, last_used INTEGER NOT NULL, source INTEGER NOT NULL,\
+               PRIMARY KEY(profile_id, code, text)\
+             );\
+             INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', 1);",
+        )
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    Ok(connection)
+}
+
+fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
+    let connection = open_connection(path)?;
+    let version = connection
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get::<_, i32>(0),
+        )
+        .optional()
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    if version != Some(SCHEMA_VERSION) {
+        return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+    }
+    let mut statement = connection
+        .prepare("SELECT profile_id, code, text, frequency FROM user_entry")
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    let mut overlay = UserOverlay::default();
+    for row in rows {
+        let (profile_id, code, text, frequency) =
+            row.map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        let event = LearningEvent {
+            profile_id,
+            code,
+            text,
+            source: CandidateSource::Dictionary,
+            timestamp_bucket: 0,
+        };
+        overlay.counts.insert(
+            (
+                event.profile_id.clone(),
+                event.code.clone(),
+                event.text.clone(),
+            ),
+            frequency.clamp(0, DEFAULT_COUNT_LIMIT),
+        );
+    }
+    Ok(overlay)
+}
+
+fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(), YivacyError> {
+    let source = match event.source {
+        CandidateSource::Dictionary => 1_i64,
+        CandidateSource::Fallback => 2_i64,
+    };
+    connection
+        .execute(
+            "INSERT INTO user_entry(profile_id, code, text, frequency, last_used, source) \
+             VALUES (?1, ?2, ?3, 1, ?4, ?5) \
+             ON CONFLICT(profile_id, code, text) DO UPDATE SET \
+               frequency = MIN(frequency + 1, ?6), \
+               last_used = excluded.last_used, source = excluded.source",
+            params![
+                event.profile_id,
+                event.code,
+                event.text,
+                event.timestamp_bucket,
+                source,
+                DEFAULT_COUNT_LIMIT
+            ],
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            #[cfg(test)]
+            eprintln!("learning write failed: {error}");
+            #[cfg(not(test))]
+            let _ = error;
+            YivacyError::new(ErrorCode::Io)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LearningEvent, LearningStore};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use yivacy_types::{CandidateSource, CommitResult};
+
+    fn path(label: &str) -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        std::env::temp_dir().join(format!(
+            "yivacy-user-{label}-{}-{}.db",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn event() -> LearningEvent {
+        LearningEvent {
+            profile_id: "pinyin".to_owned(),
+            code: "shu".to_owned(),
+            text: "数".to_owned(),
+            source: CandidateSource::Dictionary,
+            timestamp_bucket: 42,
+        }
+    }
+
+    #[test]
+    fn only_explicit_commit_events_are_recorded_and_reloaded() {
+        let path = path("reload");
+        let mut store = LearningStore::open(&path).expect("store should open");
+        assert!(store.overlay().is_empty());
+        store.record(event());
+        store.flush().expect("writer should flush");
+        assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 1);
+        drop(store);
+        let store = LearningStore::open(&path).expect("store should reopen");
+        assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 1);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn queue_full_is_non_blocking_and_keeps_overlay_delta() {
+        let path = path("full");
+        let mut store = LearningStore::open_with_capacity(&path, 1).expect("store should open");
+        assert!(store.record(event()));
+        let accepted = store.record(event());
+        assert!(!accepted);
+        assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 2);
+        assert_eq!(store.stats().dropped, 1);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn commit_conversion_copies_only_committed_text() {
+        let commit = CommitResult {
+            text: "输入".to_owned(),
+            source: CandidateSource::Dictionary,
+            candidate_id: 7,
+        };
+        let event = LearningEvent::from_commit("pinyin", "shuru", &commit, 10);
+        assert_eq!(event.text, "输入");
+        assert_eq!(event.code, "shuru");
+    }
+
+    #[test]
+    fn clear_profile_keeps_other_profile_data() {
+        let path = path("clear");
+        let mut store = LearningStore::open(&path).expect("store should open");
+        let mut other = event();
+        other.profile_id = "table".to_owned();
+        store.record(event());
+        store.record(other);
+        store.clear_profile("pinyin").expect("profile should clear");
+        assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 0);
+        assert_eq!(store.overlay().frequency("table", "shu", "数"), 1);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+}

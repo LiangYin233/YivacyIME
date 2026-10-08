@@ -363,6 +363,7 @@ dependencies = [
  "yivacy-compile",
  "yivacy-dict",
  "yivacy-pack",
+ "yivacy-profile",
  "yivacy-runtime",
  "yivacy-tsf",
  "yivacy-types",
@@ -374,6 +375,7 @@ version = "0.1.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-pack",
+ "yivacy-profile",
  "yivacy-types",
 ]
 

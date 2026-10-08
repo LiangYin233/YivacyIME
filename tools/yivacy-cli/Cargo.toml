@@ -14,6 +14,7 @@ serde_json.workspace = true
 yivacy-compile.workspace = true
 yivacy-dict.workspace = true
 yivacy-pack.workspace = true
+yivacy-profile.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
 yivacy-tsf.workspace = true

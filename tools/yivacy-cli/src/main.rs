@@ -12,10 +12,21 @@ fn main() {
 fn run(args: Vec<String>) -> i32 {
     match args.as_slice() {
         [domain, command, file] if domain == "pack" && command == "verify" => {
-            verify_pack(Path::new(file))
+            verify_pack(Path::new(file), "pinyin")
         }
         [domain, command, file] if domain == "pack" && command == "inspect" => {
-            inspect_pack(Path::new(file))
+            inspect_pack(Path::new(file), "pinyin")
+        }
+        [domain, command, file, flag, profile]
+            if domain == "pack"
+                && (command == "verify" || command == "inspect")
+                && flag == "--profile" =>
+        {
+            if command == "verify" {
+                verify_pack(Path::new(file), profile)
+            } else {
+                inspect_pack(Path::new(file), profile)
+            }
         }
         [domain, command, output] if domain == "pack" && command == "build-fixture" => {
             build_fixture(Path::new(output))
@@ -33,7 +44,7 @@ fn run(args: Vec<String>) -> i32 {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | benchmark --sizes <list> | tsf register|unregister");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | benchmark --sizes <list> | tsf register|unregister");
                 2
             }
         }
@@ -127,7 +138,9 @@ fn import_rime(input: &Path, profile: &str, output: &Path) -> i32 {
     if report.has_errors(true) {
         return 3;
     }
-    if let Err(error) = yivacy_compile::compile_atomic(output, &report.dictionary) {
+    if let Err(error) =
+        yivacy_compile::compile_atomic_for_profile(profile, output, &report.dictionary)
+    {
         eprintln!("dictionary pack write failed ({})", error.code().as_u32());
         return if error.code() == ErrorCode::Io { 4 } else { 10 };
     }
@@ -147,8 +160,8 @@ fn import_rime(input: &Path, profile: &str, output: &Path) -> i32 {
     0
 }
 
-fn verify_pack(path: &Path) -> i32 {
-    match load_pack(path) {
+fn verify_pack(path: &Path, profile: &str) -> i32 {
+    match load_pack(path, profile) {
         Ok(dictionary) => {
             println!(
                 "{{\"format_version\":1,\"candidate_count\":{}}}",
@@ -171,8 +184,8 @@ fn verify_pack(path: &Path) -> i32 {
     }
 }
 
-fn inspect_pack(path: &Path) -> i32 {
-    match load_pack(path) {
+fn inspect_pack(path: &Path, profile: &str) -> i32 {
+    match load_pack(path, profile) {
         Ok(dictionary) => {
             let prefix = hash_prefix(path).unwrap_or_else(|| "unknown".to_owned());
             println!(
@@ -268,8 +281,9 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
     }
 }
 
-fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
-    yivacy_pack::load_file(path).map_err(|error| error.code())
+fn load_pack(path: &Path, profile: &str) -> Result<MemoryDictionary, ErrorCode> {
+    yivacy_profile::InputProfile::builtin(profile).map_err(|error| error.code())?;
+    yivacy_pack::load_file_for_profile(profile, path).map_err(|error| error.code())
 }
 
 fn hash_prefix(path: &Path) -> Option<String> {

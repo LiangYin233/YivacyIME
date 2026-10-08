@@ -34,6 +34,11 @@ struct Section {
 
 /// Builds a deterministic M0 YVP pack with one required entries section.
 pub fn encode(dictionary: &MemoryDictionary) -> Vec<u8> {
+    encode_for_profile(DEFAULT_PROFILE_ID, dictionary)
+}
+
+/// Builds a deterministic YVP pack tagged with one validated profile id.
+pub fn encode_for_profile(profile_id: &str, dictionary: &MemoryDictionary) -> Vec<u8> {
     let payload = dictionary.to_jsonl().into_bytes();
     let payload_length = u64::try_from(payload.len()).expect("a Rust allocation fits in u64");
     let item_count =
@@ -48,7 +53,7 @@ pub fn encode(dictionary: &MemoryDictionary) -> Vec<u8> {
     output.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     output.extend_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
     output.extend_from_slice(&KNOWN_HEADER_FLAGS.to_le_bytes());
-    output.extend_from_slice(&profile_id_hash(DEFAULT_PROFILE_ID).to_le_bytes());
+    output.extend_from_slice(&profile_id_hash(profile_id).to_le_bytes());
     // A zero source hash identifies this self-contained development fixture pack.
     output.extend_from_slice(&[0u8; 32]);
     output.extend_from_slice(&1u16.to_le_bytes()); // section count
@@ -77,6 +82,11 @@ pub fn encode(dictionary: &MemoryDictionary) -> Vec<u8> {
 
 /// Opens and validates a memory pack before decoding dictionary entries.
 pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
+    decode_for_profile(DEFAULT_PROFILE_ID, bytes)
+}
+
+/// Validates and decodes a pack whose profile tag must match `profile_id`.
+pub fn decode_for_profile(profile_id: &str, bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
     if bytes.len() < HEADER_SIZE || bytes.get(..4) != Some(MAGIC.as_slice()) {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
@@ -86,9 +96,7 @@ pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     let flags = read_u32(bytes, 8)?;
-    if flags & !KNOWN_HEADER_FLAGS != 0
-        || read_u64(bytes, 12)? != profile_id_hash(DEFAULT_PROFILE_ID)
-    {
+    if flags & !KNOWN_HEADER_FLAGS != 0 || read_u64(bytes, 12)? != profile_id_hash(profile_id) {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     if bytes.get(20..52) != Some(&[0u8; 32]) || bytes.get(54..64) != Some(&[0u8; 10]) {
@@ -197,6 +205,14 @@ pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
 /// Opens a pack file through a read-only memory map and validates every section
 /// before returning its dictionary snapshot.
 pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError> {
+    load_file_for_profile(DEFAULT_PROFILE_ID, path)
+}
+
+/// Opens and validates a mapped pack for a specific profile.
+pub fn load_file_for_profile(
+    profile_id: &str,
+    path: &std::path::Path,
+) -> Result<MemoryDictionary, YivacyError> {
     let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let metadata = file
         .metadata()
@@ -211,15 +227,23 @@ pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError
             .map(&file)
             .map_err(|_| YivacyError::new(ErrorCode::Io))?
     };
-    decode(&mapped)
+    decode_for_profile(profile_id, &mapped)
 }
 
 /// Loads the first verified pack in priority order, preserving the last error
 /// when every candidate is unavailable or corrupt.
 pub fn load_with_fallback(paths: &[&std::path::Path]) -> Result<MemoryDictionary, YivacyError> {
+    load_with_fallback_for_profile(DEFAULT_PROFILE_ID, paths)
+}
+
+/// Loads the first verified pack for a specific profile in priority order.
+pub fn load_with_fallback_for_profile(
+    profile_id: &str,
+    paths: &[&std::path::Path],
+) -> Result<MemoryDictionary, YivacyError> {
     let mut last_error = YivacyError::new(ErrorCode::Io);
     for path in paths {
-        match load_file(path) {
+        match load_file_for_profile(profile_id, path) {
             Ok(dictionary) => return Ok(dictionary),
             Err(error) => last_error = error,
         }
@@ -233,8 +257,17 @@ pub fn write_atomic(
     path: &std::path::Path,
     dictionary: &MemoryDictionary,
 ) -> Result<(), YivacyError> {
-    let bytes = encode(dictionary);
-    decode(&bytes)?;
+    write_atomic_for_profile(DEFAULT_PROFILE_ID, path, dictionary)
+}
+
+/// Writes and verifies a profile-tagged pack before atomically replacing it.
+pub fn write_atomic_for_profile(
+    profile_id: &str,
+    path: &std::path::Path,
+    dictionary: &MemoryDictionary,
+) -> Result<(), YivacyError> {
+    let bytes = encode_for_profile(profile_id, dictionary);
+    decode_for_profile(profile_id, &bytes)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -264,7 +297,7 @@ pub fn write_atomic(
         std::fs::File::open(&temporary_path)
             .and_then(|mut file| file.read_to_end(&mut persisted))
             .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        decode(&persisted)?;
+        decode_for_profile(profile_id, &persisted)?;
         replace_existing(&temporary_path, path)?;
         owns_temporary = false;
         Ok(())
@@ -360,7 +393,10 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, YivacyError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode, load_file, load_with_fallback, HEADER_SIZE};
+    use super::{
+        decode, decode_for_profile, encode, encode_for_profile, load_file, load_with_fallback,
+        HEADER_SIZE,
+    };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use yivacy_dict::built_in_entries;
@@ -424,6 +460,23 @@ mod tests {
         assert_eq!(
             decode(&bytes).err().map(|error| error.code()),
             Some(ErrorCode::UnsupportedPack)
+        );
+    }
+
+    #[test]
+    fn profile_tag_mismatch_is_rejected_before_dictionary_decode() {
+        let bytes = encode_for_profile("table", &built_in_entries());
+        assert_eq!(
+            decode_for_profile("pinyin", &bytes)
+                .err()
+                .map(|error| error.code()),
+            Some(ErrorCode::UnsupportedPack)
+        );
+        assert_eq!(
+            decode_for_profile("table", &bytes)
+                .expect("matching profile should decode")
+                .candidate_count(),
+            built_in_entries().candidate_count()
         );
     }
 

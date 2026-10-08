@@ -5,8 +5,17 @@ use yivacy_types::YivacyError;
 
 /// Compiles validated dictionary rows into a verified YVP byte stream.
 pub fn compile(dictionary: &MemoryDictionary) -> Result<Vec<u8>, YivacyError> {
-    let bytes = yivacy_pack::encode(dictionary);
-    yivacy_pack::decode(&bytes)?;
+    compile_for_profile("pinyin", dictionary)
+}
+
+/// Compiles a pack tagged for one validated built-in profile.
+pub fn compile_for_profile(
+    profile_id: &str,
+    dictionary: &MemoryDictionary,
+) -> Result<Vec<u8>, YivacyError> {
+    yivacy_profile::InputProfile::builtin(profile_id)?;
+    let bytes = yivacy_pack::encode_for_profile(profile_id, dictionary);
+    yivacy_pack::decode_for_profile(profile_id, &bytes)?;
     Ok(bytes)
 }
 
@@ -15,12 +24,22 @@ pub fn compile_atomic(
     path: &std::path::Path,
     dictionary: &MemoryDictionary,
 ) -> Result<(), YivacyError> {
-    yivacy_pack::write_atomic(path, dictionary)
+    compile_atomic_for_profile("pinyin", path, dictionary)
+}
+
+/// Compiles and atomically replaces a pack tagged for one validated profile.
+pub fn compile_atomic_for_profile(
+    profile_id: &str,
+    path: &std::path::Path,
+    dictionary: &MemoryDictionary,
+) -> Result<(), YivacyError> {
+    yivacy_profile::InputProfile::builtin(profile_id)?;
+    yivacy_pack::write_atomic_for_profile(profile_id, path, dictionary)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::compile;
+    use super::{compile, compile_for_profile};
     use yivacy_dict::built_in_entries;
 
     #[test]
@@ -28,5 +47,14 @@ mod tests {
         let first = compile(&built_in_entries()).expect("pack should compile");
         let second = compile(&built_in_entries()).expect("pack should compile");
         assert_eq!(first, second);
+    }
+
+    #[test]
+    fn profile_tag_is_deterministic_and_validated() {
+        let dictionary = built_in_entries();
+        let first = compile_for_profile("table", &dictionary).expect("table profile should work");
+        let second = compile_for_profile("table", &dictionary).expect("table profile should work");
+        assert_eq!(first, second);
+        assert!(compile_for_profile("missing", &dictionary).is_err());
     }
 }

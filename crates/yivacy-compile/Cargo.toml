@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 yivacy-dict.workspace = true
 yivacy-pack.workspace = true
+yivacy-profile.workspace = true
 yivacy-types.workspace = true
 
 [lints]

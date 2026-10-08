@@ -14,3 +14,10 @@ Desktop.ini
 # Temporary pack and working files
 *.yvp.tmp
 *.tmp
+
+# Tauri/Vite frontend dependencies and bundles
+tools/yivacy-candidate-ui/node_modules/
+tools/yivacy-candidate-ui/dist/
+tools/yivacy-candidate-ui/src-tauri/target/
+tools/yivacy-candidate-ui/src-tauri/gen/
+tools/yivacy-candidate-ui/src-tauri/icons/

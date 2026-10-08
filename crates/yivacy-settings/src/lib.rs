@@ -11,6 +11,9 @@ pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
 pub const MAX_PATH_ALIAS_BYTES: usize = 4096;
 pub const MAX_DEADLINE_MS: u32 = 60_000;
+pub const MAX_CANDIDATES: usize = 64;
+pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
+pub const MAX_CONTEXT_ID_BYTES: usize = 128;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]
@@ -21,6 +24,165 @@ pub enum ProtocolErrorCode {
     RequestTooLarge = 4104,
     UnsafePath = 4105,
     DeadlineOutOfRange = 4106,
+    InvalidCandidateSnapshot = 4107,
+    CandidatePayloadTooLarge = 4108,
+    InvalidCandidateAction = 4109,
+}
+
+/// Screen-space anchor supplied by TSF to the Tauri candidate window.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// One candidate row rendered by the Tauri window.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateItem {
+    pub id: u32,
+    pub ordinal: u16,
+    pub text: String,
+    pub annotation: Option<String>,
+}
+
+/// Immutable candidate-window state. The revision is echoed on every action.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateSnapshot {
+    pub protocol_version: u16,
+    pub context_id: String,
+    pub revision: u64,
+    pub visible: bool,
+    pub page_index: u16,
+    pub page_count: u16,
+    pub selected_candidate_id: Option<u32>,
+    pub anchor: ScreenRect,
+    pub candidates: Vec<CandidateItem>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CandidateAction {
+    Select {
+        context_id: String,
+        revision: u64,
+        candidate_id: u32,
+    },
+    Page {
+        context_id: String,
+        revision: u64,
+        delta: i8,
+    },
+    Cancel {
+        context_id: String,
+        revision: u64,
+    },
+}
+
+impl CandidateSnapshot {
+    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        if self.protocol_version != PROTOCOL_VERSION
+            || self.context_id.is_empty()
+            || self.context_id.len() > MAX_CONTEXT_ID_BYTES
+            || !self
+                .context_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+            || self.candidates.len() > MAX_CANDIDATES
+        {
+            return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
+        }
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            if candidate.ordinal != u16::try_from(index + 1).unwrap_or(u16::MAX)
+                || candidate.text.is_empty()
+                || candidate.text.len() > MAX_CANDIDATE_TEXT_BYTES
+                || candidate.text.chars().any(|ch| ch.is_control())
+                || candidate
+                    .annotation
+                    .as_ref()
+                    .is_some_and(|text| text.len() > MAX_CANDIDATE_TEXT_BYTES)
+            {
+                return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl CandidateAction {
+    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        let (context_id, revision) = match self {
+            Self::Select {
+                context_id,
+                revision,
+                ..
+            }
+            | Self::Page {
+                context_id,
+                revision,
+                ..
+            }
+            | Self::Cancel {
+                context_id,
+                revision,
+            } => (context_id, revision),
+        };
+        if context_id.is_empty()
+            || context_id.len() > MAX_CONTEXT_ID_BYTES
+            || !context_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        {
+            return Err(ProtocolErrorCode::InvalidCandidateAction);
+        }
+        if *revision == 0 {
+            return Err(ProtocolErrorCode::InvalidCandidateAction);
+        }
+        if let Self::Page { delta, .. } = self {
+            if *delta == 0 {
+                return Err(ProtocolErrorCode::InvalidCandidateAction);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn encode_candidate_snapshot(
+    snapshot: &CandidateSnapshot,
+) -> Result<Vec<u8>, ProtocolErrorCode> {
+    snapshot.validate()?;
+    let bytes =
+        serde_json::to_vec(snapshot).map_err(|_| ProtocolErrorCode::InvalidCandidateSnapshot)?;
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    Ok(bytes)
+}
+
+pub fn decode_candidate_snapshot(bytes: &[u8]) -> Result<CandidateSnapshot, ProtocolErrorCode> {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    let snapshot: CandidateSnapshot =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateSnapshot)?;
+    snapshot.validate()?;
+    Ok(snapshot)
+}
+
+pub fn encode_candidate_action(action: &CandidateAction) -> Result<Vec<u8>, ProtocolErrorCode> {
+    action.validate()?;
+    serde_json::to_vec(action).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)
+}
+
+pub fn decode_candidate_action(bytes: &[u8]) -> Result<CandidateAction, ProtocolErrorCode> {
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    let action: CandidateAction =
+        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)?;
+    action.validate()?;
+    Ok(action)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -205,6 +367,72 @@ mod tests {
         assert_eq!(
             decode_request(&bytes),
             Err(ProtocolErrorCode::RequestTooLarge)
+        );
+    }
+
+    #[test]
+    fn candidate_snapshot_and_action_round_trip_with_revision() {
+        let snapshot = CandidateSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            context_id: "ctx-1".to_owned(),
+            revision: 7,
+            visible: true,
+            page_index: 0,
+            page_count: 1,
+            selected_candidate_id: None,
+            anchor: ScreenRect {
+                left: 10,
+                top: 20,
+                right: 30,
+                bottom: 40,
+            },
+            candidates: vec![CandidateItem {
+                id: 42,
+                ordinal: 1,
+                text: "书".to_owned(),
+                annotation: Some("user".to_owned()),
+            }],
+        };
+        let encoded = encode_candidate_snapshot(&snapshot).expect("snapshot should encode");
+        assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), snapshot);
+        let action = CandidateAction::Select {
+            context_id: "ctx-1".to_owned(),
+            revision: 7,
+            candidate_id: 42,
+        };
+        let encoded = encode_candidate_action(&action).expect("action should encode");
+        assert_eq!(decode_candidate_action(&encoded).unwrap(), action);
+    }
+
+    #[test]
+    fn candidate_protocol_rejects_bad_ordinals_and_zero_revisions() {
+        let action = CandidateAction::Cancel {
+            context_id: "ctx-1".to_owned(),
+            revision: 0,
+        };
+        assert_eq!(
+            action.validate(),
+            Err(ProtocolErrorCode::InvalidCandidateAction)
+        );
+        let snapshot = CandidateSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            context_id: "ctx-1".to_owned(),
+            revision: 1,
+            visible: true,
+            page_index: 0,
+            page_count: 1,
+            selected_candidate_id: None,
+            anchor: ScreenRect::default(),
+            candidates: vec![CandidateItem {
+                id: 1,
+                ordinal: 2,
+                text: "x".to_owned(),
+                annotation: None,
+            }],
+        };
+        assert_eq!(
+            snapshot.validate(),
+            Err(ProtocolErrorCode::InvalidCandidateSnapshot)
         );
     }
 }

@@ -724,6 +724,7 @@ dependencies = [
  "windows-core",
  "yivacy-ffi",
  "yivacy-runtime",
+ "yivacy-settings",
  "yivacy-types",
 ]
 

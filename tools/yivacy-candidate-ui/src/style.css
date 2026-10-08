@@ -1,0 +1,18 @@
+:root {
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: #202124;
+  background: transparent;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: transparent; }
+body.hidden { display: none; }
+#candidate-root { min-width: 176px; max-width: 520px; padding: 6px; }
+.candidate-list { list-style: none; margin: 0; padding: 0; }
+.candidate-row { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 34px; padding: 6px 9px; border-radius: 6px; background: #ffffff; color: #202124; cursor: pointer; }
+.candidate-row + .candidate-row { margin-top: 2px; }
+.candidate-row:hover, .candidate-row.selected { background: #e8f0fe; }
+.ordinal { color: #5f6368; font-variant-numeric: tabular-nums; }
+.text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.annotation { color: #5f6368; font-size: 12px; }
+.page-indicator { padding: 4px 8px 1px; color: #5f6368; font-size: 11px; text-align: right; }

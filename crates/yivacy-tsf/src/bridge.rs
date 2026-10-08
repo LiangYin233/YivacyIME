@@ -6,6 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 use yivacy_runtime::{Engine, Session};
+use yivacy_settings::{
+    CandidateItem, CandidateSnapshot, ProtocolErrorCode, ScreenRect, PROTOCOL_VERSION,
+};
 use yivacy_types::{
     Action, HandleResult, KeyStroke, Modifiers, Snapshot, SnapshotStatus, YivacyError,
 };
@@ -54,6 +57,38 @@ pub fn composition_update(snapshot: &Snapshot) -> CompositionUpdate {
         commit_utf16,
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
     }
+}
+
+/// Adapts one immutable runtime snapshot to the Tauri candidate-window wire value.
+/// The UI receives only the visible page and the revision needed for stale-action checks.
+pub fn candidate_snapshot(
+    snapshot: &Snapshot,
+    context_id: &str,
+    anchor: ScreenRect,
+) -> Result<CandidateSnapshot, ProtocolErrorCode> {
+    let candidate_snapshot = CandidateSnapshot {
+        protocol_version: PROTOCOL_VERSION,
+        context_id: context_id.to_owned(),
+        revision: snapshot.revision,
+        visible: !snapshot.preedit.is_empty() && !snapshot.candidates.is_empty(),
+        page_index: snapshot.page_index,
+        page_count: snapshot.page_count,
+        selected_candidate_id: snapshot.selected_candidate_id,
+        anchor,
+        candidates: snapshot
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| CandidateItem {
+                id: candidate.id,
+                ordinal: u16::try_from(index + 1).unwrap_or(u16::MAX),
+                text: candidate.text.clone(),
+                annotation: candidate.annotation.clone(),
+            })
+            .collect(),
+    };
+    candidate_snapshot.validate()?;
+    Ok(candidate_snapshot)
 }
 
 impl TsfKeyEvent {
@@ -186,8 +221,9 @@ fn action_for_key(event: TsfKeyEvent) -> Option<TsfAction> {
 
 #[cfg(test)]
 mod tests {
-    use super::{virtual_key, TsfKeyEvent, TsfSessionBridge};
+    use super::{candidate_snapshot, virtual_key, TsfKeyEvent, TsfSessionBridge};
     use yivacy_runtime::Engine;
+    use yivacy_settings::ScreenRect;
     use yivacy_types::{ErrorCode, Modifiers};
 
     #[test]
@@ -279,5 +315,34 @@ mod tests {
         assert_eq!(update.preedit_utf16, Vec::<u16>::new());
         assert_eq!(update.commit_utf16, Some(vec![0xd83d, 0xde00]));
         assert!(update.end_composition);
+    }
+
+    #[test]
+    fn candidate_snapshot_adapter_preserves_revision_ids_and_anchor() {
+        let engine = Engine::new();
+        let mut bridge = TsfSessionBridge::new(&engine, "pinyin").expect("profile should exist");
+        for ch in ['s', 'h', 'u'] {
+            let revision = bridge.snapshot().revision;
+            bridge
+                .handle_key(revision, TsfKeyEvent::text(ch))
+                .expect("key should be accepted");
+        }
+        let candidate = candidate_snapshot(
+            bridge.snapshot(),
+            "ctx-1",
+            ScreenRect {
+                left: 10,
+                top: 20,
+                right: 30,
+                bottom: 40,
+            },
+        )
+        .expect("candidate snapshot should validate");
+        assert_eq!(candidate.revision, bridge.snapshot().revision);
+        assert_eq!(
+            candidate.candidates[0].id,
+            bridge.snapshot().candidates[0].id
+        );
+        assert_eq!(candidate.anchor.bottom, 40);
     }
 }

@@ -11,7 +11,7 @@
 
 ## 2. 按键处理顺序
 
-当前 `yivacy-tsf` 已实现 COM activation、每个 `ITfContext` 独立 session、`ITfKeyEventSink` 的 TestKey/KeyDown 路由，以及同步 edit session。候选窗口仍使用后续 UI 模块接入同一份不可变 snapshot。
+当前 `yivacy-tsf` 已实现 COM activation、每个 `ITfContext` 独立 session、`ITfKeyEventSink` 的 TestKey/KeyDown 路由，以及同步 edit session。候选窗口由独立 Tauri/WebView2 UI 渲染，同一份不可变 snapshot 通过版本化本地 IPC 发送。
 
 ```text
 OnTestKeyDown
@@ -54,7 +54,7 @@ request edit session
 
 ## 4. 候选窗口
 
-首版自绘窗口使用 Win32 `CreateWindowExW`，绘制层可选择 GDI 或 DirectWrite，但候选模型不依赖绘制实现。
+候选窗口使用独立的 Tauri/WebView2 窗口，TSF 不包含绘制代码。Tauri 窗口无边框、置顶、不抢焦点；Rust TSF 只发送快照和屏幕锚点，前端负责布局、主题、字体、DPI 和鼠标交互。
 
 窗口职责：
 
@@ -62,9 +62,11 @@ request edit session
 - 使用 `ITfContextView::GetTextExt` 获取插入点矩形；失败时回退到宿主窗口客户区或屏幕工作区内的安全位置。
 - 监听 DPI、主题、字体和工作区变化，重新计算布局；候选窗口尺寸由候选数、字体度量和最大宽度决定，不能因 hover 抖动。
 - 键盘数字、PageUp/PageDown、方向键和 Escape 映射为 `Action`；鼠标点击必须携带当前 revision 和 candidate id。
-- 窗口创建、重绘和销毁都在 UI 线程；runtime 只发送不可变 snapshot。
+- 窗口创建、重绘和销毁都在 Tauri UI 线程；runtime 只发送不可变 snapshot。
 
-定位和绘制失败不应影响组合串。候选窗口不可用时仍可按数字键提交，并把 UI 错误记为非致命诊断。
+定位和 UI IPC 失败不应影响组合串。候选窗口不可用时仍可按数字键提交，并把 UI 错误记为非致命诊断。
+
+候选 IPC 使用 `yivacy-settings::CandidateSnapshot` 和 `CandidateAction`：每个显示快照带 `context_id`、`revision`、候选 id 和屏幕矩形；点击回传相同 revision，TSF/core 再次校验后才提交。
 
 ## 5. 宿主兼容矩阵
 

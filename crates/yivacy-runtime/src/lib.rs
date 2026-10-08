@@ -278,6 +278,27 @@ impl Session {
                 );
             }
             for candidate in &mut ranked {
+                if let Some(sink) = &self.learning_sink {
+                    let bonus = sink.rank_bonus_q16(
+                        &self.profile.id,
+                        &candidate.code,
+                        &candidate.text,
+                        timestamp_bucket,
+                    );
+                    candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
+                    if bonus > 0 {
+                        candidate.annotation = Some("user".to_owned());
+                    }
+                }
+            }
+            ranked.sort_by(|left, right| {
+                right
+                    .score_q16
+                    .cmp(&left.score_q16)
+                    .then_with(|| left.text.cmp(&right.text))
+                    .then_with(|| left.code.cmp(&right.code))
+            });
+            for candidate in &mut ranked {
                 candidate.id = next_candidate_id;
                 next_candidate_id = next_candidate_id
                     .checked_add(1)
@@ -683,6 +704,59 @@ mod tests {
             .expect("commit should work");
         let events = sink.0.lock().expect("sink lock should work");
         assert_eq!(events[0].timestamp_bucket, 2);
+    }
+
+    #[test]
+    fn learning_bonus_reorders_equal_code_candidates() {
+        #[derive(Default)]
+        struct RankingSink;
+        impl LearningSink for RankingSink {
+            fn record(&self, _event: LearningEvent) -> bool {
+                true
+            }
+
+            fn rank_bonus_q16(
+                &self,
+                _profile_id: &str,
+                _code: &str,
+                text: &str,
+                _timestamp_bucket: i64,
+            ) -> i32 {
+                if text == "书" {
+                    4_096
+                } else {
+                    0
+                }
+            }
+        }
+        let sink = Arc::new(RankingSink);
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("树", "shu", 20),
+            DictionaryEntry::new("书", "shu", 20),
+        ]);
+        let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "shu");
+        assert_eq!(session.snapshot().candidates[0].text, "书");
+    }
+
+    #[test]
+    fn sessions_share_dictionary_but_isolate_input_and_revision() {
+        let engine = Engine::with_dictionary(MemoryDictionary::new([
+            DictionaryEntry::new("树", "shu", 80),
+            DictionaryEntry::new("字", "ci", 80),
+        ]));
+        let mut first = engine.new_session("pinyin").expect("profile should exist");
+        let mut second = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut first, "shu");
+        assert_eq!(first.snapshot().preedit, "shu");
+        assert_eq!(first.snapshot().revision, 3);
+        assert_eq!(second.snapshot().preedit, "");
+        assert_eq!(second.snapshot().revision, 0);
+        type_code(&mut second, "ci");
+        assert_eq!(second.snapshot().preedit, "ci");
+        assert_eq!(second.snapshot().candidates[0].text, "字");
+        assert_eq!(first.snapshot().preedit, "shu");
     }
 
     #[test]

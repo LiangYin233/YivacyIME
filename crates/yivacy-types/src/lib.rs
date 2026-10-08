@@ -279,6 +279,18 @@ pub struct LearningEvent {
 /// Thread-safe, non-blocking consumer for successful commit events.
 pub trait LearningSink: Send + Sync {
     fn record(&self, event: LearningEvent) -> bool;
+
+    /// Returns a non-blocking, deterministic ranking bonus for one candidate.
+    /// Implementations should return zero when the overlay is unavailable.
+    fn rank_bonus_q16(
+        &self,
+        _profile_id: &str,
+        _code: &str,
+        _text: &str,
+        _timestamp_bucket: i64,
+    ) -> i32 {
+        0
+    }
 }
 
 /// Immutable output of a single session revision.

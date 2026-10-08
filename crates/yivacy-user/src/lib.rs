@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use yivacy_types::{
     CandidateSource, CommitResult, ErrorCode, LearningEvent as RuntimeLearningEvent, LearningSink,
     YivacyError,
@@ -265,6 +266,23 @@ impl LearningSink for LearningSinkAdapter {
             .map(|mut store| store.record(event))
             .unwrap_or(false)
     }
+
+    fn rank_bonus_q16(
+        &self,
+        profile_id: &str,
+        code: &str,
+        text: &str,
+        timestamp_bucket: i64,
+    ) -> i32 {
+        let Ok(store) = self.store.try_lock() else {
+            return 0;
+        };
+        let decayed =
+            store
+                .overlay()
+                .decayed_frequency(profile_id, code, text, timestamp_bucket, 1_440);
+        (decayed * 4_096.0).round().clamp(0.0, i32::MAX as f64) as i32
+    }
 }
 
 #[derive(Default)]
@@ -288,11 +306,23 @@ impl LearningStore {
         let path = path.as_ref().to_path_buf();
         let overlay = load_overlay(&path)?;
         let (sender, receiver) = mpsc::sync_channel(capacity);
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path.clone();
         let writer = thread::Builder::new()
             .name("yivacy-user-writer".to_owned())
-            .spawn(move || writer_loop(writer_path, receiver))
+            .spawn(move || writer_loop(writer_path, receiver, ready_sender))
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        match ready_receiver.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                let _ = writer.join();
+                return Err(error);
+            }
+            Err(_) => {
+                let _ = writer.join();
+                return Err(YivacyError::new(ErrorCode::Internal));
+            }
+        }
         Ok(Self {
             overlay,
             sender,
@@ -370,7 +400,7 @@ impl LearningStore {
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         ack_receiver
             .recv()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .map_err(|_| YivacyError::new(ErrorCode::Io))?
     }
 
     pub fn clear_profile(&mut self, profile_id: &str) -> Result<(), YivacyError> {
@@ -413,10 +443,20 @@ enum WriterMessage {
     Shutdown,
 }
 
-fn writer_loop(path: PathBuf, receiver: mpsc::Receiver<WriterMessage>) {
+fn writer_loop(
+    path: PathBuf,
+    receiver: mpsc::Receiver<WriterMessage>,
+    ready_sender: SyncSender<Result<(), YivacyError>>,
+) {
     let mut connection = match open_connection(&path) {
-        Ok(connection) => connection,
-        Err(_) => return,
+        Ok(connection) => {
+            let _ = ready_sender.send(Ok(()));
+            connection
+        }
+        Err(error) => {
+            let _ = ready_sender.send(Err(error));
+            return;
+        }
     };
     let mut last_error = None;
     while let Ok(message) = receiver.recv() {
@@ -457,6 +497,9 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
         std::fs::create_dir_all(parent).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     }
     let connection = Connection::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    connection
+        .busy_timeout(Duration::from_millis(100))
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     connection
         .pragma_update(None, "journal_mode", "WAL")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -778,6 +821,35 @@ mod tests {
         assert!((decayed - 1.0).abs() < 1e-9);
     }
 
+    #[test]
+    fn rank_bonus_is_non_blocking_and_uses_decayed_overlay() {
+        let path = path("rank-bonus");
+        let adapter =
+            LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+        assert_eq!(
+            yivacy_types::LearningSink::rank_bonus_q16(adapter.as_ref(), "pinyin", "shu", "数", 42,),
+            0
+        );
+        assert!(yivacy_types::LearningSink::record(
+            adapter.as_ref(),
+            yivacy_types::LearningEvent {
+                profile_id: "pinyin".to_owned(),
+                code: "shu".to_owned(),
+                text: "数".to_owned(),
+                source: CandidateSource::Dictionary,
+                timestamp_bucket: 42,
+            }
+        ));
+        assert_eq!(
+            yivacy_types::LearningSink::rank_bonus_q16(adapter.as_ref(), "pinyin", "shu", "数", 42,),
+            4_096
+        );
+        drop(adapter);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
     #[cfg(feature = "recovery-tests")]
     #[test]
     fn recovery_rejects_an_unsupported_schema_version() {
@@ -796,5 +868,27 @@ mod tests {
             Some(yivacy_types::ErrorCode::UnsupportedPack)
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(feature = "recovery-tests")]
+    #[test]
+    fn recovery_reports_database_lock_on_flush() {
+        let path = path("database-lock");
+        let mut store = LearningStore::open(&path).expect("store should open");
+        let connection = rusqlite::Connection::open(&path).expect("lock connection should open");
+        connection
+            .execute_batch("BEGIN EXCLUSIVE")
+            .expect("exclusive lock should start");
+        assert!(store.record(event()));
+        assert_eq!(
+            store.flush().err().map(|error| error.code()),
+            Some(yivacy_types::ErrorCode::Io)
+        );
+        let _ = connection.execute_batch("ROLLBACK");
+        drop(connection);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
     }
 }

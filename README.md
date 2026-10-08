@@ -59,9 +59,15 @@ On Windows, `cargo xtask register --dev` and `cargo xtask unregister --dev` only
 
 - `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-pack`, and `yivacy-runtime` contain no Windows APIs.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
-- `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store persists them asynchronously without blocking input.
+- `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, and module lifetime counters.
 - The JSON harness and core unit suite run without network access or launching a host application.
+
+The learning recovery suite covers schema rejection, queue saturation, export/import replacement, and SQLite lock errors:
+
+```text
+cargo test -p yivacy-user --features recovery-tests --locked --offline
+```
 
 See [the design index](.agents/00-Yivacy-IME-方案续编索引.md) and [the implementation acceptance checklist](.agents/06-实施任务与验收清单.md) for the milestone boundaries and evidence requirements. CI runs the portable workspace suite plus the Windows TSF target check.

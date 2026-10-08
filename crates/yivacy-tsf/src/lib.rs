@@ -4,6 +4,10 @@
 //! apartment-threaded service lifetime, and unregistration of product-owned keys.
 //! Key sinks, composition updates, and the candidate-window UI remain later milestones.
 
+mod bridge;
+
+pub use bridge::{virtual_key, TsfAction, TsfKeyEvent, TsfSessionBridge};
+
 #[cfg(not(windows))]
 /// Portable placeholder retained so `cargo test --workspace` can run on CI hosts.
 pub fn platform_available() -> bool {

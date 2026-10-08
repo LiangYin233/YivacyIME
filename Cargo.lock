@@ -472,6 +472,8 @@ dependencies = [
  "windows",
  "windows-core",
  "yivacy-ffi",
+ "yivacy-runtime",
+ "yivacy-types",
 ]
 
 [[package]]

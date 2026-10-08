@@ -10,6 +10,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 yivacy-ffi.workspace = true
+yivacy-runtime.workspace = true
+yivacy-types.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

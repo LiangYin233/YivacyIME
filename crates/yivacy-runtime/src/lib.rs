@@ -210,23 +210,7 @@ impl Session {
         }
 
         let code = draft_input.as_string();
-        let mut segments = Vec::new();
-        if !code.is_empty() {
-            let segment_len = u16::try_from(draft_input.len())
-                .map_err(|_| YivacyError::new(ErrorCode::InputTooLong))?;
-            let exact = self.profile.segmentation == SegmentationMode::Exact
-                && self.dictionary.lookup(&code, 1).first().is_some();
-            segments.push(Segment {
-                start: 0,
-                end: segment_len,
-                code: code.clone(),
-                kind: if exact {
-                    SegmentKind::Exact
-                } else {
-                    SegmentKind::Raw
-                },
-            });
-        }
+        let segments = exact_segments(&self.dictionary, &code, self.profile.segmentation)?;
 
         let selected_index = draft_selection.and_then(|selected_id| {
             draft_candidates
@@ -355,6 +339,48 @@ fn current_page_slice(candidates: &[Candidate], page_index: u16, page_size: usiz
     candidates.get(start..).map_or(&[], |remaining| {
         &remaining[..remaining.len().min(page_size)]
     })
+}
+
+/// Produces a deterministic full-coverage segmentation for one code buffer.
+/// At each position the longest exact dictionary code wins; unmatched input is
+/// retained as a raw scalar so composition text is never silently discarded.
+fn exact_segments(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    mode: SegmentationMode,
+) -> Result<Vec<Segment>, YivacyError> {
+    if code.is_empty() {
+        return Ok(Vec::new());
+    }
+    let chars: Vec<char> = code.chars().collect();
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    while start < chars.len() {
+        let mut exact_end = None;
+        if mode == SegmentationMode::Exact {
+            for end in (start + 1..=chars.len()).rev() {
+                let slice: String = chars[start..end].iter().collect();
+                if !dictionary.lookup(&slice, 1).is_empty() {
+                    exact_end = Some(end);
+                    break;
+                }
+            }
+        }
+        let end = exact_end.unwrap_or(start + 1);
+        let segment_code: String = chars[start..end].iter().collect();
+        segments.push(Segment {
+            start: u16::try_from(start).map_err(|_| YivacyError::new(ErrorCode::InputTooLong))?,
+            end: u16::try_from(end).map_err(|_| YivacyError::new(ErrorCode::InputTooLong))?,
+            code: segment_code,
+            kind: if exact_end.is_some() {
+                SegmentKind::Exact
+            } else {
+                SegmentKind::Raw
+            },
+        });
+        start = end;
+    }
+    Ok(segments)
 }
 
 #[cfg(test)]
@@ -543,5 +569,29 @@ mod tests {
         assert_eq!(session.snapshot().candidates[0].score_q16, 42 << 16);
         assert_eq!(session.snapshot().cursor_utf16, 2);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("词", "ci", 10),
+            DictionaryEntry::new("界", "jie", 10),
+        ]);
+        let engine = Engine::with_dictionary(dictionary);
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "cijiex");
+        assert_eq!(
+            session
+                .snapshot()
+                .segments
+                .iter()
+                .map(|segment| (segment.code.as_str(), segment.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                ("ci", yivacy_types::SegmentKind::Exact),
+                ("jie", yivacy_types::SegmentKind::Exact),
+                ("x", yivacy_types::SegmentKind::Raw),
+            ]
+        );
     }
 }

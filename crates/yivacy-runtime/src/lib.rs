@@ -262,6 +262,14 @@ impl Session {
                 &code,
                 MAX_CANDIDATES_PER_SNAPSHOT,
             );
+            if ranked.is_empty() {
+                ranked = yivacy_model::beam_candidates(
+                    &self.dictionary,
+                    &code,
+                    64,
+                    MAX_CANDIDATES_PER_SNAPSHOT,
+                );
+            }
             for candidate in &mut ranked {
                 candidate.id = next_candidate_id;
                 next_candidate_id = next_candidate_id
@@ -669,5 +677,25 @@ mod tests {
                 ("x", yivacy_types::SegmentKind::Raw),
             ]
         );
+    }
+
+    #[test]
+    fn runtime_uses_beam_for_complete_multi_entry_input() {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("词", "ci", 10),
+            DictionaryEntry::new("界", "jie", 20),
+        ]);
+        let engine = Engine::with_dictionary(dictionary);
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "cijie");
+        assert_eq!(session.snapshot().candidates[0].text, "词界");
+        assert_eq!(
+            session.snapshot().candidates[0].source,
+            CandidateSource::Dictionary
+        );
+        let result = session
+            .handle(session.snapshot().revision, Action::Commit)
+            .expect("beam candidate should commit");
+        assert_eq!(result.committed.expect("commit event").text, "词界");
     }
 }

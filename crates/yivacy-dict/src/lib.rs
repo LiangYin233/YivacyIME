@@ -146,6 +146,21 @@ impl MemoryDictionary {
         self.candidate_count
     }
 
+    /// Returns all normalized codes in deterministic byte order for model
+    /// construction. The returned strings borrow the immutable dictionary.
+    pub fn codes(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
+    /// Returns codes that begin with `prefix` in deterministic order.
+    pub fn codes_with_prefix<'a>(&'a self, prefix: &str) -> impl Iterator<Item = &'a str> {
+        let prefix = prefix.to_owned();
+        self.entries
+            .range(prefix.clone()..)
+            .take_while(move |(code, _)| code.starts_with(&prefix))
+            .map(|(code, _)| code.as_str())
+    }
+
     /// Encodes the minimal deterministic fixture format, one JSON object per line.
     pub fn to_jsonl(&self) -> String {
         let mut output = String::new();

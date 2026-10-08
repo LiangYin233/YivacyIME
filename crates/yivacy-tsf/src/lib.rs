@@ -57,12 +57,12 @@ mod windows_tsf {
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+        GetKeyState, HKL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
     };
     use windows::Win32::UI::TextServices::{
         CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr, ITfComposition,
         ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl,
-        ITfInputProcessorProfiles, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
+        ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
         ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
         GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END, TF_ES_SYNC, TF_SELECTION,
         TF_SELECTIONSTYLE,
@@ -760,37 +760,29 @@ mod windows_tsf {
             set_registry_string(&inproc, "ThreadingModel", "Apartment"),
         )?;
 
-        let profiles: ITfInputProcessorProfiles =
-            registration_step("create ITfInputProcessorProfiles", unsafe {
+        let profiles: ITfInputProcessorProfileMgr =
+            registration_step("create ITfInputProcessorProfileMgr", unsafe {
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
             })?;
+        let description: Vec<u16> = "Yivacy Pinyin".encode_utf16().collect();
+        let icon_path: Vec<u16> = dll_path.encode_utf16().collect();
         registration_step(
-            "register text service",
-            ignore_already_exists(unsafe { profiles.Register(&CLSID_YIVACY_IME) }),
-        )?;
-        let description: Vec<u16> = "Yivacy Pinyin".encode_utf16().chain(Some(0)).collect();
-        let icon_path: Vec<u16> = dll_path.encode_utf16().chain(Some(0)).collect();
-        registration_step(
-            "add language profile",
+            "register language profile",
             ignore_already_exists(unsafe {
-                profiles.AddLanguageProfile(
+                profiles.RegisterProfile(
                     &CLSID_YIVACY_IME,
                     LANG_CHINESE_SIMPLIFIED,
                     &GUID_YIVACY_PINYIN_PROFILE,
                     &description,
                     &icon_path,
                     0,
+                    HKL::default(),
+                    0,
+                    true,
+                    0,
                 )
             }),
         )?;
-        registration_step("enable language profile", unsafe {
-            profiles.EnableLanguageProfile(
-                &CLSID_YIVACY_IME,
-                LANG_CHINESE_SIMPLIFIED,
-                &GUID_YIVACY_PINYIN_PROFILE,
-                true,
-            )
-        })?;
 
         let categories: ITfCategoryMgr = registration_step("create ITfCategoryMgr", unsafe {
             CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
@@ -878,25 +870,17 @@ mod windows_tsf {
 
         unsafe { OleInitialize(None)? };
         let result = (|| {
-            let profiles: ITfInputProcessorProfiles = unsafe {
+            let profiles: ITfInputProcessorProfileMgr = unsafe {
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?
             };
             let _ = unsafe {
-                profiles.EnableLanguageProfile(
+                profiles.UnregisterProfile(
                     &CLSID_YIVACY_IME,
                     LANG_CHINESE_SIMPLIFIED,
                     &GUID_YIVACY_PINYIN_PROFILE,
-                    false,
+                    0,
                 )
             };
-            let _ = unsafe {
-                profiles.RemoveLanguageProfile(
-                    &CLSID_YIVACY_IME,
-                    LANG_CHINESE_SIMPLIFIED,
-                    &GUID_YIVACY_PINYIN_PROFILE,
-                )
-            };
-            let _ = unsafe { profiles.Unregister(&CLSID_YIVACY_IME) };
             let categories: ITfCategoryMgr =
                 unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
             let _ = unsafe {

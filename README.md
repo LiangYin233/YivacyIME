@@ -64,7 +64,7 @@ The portable golden harness runs without starting TSF. The CLI emits only succes
 cargo run --package yivacy-harness-cli -- --script tests/fixtures/basic.json
 ```
 
-On Windows, registration is a separate developer step and only affects this product's HKCU COM/TSF entries. Build the DLL and register its absolute path from the CLI:
+On Windows, registration is a separate developer step. Open an elevated PowerShell because the TSF profile/category manager may require administrator access, then register the DLL's absolute path:
 
 ```powershell
 cargo build --target x86_64-pc-windows-msvc -p yivacy-tsf --locked --offline
@@ -73,7 +73,7 @@ cargo run --package yivacy-cli -- tsf register $dll
 Start-Process .\tools\yivacy-candidate-ui\src-tauri\target\debug\yivacy-candidate-ui.exe
 ```
 
-Use `cargo run --package yivacy-cli -- tsf unregister` to remove the product-owned registration. A DLL loaded by the TSF host must remain at the registered path while it is enabled.
+Use `cargo run --package yivacy-cli -- tsf unregister` to remove the product-owned registration. A DLL loaded by the TSF host must remain at the registered path while it is enabled. The registration command uses `ITfInputProcessorProfileMgr::RegisterProfile`; it does not modify user dictionaries or learning data.
 
 ## Architectural boundaries
 

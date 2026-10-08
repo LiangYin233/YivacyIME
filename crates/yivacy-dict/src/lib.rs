@@ -1,7 +1,70 @@
 //! Deterministic in-memory dictionary values used by fixtures and the future pack loader.
 
-use std::collections::BTreeMap;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use yivacy_profile::InputProfile;
 use yivacy_types::{ErrorCode, YivacyError};
+
+/// Severity of one build-time import diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticSeverity {
+    Warning,
+    Error,
+}
+
+/// A source-location diagnostic. Text values are intentionally omitted.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ImportDiagnostic {
+    pub file: String,
+    pub line: u32,
+    pub severity: DiagnosticSeverity,
+    pub message: String,
+}
+
+/// Stable manifest emitted beside a Rime-derived pack.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct RimeManifest {
+    pub format_version: u16,
+    pub profile_id: String,
+    pub importer_version: String,
+    pub source_files: Vec<ManifestSource>,
+    pub normalization_rules: String,
+    pub dedupe_policy: String,
+    pub entry_count: usize,
+    pub warning_count: usize,
+    pub error_count: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ManifestSource {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// Result of importing one or more Rime dictionary files.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RimeImportReport {
+    pub dictionary: MemoryDictionary,
+    pub diagnostics: Vec<ImportDiagnostic>,
+    pub manifest: RimeManifest,
+}
+
+impl RimeImportReport {
+    pub fn has_errors(&self, strict: bool) -> bool {
+        strict
+            && self
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity != DiagnosticSeverity::Warning)
+            || self
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+    }
+}
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -122,6 +185,305 @@ impl MemoryDictionary {
         }
         Ok(Self::new(entries))
     }
+}
+
+/// Imports the supported, line-oriented subset of Rime `*.dict.yaml` files.
+///
+/// Rime stores a YAML metadata document followed by a `...` marker and a
+/// whitespace-delimited table. The metadata is parsed as YAML; rows retain
+/// their source line boundaries so diagnostics can identify the offending row.
+pub fn import_rime_path(path: &Path, profile_id: &str) -> Result<RimeImportReport, YivacyError> {
+    let profile = InputProfile::builtin(profile_id)?;
+    let files = discover_rime_files(path)?;
+    if files.is_empty() {
+        return Err(YivacyError::new(ErrorCode::Parse));
+    }
+    let mut all_entries = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut sources = Vec::new();
+    let mut seen = BTreeSet::new();
+    for file in files {
+        let bytes = std::fs::read(&file).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        let contents =
+            String::from_utf8(bytes.clone()).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        sources.push(ManifestSource {
+            path: file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("dictionary.yaml")
+                .to_owned(),
+            size: bytes.len() as u64,
+            sha256: sha256_hex(&bytes),
+        });
+        parse_rime_file(
+            &file,
+            &contents,
+            &profile,
+            &mut all_entries,
+            &mut diagnostics,
+            &mut seen,
+        );
+    }
+    let dictionary = MemoryDictionary::new(all_entries);
+    let warning_count = diagnostics
+        .iter()
+        .filter(|item| item.severity == DiagnosticSeverity::Warning)
+        .count();
+    let error_count = diagnostics
+        .iter()
+        .filter(|item| item.severity == DiagnosticSeverity::Error)
+        .count();
+    Ok(RimeImportReport {
+        manifest: RimeManifest {
+            format_version: 1,
+            profile_id: profile.id,
+            importer_version: env!("CARGO_PKG_VERSION").to_owned(),
+            source_files: sources,
+            normalization_rules: "trim_fields;nfc_not_applied;lowercase_code".to_owned(),
+            dedupe_policy: "max".to_owned(),
+            entry_count: dictionary.candidate_count(),
+            warning_count,
+            error_count,
+        },
+        dictionary,
+        diagnostics,
+    })
+}
+
+fn discover_rime_files(path: &Path) -> Result<Vec<PathBuf>, YivacyError> {
+    let mut files = Vec::new();
+    if path.is_file() {
+        files.push(path.to_path_buf());
+    } else if path.is_dir() {
+        let entries = std::fs::read_dir(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        for entry in entries {
+            let entry = entry.map_err(|_| YivacyError::new(ErrorCode::Io))?;
+            let candidate = entry.path();
+            if candidate.is_file()
+                && candidate
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| matches!(extension, "yaml" | "yml"))
+            {
+                files.push(candidate);
+            }
+        }
+    } else {
+        return Err(YivacyError::new(ErrorCode::Io));
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn parse_rime_file(
+    path: &Path,
+    contents: &str,
+    profile: &InputProfile,
+    entries: &mut Vec<DictionaryEntry>,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+    seen: &mut BTreeSet<(String, String)>,
+) {
+    let file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("dictionary.yaml")
+        .to_owned();
+    let marker = contents.lines().position(|line| line.trim() == "...");
+    let (header, row_start, rows) = marker
+        .map(|index| {
+            let header_end = contents
+                .lines()
+                .take(index + 1)
+                .map(|line| line.len() + 1)
+                .sum::<usize>();
+            (
+                &contents[..header_end],
+                index + 2,
+                contents.lines().skip(index + 1).collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or((contents, 1, contents.lines().collect()));
+    let columns = match serde_yaml::from_str::<serde_yaml::Value>(header) {
+        Ok(value) => parse_rime_header(&value, &file, diagnostics),
+        Err(_) => {
+            diagnostics.push(ImportDiagnostic {
+                file: file.clone(),
+                line: 1,
+                severity: DiagnosticSeverity::Error,
+                message: "invalid_yaml_header".to_owned(),
+            });
+            Some(vec![
+                "text".to_owned(),
+                "code".to_owned(),
+                "weight".to_owned(),
+            ])
+        }
+    };
+    let Some(columns) = columns else { return };
+    let text_index = columns.iter().position(|column| column == "text");
+    let code_index = columns.iter().position(|column| column == "code");
+    let weight_index = columns.iter().position(|column| column == "weight");
+    if text_index.is_none() || code_index.is_none() {
+        diagnostics.push(ImportDiagnostic {
+            file,
+            line: 1,
+            severity: DiagnosticSeverity::Error,
+            message: "columns_require_text_and_code".to_owned(),
+        });
+        return;
+    }
+    for (offset, line) in rows.into_iter().enumerate() {
+        let line_number = row_start + offset;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = trimmed.split_whitespace().collect();
+        let required_fields = columns.len();
+        if fields.len() < required_fields {
+            diagnostics.push(ImportDiagnostic {
+                file: file.clone(),
+                line: line_number as u32,
+                severity: DiagnosticSeverity::Error,
+                message: "row_has_too_few_columns".to_owned(),
+            });
+            continue;
+        }
+        let text = fields[text_index.unwrap()].trim();
+        let raw_code = fields[code_index.unwrap()].trim();
+        let code: String = raw_code
+            .chars()
+            .map(|ch| profile.normalize_code_char(ch))
+            .collect();
+        if text.is_empty() || text.chars().count() > 256 {
+            diagnostics.push(ImportDiagnostic {
+                file: file.clone(),
+                line: line_number as u32,
+                severity: DiagnosticSeverity::Error,
+                message: "text_is_empty_or_too_long".to_owned(),
+            });
+            continue;
+        }
+        if code.is_empty()
+            || code.chars().count() > usize::from(profile.max_code_length)
+            || code.chars().any(|ch| !profile.contains_code_char(ch))
+        {
+            diagnostics.push(ImportDiagnostic {
+                file: file.clone(),
+                line: line_number as u32,
+                severity: DiagnosticSeverity::Error,
+                message: "code_is_invalid_for_profile".to_owned(),
+            });
+            continue;
+        }
+        let weight = match weight_index.and_then(|index| fields.get(index).copied()) {
+            Some(value) => match parse_weight(value) {
+                Some(weight) => weight,
+                None => {
+                    diagnostics.push(ImportDiagnostic {
+                        file: file.clone(),
+                        line: line_number as u32,
+                        severity: DiagnosticSeverity::Error,
+                        message: "weight_is_invalid".to_owned(),
+                    });
+                    continue;
+                }
+            },
+            None => 0,
+        };
+        let key = (code.clone(), text.to_owned());
+        if !seen.insert(key) {
+            diagnostics.push(ImportDiagnostic {
+                file: file.clone(),
+                line: line_number as u32,
+                severity: DiagnosticSeverity::Warning,
+                message: "duplicate_merged_max".to_owned(),
+            });
+        }
+        entries.push(DictionaryEntry::new(text, code, weight));
+    }
+}
+
+fn parse_rime_header(
+    value: &serde_yaml::Value,
+    file: &str,
+    diagnostics: &mut Vec<ImportDiagnostic>,
+) -> Option<Vec<String>> {
+    let Some(mapping) = value.as_mapping() else {
+        diagnostics.push(ImportDiagnostic {
+            file: file.to_owned(),
+            line: 1,
+            severity: DiagnosticSeverity::Error,
+            message: "yaml_header_must_be_mapping".to_owned(),
+        });
+        return None;
+    };
+    let allowed = [
+        "name",
+        "version",
+        "sort",
+        "columns",
+        "use_preset_vocabulary",
+    ];
+    for key in mapping.keys().filter_map(serde_yaml::Value::as_str) {
+        if !allowed.contains(&key) {
+            let severity = if matches!(
+                key,
+                "__include" | "patch" | "schema" | "speller" | "translator"
+            ) {
+                DiagnosticSeverity::Error
+            } else {
+                DiagnosticSeverity::Warning
+            };
+            diagnostics.push(ImportDiagnostic {
+                file: file.to_owned(),
+                line: 1,
+                severity,
+                message: format!("unsupported_metadata_{key}"),
+            });
+        }
+    }
+    let columns = mapping
+        .get(serde_yaml::Value::String("columns".to_owned()))
+        .and_then(serde_yaml::Value::as_sequence)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(serde_yaml::Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_else(|| vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()]);
+    if columns.is_empty()
+        || columns
+            .iter()
+            .any(|column| !matches!(column.as_str(), "text" | "code" | "weight"))
+    {
+        diagnostics.push(ImportDiagnostic {
+            file: file.to_owned(),
+            line: 1,
+            severity: DiagnosticSeverity::Error,
+            message: "columns_contain_unknown_field".to_owned(),
+        });
+        return None;
+    }
+    Some(columns)
+}
+
+fn parse_weight(value: &str) -> Option<i32> {
+    let number = value.parse::<f64>().ok()?;
+    if !number.is_finite() || number < 0.0 || number > f64::from(i32::MAX) {
+        return None;
+    }
+    Some(number.round() as i32)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Empty dictionaries produce a safe, self-contained engine fixture.

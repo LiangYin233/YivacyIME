@@ -1,5 +1,5 @@
 use std::path::Path;
-use yivacy_dict::{built_in_entries, MemoryDictionary};
+use yivacy_dict::{built_in_entries, import_rime_path, MemoryDictionary, RimeImportReport};
 use yivacy_types::ErrorCode;
 
 fn main() {
@@ -30,10 +30,121 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command] if domain == "tsf" && command == "register" => tsf_registration(true),
         [domain, command] if domain == "tsf" && command == "unregister" => tsf_registration(false),
         _ => {
-            eprintln!("usage: yivacy pack verify|inspect <pack.yvp> | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict import-jsonl <entries.jsonl> <pack.yvp> | benchmark --sizes <list> | tsf register|unregister");
-            2
+            if args.first().is_some_and(|value| value == "dict") {
+                run_dict_extended(&args)
+            } else {
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | benchmark --sizes <list> | tsf register|unregister");
+                2
+            }
         }
     }
+}
+
+fn run_dict_extended(args: &[String]) -> i32 {
+    match args.get(1).map(String::as_str) {
+        Some("check") => {
+            let Some(input) = args.get(2) else {
+                return 2;
+            };
+            if !input.ends_with(".yaml") && !input.ends_with(".yml") && !Path::new(input).is_dir() {
+                return check_jsonl(Path::new(input));
+            }
+            let Some(profile) = option_value(args, "--profile") else {
+                eprintln!("dict check requires --profile <id>");
+                return 2;
+            };
+            let strict = args.iter().any(|arg| arg == "--strict");
+            check_rime(Path::new(input), &profile, strict)
+        }
+        Some("import-rime") => {
+            let Some(input) = args.get(2) else {
+                return 2;
+            };
+            let Some(profile) = option_value(args, "--profile") else {
+                eprintln!("dict import-rime requires --profile <id>");
+                return 2;
+            };
+            let Some(output) = option_value(args, "--out") else {
+                eprintln!("dict import-rime requires --out <pack.yvp>");
+                return 2;
+            };
+            import_rime(Path::new(input), &profile, Path::new(&output))
+        }
+        _ => 2,
+    }
+}
+
+fn option_value(args: &[String], key: &str) -> Option<String> {
+    args.windows(2)
+        .find(|pair| pair[0] == key)
+        .map(|pair| pair[1].clone())
+}
+
+fn load_rime(path: &Path, profile: &str) -> Result<RimeImportReport, i32> {
+    import_rime_path(path, profile).map_err(|error| {
+        eprintln!("dictionary import failed ({})", error.code().as_u32());
+        if error.code() == ErrorCode::Io {
+            4
+        } else if error.code() == ErrorCode::UnsupportedProfile {
+            2
+        } else {
+            3
+        }
+    })
+}
+
+fn print_rime_diagnostics(report: &RimeImportReport) {
+    for diagnostic in &report.diagnostics {
+        eprintln!(
+            "{}:{}: {:?}: {}",
+            diagnostic.file, diagnostic.line, diagnostic.severity, diagnostic.message
+        );
+    }
+}
+
+fn check_rime(path: &Path, profile: &str, strict: bool) -> i32 {
+    let report = match load_rime(path, profile) {
+        Ok(report) => report,
+        Err(code) => return code,
+    };
+    print_rime_diagnostics(&report);
+    if report.has_errors(strict) {
+        return 3;
+    }
+    println!(
+        "checked {} candidate rows (warnings={}, errors={})",
+        report.manifest.entry_count, report.manifest.warning_count, report.manifest.error_count
+    );
+    0
+}
+
+fn import_rime(input: &Path, profile: &str, output: &Path) -> i32 {
+    let report = match load_rime(input, profile) {
+        Ok(report) => report,
+        Err(code) => return code,
+    };
+    print_rime_diagnostics(&report);
+    if report.has_errors(true) {
+        return 3;
+    }
+    if let Err(error) = yivacy_compile::compile_atomic(output, &report.dictionary) {
+        eprintln!("dictionary pack write failed ({})", error.code().as_u32());
+        return if error.code() == ErrorCode::Io { 4 } else { 10 };
+    }
+    let manifest_path = output.with_extension("manifest.json");
+    let manifest = match serde_json::to_vec_pretty(&report.manifest) {
+        Ok(manifest) => manifest,
+        Err(_) => return 10,
+    };
+    if std::fs::write(&manifest_path, manifest).is_err() {
+        eprintln!("manifest write failed");
+        return 4;
+    }
+    println!(
+        "imported {} rows into a verified pack",
+        report.manifest.entry_count
+    );
+    0
 }
 
 fn verify_pack(path: &Path) -> i32 {

@@ -33,6 +33,15 @@ cargo run --package yivacy-cli -- pack verify build/base.yvp
 cargo run --package yivacy-cli -- pack inspect build/base.yvp
 ```
 
+Check and import the supported Rime dictionary subset. YAML is parsed only by
+the build-time importer; the generated pack is what the runtime reads:
+
+```powershell
+cargo run --package yivacy-cli -- dict check tests/fixtures/rime --profile pinyin --strict
+cargo run --package yivacy-cli -- dict import-rime tests/fixtures/rime --profile pinyin --out build/rime.yvp
+cargo run --package yivacy-cli -- pack verify build/rime.yvp
+```
+
 The portable golden harness runs without starting TSF. The CLI emits only success/error codes and aggregate counts; fixture input text stays inside the local process:
 
 ```powershell

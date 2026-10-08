@@ -10,6 +10,7 @@ name = "yivacy"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
 yivacy-compile.workspace = true
 yivacy-dict.workspace = true
 yivacy-pack.workspace = true

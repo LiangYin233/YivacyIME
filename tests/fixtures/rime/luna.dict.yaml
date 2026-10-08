@@ -1,0 +1,13 @@
+# Minimal Rime dictionary fixture used by the importer tests.
+---
+name: luna_pinyin
+version: "1"
+sort: by_weight
+columns: [text, code, weight]
+use_preset_vocabulary: true
+...
+输入法 shurufa 120
+输入 shuru 100
+书 shu 100
+数 shu 90
+树 shu 80

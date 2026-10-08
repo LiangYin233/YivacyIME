@@ -731,7 +731,13 @@ mod tests {
             };
             assert_eq!(status.code, 0);
             revision = snapshot.revision;
-            unsafe { yivacy_snapshot_storage_free(storage) };
+            // The candidate and its id are borrowed from this storage. Keep the
+            // allocation alive until after the next operation has consumed the
+            // snapshot-local id.
+            if ch != 'u' {
+                unsafe { yivacy_snapshot_storage_free(storage) };
+                storage = std::ptr::null_mut();
+            }
         }
         let id = unsafe { (*snapshot.candidates).id };
         let status = unsafe {

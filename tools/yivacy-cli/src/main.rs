@@ -319,7 +319,33 @@ fn benchmark(sizes: &str) -> i32 {
         return 2;
     }
     for size in sizes {
-        println!("benchmark_size={size} status=not_implemented reason=synthetic_pack_generation_is_scheduled_for_m2");
+        let count = match size {
+            "100k" | "100000" => 100_000,
+            "500k" | "500000" => 500_000,
+            "1m" | "1000000" => 1_000_000,
+            _ => unreachable!("size was validated above"),
+        };
+        let build_start = std::time::Instant::now();
+        let dictionary = MemoryDictionary::new((0..count).map(|index| {
+            yivacy_dict::DictionaryEntry::new(
+                format!("词{index}"),
+                "ci",
+                i32::try_from(index % 10_000).unwrap_or_default(),
+            )
+        }));
+        let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
+        let lookup_start = std::time::Instant::now();
+        let candidates = dictionary.lookup("ci", 64);
+        let lookup_us = lookup_start.elapsed().as_secs_f64() * 1_000_000.0;
+        let top_text = candidates
+            .first()
+            .map(|candidate| candidate.text.as_str())
+            .unwrap_or("");
+        println!(
+            "{{\"benchmark_size\":\"{size}\",\"entries\":{},\"build_ms\":{build_ms:.3},\"lookup_us\":{lookup_us:.3},\"top_text\":{}}}",
+            dictionary.candidate_count(),
+            serde_json::to_string(top_text).expect("synthetic text is JSON-safe")
+        );
     }
     0
 }

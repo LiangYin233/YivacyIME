@@ -20,6 +20,7 @@ cargo xtask test-core
 cargo xtask tsf-harness --script tests/fixtures/empty.json
 cargo xtask tsf-harness --tsf-script tests/fixtures/tsf-basic.json
 cargo xtask tsf-harness --script tests/fixtures/basic.json
+cargo xtask benchmark --sizes 100k,500k,1m
 cargo xtask tsf-harness --script tests/fixtures/golden.json
 cargo xtask build-pack
 cargo xtask build-win

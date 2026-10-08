@@ -269,8 +269,7 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
 }
 
 fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
-    let bytes = std::fs::read(path).map_err(|_| ErrorCode::Io)?;
-    yivacy_pack::decode(&bytes).map_err(|error| error.code())
+    yivacy_pack::load_file(path).map_err(|error| error.code())
 }
 
 fn hash_prefix(path: &Path) -> Option<String> {

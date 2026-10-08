@@ -53,7 +53,7 @@ On Windows, `cargo xtask register --dev` and `cargo xtask unregister --dev` only
 ## Architectural boundaries
 
 - `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-pack`, and `yivacy-runtime` contain no Windows APIs.
-- The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries.
+- The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only handles successful explicit commit events; it does not persist learning in M0.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, and module lifetime counters.

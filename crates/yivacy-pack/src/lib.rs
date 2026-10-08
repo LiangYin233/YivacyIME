@@ -194,6 +194,39 @@ pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
     Ok(dictionary)
 }
 
+/// Opens a pack file through a read-only memory map and validates every section
+/// before returning its dictionary snapshot.
+pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError> {
+    let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    if metadata.len() < HEADER_SIZE as u64 {
+        return Err(YivacyError::new(ErrorCode::CorruptPack));
+    }
+    // SAFETY: the file handle remains alive for the map's lifetime and the map
+    // is read-only; validation never mutates the mapped bytes.
+    let mapped = unsafe {
+        memmap2::MmapOptions::new()
+            .map(&file)
+            .map_err(|_| YivacyError::new(ErrorCode::Io))?
+    };
+    decode(&mapped)
+}
+
+/// Loads the first verified pack in priority order, preserving the last error
+/// when every candidate is unavailable or corrupt.
+pub fn load_with_fallback(paths: &[&std::path::Path]) -> Result<MemoryDictionary, YivacyError> {
+    let mut last_error = YivacyError::new(ErrorCode::Io);
+    for path in paths {
+        match load_file(path) {
+            Ok(dictionary) => return Ok(dictionary),
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
+}
+
 /// Writes a pack through a same-directory temporary file, flushes and verifies it,
 /// then atomically replaces the target without deleting an unrelated temporary file.
 pub fn write_atomic(
@@ -327,9 +360,20 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, YivacyError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, encode, HEADER_SIZE};
+    use super::{decode, encode, load_file, load_with_fallback, HEADER_SIZE};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use yivacy_dict::built_in_entries;
     use yivacy_types::ErrorCode;
+
+    fn temporary_path(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        std::env::temp_dir().join(format!(
+            "yivacy-pack-{label}-{}-{}.yvp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
 
     #[test]
     fn encoded_pack_has_a_64_byte_header_and_36_byte_section_entry() {
@@ -381,5 +425,34 @@ mod tests {
             decode(&bytes).err().map(|error| error.code()),
             Some(ErrorCode::UnsupportedPack)
         );
+    }
+
+    #[test]
+    fn mapped_file_loader_validates_and_decodes_pack() {
+        let path = temporary_path("mapped");
+        std::fs::write(&path, encode(&built_in_entries())).expect("fixture pack should write");
+        assert_eq!(
+            load_file(&path).expect("mapped pack should load"),
+            built_in_entries()
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fallback_loader_skips_corrupt_new_pack_and_keeps_previous_snapshot() {
+        let corrupt_path = temporary_path("corrupt");
+        let good_path = temporary_path("good");
+        let mut corrupt = encode(&built_in_entries());
+        corrupt[HEADER_SIZE + 28] ^= 0x40;
+        std::fs::write(&corrupt_path, corrupt).expect("corrupt fixture should write");
+        std::fs::write(&good_path, encode(&built_in_entries())).expect("good fixture should write");
+
+        let paths = [corrupt_path.as_path(), good_path.as_path()];
+        assert_eq!(
+            load_with_fallback(&paths).expect("old verified pack should load"),
+            built_in_entries()
+        );
+        let _ = std::fs::remove_file(corrupt_path);
+        let _ = std::fs::remove_file(good_path);
     }
 }

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 crc32fast.workspace = true
+memmap2.workspace = true
 yivacy-dict.workspace = true
 yivacy-types.workspace = true
 

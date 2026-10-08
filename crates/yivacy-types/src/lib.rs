@@ -244,7 +244,6 @@ pub enum SegmentKind {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[repr(u32)]
-
 pub enum SnapshotStatus {
     /// No active preedit or candidates.
     Idle = 0,

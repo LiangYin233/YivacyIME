@@ -17,6 +17,7 @@ yivacy-pack.workspace = true
 yivacy-profile.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
+yivacy-user.workspace = true
 yivacy-tsf.workspace = true
 sha2.workspace = true
 

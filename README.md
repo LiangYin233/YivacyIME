@@ -4,9 +4,9 @@ Yivacy IME is a privacy-first, offline input engine. Its portable session/model 
 
 ## Current implementation milestone
 
-This workspace implements the M0 engineering foundation in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, a JSON harness, and a minimal Windows TSF COM/profile service.
+This workspace implements the M2 core foundation in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, and a minimal Windows TSF COM/profile service.
 
-The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths and CRC-32. Its M0 entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap/FST indexing, user learning, TSF key sinks/composition/candidate UI, and the Tauri settings app are subsequent milestones.
+The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths and CRC-32. Its entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap validation, and rollback are implemented; FST indexing, full TSF composition/candidate UI, and the Tauri settings app remain subsequent milestones.
 
 ## Commands
 
@@ -34,6 +34,8 @@ cargo run --package yivacy-cli -- dict check tests/fixtures/dictionary.jsonl
 cargo run --package yivacy-cli -- dict import-jsonl tests/fixtures/dictionary.jsonl build/base.yvp
 cargo run --package yivacy-cli -- pack verify build/base.yvp
 cargo run --package yivacy-cli -- pack inspect build/base.yvp
+cargo run --package yivacy-cli -- user export build/user.db build/user-export.json
+cargo run --package yivacy-cli -- user import build/user.db build/user-export.json
 ```
 
 Check and import the supported Rime dictionary subset. YAML is parsed only by
@@ -57,7 +59,7 @@ On Windows, `cargo xtask register --dev` and `cargo xtask unregister --dev` only
 
 - `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-pack`, and `yivacy-runtime` contain no Windows APIs.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
-- `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only handles successful explicit commit events; it does not persist learning in M0.
+- `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store persists them asynchronously without blocking input.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, and module lifetime counters.
 - The JSON harness and core unit suite run without network access or launching a host application.

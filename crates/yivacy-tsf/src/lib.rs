@@ -131,6 +131,11 @@ mod windows_tsf {
     }
 
     /// Standard COM class-factory entry point.
+    ///
+    /// # Safety
+    ///
+    /// COM callers must pass valid pointers to a class id, interface id, and
+    /// writable output slot for the duration of this call.
     #[no_mangle]
     pub unsafe extern "system" fn DllGetClassObject(
         class_id: *const GUID,

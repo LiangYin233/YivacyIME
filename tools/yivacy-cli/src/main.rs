@@ -1,6 +1,7 @@
 use std::path::Path;
 use yivacy_dict::{built_in_entries, import_rime_path, MemoryDictionary, RimeImportReport};
 use yivacy_types::ErrorCode;
+use yivacy_user::LearningStore;
 
 fn main() {
     let code = run(std::env::args().skip(1).collect());
@@ -37,6 +38,12 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command, input, output] if domain == "dict" && command == "import-jsonl" => {
             import_jsonl(Path::new(input), Path::new(output))
         }
+        [domain, command, database, output] if domain == "user" && command == "export" => {
+            export_user_data(Path::new(database), Path::new(output))
+        }
+        [domain, command, database, input] if domain == "user" && command == "import" => {
+            import_user_data(Path::new(database), Path::new(input))
+        }
         [command, flag, sizes] if command == "benchmark" && flag == "--sizes" => benchmark(sizes),
         [domain, command] if domain == "tsf" && command == "register" => tsf_registration(true),
         [domain, command] if domain == "tsf" && command == "unregister" => tsf_registration(false),
@@ -44,7 +51,7 @@ fn run(args: Vec<String>) -> i32 {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | benchmark --sizes <list> | tsf register|unregister");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register|unregister");
                 2
             }
         }
@@ -281,6 +288,58 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
     }
 }
 
+fn export_user_data(database: &Path, output: &Path) -> i32 {
+    let mut store = match LearningStore::open(database) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("user data open failed ({})", error.code().as_u32());
+            return 4;
+        }
+    };
+    let bytes = match store.export_json() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("user data export failed ({})", error.code().as_u32());
+            return 4;
+        }
+    };
+    let temporary = output.with_extension("json.tmp");
+    if std::fs::write(&temporary, &bytes).is_err() || std::fs::rename(&temporary, output).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+        eprintln!("user data export could not be written");
+        return 4;
+    }
+    println!("exported user data to {}", output.display());
+    0
+}
+
+fn import_user_data(database: &Path, input: &Path) -> i32 {
+    let bytes = match std::fs::read(input) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            eprintln!("user data import could not be read");
+            return 4;
+        }
+    };
+    let mut store = match LearningStore::open(database) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("user data open failed ({})", error.code().as_u32());
+            return 4;
+        }
+    };
+    if let Err(error) = store.import_json(&bytes) {
+        eprintln!("user data import failed ({})", error.code().as_u32());
+        return if matches!(error.code(), ErrorCode::Parse | ErrorCode::UnsupportedPack) {
+            3
+        } else {
+            4
+        };
+    }
+    println!("imported user data");
+    0
+}
+
 fn load_pack(path: &Path, profile: &str) -> Result<MemoryDictionary, ErrorCode> {
     yivacy_profile::InputProfile::builtin(profile).map_err(|error| error.code())?;
     yivacy_pack::load_file_for_profile(profile, path).map_err(|error| error.code())
@@ -327,11 +386,7 @@ fn benchmark(sizes: &str) -> i32 {
         };
         let build_start = std::time::Instant::now();
         let dictionary = MemoryDictionary::new((0..count).map(|index| {
-            yivacy_dict::DictionaryEntry::new(
-                format!("词{index}"),
-                "ci",
-                i32::try_from(index % 10_000).unwrap_or_default(),
-            )
+            yivacy_dict::DictionaryEntry::new(format!("词{index}"), "ci", index % 10_000)
         }));
         let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
         let lookup_start = std::time::Instant::now();

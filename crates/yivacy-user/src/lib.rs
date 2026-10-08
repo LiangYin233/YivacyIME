@@ -5,6 +5,7 @@
 //! uncommitted preedit text never enters this crate.
 
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,8 +18,59 @@ use yivacy_types::{
 };
 
 const SCHEMA_VERSION: i32 = 1;
+pub const USER_DATA_FORMAT_VERSION: u16 = 1;
 const DEFAULT_QUEUE_CAPACITY: usize = 4096;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
+const MAX_IMPORTED_ENTRIES: usize = 1_000_000;
+
+/// A versioned, explicit user-data export. Export is opt-in and may contain
+/// committed text; the runtime never writes this structure to its diagnostics.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDataExport {
+    pub format_version: u16,
+    pub schema_version: i32,
+    pub entries: Vec<UserDataEntry>,
+}
+
+/// One persisted learning row in an export or import document.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDataEntry {
+    pub profile_id: String,
+    pub code: String,
+    pub text: String,
+    pub frequency: i64,
+    pub last_used: i64,
+    pub source: CandidateSource,
+}
+
+impl UserDataExport {
+    fn validate(&self) -> Result<(), YivacyError> {
+        if self.format_version != USER_DATA_FORMAT_VERSION
+            || self.schema_version != SCHEMA_VERSION
+            || self.entries.len() > MAX_IMPORTED_ENTRIES
+        {
+            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+        }
+        let mut keys = std::collections::HashSet::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            if entry.profile_id.is_empty()
+                || entry.profile_id.len() > 64
+                || entry.code.is_empty()
+                || entry.code.len() > 256
+                || entry.text.is_empty()
+                || entry.text.chars().count() > 256
+                || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
+            {
+                return Err(YivacyError::new(ErrorCode::Parse));
+            }
+            let key = (&entry.profile_id, &entry.code, &entry.text);
+            if !keys.insert(key) {
+                return Err(YivacyError::new(ErrorCode::Parse));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// One successful explicit commit accepted by the learning layer.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,7 +104,24 @@ impl LearningEvent {
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UserOverlay {
-    counts: BTreeMap<(String, String, String), i64>,
+    counts: BTreeMap<(String, String, String), OverlayEntry>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct OverlayEntry {
+    frequency: i64,
+    last_used: i64,
+    source: CandidateSource,
+}
+
+impl Default for OverlayEntry {
+    fn default() -> Self {
+        Self {
+            frequency: 0,
+            last_used: 0,
+            source: CandidateSource::Dictionary,
+        }
+    }
 }
 
 impl UserOverlay {
@@ -63,14 +132,39 @@ impl UserOverlay {
             event.text.clone(),
         );
         let count = self.counts.entry(key).or_default();
-        *count = count.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
+        count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
+        count.last_used = event.timestamp_bucket;
+        count.source = event.source;
     }
 
     pub fn frequency(&self, profile_id: &str, code: &str, text: &str) -> i64 {
         self.counts
             .get(&(profile_id.to_owned(), code.to_owned(), text.to_owned()))
-            .copied()
-            .unwrap_or_default()
+            .map_or(0, |entry| entry.frequency)
+    }
+
+    /// Returns a deterministic exponentially decayed frequency for ranking.
+    /// The query is outside the input callback and therefore may use floating
+    /// point arithmetic; persisted values remain integer counts.
+    pub fn decayed_frequency(
+        &self,
+        profile_id: &str,
+        code: &str,
+        text: &str,
+        now_bucket: i64,
+        half_life_buckets: i64,
+    ) -> f64 {
+        let Some(entry) =
+            self.counts
+                .get(&(profile_id.to_owned(), code.to_owned(), text.to_owned()))
+        else {
+            return 0.0;
+        };
+        if half_life_buckets <= 0 || now_bucket <= entry.last_used {
+            return entry.frequency as f64;
+        }
+        let elapsed = (now_bucket - entry.last_used) as f64;
+        (entry.frequency as f64) * 2.0_f64.powf(-elapsed / half_life_buckets as f64)
     }
 
     pub fn len(&self) -> usize {
@@ -79,6 +173,20 @@ impl UserOverlay {
 
     pub fn is_empty(&self) -> bool {
         self.counts.is_empty()
+    }
+
+    fn to_entries(&self) -> Vec<UserDataEntry> {
+        self.counts
+            .iter()
+            .map(|((profile_id, code, text), entry)| UserDataEntry {
+                profile_id: profile_id.clone(),
+                code: code.clone(),
+                text: text.clone(),
+                frequency: entry.frequency,
+                last_used: entry.last_used,
+                source: entry.source,
+            })
+            .collect()
     }
 
     fn clear_profile(&mut self, profile_id: &str) {
@@ -127,6 +235,20 @@ impl LearningSinkAdapter {
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
             .stats())
     }
+
+    pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .export_json()
+    }
+
+    pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .import_json(bytes)
+    }
 }
 
 impl LearningSink for LearningSinkAdapter {
@@ -166,9 +288,10 @@ impl LearningStore {
         let path = path.as_ref().to_path_buf();
         let overlay = load_overlay(&path)?;
         let (sender, receiver) = mpsc::sync_channel(capacity);
+        let writer_path = path.clone();
         let writer = thread::Builder::new()
             .name("yivacy-user-writer".to_owned())
-            .spawn(move || writer_loop(path, receiver))
+            .spawn(move || writer_loop(writer_path, receiver))
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         Ok(Self {
             overlay,
@@ -205,6 +328,37 @@ impl LearningStore {
             accepted: self.stats.accepted.load(Ordering::Relaxed),
             dropped: self.stats.dropped.load(Ordering::Relaxed),
         }
+    }
+
+    /// Exports committed learning rows in a stable, versioned JSON document.
+    pub fn export_json(&mut self) -> Result<Vec<u8>, YivacyError> {
+        self.flush()?;
+        let export = UserDataExport {
+            format_version: USER_DATA_FORMAT_VERSION,
+            schema_version: SCHEMA_VERSION,
+            entries: self.overlay.to_entries(),
+        };
+        serde_json::to_vec_pretty(&export).map_err(|_| YivacyError::new(ErrorCode::Internal))
+    }
+
+    /// Validates and atomically replaces all committed learning rows.
+    pub fn import_json(&mut self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let export: UserDataExport =
+            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        export.validate()?;
+        self.flush()?;
+        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
+        self.sender
+            .send(WriterMessage::Replace {
+                entries: export.entries.clone(),
+                ack: ack_sender,
+            })
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        ack_receiver
+            .recv()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
+        self.overlay = overlay_from_entries(&export.entries);
+        Ok(())
     }
 
     /// Waits for the writer to flush all queued events. Intended for shutdown
@@ -252,6 +406,10 @@ enum WriterMessage {
         profile_id: String,
         ack: SyncSender<Result<(), YivacyError>>,
     },
+    Replace {
+        entries: Vec<UserDataEntry>,
+        ack: SyncSender<Result<(), YivacyError>>,
+    },
     Shutdown,
 }
 
@@ -280,6 +438,10 @@ fn writer_loop(path: PathBuf, receiver: mpsc::Receiver<WriterMessage>) {
                     )
                     .map(|_| ())
                     .map_err(|_| YivacyError::new(ErrorCode::Io));
+                let _ = ack.send(result);
+            }
+            WriterMessage::Replace { entries, ack } => {
+                let result = replace_entries(&mut connection, &entries);
                 let _ = ack.send(result);
             }
             WriterMessage::Shutdown => break,
@@ -313,6 +475,10 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
 }
 
 fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
+    Ok(overlay_from_entries(&load_entries(path)?))
+}
+
+fn load_entries(path: &Path) -> Result<Vec<UserDataEntry>, YivacyError> {
     let connection = open_connection(path)?;
     let version = connection
         .query_row(
@@ -326,46 +492,87 @@ fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     let mut statement = connection
-        .prepare("SELECT profile_id, code, text, frequency FROM user_entry")
+        .prepare("SELECT profile_id, code, text, frequency, last_used, source FROM user_entry ORDER BY profile_id, code, text")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
+            let source = match row.get::<_, i64>(5)? {
+                1 => CandidateSource::Dictionary,
+                2 => CandidateSource::Fallback,
+                _ => return Err(rusqlite::Error::InvalidQuery),
+            };
+            Ok(UserDataEntry {
+                profile_id: row.get(0)?,
+                code: row.get(1)?,
+                text: row.get(2)?,
+                frequency: row.get(3)?,
+                last_used: row.get(4)?,
+                source,
+            })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
+        .collect()
+}
+
+fn overlay_from_entries(entries: &[UserDataEntry]) -> UserOverlay {
     let mut overlay = UserOverlay::default();
-    for row in rows {
-        let (profile_id, code, text, frequency) =
-            row.map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        let event = LearningEvent {
-            profile_id,
-            code,
-            text,
-            source: CandidateSource::Dictionary,
-            timestamp_bucket: 0,
-        };
+    for entry in entries {
         overlay.counts.insert(
             (
-                event.profile_id.clone(),
-                event.code.clone(),
-                event.text.clone(),
+                entry.profile_id.clone(),
+                entry.code.clone(),
+                entry.text.clone(),
             ),
-            frequency.clamp(0, DEFAULT_COUNT_LIMIT),
+            OverlayEntry {
+                frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
+                last_used: entry.last_used,
+                source: entry.source,
+            },
         );
     }
-    Ok(overlay)
+    overlay
+}
+
+fn replace_entries(
+    connection: &mut Connection,
+    entries: &[UserDataEntry],
+) -> Result<(), YivacyError> {
+    let transaction = connection
+        .transaction()
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    transaction
+        .execute("DELETE FROM user_entry", [])
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    for entry in entries {
+        transaction
+            .execute(
+                "INSERT INTO user_entry(profile_id, code, text, frequency, last_used, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    entry.profile_id,
+                    entry.code,
+                    entry.text,
+                    entry.frequency,
+                    entry.last_used,
+                    source_value(entry.source),
+                ],
+            )
+            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+    }
+    transaction
+        .commit()
+        .map_err(|_| YivacyError::new(ErrorCode::Io))
+}
+
+fn source_value(source: CandidateSource) -> i64 {
+    match source {
+        CandidateSource::Dictionary => 1,
+        CandidateSource::Fallback => 2,
+    }
 }
 
 fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(), YivacyError> {
-    let source = match event.source {
-        CandidateSource::Dictionary => 1_i64,
-        CandidateSource::Fallback => 2_i64,
-    };
+    let source = source_value(event.source);
     connection
         .execute(
             "INSERT INTO user_entry(profile_id, code, text, frequency, last_used, source) \
@@ -394,7 +601,7 @@ fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(),
 
 #[cfg(test)]
 mod tests {
-    use super::{LearningEvent, LearningSinkAdapter, LearningStore};
+    use super::{LearningEvent, LearningSinkAdapter, LearningStore, UserDataExport};
     use std::sync::atomic::{AtomicU64, Ordering};
     use yivacy_types::{CandidateSource, CommitResult};
 
@@ -443,6 +650,10 @@ mod tests {
         assert!(!accepted);
         assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 2);
         assert_eq!(store.stats().dropped, 1);
+        let exported: super::UserDataExport =
+            serde_json::from_slice(&store.export_json().expect("overlay export should work"))
+                .expect("export should be valid JSON");
+        assert_eq!(exported.entries[0].frequency, 2);
         drop(store);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
@@ -499,5 +710,91 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn export_import_round_trip_is_versioned_and_replaces_rows_transactionally() {
+        let source_path = path("export-source");
+        let target_path = path("export-target");
+        let mut source = LearningStore::open(&source_path).expect("source should open");
+        source.record(event());
+        source.flush().expect("source should flush");
+        let bytes = source.export_json().expect("export should work");
+        let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
+        assert_eq!(exported.format_version, super::USER_DATA_FORMAT_VERSION);
+        assert_eq!(exported.entries.len(), 1);
+
+        let mut target = LearningStore::open(&target_path).expect("target should open");
+        let mut other = event();
+        other.profile_id = "table".to_owned();
+        target.record(other);
+        target
+            .import_json(&bytes)
+            .expect("import should replace rows");
+        assert_eq!(target.overlay().frequency("pinyin", "shu", "数"), 1);
+        assert_eq!(target.overlay().frequency("table", "shu", "数"), 0);
+
+        drop(source);
+        drop(target);
+        for file in [source_path, target_path] {
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(file.with_extension("db-wal"));
+            let _ = std::fs::remove_file(file.with_extension("db-shm"));
+        }
+    }
+
+    #[test]
+    fn invalid_import_is_rejected_without_mutating_existing_overlay() {
+        let path = path("invalid-import");
+        let mut store = LearningStore::open(&path).expect("store should open");
+        store.record(event());
+        let invalid = serde_json::to_vec(&UserDataExport {
+            format_version: super::USER_DATA_FORMAT_VERSION,
+            schema_version: 999,
+            entries: Vec::new(),
+        })
+        .expect("invalid fixture should serialize");
+        assert_eq!(
+            store.import_json(&invalid).err().map(|error| error.code()),
+            Some(yivacy_types::ErrorCode::UnsupportedPack)
+        );
+        assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 1);
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn decay_uses_timestamp_buckets_and_half_life() {
+        let mut overlay = super::UserOverlay::default();
+        overlay.increment(&event());
+        overlay.increment(&event());
+        assert_eq!(
+            overlay.decayed_frequency("pinyin", "shu", "数", 42, 10),
+            2.0
+        );
+        let decayed = overlay.decayed_frequency("pinyin", "shu", "数", 52, 10);
+        assert!((decayed - 1.0).abs() < 1e-9);
+    }
+
+    #[cfg(feature = "recovery-tests")]
+    #[test]
+    fn recovery_rejects_an_unsupported_schema_version() {
+        let path = path("schema-recovery");
+        {
+            let connection = rusqlite::Connection::open(&path).expect("db should open");
+            connection
+                .execute_batch(
+                    "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
+                     INSERT INTO schema_meta(key, value) VALUES ('schema_version', 99);",
+                )
+                .expect("schema fixture should write");
+        }
+        assert_eq!(
+            LearningStore::open(&path).err().map(|error| error.code()),
+            Some(yivacy_types::ErrorCode::UnsupportedPack)
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

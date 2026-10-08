@@ -85,6 +85,7 @@ impl Engine {
             profile,
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
+            timestamp_bucket: 0,
             revision: 0,
             next_candidate_id: 1,
             page_index: 0,
@@ -125,6 +126,7 @@ pub struct Session {
     profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
+    timestamp_bucket: i64,
     revision: u64,
     next_candidate_id: u32,
     page_index: u16,
@@ -173,12 +175,17 @@ impl Session {
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let code_before_action = self.input.as_string();
+        let mut timestamp_bucket = self.timestamp_bucket;
 
         match action {
             Action::Key(stroke) => {
                 if draft_input.apply(&self.profile, &Action::Key(stroke))? {
                     draft_page = 0;
                     draft_selection = None;
+                    if stroke.timestamp_ms != 0 {
+                        timestamp_bucket =
+                            i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
+                    }
                 }
             }
             Action::Backspace | Action::Delete | Action::MoveCursor { .. } => {
@@ -326,6 +333,7 @@ impl Session {
         };
 
         self.input = draft_input;
+        self.timestamp_bucket = timestamp_bucket;
         self.candidates = draft_candidates;
         self.page_index = draft_page;
         self.selected_candidate_id = draft_selection;
@@ -340,7 +348,7 @@ impl Session {
                 code: code_before_action,
                 text: commit.text.clone(),
                 source: commit.source,
-                timestamp_bucket: 0,
+                timestamp_bucket,
             });
         }
 
@@ -653,6 +661,28 @@ mod tests {
         assert_eq!(events[0].profile_id, "pinyin");
         assert_eq!(events[0].code, "shu");
         assert_eq!(events[0].text, "书");
+    }
+
+    #[test]
+    fn learning_event_uses_key_timestamp_bucket() {
+        let sink = Arc::new(RecordingSink::default());
+        let engine = Engine::new().with_learning_sink(Arc::clone(&sink));
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        for (index, key) in "shu".chars().enumerate() {
+            let stroke = KeyStroke {
+                unicode: Some(key),
+                timestamp_ms: 120_000 + (index as u64 * 10),
+                ..KeyStroke::default()
+            };
+            session
+                .handle(session.snapshot().revision, Action::Key(stroke))
+                .expect("key should be accepted");
+        }
+        session
+            .handle(session.snapshot().revision, Action::Commit)
+            .expect("commit should work");
+        let events = sink.0.lock().expect("sink lock should work");
+        assert_eq!(events[0].timestamp_bucket, 2);
     }
 
     #[test]

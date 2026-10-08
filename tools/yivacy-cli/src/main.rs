@@ -50,13 +50,20 @@ fn run(args: Vec<String>) -> i32 {
             import_user_data(Path::new(database), Path::new(input))
         }
         [command, flag, sizes] if command == "benchmark" && flag == "--sizes" => benchmark(sizes),
-        [domain, command] if domain == "tsf" && command == "register" => tsf_registration(true),
-        [domain, command] if domain == "tsf" && command == "unregister" => tsf_registration(false),
+        [domain, command, dll_path] if domain == "tsf" && command == "register" => {
+            tsf_registration(true, Some(Path::new(dll_path)))
+        }
+        [domain, command] if domain == "tsf" && command == "register" => {
+            tsf_registration(true, None)
+        }
+        [domain, command] if domain == "tsf" && command == "unregister" => {
+            tsf_registration(false, None)
+        }
         _ => {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register|unregister");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister");
                 2
             }
         }
@@ -513,11 +520,14 @@ fn benchmark(sizes: &str) -> i32 {
     0
 }
 
-fn tsf_registration(register: bool) -> i32 {
+fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
     #[cfg(windows)]
     {
         let result = if register {
-            yivacy_tsf::register_current_user()
+            dll_path.map_or_else(
+                yivacy_tsf::register_current_user,
+                yivacy_tsf::register_current_user_at,
+            )
         } else {
             yivacy_tsf::unregister_current_user()
         };
@@ -550,6 +560,7 @@ fn tsf_registration(register: bool) -> i32 {
     #[cfg(not(windows))]
     {
         let _ = register;
+        let _ = dll_path;
         eprintln!("TSF profile registration requires a Windows host");
         2
     }

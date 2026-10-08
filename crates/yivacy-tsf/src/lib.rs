@@ -696,12 +696,24 @@ mod windows_tsf {
     /// Registers this DLL and a simplified Chinese keyboard profile for the current user.
     pub fn register_current_user() -> windows::core::Result<()> {
         unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-        let result = register_current_user_inner();
+        let explicit_path = std::env::var_os("YIVACY_TSF_DLL").map(std::path::PathBuf::from);
+        let result = register_current_user_inner(explicit_path.as_deref());
         unsafe { windows::Win32::System::Ole::OleUninitialize() };
         result
     }
 
-    fn register_current_user_inner() -> windows::core::Result<()> {
+    /// Registers a specific TSF DLL path, useful when the caller is a separate
+    /// CLI process rather than the DLL itself.
+    pub fn register_current_user_at(dll_path: &std::path::Path) -> windows::core::Result<()> {
+        unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
+        let result = register_current_user_inner(Some(dll_path));
+        unsafe { windows::Win32::System::Ole::OleUninitialize() };
+        result
+    }
+
+    fn register_current_user_inner(
+        explicit_path: Option<&std::path::Path>,
+    ) -> windows::core::Result<()> {
         use std::os::windows::ffi::OsStringExt;
         use windows::core::PCWSTR;
         use windows::Win32::System::LibraryLoader::{
@@ -709,70 +721,106 @@ mod windows_tsf {
             GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         };
 
-        let mut module = windows::Win32::Foundation::HMODULE::default();
-        let address = DllGetClassObject as *const () as *const u16;
-        // SAFETY: the function address belongs to this DLL and identifies its module.
-        unsafe {
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                PCWSTR(address),
-                &mut module,
-            )?;
-        }
-        let mut path = [0u16; 32768];
-        // SAFETY: `path` is a writable UTF-16 buffer owned by this call.
-        let length = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
-        if length == 0 || length >= path.len() {
-            return Err(windows::core::Error::from_hresult(E_POINTER));
-        }
-        let dll_path = std::ffi::OsString::from_wide(&path[..length])
-            .to_string_lossy()
-            .into_owned();
+        let dll_path = if let Some(path) = explicit_path {
+            path.to_string_lossy().into_owned()
+        } else {
+            let mut module = windows::Win32::Foundation::HMODULE::default();
+            let address = DllGetClassObject as *const () as *const u16;
+            // SAFETY: the function address belongs to this DLL and identifies its module.
+            unsafe {
+                GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    PCWSTR(address),
+                    &mut module,
+                )?;
+            }
+            let mut path = [0u16; 32768];
+            // SAFETY: `path` is a writable UTF-16 buffer owned by this call.
+            let length = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
+            if length == 0 || length >= path.len() {
+                return Err(windows::core::Error::from_hresult(E_POINTER));
+            }
+            std::ffi::OsString::from_wide(&path[..length])
+                .to_string_lossy()
+                .into_owned()
+        };
         let clsid = guid_registry_text(&CLSID_YIVACY_IME);
         let root = format!(r"{CTF_CLSID_PATH}\{clsid}");
         let inproc = format!(r"{root}\InprocServer32");
 
         // Write only the application-owned registration subtree in HKCU.
-        set_registry_string(&root, "", "Yivacy IME")?;
-        set_registry_string(&inproc, "", &dll_path)?;
-        set_registry_string(&inproc, "ThreadingModel", "Apartment")?;
+        registration_step("write CLSID", set_registry_string(&root, "", "Yivacy IME"))?;
+        registration_step(
+            "write InprocServer32",
+            set_registry_string(&inproc, "", &dll_path),
+        )?;
+        registration_step(
+            "write ThreadingModel",
+            set_registry_string(&inproc, "ThreadingModel", "Apartment"),
+        )?;
 
-        let profiles: ITfInputProcessorProfiles = unsafe {
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?
-        };
-        ignore_already_exists(unsafe { profiles.Register(&CLSID_YIVACY_IME) })?;
+        let profiles: ITfInputProcessorProfiles =
+            registration_step("create ITfInputProcessorProfiles", unsafe {
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
+            })?;
+        registration_step(
+            "register text service",
+            ignore_already_exists(unsafe { profiles.Register(&CLSID_YIVACY_IME) }),
+        )?;
         let description: Vec<u16> = "Yivacy Pinyin".encode_utf16().chain(Some(0)).collect();
         let icon_path: Vec<u16> = dll_path.encode_utf16().chain(Some(0)).collect();
-        ignore_already_exists(unsafe {
-            profiles.AddLanguageProfile(
-                &CLSID_YIVACY_IME,
-                LANG_CHINESE_SIMPLIFIED,
-                &GUID_YIVACY_PINYIN_PROFILE,
-                &description,
-                &icon_path,
-                0,
-            )
-        })?;
-        unsafe {
+        registration_step(
+            "add language profile",
+            ignore_already_exists(unsafe {
+                profiles.AddLanguageProfile(
+                    &CLSID_YIVACY_IME,
+                    LANG_CHINESE_SIMPLIFIED,
+                    &GUID_YIVACY_PINYIN_PROFILE,
+                    &description,
+                    &icon_path,
+                    0,
+                )
+            }),
+        )?;
+        registration_step("enable language profile", unsafe {
             profiles.EnableLanguageProfile(
                 &CLSID_YIVACY_IME,
                 LANG_CHINESE_SIMPLIFIED,
                 &GUID_YIVACY_PINYIN_PROFILE,
                 true,
-            )?;
-        }
-
-        let categories: ITfCategoryMgr =
-            unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-        ignore_already_exists(unsafe {
-            categories.RegisterCategory(
-                &CLSID_YIVACY_IME,
-                &GUID_TFCAT_TIP_KEYBOARD,
-                &CLSID_YIVACY_IME,
             )
         })?;
+
+        let categories: ITfCategoryMgr = registration_step("create ITfCategoryMgr", unsafe {
+            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
+        })?;
+        registration_step(
+            "register keyboard category",
+            ignore_already_exists(unsafe {
+                categories.RegisterCategory(
+                    &CLSID_YIVACY_IME,
+                    &GUID_TFCAT_TIP_KEYBOARD,
+                    &CLSID_YIVACY_IME,
+                )
+            }),
+        )?;
         Ok(())
+    }
+
+    fn registration_step<T>(
+        name: &str,
+        result: windows::core::Result<T>,
+    ) -> windows::core::Result<T> {
+        if let Err(error) = &result {
+            if std::env::var_os("YIVACY_TSF_DEBUG_REGISTRATION").is_some() {
+                eprintln!(
+                    "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
+                    error.code().0 as u32
+                );
+            }
+        }
+        result
     }
 
     fn ignore_already_exists(result: windows::core::Result<()>) -> windows::core::Result<()> {
@@ -858,6 +906,19 @@ mod windows_tsf {
                     &CLSID_YIVACY_IME,
                 )
             };
+            let tip_key = format!(
+                r"Software\Microsoft\CTF\TIP\{}",
+                guid_registry_text(&CLSID_YIVACY_IME)
+            )
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+            let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(tip_key.as_ptr())) };
+            if status.0 != 0 && status.0 != 2 && status.0 != 3 {
+                return Err(windows::core::Error::from_hresult(HRESULT::from_win32(
+                    status.0,
+                )));
+            }
             let key = format!(
                 r"{CTF_CLSID_PATH}\{}",
                 guid_registry_text(&CLSID_YIVACY_IME)
@@ -917,7 +978,8 @@ mod windows_tsf {
 
 #[cfg(windows)]
 pub use windows_tsf::{
-    register_current_user, unregister_current_user, DllCanUnloadNow, DllGetClassObject,
+    register_current_user, register_current_user_at, unregister_current_user, DllCanUnloadNow,
+    DllGetClassObject,
 };
 
 /// Reports whether this target was built with the Windows TSF host.

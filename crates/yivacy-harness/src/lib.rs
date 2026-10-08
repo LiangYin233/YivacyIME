@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use yivacy_runtime::Engine;
+use yivacy_tsf::{TsfKeyEvent, TsfSessionBridge};
 use yivacy_types::{Action, HandleResult, Snapshot, YivacyError};
 
 /// Versioned fixture script. Each action may include the revision it observed.
@@ -45,6 +46,35 @@ pub struct HarnessReport {
     pub final_snapshot: Snapshot,
 }
 
+/// Versioned host-key script for exercising the TSF bridge without a GUI host.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TsfHarnessScript {
+    pub profile: String,
+    #[serde(default)]
+    pub actions: Vec<TsfScriptedAction>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct TsfScriptedAction {
+    pub key: TsfKeyEvent,
+    #[serde(default)]
+    pub expected_revision: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TsfHarnessEvent {
+    pub consumed: bool,
+    pub snapshot: Snapshot,
+    pub committed: Option<yivacy_types::CommitResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct TsfHarnessReport {
+    pub profile: String,
+    pub events: Vec<TsfHarnessEvent>,
+    pub final_snapshot: Snapshot,
+}
+
 /// Executes one parsed fixture against the built-in deterministic engine.
 pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
     let mut session = Engine::new().new_session(&script.profile)?;
@@ -77,9 +107,43 @@ pub fn run_file(path: &Path) -> Result<HarnessReport, Box<dyn std::error::Error>
     Ok(run(script)?)
 }
 
+/// Executes a host-key script through the same bridge used by the Windows sink.
+pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError> {
+    let mut bridge = TsfSessionBridge::new(&Engine::new(), &script.profile)?;
+    let profile = script.profile;
+    let mut events = Vec::with_capacity(script.actions.len());
+    for scripted_action in script.actions {
+        let expected_revision = scripted_action
+            .expected_revision
+            .unwrap_or(bridge.snapshot().revision);
+        let result = bridge.handle_key(expected_revision, scripted_action.key)?;
+        let consumed = result.is_some();
+        let (snapshot, committed) = result.map_or((bridge.snapshot().clone(), None), |result| {
+            (result.snapshot, result.committed)
+        });
+        events.push(TsfHarnessEvent {
+            consumed,
+            snapshot,
+            committed,
+        });
+    }
+    Ok(TsfHarnessReport {
+        profile,
+        events,
+        final_snapshot: bridge.snapshot().clone(),
+    })
+}
+
+pub fn run_tsf_file(path: &Path) -> Result<TsfHarnessReport, Box<dyn std::error::Error>> {
+    let contents = std::fs::read_to_string(path)?;
+    let script: TsfHarnessScript = serde_json::from_str(&contents)?;
+    Ok(run_tsf(script)?)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{run, HarnessScript, ScriptedAction};
+    use super::{run, run_tsf, HarnessScript, ScriptedAction, TsfHarnessScript, TsfScriptedAction};
+    use yivacy_tsf::{virtual_key, TsfKeyEvent};
     use yivacy_types::{Action, KeyStroke, SnapshotStatus};
 
     fn key(ch: char) -> ScriptedAction {
@@ -138,5 +202,45 @@ mod tests {
             ],
         });
         assert!(report.is_err());
+    }
+
+    #[test]
+    fn tsf_script_reports_consumption_and_commit_without_host_text() {
+        let mut actions = ['s', 'h', 'u']
+            .into_iter()
+            .map(|unicode| TsfScriptedAction {
+                key: TsfKeyEvent::text(unicode),
+                expected_revision: None,
+            })
+            .collect::<Vec<_>>();
+        actions.push(TsfScriptedAction {
+            key: TsfKeyEvent {
+                virtual_key: b'2' as u16,
+                ..TsfKeyEvent::default()
+            },
+            expected_revision: None,
+        });
+        actions.push(TsfScriptedAction {
+            key: TsfKeyEvent {
+                virtual_key: virtual_key::ENTER,
+                ..TsfKeyEvent::default()
+            },
+            expected_revision: None,
+        });
+        let report = run_tsf(TsfHarnessScript {
+            profile: "pinyin".to_owned(),
+            actions,
+        })
+        .expect("TSF script should run");
+        assert!(report.events.iter().all(|event| event.consumed));
+        assert_eq!(
+            report
+                .events
+                .last()
+                .and_then(|event| event.committed.as_ref())
+                .map(|commit| commit.text.as_str()),
+            Some("数")
+        );
+        assert_eq!(report.final_snapshot.preedit, "");
     }
 }

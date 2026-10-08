@@ -25,15 +25,22 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             run_cargo(&root, &["test", "--workspace", "--locked", "--offline"])
         }
         [command, rest @ ..] if command == "tsf-harness" => {
-            let script = argument_value(rest, "--script")
-                .unwrap_or_else(|| "tests/fixtures/empty.json".to_owned());
+            let (flag, script) = if let Some(script) = argument_value(rest, "--tsf-script") {
+                ("--tsf-script", script)
+            } else {
+                (
+                    "--script",
+                    argument_value(rest, "--script")
+                        .unwrap_or_else(|| "tests/fixtures/empty.json".to_owned()),
+                )
+            };
             run_cargo(&root, &[
                 "run",
                 "--offline",
                 "--package",
                 "yivacy-harness-cli",
                 "--",
-                "--script",
+                flag,
                 &script,
             ])
         }

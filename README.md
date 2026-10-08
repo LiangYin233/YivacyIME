@@ -18,6 +18,7 @@ cargo test --workspace --locked --offline
 cargo xtask check
 cargo xtask test-core
 cargo xtask tsf-harness --script tests/fixtures/empty.json
+cargo xtask tsf-harness --tsf-script tests/fixtures/tsf-basic.json
 cargo xtask tsf-harness --script tests/fixtures/basic.json
 cargo xtask tsf-harness --script tests/fixtures/golden.json
 cargo xtask build-pack

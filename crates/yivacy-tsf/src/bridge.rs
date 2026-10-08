@@ -4,6 +4,7 @@
 //! module owns only the deterministic key policy and session transition so the
 //! same TestKey/KeyDown contract can be exercised without a host application.
 
+use serde::{Deserialize, Serialize};
 use yivacy_runtime::{Engine, Session};
 use yivacy_types::{Action, HandleResult, KeyStroke, Modifiers, Snapshot, YivacyError};
 
@@ -18,7 +19,7 @@ pub mod virtual_key {
 }
 
 /// One key event normalized by the TSF adapter before policy evaluation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TsfKeyEvent {
     pub virtual_key: u16,
     pub unicode: Option<char>,

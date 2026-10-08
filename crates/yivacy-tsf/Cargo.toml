@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+serde.workspace = true
 yivacy-ffi.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true

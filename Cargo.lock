@@ -406,6 +406,7 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-runtime",
+ "yivacy-tsf",
  "yivacy-types",
 ]
 
@@ -469,6 +470,7 @@ dependencies = [
 name = "yivacy-tsf"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "windows",
  "windows-core",
  "yivacy-ffi",

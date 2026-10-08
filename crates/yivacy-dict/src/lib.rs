@@ -64,6 +64,19 @@ impl RimeImportReport {
                 .iter()
                 .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
     }
+
+    /// Returns the SHA-256 of the stable manifest JSON representation.
+    /// The bytes are also the exact sidecar contents written by the CLI.
+    pub fn manifest_bytes(&self) -> Result<Vec<u8>, YivacyError> {
+        serde_json::to_vec_pretty(&self.manifest).map_err(|_| YivacyError::new(ErrorCode::Internal))
+    }
+
+    /// Returns the manifest hash embedded into a compiled pack header.
+    pub fn manifest_hash(&self) -> Result<[u8; 32], YivacyError> {
+        let bytes = self.manifest_bytes()?;
+        use sha2::{Digest, Sha256};
+        Ok(Sha256::digest(bytes).into())
+    }
 }
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
@@ -304,21 +317,17 @@ fn parse_rime_file(
         .unwrap_or("dictionary.yaml")
         .to_owned();
     let marker = contents.lines().position(|line| line.trim() == "...");
+    let lines: Vec<&str> = contents.lines().collect();
     let (header, row_start, rows) = marker
         .map(|index| {
-            let header_end = contents
-                .lines()
-                .take(index + 1)
-                .map(|line| line.len() + 1)
-                .sum::<usize>();
             (
-                &contents[..header_end],
+                lines[..=index].join("\n"),
                 index + 2,
-                contents.lines().skip(index + 1).collect::<Vec<_>>(),
+                lines[index + 1..].to_vec(),
             )
         })
-        .unwrap_or((contents, 1, contents.lines().collect()));
-    let columns = match serde_yaml::from_str::<serde_yaml::Value>(header) {
+        .unwrap_or_else(|| (contents.to_owned(), 1, lines.clone()));
+    let columns = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
         Ok(value) => parse_rime_header(&value, &file, diagnostics),
         Err(_) => {
             diagnostics.push(ImportDiagnostic {

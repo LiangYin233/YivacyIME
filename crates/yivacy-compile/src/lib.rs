@@ -33,8 +33,23 @@ pub fn compile_atomic_for_profile(
     path: &std::path::Path,
     dictionary: &MemoryDictionary,
 ) -> Result<(), YivacyError> {
+    compile_atomic_for_profile_with_manifest(profile_id, [0; 32], path, dictionary)
+}
+
+/// Compiles and atomically replaces a pack carrying its source manifest hash.
+pub fn compile_atomic_for_profile_with_manifest(
+    profile_id: &str,
+    source_manifest_hash: [u8; 32],
+    path: &std::path::Path,
+    dictionary: &MemoryDictionary,
+) -> Result<(), YivacyError> {
     yivacy_profile::InputProfile::builtin(profile_id)?;
-    yivacy_pack::write_atomic_for_profile(profile_id, path, dictionary)
+    yivacy_pack::write_atomic_for_profile_with_manifest(
+        profile_id,
+        source_manifest_hash,
+        path,
+        dictionary,
+    )
 }
 
 #[cfg(test)]

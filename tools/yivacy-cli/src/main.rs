@@ -29,6 +29,11 @@ fn run(args: Vec<String>) -> i32 {
                 inspect_pack(Path::new(file), profile)
             }
         }
+        [domain, command, file, source_flag, source]
+            if domain == "pack" && command == "verify" && source_flag == "--source" =>
+        {
+            verify_pack_with_source(Path::new(file), "pinyin", Path::new(source))
+        }
         [domain, command, output] if domain == "pack" && command == "build-fixture" => {
             build_fixture(Path::new(output))
         }
@@ -51,7 +56,7 @@ fn run(args: Vec<String>) -> i32 {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register|unregister");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register|unregister");
                 2
             }
         }
@@ -145,18 +150,31 @@ fn import_rime(input: &Path, profile: &str, output: &Path) -> i32 {
     if report.has_errors(true) {
         return 3;
     }
-    if let Err(error) =
-        yivacy_compile::compile_atomic_for_profile(profile, output, &report.dictionary)
-    {
+    let manifest = match report.manifest_bytes() {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            eprintln!("manifest generation failed ({})", error.code().as_u32());
+            return 10;
+        }
+    };
+    let manifest_hash = match report.manifest_hash() {
+        Ok(hash) => hash,
+        Err(error) => {
+            eprintln!("manifest hashing failed ({})", error.code().as_u32());
+            return 10;
+        }
+    };
+    if let Err(error) = yivacy_compile::compile_atomic_for_profile_with_manifest(
+        profile,
+        manifest_hash,
+        output,
+        &report.dictionary,
+    ) {
         eprintln!("dictionary pack write failed ({})", error.code().as_u32());
         return if error.code() == ErrorCode::Io { 4 } else { 10 };
     }
     let manifest_path = output.with_extension("manifest.json");
-    let manifest = match serde_json::to_vec_pretty(&report.manifest) {
-        Ok(manifest) => manifest,
-        Err(_) => return 10,
-    };
-    if std::fs::write(&manifest_path, manifest).is_err() {
+    if atomic_write(&manifest_path, &manifest).is_err() {
         eprintln!("manifest write failed");
         return 4;
     }
@@ -165,6 +183,63 @@ fn import_rime(input: &Path, profile: &str, output: &Path) -> i32 {
         report.manifest.entry_count
     );
     0
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing output filename")
+    })?;
+    let temporary = parent.join(format!(
+        ".{}.{}.tmp",
+        file_name.to_string_lossy(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        use std::io::Write;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        replace_file(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn replace_file(source: &Path, target: &Path) -> Result<(), std::io::Error> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|_| std::io::Error::last_os_error())
+}
+
+#[cfg(not(windows))]
+fn replace_file(source: &Path, target: &Path) -> Result<(), std::io::Error> {
+    std::fs::rename(source, target)
 }
 
 fn verify_pack(path: &Path, profile: &str) -> i32 {
@@ -183,6 +258,39 @@ fn verify_pack(path: &Path, profile: &str) -> i32 {
                 code.as_u32()
             );
             if code == ErrorCode::Io {
+                4
+            } else {
+                5
+            }
+        }
+    }
+}
+
+fn verify_pack_with_source(path: &Path, profile: &str, manifest: &Path) -> i32 {
+    let bytes = match std::fs::read(manifest) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            eprintln!("source manifest could not be read");
+            return 4;
+        }
+    };
+    use sha2::{Digest, Sha256};
+    let expected: [u8; 32] = Sha256::digest(bytes).into();
+    match yivacy_pack::load_file_for_profile_with_manifest(profile, Some(expected), path) {
+        Ok(dictionary) => {
+            println!(
+                "{{\"format_version\":1,\"candidate_count\":{}}}",
+                dictionary.candidate_count()
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!(
+                "pack verification failed: {} ({})",
+                format_error(error.code()),
+                error.code().as_u32()
+            );
+            if error.code() == ErrorCode::Io {
                 4
             } else {
                 5

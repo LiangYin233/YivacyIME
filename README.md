@@ -4,9 +4,9 @@ Yivacy IME is a privacy-first, offline input engine. Its portable session/model 
 
 ## Current implementation milestone
 
-This workspace implements the M2 core foundation in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, and a minimal Windows TSF COM/profile service.
+This workspace implements the portable M2 core and the testable M3 boundaries in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, and a bounded settings IPC contract.
 
-The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths and CRC-32. Its entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap validation, and rollback are implemented; FST indexing, full TSF composition/candidate UI, and the Tauri settings app remain subsequent milestones.
+The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap validation, source-manifest verification, and rollback are implemented. Native candidate-window painting, full Tauri UI, and the optional reranker remain release-stage work.
 
 ## Commands
 
@@ -22,6 +22,7 @@ cargo xtask tsf-harness --script tests/fixtures/empty.json
 cargo xtask tsf-harness --tsf-script tests/fixtures/tsf-basic.json
 cargo xtask tsf-harness --script tests/fixtures/basic.json
 cargo xtask benchmark --sizes 100k,500k,1m
+cargo xtask compatibility --hosts win32,wpf,winui,chromium,office
 cargo xtask tsf-harness --script tests/fixtures/golden.json
 cargo xtask build-pack
 cargo xtask build-win
@@ -45,6 +46,7 @@ the build-time importer; the generated pack is what the runtime reads:
 cargo run --package yivacy-cli -- dict check tests/fixtures/rime --profile pinyin --strict
 cargo run --package yivacy-cli -- dict import-rime tests/fixtures/rime --profile pinyin --out build/rime.yvp
 cargo run --package yivacy-cli -- pack verify build/rime.yvp
+cargo run --package yivacy-cli -- pack verify build/rime.yvp --source build/rime.manifest.json
 ```
 
 The portable golden harness runs without starting TSF. The CLI emits only success/error codes and aggregate counts; fixture input text stays inside the local process:
@@ -62,6 +64,8 @@ On Windows, `cargo xtask register --dev` and `cargo xtask unregister --dev` only
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, and module lifetime counters.
+- `yivacy-tsf` exposes a platform-neutral key/composition bridge; the Windows adapter can apply immutable UTF-16 composition updates without reimplementing core state.
+- `yivacy-settings` validates the versioned settings IPC request envelope, deadlines, request ids, and path aliases before a platform transport schedules work.
 - The JSON harness and core unit suite run without network access or launching a host application.
 
 The learning recovery suite covers schema rejection, queue saturation, export/import replacement, and SQLite lock errors:

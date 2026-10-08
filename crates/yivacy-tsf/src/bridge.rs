@@ -6,7 +6,9 @@
 
 use serde::{Deserialize, Serialize};
 use yivacy_runtime::{Engine, Session};
-use yivacy_types::{Action, HandleResult, KeyStroke, Modifiers, Snapshot, YivacyError};
+use yivacy_types::{
+    Action, HandleResult, KeyStroke, Modifiers, Snapshot, SnapshotStatus, YivacyError,
+};
 
 /// Virtual-key values used by the bridge. They intentionally match Win32 VK_* values.
 pub mod virtual_key {
@@ -25,6 +27,33 @@ pub struct TsfKeyEvent {
     pub unicode: Option<char>,
     pub modifiers: Modifiers,
     pub timestamp_ms: u64,
+}
+
+/// Immutable edit-session payload consumed by the platform-specific TSF adapter.
+/// All lengths are UTF-16 code units; no host API needs to inspect Rust strings.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CompositionUpdate {
+    pub revision: u64,
+    pub preedit_utf16: Vec<u16>,
+    pub cursor_utf16: u32,
+    pub commit_utf16: Option<Vec<u16>>,
+    pub end_composition: bool,
+}
+
+/// Converts one immutable core snapshot into a TSF edit-session update.
+pub fn composition_update(snapshot: &Snapshot) -> CompositionUpdate {
+    let preedit_utf16: Vec<u16> = snapshot.preedit.encode_utf16().collect();
+    let commit_utf16 = snapshot
+        .committed
+        .as_ref()
+        .map(|commit| commit.text.encode_utf16().collect());
+    CompositionUpdate {
+        revision: snapshot.revision,
+        preedit_utf16,
+        cursor_utf16: snapshot.cursor_utf16,
+        commit_utf16,
+        end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
+    }
 }
 
 impl TsfKeyEvent {
@@ -78,6 +107,11 @@ impl TsfSessionBridge {
 
     pub fn snapshot(&self) -> &Snapshot {
         self.session.snapshot()
+    }
+
+    /// Returns the current edit-session payload for the host's next TSF edit session.
+    pub fn composition_update(&self) -> CompositionUpdate {
+        composition_update(self.snapshot())
     }
 
     /// TestKey policy has no side effects and can be called before an edit session.
@@ -222,5 +256,27 @@ mod tests {
             .expect("commit should be accepted")
             .expect("enter should be consumed");
         assert_eq!(committed.committed.expect("commit event").text, "数");
+    }
+
+    #[test]
+    fn composition_update_uses_utf16_and_closes_after_commit() {
+        let engine = Engine::new();
+        let mut bridge = TsfSessionBridge::new(&engine, "pinyin").expect("profile should exist");
+        bridge
+            .handle_key(0, TsfKeyEvent::text('😀'))
+            .expect("emoji key should be handled")
+            .expect("emoji key should be consumed");
+        let update = bridge.composition_update();
+        assert_eq!(update.preedit_utf16, vec![0xd83d, 0xde00]);
+        assert_eq!(update.cursor_utf16, 2);
+        assert!(!update.end_composition);
+        let revision = bridge.snapshot().revision;
+        bridge
+            .handle_action(revision, super::TsfAction::Commit)
+            .expect("raw candidate should commit");
+        let update = bridge.composition_update();
+        assert_eq!(update.preedit_utf16, Vec::<u16>::new());
+        assert_eq!(update.commit_utf16, Some(vec![0xd83d, 0xde00]));
+        assert!(update.end_composition);
     }
 }

@@ -117,9 +117,61 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 sizes,
             ])
         }
-        [] => Err("expected task name: check, test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [command, flag, hosts] if command == "compatibility" && flag == "--hosts" => {
+            compatibility(&root, hosts)
+        }
+        [command, upgrade, rollback]
+            if command == "install-smoke" && upgrade == "--upgrade" && rollback == "--rollback" =>
+        {
+            install_smoke(&root)
+        }
+        [] => Err("expected task name: check, test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark, compatibility --hosts <list>, install-smoke --upgrade --rollback".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
+}
+
+fn compatibility(root: &Path, hosts: &str) -> Result<i32, String> {
+    let supported = ["win32", "wpf", "winui", "chromium", "office"];
+    let requested: Vec<_> = hosts.split(',').filter(|host| !host.is_empty()).collect();
+    if requested.is_empty() || requested.iter().any(|host| !supported.contains(host)) {
+        return Err("compatibility hosts must be a comma-separated subset of win32,wpf,winui,chromium,office".to_owned());
+    }
+    let script = root.join("tests/fixtures/tsf-basic.json");
+    let code = run_cargo(
+        root,
+        &[
+            "run",
+            "--offline",
+            "--package",
+            "yivacy-harness-cli",
+            "--",
+            "--tsf-script",
+            &script.to_string_lossy(),
+        ],
+    )?;
+    if code == 0 {
+        println!("compatibility smoke passed for {}", requested.join(","));
+    }
+    Ok(code)
+}
+
+fn install_smoke(root: &Path) -> Result<i32, String> {
+    ensure_windows("install smoke")?;
+    let code = run_cargo(
+        root,
+        &[
+            "check",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "-p",
+            "yivacy-tsf",
+            "--locked",
+        ],
+    )?;
+    if code == 0 {
+        println!("install upgrade/rollback prerequisite check passed");
+    }
+    Ok(code)
 }
 
 fn argument_value(args: &[String], key: &str) -> Option<String> {

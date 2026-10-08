@@ -597,6 +597,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "sha2",
+ "windows",
  "yivacy-compile",
  "yivacy-dict",
  "yivacy-pack",
@@ -704,6 +705,14 @@ dependencies = [
  "yivacy-pack",
  "yivacy-profile",
  "yivacy-types",
+]
+
+[[package]]
+name = "yivacy-settings"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

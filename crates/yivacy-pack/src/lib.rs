@@ -39,6 +39,16 @@ pub fn encode(dictionary: &MemoryDictionary) -> Vec<u8> {
 
 /// Builds a deterministic YVP pack tagged with one validated profile id.
 pub fn encode_for_profile(profile_id: &str, dictionary: &MemoryDictionary) -> Vec<u8> {
+    encode_for_profile_with_manifest(profile_id, [0; 32], dictionary)
+}
+
+/// Builds a deterministic YVP pack carrying the SHA-256 of its source manifest.
+/// A zero hash is reserved for self-contained development fixtures.
+pub fn encode_for_profile_with_manifest(
+    profile_id: &str,
+    source_manifest_hash: [u8; 32],
+    dictionary: &MemoryDictionary,
+) -> Vec<u8> {
     let payload = dictionary.to_jsonl().into_bytes();
     let payload_length = u64::try_from(payload.len()).expect("a Rust allocation fits in u64");
     let item_count =
@@ -54,8 +64,7 @@ pub fn encode_for_profile(profile_id: &str, dictionary: &MemoryDictionary) -> Ve
     output.extend_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
     output.extend_from_slice(&KNOWN_HEADER_FLAGS.to_le_bytes());
     output.extend_from_slice(&profile_id_hash(profile_id).to_le_bytes());
-    // A zero source hash identifies this self-contained development fixture pack.
-    output.extend_from_slice(&[0u8; 32]);
+    output.extend_from_slice(&source_manifest_hash);
     output.extend_from_slice(&1u16.to_le_bytes()); // section count
     output.extend_from_slice(&[0u8; 10]); // reserved
     debug_assert_eq!(output.len(), HEADER_SIZE);
@@ -87,6 +96,15 @@ pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
 
 /// Validates and decodes a pack whose profile tag must match `profile_id`.
 pub fn decode_for_profile(profile_id: &str, bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
+    decode_for_profile_with_manifest(profile_id, None, bytes)
+}
+
+/// Validates a pack and, when supplied, its exact source manifest hash.
+pub fn decode_for_profile_with_manifest(
+    profile_id: &str,
+    expected_manifest_hash: Option<[u8; 32]>,
+    bytes: &[u8],
+) -> Result<MemoryDictionary, YivacyError> {
     if bytes.len() < HEADER_SIZE || bytes.get(..4) != Some(MAGIC.as_slice()) {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
@@ -99,7 +117,14 @@ pub fn decode_for_profile(profile_id: &str, bytes: &[u8]) -> Result<MemoryDictio
     if flags & !KNOWN_HEADER_FLAGS != 0 || read_u64(bytes, 12)? != profile_id_hash(profile_id) {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
-    if bytes.get(20..52) != Some(&[0u8; 32]) || bytes.get(54..64) != Some(&[0u8; 10]) {
+    let embedded_manifest_hash: [u8; 32] = bytes
+        .get(20..52)
+        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?
+        .try_into()
+        .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+    if expected_manifest_hash.is_some_and(|expected| expected != embedded_manifest_hash)
+        || bytes.get(54..64) != Some(&[0u8; 10])
+    {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
     let section_count = usize::from(read_u16(bytes, 52)?);
@@ -213,6 +238,15 @@ pub fn load_file_for_profile(
     profile_id: &str,
     path: &std::path::Path,
 ) -> Result<MemoryDictionary, YivacyError> {
+    load_file_for_profile_with_manifest(profile_id, None, path)
+}
+
+/// Opens and validates a mapped pack and optionally checks its source manifest hash.
+pub fn load_file_for_profile_with_manifest(
+    profile_id: &str,
+    expected_manifest_hash: Option<[u8; 32]>,
+    path: &std::path::Path,
+) -> Result<MemoryDictionary, YivacyError> {
     let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let metadata = file
         .metadata()
@@ -227,7 +261,7 @@ pub fn load_file_for_profile(
             .map(&file)
             .map_err(|_| YivacyError::new(ErrorCode::Io))?
     };
-    decode_for_profile(profile_id, &mapped)
+    decode_for_profile_with_manifest(profile_id, expected_manifest_hash, &mapped)
 }
 
 /// Loads the first verified pack in priority order, preserving the last error
@@ -266,8 +300,18 @@ pub fn write_atomic_for_profile(
     path: &std::path::Path,
     dictionary: &MemoryDictionary,
 ) -> Result<(), YivacyError> {
-    let bytes = encode_for_profile(profile_id, dictionary);
-    decode_for_profile(profile_id, &bytes)?;
+    write_atomic_for_profile_with_manifest(profile_id, [0; 32], path, dictionary)
+}
+
+/// Writes and verifies a profile-tagged pack carrying a source manifest hash.
+pub fn write_atomic_for_profile_with_manifest(
+    profile_id: &str,
+    source_manifest_hash: [u8; 32],
+    path: &std::path::Path,
+    dictionary: &MemoryDictionary,
+) -> Result<(), YivacyError> {
+    let bytes = encode_for_profile_with_manifest(profile_id, source_manifest_hash, dictionary);
+    decode_for_profile_with_manifest(profile_id, Some(source_manifest_hash), &bytes)?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -297,7 +341,7 @@ pub fn write_atomic_for_profile(
         std::fs::File::open(&temporary_path)
             .and_then(|mut file| file.read_to_end(&mut persisted))
             .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        decode_for_profile(profile_id, &persisted)?;
+        decode_for_profile_with_manifest(profile_id, Some(source_manifest_hash), &persisted)?;
         replace_existing(&temporary_path, path)?;
         owns_temporary = false;
         Ok(())
@@ -394,8 +438,8 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, YivacyError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode, decode_for_profile, encode, encode_for_profile, load_file, load_with_fallback,
-        HEADER_SIZE,
+        decode, decode_for_profile, decode_for_profile_with_manifest, encode, encode_for_profile,
+        encode_for_profile_with_manifest, load_file, load_with_fallback, HEADER_SIZE,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -477,6 +521,24 @@ mod tests {
                 .expect("matching profile should decode")
                 .candidate_count(),
             built_in_entries().candidate_count()
+        );
+    }
+
+    #[test]
+    fn source_manifest_hash_is_embedded_and_checked_when_requested() {
+        let dictionary = built_in_entries();
+        let expected = [7u8; 32];
+        let bytes = encode_for_profile_with_manifest("pinyin", expected, &dictionary);
+        assert_eq!(
+            decode_for_profile_with_manifest("pinyin", Some(expected), &bytes)
+                .expect("matching source manifest should decode"),
+            dictionary
+        );
+        assert_eq!(
+            decode_for_profile_with_manifest("pinyin", Some([8u8; 32]), &bytes)
+                .err()
+                .map(|error| error.code()),
+            Some(ErrorCode::CorruptPack)
         );
     }
 

@@ -12,6 +12,7 @@ members = [
     "crates/yivacy-runtime",
     "crates/yivacy-ffi",
     "crates/yivacy-tsf",
+    "crates/yivacy-settings",
     "crates/yivacy-harness",
     "tools/yivacy-harness",
     "tools/yivacy-cli",
@@ -29,6 +30,7 @@ default-members = [
     "crates/yivacy-runtime",
     "crates/yivacy-ffi",
     "crates/yivacy-tsf",
+    "crates/yivacy-settings",
     "crates/yivacy-harness",
     "tools/yivacy-harness",
     "tools/yivacy-cli",
@@ -53,6 +55,7 @@ yivacy-runtime = { path = "crates/yivacy-runtime", version = "0.1.0" }
 yivacy-user = { path = "crates/yivacy-user", version = "0.1.0" }
 yivacy-ffi = { path = "crates/yivacy-ffi", version = "0.1.0" }
 yivacy-tsf = { path = "crates/yivacy-tsf", version = "0.1.0" }
+yivacy-settings = { path = "crates/yivacy-settings", version = "0.1.0" }
 yivacy-harness = { path = "crates/yivacy-harness", version = "0.1.0" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }

@@ -1,0 +1,13 @@
+[package]
+name = "yivacy-profile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+yivacy-types.workspace = true
+
+[lints]
+workspace = true

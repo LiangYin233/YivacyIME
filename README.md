@@ -1,0 +1,53 @@
+# Yivacy IME
+
+Yivacy IME is a privacy-first, offline input engine. Its portable session/model core is written in Rust; the first host is Windows TSF.
+
+## Current implementation milestone
+
+This workspace implements the M0 engineering foundation in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, a JSON harness, and a minimal Windows TSF COM/profile service.
+
+The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths and CRC-32. Its M0 entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap/FST indexing, user learning, TSF key sinks/composition/candidate UI, and the Tauri settings app are subsequent milestones.
+
+## Commands
+
+Requires Rust stable and the pinned offline dependencies in `Cargo.toml` / `Cargo.lock`.
+
+```powershell
+cargo fmt --all -- --check
+cargo test --workspace --locked --offline
+cargo xtask check
+cargo xtask test-core
+cargo xtask tsf-harness --script tests/fixtures/empty.json
+cargo xtask tsf-harness --script tests/fixtures/basic.json
+cargo xtask tsf-harness --script tests/fixtures/golden.json
+cargo xtask build-pack
+cargo xtask build-win
+```
+
+Check and import a JSONL fixture dictionary:
+
+```powershell
+cargo run --package yivacy-cli -- dict check tests/fixtures/dictionary.jsonl
+cargo run --package yivacy-cli -- dict import-jsonl tests/fixtures/dictionary.jsonl build/base.yvp
+cargo run --package yivacy-cli -- pack verify build/base.yvp
+cargo run --package yivacy-cli -- pack inspect build/base.yvp
+```
+
+The portable golden harness runs without starting TSF. The CLI emits only success/error codes and aggregate counts; fixture input text stays inside the local process:
+
+```powershell
+cargo run --package yivacy-harness-cli -- --script tests/fixtures/basic.json
+```
+
+On Windows, `cargo xtask register --dev` and `cargo xtask unregister --dev` only affect this product's HKCU COM/TSF registration. The DLL must already be built and installed in a stable version directory. No user-profile or learning data is removed by unregistering.
+
+## Architectural boundaries
+
+- `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-pack`, and `yivacy-runtime` contain no Windows APIs.
+- The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries.
+- `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only handles successful explicit commit events; it does not persist learning in M0.
+- `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
+- `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, and module lifetime counters.
+- The JSON harness and core unit suite run without network access or launching a host application.
+
+See [the design index](.agents/00-Yivacy-IME-方案续编索引.md) and [the implementation acceptance checklist](.agents/06-实施任务与验收清单.md) for the milestone boundaries and evidence requirements. CI runs the portable workspace suite plus the Windows TSF target check.

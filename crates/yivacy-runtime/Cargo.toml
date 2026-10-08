@@ -1,0 +1,16 @@
+[package]
+name = "yivacy-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+yivacy-dict.workspace = true
+yivacy-input.workspace = true
+yivacy-model.workspace = true
+yivacy-profile.workspace = true
+yivacy-types.workspace = true
+
+[lints]
+workspace = true

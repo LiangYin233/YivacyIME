@@ -1,0 +1,13 @@
+{
+  "profile": "pinyin",
+  "revision": 13,
+  "preedit": "",
+  "cursor_utf16": 0,
+  "segments": [],
+  "candidates": [],
+  "page_index": 0,
+  "page_count": 0,
+  "status": "idle",
+  "selected_candidate_id": null,
+  "committed": null
+}

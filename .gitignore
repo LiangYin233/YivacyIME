@@ -1,0 +1,16 @@
+# Rust build outputs
+/target/
+/build/
+
+# Windows and editor artifacts
+Thumbs.db
+Desktop.ini
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+
+# Temporary pack and working files
+*.yvp.tmp
+*.tmp

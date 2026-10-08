@@ -24,6 +24,16 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command] if command == "test-core" => {
             run_cargo(&root, &["test", "--workspace", "--locked", "--offline"])
         }
+        [command, flag] if command == "test-core" && flag == "--golden" => run_cargo(
+            &root,
+            &[
+                "test",
+                "--offline",
+                "--package",
+                "yivacy-harness",
+                "golden_fixture_matches_final_snapshot_contract",
+            ],
+        ),
         [command, rest @ ..] if command == "tsf-harness" => {
             let (flag, script) = if let Some(script) = argument_value(rest, "--tsf-script") {
                 ("--tsf-script", script)
@@ -107,7 +117,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 sizes,
             ])
         }
-        [] => Err("expected task name: check, test-core, build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: check, test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }

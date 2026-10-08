@@ -143,6 +143,7 @@ pub fn run_tsf_file(path: &Path) -> Result<TsfHarnessReport, Box<dyn std::error:
 #[cfg(test)]
 mod tests {
     use super::{run, run_tsf, HarnessScript, ScriptedAction, TsfHarnessScript, TsfScriptedAction};
+    use serde::Deserialize;
     use yivacy_tsf::{virtual_key, TsfKeyEvent};
     use yivacy_types::{Action, KeyStroke, SnapshotStatus};
 
@@ -242,5 +243,41 @@ mod tests {
             Some("数")
         );
         assert_eq!(report.final_snapshot.preedit, "");
+    }
+
+    #[test]
+    fn golden_fixture_matches_final_snapshot_contract() {
+        #[derive(Deserialize)]
+        struct Expected {
+            profile: String,
+            revision: u64,
+            preedit: String,
+            cursor_utf16: u32,
+            segments: Vec<yivacy_types::Segment>,
+            candidates: Vec<yivacy_types::Candidate>,
+            page_index: u16,
+            page_count: u16,
+            status: yivacy_types::SnapshotStatus,
+            committed: Option<yivacy_types::CommitResult>,
+        }
+
+        let script: HarnessScript =
+            serde_json::from_str(include_str!("../../../tests/fixtures/golden.json"))
+                .expect("golden script should parse");
+        let expected: Expected =
+            serde_json::from_str(include_str!("../../../tests/fixtures/golden.expected.json"))
+                .expect("golden expectation should parse");
+        let report = run(script).expect("golden script should run");
+        let snapshot = report.final_snapshot;
+        assert_eq!(report.profile, expected.profile);
+        assert_eq!(snapshot.revision, expected.revision);
+        assert_eq!(snapshot.preedit, expected.preedit);
+        assert_eq!(snapshot.cursor_utf16, expected.cursor_utf16);
+        assert_eq!(snapshot.segments, expected.segments);
+        assert_eq!(snapshot.candidates, expected.candidates);
+        assert_eq!(snapshot.page_index, expected.page_index);
+        assert_eq!(snapshot.page_count, expected.page_count);
+        assert_eq!(snapshot.status, expected.status);
+        assert_eq!(snapshot.committed, expected.committed);
     }
 }

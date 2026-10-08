@@ -253,6 +253,9 @@ mod windows_tsf {
                 },
                 _ => return E_INVALIDARG,
             };
+            if action.validate().is_err() {
+                return E_INVALIDARG;
+            }
             self.apply_candidate_action(action);
             S_OK
         }

@@ -2,12 +2,29 @@
 //!
 //! This boundary implements TSF profile registration, COM class activation,
 //! apartment-threaded service lifetime, key routing, and UTF-16 composition updates.
-//! Candidate-window painting and the settings process remain separate UI milestones.
+//! Candidate-window rendering lives in the separate Tauri/WebView2 process; this
+//! crate only transports immutable snapshots and validated UI actions.
 
 mod bridge;
 
 #[cfg(windows)]
 mod transport;
+
+#[cfg(windows)]
+use windows::core::{interface, IUnknown, IUnknown_Vtbl, HRESULT};
+
+#[cfg(windows)]
+#[interface("b5cc3d0e-6bcb-4e2b-86a4-2dd9e4a571e4")]
+unsafe trait ICandidateActionSink: IUnknown {
+    fn dispatch(
+        &self,
+        context_id: *const u16,
+        context_id_len: u32,
+        revision: u64,
+        kind: u32,
+        value: u32,
+    ) -> HRESULT;
+}
 
 pub use bridge::{
     candidate_snapshot, composition_update, virtual_key, CompositionUpdate, TsfAction, TsfKeyEvent,
@@ -24,8 +41,8 @@ pub fn platform_available() -> bool {
 mod windows_tsf {
     use super::transport::CandidateTransport;
     use super::{
-        candidate_snapshot, composition_update, CompositionUpdate, TsfAction, TsfKeyEvent,
-        TsfSessionBridge,
+        candidate_snapshot, composition_update, CompositionUpdate, ICandidateActionSink,
+        ICandidateActionSink_Impl, TsfAction, TsfKeyEvent, TsfSessionBridge,
     };
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -33,7 +50,8 @@ mod windows_tsf {
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
     use windows::Win32::Foundation::{
-        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
+        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_INVALIDARG, E_POINTER, RECT,
+        S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
@@ -60,6 +78,9 @@ mod windows_tsf {
     pub const LANG_CHINESE_SIMPLIFIED: u16 = 0x0804;
     const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
     const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
+    const CANDIDATE_ACTION_SELECT: u32 = 1;
+    const CANDIDATE_ACTION_PAGE: u32 = 2;
+    const CANDIDATE_ACTION_CANCEL: u32 = 3;
     static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
     static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
     const MAX_CONTEXT_SESSIONS: usize = 128;
@@ -82,14 +103,14 @@ mod windows_tsf {
         }
     }
 
-    #[implement(ITfTextInputProcessor, ITfKeyEventSink)]
+    #[implement(ITfTextInputProcessor, ITfKeyEventSink, ICandidateActionSink)]
     struct TextService {
         _lifetime: ObjectLifetime,
         engine: yivacy_runtime::Engine,
         contexts: RefCell<HashMap<usize, ContextSession>>,
         thread_manager: RefCell<Option<ITfThreadMgr>>,
         thread_id: Cell<u32>,
-        transport: CandidateTransport,
+        transport: RefCell<Option<CandidateTransport>>,
     }
 
     struct ContextSession {
@@ -102,94 +123,138 @@ mod windows_tsf {
     impl TextService {
         /// Applies UI actions on the TSF thread so the runtime session and COM
         /// composition remain owned by the same thread as keyboard callbacks.
-        fn apply_pending_candidate_actions(&self) {
-            for action in self.transport.drain_actions() {
-                let (context_id, revision) = match &action {
-                    CandidateAction::Select {
-                        context_id,
-                        revision,
-                        ..
-                    }
-                    | CandidateAction::Page {
-                        context_id,
-                        revision,
-                        ..
-                    }
-                    | CandidateAction::Cancel {
-                        context_id,
-                        revision,
-                    } => (context_id.as_str(), *revision),
-                };
-                let key =
-                    self.contexts.borrow().iter().find_map(|(key, session)| {
-                        (session.context_id == context_id).then_some(*key)
-                    });
-                let Some(key) = key else {
-                    continue;
-                };
+        fn apply_candidate_action(&self, action: CandidateAction) {
+            let (context_id, revision) = match &action {
+                CandidateAction::Select {
+                    context_id,
+                    revision,
+                    ..
+                }
+                | CandidateAction::Page {
+                    context_id,
+                    revision,
+                    ..
+                }
+                | CandidateAction::Cancel {
+                    context_id,
+                    revision,
+                } => (context_id.as_str(), *revision),
+            };
+            let key = self
+                .contexts
+                .borrow()
+                .iter()
+                .find_map(|(key, session)| (session.context_id == context_id).then_some(*key));
+            let Some(key) = key else {
+                return;
+            };
 
-                let (context, composition, context_id, checkpoint, composition_checkpoint, update) = {
-                    let mut contexts = self.contexts.borrow_mut();
-                    let Some(session) = contexts.get_mut(&key) else {
-                        continue;
-                    };
-                    let checkpoint = session.bridge.clone();
-                    let composition_checkpoint = session.composition.borrow().clone();
-                    let result = match action {
-                        CandidateAction::Select { candidate_id, .. } => {
-                            session.bridge.commit_candidate(revision, candidate_id)
-                        }
-                        CandidateAction::Page { delta, .. } => session
-                            .bridge
-                            .handle_action(revision, TsfAction::Page { delta }),
-                        CandidateAction::Cancel { .. } => {
-                            session.bridge.handle_action(revision, TsfAction::Cancel)
-                        }
-                    };
-                    let Ok(result) = result else {
-                        continue;
-                    };
-                    (
-                        session._context.clone(),
-                        Rc::clone(&session.composition),
-                        session.context_id.clone(),
-                        checkpoint,
-                        composition_checkpoint,
-                        composition_update(&result.snapshot),
-                    )
+            let (context, composition, context_id, checkpoint, composition_checkpoint, update) = {
+                let mut contexts = self.contexts.borrow_mut();
+                let Some(session) = contexts.get_mut(&key) else {
+                    return;
                 };
-
-                let anchor = match request_update(
-                    &context,
-                    self.thread_id.get(),
-                    update,
-                    Rc::clone(&composition),
-                ) {
-                    Ok(anchor) => anchor,
-                    Err(_) => {
-                        if let Some(session) = self.contexts.borrow_mut().get_mut(&key) {
-                            session.bridge = checkpoint;
-                            session
-                                .composition
-                                .borrow_mut()
-                                .clone_from(&composition_checkpoint);
-                        }
-                        continue;
+                let checkpoint = session.bridge.clone();
+                let composition_checkpoint = session.composition.borrow().clone();
+                let result = match action {
+                    CandidateAction::Select { candidate_id, .. } => {
+                        session.bridge.commit_candidate(revision, candidate_id)
+                    }
+                    CandidateAction::Page { delta, .. } => session
+                        .bridge
+                        .handle_action(revision, TsfAction::Page { delta }),
+                    CandidateAction::Cancel { .. } => {
+                        session.bridge.handle_action(revision, TsfAction::Cancel)
                     }
                 };
-                let anchor = ScreenRect {
-                    left: anchor.left,
-                    top: anchor.top,
-                    right: anchor.right,
-                    bottom: anchor.bottom,
+                let Ok(result) = result else {
+                    return;
                 };
-                let snapshot = self.contexts.borrow().get(&key).and_then(|session| {
-                    candidate_snapshot(session.bridge.snapshot(), &context_id, anchor).ok()
-                });
-                if let Some(snapshot) = snapshot {
-                    let _ = self.transport.send_snapshot(snapshot);
+                (
+                    session._context.clone(),
+                    Rc::clone(&session.composition),
+                    session.context_id.clone(),
+                    checkpoint,
+                    composition_checkpoint,
+                    composition_update(&result.snapshot),
+                )
+            };
+
+            let anchor = match request_update(
+                &context,
+                self.thread_id.get(),
+                update,
+                Rc::clone(&composition),
+            ) {
+                Ok(anchor) => anchor,
+                Err(_) => {
+                    if let Some(session) = self.contexts.borrow_mut().get_mut(&key) {
+                        session.bridge = checkpoint;
+                        session
+                            .composition
+                            .borrow_mut()
+                            .clone_from(&composition_checkpoint);
+                    }
+                    return;
+                }
+            };
+            let anchor = ScreenRect {
+                left: anchor.left,
+                top: anchor.top,
+                right: anchor.right,
+                bottom: anchor.bottom,
+            };
+            let snapshot = self.contexts.borrow().get(&key).and_then(|session| {
+                candidate_snapshot(session.bridge.snapshot(), &context_id, anchor).ok()
+            });
+            if let Some(snapshot) = snapshot {
+                if let Some(transport) = self.transport.borrow().as_ref() {
+                    let _ = transport.send_snapshot(snapshot);
                 }
             }
+        }
+    }
+
+    impl ICandidateActionSink_Impl for TextService_Impl {
+        unsafe fn dispatch(
+            &self,
+            context_id: *const u16,
+            context_id_len: u32,
+            revision: u64,
+            kind: u32,
+            value: u32,
+        ) -> HRESULT {
+            let Ok(length) = usize::try_from(context_id_len) else {
+                return E_INVALIDARG;
+            };
+            if context_id.is_null() || length > yivacy_settings::MAX_CONTEXT_ID_BYTES {
+                return E_POINTER;
+            }
+            // SAFETY: the COM caller owns a UTF-16 buffer of the declared length
+            // for the duration of this synchronous method call.
+            let units = unsafe { std::slice::from_raw_parts(context_id, length) };
+            let Ok(context_id) = String::from_utf16(units) else {
+                return E_INVALIDARG;
+            };
+            let action = match kind {
+                CANDIDATE_ACTION_SELECT => CandidateAction::Select {
+                    context_id,
+                    revision,
+                    candidate_id: value,
+                },
+                CANDIDATE_ACTION_PAGE => CandidateAction::Page {
+                    context_id,
+                    revision,
+                    delta: value as u8 as i8,
+                },
+                CANDIDATE_ACTION_CANCEL => CandidateAction::Cancel {
+                    context_id,
+                    revision,
+                },
+                _ => return E_INVALIDARG,
+            };
+            self.apply_candidate_action(action);
+            S_OK
         }
     }
 
@@ -199,10 +264,28 @@ mod windows_tsf {
             thread_manager: Ref<ITfThreadMgr>,
             thread_id: u32,
         ) -> windows::core::Result<()> {
+            self.transport.borrow_mut().take();
             let manager = thread_manager.ok()?.clone();
             let key_sink: ITfKeyEventSink = self.to_interface();
             let keystroke_manager: ITfKeystrokeMgr = manager.cast()?;
             unsafe { keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)? };
+            let action_sink: ICandidateActionSink = self.to_interface();
+            let unknown: windows::core::IUnknown = action_sink.cast()?;
+            let stream = match unsafe {
+                windows::Win32::System::Com::Marshal::CoMarshalInterThreadInterfaceInStream(
+                    &ICandidateActionSink::IID,
+                    &unknown,
+                )
+            } {
+                Ok(stream) => stream,
+                Err(error) => {
+                    unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id)? };
+                    return Err(error);
+                }
+            };
+            self.transport
+                .borrow_mut()
+                .replace(CandidateTransport::start(stream));
             self.thread_manager.borrow_mut().replace(manager);
             self.thread_id.set(thread_id);
             self.contexts.borrow_mut().clear();
@@ -210,6 +293,7 @@ mod windows_tsf {
         }
 
         fn Deactivate(&self) -> windows::core::Result<()> {
+            self.transport.borrow_mut().take();
             let manager = self.thread_manager.borrow_mut().take();
             let thread_id = self.thread_id.replace(0);
             self.contexts.borrow_mut().clear();
@@ -276,7 +360,6 @@ mod windows_tsf {
             wparam: windows::Win32::Foundation::WPARAM,
             lparam: windows::Win32::Foundation::LPARAM,
         ) -> windows::core::Result<windows::core::BOOL> {
-            self.apply_pending_candidate_actions();
             let event = normalize_key(wparam, lparam);
             let context = context.ok()?.clone();
             let key = context_key(&context);
@@ -336,7 +419,9 @@ mod windows_tsf {
                 bottom: anchor.bottom,
             };
             if let Ok(snapshot) = candidate_snapshot(&result.snapshot, &context_id, anchor) {
-                let _ = self.transport.send_snapshot(snapshot);
+                if let Some(transport) = self.transport.borrow().as_ref() {
+                    let _ = transport.send_snapshot(snapshot);
+                }
             }
             Ok(true.into())
         }
@@ -549,7 +634,7 @@ mod windows_tsf {
                 contexts: RefCell::new(HashMap::new()),
                 thread_manager: RefCell::new(None),
                 thread_id: Cell::new(0),
-                transport: CandidateTransport::start(),
+                transport: RefCell::new(None),
             }
             .into();
             // SAFETY: the caller supplies a valid COM IID and output slot.

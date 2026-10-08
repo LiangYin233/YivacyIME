@@ -82,7 +82,7 @@ impl TsfSessionBridge {
 
     /// TestKey policy has no side effects and can be called before an edit session.
     pub fn test_key(&self, event: TsfKeyEvent) -> bool {
-        action_for_key(event).is_some()
+        action_for_key(event).is_some_and(|action| self.can_consume(action))
     }
 
     /// Applies one key using the revision observed by the host.
@@ -94,9 +94,16 @@ impl TsfSessionBridge {
         let Some(action) = action_for_key(event) else {
             return Ok(None);
         };
+        if !self.can_consume(action) {
+            return Ok(None);
+        }
         self.session
             .handle(expected_revision, action.into_action())
             .map(Some)
+    }
+
+    fn can_consume(&self, action: TsfAction) -> bool {
+        matches!(action, TsfAction::Key(_)) || !self.snapshot().preedit.is_empty()
     }
 
     pub fn handle_action(
@@ -157,6 +164,14 @@ mod tests {
         assert!(!bridge.test_key(TsfKeyEvent {
             unicode: Some('a'),
             modifiers: Modifiers(Modifiers::CONTROL),
+            ..TsfKeyEvent::default()
+        }));
+        assert!(!bridge.test_key(TsfKeyEvent {
+            virtual_key: virtual_key::BACKSPACE,
+            ..TsfKeyEvent::default()
+        }));
+        assert!(!bridge.test_key(TsfKeyEvent {
+            virtual_key: virtual_key::ENTER,
             ..TsfKeyEvent::default()
         }));
         assert_eq!(bridge.snapshot().revision, 0);

@@ -408,6 +408,38 @@ pub unsafe extern "C" fn yivacy_engine_load(
     }
 }
 
+/// Allocates an engine from one verified UTF-8 `.yvp` path.
+///
+/// # Safety
+/// `pack_path_utf8` must be a readable NUL-terminated UTF-8 string and
+/// `out_engine` must point to writable storage for one engine pointer.
+#[no_mangle]
+pub unsafe extern "C" fn yivacy_engine_load_pack(
+    abi_version: u32,
+    pack_path_utf8: *const std::ffi::c_char,
+    out_engine: *mut *mut YivacyEngine,
+) -> YivacyStatus {
+    match catch_unwind(AssertUnwindSafe(|| {
+        validate_abi(abi_version)?;
+        let output = unsafe { out_pointer(out_engine)? };
+        *output = ptr::null_mut();
+        if pack_path_utf8.is_null() {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let path = unsafe { std::ffi::CStr::from_ptr(pack_path_utf8) }
+            .to_str()
+            .map_err(|_| ErrorCode::InvalidInput)?;
+        let engine =
+            Engine::from_pack_file(std::path::Path::new(path)).map_err(|error| error.code())?;
+        *output = Box::into_raw(Box::new(YivacyEngine { engine }));
+        Ok::<_, ErrorCode>(())
+    })) {
+        Ok(Ok(())) => YivacyStatus::ok(),
+        Ok(Err(error)) => status_for_error(error),
+        Err(_) => status_for_error(ErrorCode::Internal),
+    }
+}
+
 /// Creates one profile session owned by the calling thread.
 ///
 /// # Safety
@@ -603,8 +635,8 @@ pub unsafe extern "C" fn yivacy_engine_free(engine: *mut YivacyEngine) {
 mod tests {
     use super::{
         action_kind, snapshot_field, yivacy_abi_version, yivacy_engine_free, yivacy_engine_load,
-        yivacy_session_commit, yivacy_session_free, yivacy_session_handle, yivacy_session_new,
-        yivacy_snapshot_copy_utf16, yivacy_snapshot_storage_free, YivacyAction,
+        yivacy_engine_load_pack, yivacy_session_commit, yivacy_session_free, yivacy_session_handle,
+        yivacy_session_new, yivacy_snapshot_copy_utf16, yivacy_snapshot_storage_free, YivacyAction,
         YivacyCandidateView, YivacyEngine, YivacySession, YivacySnapshot, YivacySnapshotStorage,
         YivacyStatus,
     };
@@ -759,5 +791,58 @@ mod tests {
             yivacy_session_free(session);
             yivacy_engine_free(engine);
         }
+    }
+
+    #[test]
+    fn host_can_load_a_verified_pack_through_the_abi() {
+        let path = std::env::temp_dir().join(format!(
+            "yivacy-ffi-pack-{}-{}.yvp",
+            std::process::id(),
+            1u64
+        ));
+        let dictionary =
+            yivacy_dict::MemoryDictionary::new([yivacy_dict::DictionaryEntry::new("词", "ci", 42)]);
+        yivacy_pack::write_atomic(&path, &dictionary).expect("pack should write");
+        let path_text = CString::new(path.to_string_lossy().as_bytes()).expect("path is c-safe");
+        let mut engine: *mut YivacyEngine = std::ptr::null_mut();
+        let status =
+            unsafe { yivacy_engine_load_pack(ABI_VERSION, path_text.as_ptr(), &mut engine) };
+        assert_eq!(status.code, ErrorCode::Ok.as_u32());
+        let profile = CString::new("pinyin").unwrap();
+        let mut session: *mut YivacySession = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) }.code,
+            ErrorCode::Ok.as_u32()
+        );
+        let mut revision = 0;
+        let mut storage = std::ptr::null_mut();
+        let mut snapshot: YivacySnapshot = unsafe { std::mem::zeroed() };
+        for ch in ['c', 'i'] {
+            let action = YivacyAction {
+                kind: action_kind::KEY,
+                unicode_scalar: ch as u32,
+                ..YivacyAction::default()
+            };
+            let status = unsafe {
+                yivacy_session_handle(
+                    ABI_VERSION,
+                    session,
+                    revision,
+                    &action,
+                    &mut storage,
+                    &mut snapshot,
+                )
+            };
+            assert_eq!(status.code, ErrorCode::Ok.as_u32());
+            revision = snapshot.revision;
+            unsafe { yivacy_snapshot_storage_free(storage) };
+            storage = std::ptr::null_mut();
+        }
+        assert_eq!(snapshot.candidate_count, 1);
+        unsafe {
+            yivacy_session_free(session);
+            yivacy_engine_free(engine);
+        }
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -31,6 +31,18 @@ impl Engine {
         }
     }
 
+    /// Opens one verified `.yvp` pack as an immutable engine snapshot.
+    pub fn from_pack_file(path: &std::path::Path) -> Result<Self, YivacyError> {
+        Ok(Self::with_dictionary(yivacy_pack::load_file(path)?))
+    }
+
+    /// Opens the first verified pack in priority order for rollback-safe startup.
+    pub fn from_pack_paths(paths: &[&std::path::Path]) -> Result<Self, YivacyError> {
+        Ok(Self::with_dictionary(yivacy_pack::load_with_fallback(
+            paths,
+        )?))
+    }
+
     /// Opens one session per TSF document context, pinned to the caller thread.
     pub fn new_session(&self, profile_id: &str) -> Result<Session, YivacyError> {
         let profile = InputProfile::builtin(profile_id)?;
@@ -348,6 +360,8 @@ fn current_page_slice(candidates: &[Candidate], page_index: u16, page_size: usiz
 #[cfg(test)]
 mod tests {
     use super::Engine;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use yivacy_dict::{DictionaryEntry, MemoryDictionary};
     use yivacy_types::{Action, CandidateSource, ErrorCode, KeyStroke, SnapshotStatus};
 
@@ -358,6 +372,15 @@ mod tests {
                 .handle(expected, Action::Key(KeyStroke::text(key)))
                 .expect("key should be accepted");
         }
+    }
+
+    fn temporary_pack_path(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        std::env::temp_dir().join(format!(
+            "yivacy-runtime-{label}-{}-{}.yvp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
     }
 
     #[test]
@@ -506,5 +529,19 @@ mod tests {
                 .map(|result| result.candidate_id),
             Some(candidate_id)
         );
+    }
+
+    #[test]
+    fn pack_engine_feeds_the_same_session_and_snapshot_contract() {
+        let path = temporary_pack_path("load");
+        let dictionary = MemoryDictionary::new([DictionaryEntry::new("词", "ci", 42)]);
+        yivacy_pack::write_atomic(&path, &dictionary).expect("pack should be written");
+        let engine = Engine::from_pack_file(&path).expect("pack engine should load");
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "ci");
+        assert_eq!(session.snapshot().candidates[0].text, "词");
+        assert_eq!(session.snapshot().candidates[0].score_q16, 42 << 16);
+        assert_eq!(session.snapshot().cursor_utf16, 2);
+        let _ = std::fs::remove_file(path);
     }
 }

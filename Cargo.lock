@@ -393,6 +393,8 @@ dependencies = [
 name = "yivacy-ffi"
 version = "0.1.0"
 dependencies = [
+ "yivacy-dict",
+ "yivacy-pack",
  "yivacy-runtime",
  "yivacy-types",
 ]
@@ -458,6 +460,7 @@ dependencies = [
  "yivacy-dict",
  "yivacy-input",
  "yivacy-model",
+ "yivacy-pack",
  "yivacy-profile",
  "yivacy-types",
 ]

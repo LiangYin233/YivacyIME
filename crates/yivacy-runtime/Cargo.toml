@@ -9,6 +9,7 @@ license.workspace = true
 yivacy-dict.workspace = true
 yivacy-input.workspace = true
 yivacy-model.workspace = true
+yivacy-pack.workspace = true
 yivacy-profile.workspace = true
 yivacy-types.workspace = true
 

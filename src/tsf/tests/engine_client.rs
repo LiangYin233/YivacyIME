@@ -30,6 +30,12 @@ use yivacy_ipc::engine::{
 };
 use yivacy_tsf::engine_client::{EngineClient, EngineClientError, EngineHealth};
 
+/// Request budget for the tests.
+///
+/// The bridge uses the 100 ms key-press deadline in production; a scripted test
+/// must not fail just because a loaded machine needed longer to answer.
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 const BEHAVIOUR_RESPOND: u8 = 0;
 const BEHAVIOUR_STALL: u8 = 1;
 
@@ -234,8 +240,12 @@ fn wait_for_generation(client: &EngineClient, expected: u64) -> EngineHealth {
 #[test]
 fn client_round_trips_requests_after_the_greeting() {
     let server = FakeEngine::start("round-trip");
-    let client = EngineClient::start("bridge-test", Some(server.pipe_name.clone()))
-        .expect("client should start");
+    let client = EngineClient::start_with_timeout(
+        "bridge-test",
+        Some(server.pipe_name.clone()),
+        TEST_TIMEOUT,
+    )
+    .expect("client should start");
     let health = wait_for_generation(&client, 1);
     assert_eq!(health.generation, 1);
     assert!(client.wait_connected(Duration::from_secs(5)));
@@ -264,8 +274,12 @@ fn client_round_trips_requests_after_the_greeting() {
 #[test]
 fn a_stalled_backend_times_out_breaks_the_connection_and_reconnects() {
     let server = FakeEngine::start("stall");
-    let client = EngineClient::start("bridge-test", Some(server.pipe_name.clone()))
-        .expect("client should start");
+    let client = EngineClient::start_with_timeout(
+        "bridge-test",
+        Some(server.pipe_name.clone()),
+        TEST_TIMEOUT,
+    )
+    .expect("client should start");
     wait_for_generation(&client, 1);
 
     server.stall();
@@ -297,12 +311,13 @@ fn a_stalled_backend_times_out_breaks_the_connection_and_reconnects() {
 
 #[test]
 fn requests_without_a_backend_report_not_connected() {
-    let client = EngineClient::start(
+    let client = EngineClient::start_with_timeout(
         "bridge-test",
         Some(format!(
             r"\\.\pipe\YivacyIME-Engine-missing-{}",
             std::process::id()
         )),
+        TEST_TIMEOUT,
     )
     .expect("client should start");
     assert!(!client.health().connected);

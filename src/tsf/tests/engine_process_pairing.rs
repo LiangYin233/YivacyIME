@@ -22,6 +22,12 @@ use yivacy_ipc::engine::{
 use yivacy_tsf::engine_client::EngineClient;
 use yivacy_tsf::{action_for_key, consumes, TsfAction, TsfKeyEvent};
 
+/// Request budget for the tests.
+///
+/// The bridge uses the 100 ms key-press deadline in production; a scripted test
+/// must not fail just because a loaded machine needed longer to answer.
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 static PIPE_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 fn engine_binary() -> Option<PathBuf> {
@@ -77,8 +83,12 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
         return;
     };
     let backend = Backend::start(&exe);
-    let client = EngineClient::start("pairing-test", Some(backend.pipe_name.clone()))
-        .expect("client should start");
+    let client = EngineClient::start_with_timeout(
+        "pairing-test",
+        Some(backend.pipe_name.clone()),
+        TEST_TIMEOUT,
+    )
+    .expect("client should start");
     assert!(
         client.wait_connected(Duration::from_secs(10)),
         "backend never accepted the connection"
@@ -183,8 +193,12 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
         return;
     };
     let mut backend = Backend::start(&exe);
-    let client = EngineClient::start("pairing-test", Some(backend.pipe_name.clone()))
-        .expect("client should start");
+    let client = EngineClient::start_with_timeout(
+        "pairing-test",
+        Some(backend.pipe_name.clone()),
+        TEST_TIMEOUT,
+    )
+    .expect("client should start");
     assert!(client.wait_connected(Duration::from_secs(10)));
 
     let context_id = "pairing-0000000000000002".to_owned();

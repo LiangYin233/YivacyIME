@@ -31,6 +31,12 @@ use crate::debug;
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
 /// Bounded wait for one key-event round trip.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
+/// Budget for the greeting of a fresh connection.
+///
+/// This runs on the monitor thread, never in the key path, so it can be far
+/// more patient than a request: a backend that is still starting up should not
+/// cost a reconnect cycle.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Poll step used to bound a response wait.
 const POLL_STEP: Duration = Duration::from_millis(5);
 /// Wait passed to `WaitNamedPipeW` before one connection attempt.
@@ -108,6 +114,20 @@ impl EngineClient {
     /// Starts the monitor thread. Connection failures are not fatal: the bridge
     /// keeps passing keys to the host until the backend is available again.
     pub fn start(client_id: impl Into<String>, pipe_name: Option<String>) -> std::io::Result<Self> {
+        Self::start_with_timeout(client_id, pipe_name, request_timeout())
+    }
+
+    /// Starts the monitor thread with an explicit request budget.
+    ///
+    /// The TSF adapter uses [`Self::start`], where the budget is the key-press
+    /// deadline. A caller that drives the channel outside the input hot path -
+    /// a scripted test, or a tool - can wait longer instead of racing a loaded
+    /// machine.
+    pub fn start_with_timeout(
+        client_id: impl Into<String>,
+        pipe_name: Option<String>,
+        request_timeout: Duration,
+    ) -> std::io::Result<Self> {
         let client_build = env!("CARGO_PKG_VERSION").to_owned();
         let shared = Arc::new(Shared {
             pipe_name: pipe_name.unwrap_or_else(|| ENGINE_PIPE_NAME.to_owned()),
@@ -124,7 +144,7 @@ impl EngineClient {
         Ok(Self {
             shared,
             worker: Some(worker),
-            request_timeout: request_timeout(),
+            request_timeout,
         })
     }
 
@@ -274,11 +294,7 @@ fn connect(shared: &Shared) -> Result<Connection, EngineClientError> {
     let bytes = encode_engine_request(&hello)
         .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
     write_frame(&mut connection.writer, &bytes).map_err(EngineClientError::Io)?;
-    let frame = read_frame(
-        &mut connection.reader,
-        connection.handle,
-        DEFAULT_REQUEST_TIMEOUT,
-    )?;
+    let frame = read_frame(&mut connection.reader, connection.handle, HANDSHAKE_TIMEOUT)?;
     match decode_engine_response(&frame) {
         Ok(EngineResponse::Hello(hello)) => {
             if hello.protocol_version != ENGINE_PROTOCOL_VERSION {

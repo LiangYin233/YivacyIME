@@ -1,35 +1,26 @@
 <#
 .SYNOPSIS
-    Registers, installs, and runs the packaged Yivacy IME from this folder.
+    Installs or updates the packaged Yivacy IME.
 
 .DESCRIPTION
-    `cargo xtask package` writes this script into the artifacts folder together
-    with the four binaries, so it always matches the build that sits next to it.
+    The installer registers the TSF bridge and activates it in the interactive
+    user session. The TSF bridge owns the runtime lifetime and starts the engine
+    and candidate window when the profile is loaded.
 
-    Default action: make sure the staged bridge DLL is the registered one, then
-    activate the Yivacy profile in the interactive user session. Registration
-    writes HKCU and calls the TSF profile and category APIs, so it needs an
-    elevated PowerShell; activation runs at the same integrity level as ctfmon.
-
-    The TSF bridge starts the engine and candidate window when Windows activates
-    the profile. The installer only registers the profile and does not own their
-    runtime lifetime.
-
-    After the DLL changes, applications that already loaded the old copy
-    (ctfmon, Notepad, Word, browsers) must be restarted - or sign out and back in
-    - before they use the new build.
+    Installations use a content-addressed version directory under
+    %LOCALAPPDATA%\YivacyIME\bin\versions. This allows an update while an older
+    TSF DLL is still loaded by ctfmon or an application. The new profile points
+    at the new directory, ctfmon is restarted, and old runtime processes are
+    stopped before activation.
 
 .PARAMETER Install
-    Copy the four files to %LOCALAPPDATA%\YivacyIME\bin and register that copy.
-    The registered path then stops depending on this build folder, and a later
-    `cargo xtask package` can overwrite the build folder while the product runs.
+    Copy this package into %LOCALAPPDATA%\YivacyIME\bin and register the new
+    version. Running the script without -Install registers the package in place.
 
 .PARAMETER Unregister
-    Unregister the TSF profile and remove the product-owned HKCU keys. User
-    dictionaries and learning data are never touched.
+    Unregister the Yivacy profile and remove Yivacy-owned registry entries.
 
 .EXAMPLE
-    .\install.ps1
     .\install.ps1 -Install
     .\install.ps1 -Unregister
 #>
@@ -37,12 +28,14 @@
 param(
     [switch]$Install,
     [switch]$Unregister,
-    [string]$TaskName
+    [string]$TaskName,
+    [string]$RuntimePath
 )
 
 $ErrorActionPreference = "Stop"
-
 $source = $PSScriptRoot
+$installedRoot = Join-Path $env:LOCALAPPDATA "YivacyIME\bin"
+$root = if ($Install) { $installedRoot } else { $source }
 $cliName = "yivacy.exe"
 $engineName = "yivacy-engine.exe"
 $dllName = "yivacy_tsf.dll"
@@ -57,13 +50,7 @@ function Test-Elevated {
 
 function Relaunch-Elevated {
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $arguments = @(
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-File",
-        ('"{0}"' -f $PSCommandPath)
-    )
+    $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath))
     if ($Install) { $arguments += "-Install" }
     if ($Unregister) { $arguments += "-Unregister" }
     Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
@@ -80,6 +67,20 @@ function Get-RegisteredDll {
     return $null
 }
 
+function Stop-ProductRuntime {
+    foreach ($name in @("yivacy-engine", "yivacy-candidate-ui")) {
+        Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    Start-Sleep -Milliseconds 300
+}
+
+function Restart-TsfHost {
+    Get-Process -Name "ctfmon" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+    Start-Process (Join-Path $env:WINDIR "System32\ctfmon.exe") -WindowStyle Hidden
+    Start-Sleep -Milliseconds 700
+}
+
 function Remove-SetupTask {
     if ($TaskName) {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
@@ -87,12 +88,14 @@ function Remove-SetupTask {
 }
 
 function Start-InteractiveSetup {
+    param([string]$VersionPath)
     $taskName = "YivacyIME-Setup-$PID"
-    $taskScript = if ($Install) { Join-Path $root "install.ps1" } else { $PSCommandPath }
+    $taskScript = Join-Path $installedRoot "install.ps1"
+    if (-not (Test-Path $taskScript)) { $taskScript = $PSCommandPath }
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -TaskName `"$taskName`""
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -RuntimePath `"$VersionPath`" -TaskName `"$taskName`""
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $root
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $installedRoot
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $task = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
     Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
@@ -100,73 +103,72 @@ function Start-InteractiveSetup {
     Write-Output "registered the profile; continuing in the interactive user session"
 }
 
-$root = $source
-if ($Install) { $root = Join-Path $env:LOCALAPPDATA "YivacyIME\bin" }
-
-$cli = Join-Path $root $cliName
-if (-not (Test-Path $cli)) { $cli = Join-Path $source $cliName }
-$dll = Join-Path $root $dllName
+$registered = Get-RegisteredDll
 
 if ($Unregister) {
-    if (-not (Test-Elevated)) {
-        Write-Output "unregistering needs an elevated PowerShell (TSF profile and category APIs)"
-        exit 3
-    }
+    $unregisterRoot = if ($registered -and (Test-Path $registered)) { Split-Path $registered -Parent } else { $root }
+    $cli = Join-Path $unregisterRoot $cliName
+    if (-not (Test-Path $cli)) { $cli = Join-Path $root $cliName }
     & $cli tsf unregister
     if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf unregister reported a failure (exit $LASTEXITCODE)" }
     Write-Output "Yivacy profile and product-owned registry keys removed; user data was not touched"
     exit 0
 }
 
+if ($Install) {
+    foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
+        if (-not (Test-Path (Join-Path $source $name))) {
+            Write-Output "$name is missing from $source; run cargo xtask package to build the product"
+            exit 2
+        }
+    }
+    $hash = (Get-FileHash (Join-Path $source $dllName) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $runtimeRoot = Join-Path $installedRoot (Join-Path "versions" $hash)
+    New-Item -ItemType Directory -Force $runtimeRoot | Out-Null
+    foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
+        Copy-Item (Join-Path $source $name) (Join-Path $runtimeRoot $name) -Force
+    }
+    New-Item -ItemType Directory -Force $installedRoot | Out-Null
+    Copy-Item $PSCommandPath (Join-Path $installedRoot "install.ps1") -Force
+    Write-Output "installed package version $hash"
+} elseif ($RuntimePath) {
+    $runtimeRoot = $RuntimePath
+} else {
+    $runtimeRoot = if ($registered -and (Test-Path $registered)) { Split-Path $registered -Parent } else { $source }
+}
+
+$cli = Join-Path $runtimeRoot $cliName
+$dll = Join-Path $runtimeRoot $dllName
 foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
-    if (-not (Test-Path (Join-Path $source $name))) {
-        Write-Output "$name is missing from $source; run cargo xtask package to build the product"
+    if (-not (Test-Path (Join-Path $runtimeRoot $name))) {
+        Write-Output "$name is missing from $runtimeRoot"
         exit 2
     }
 }
 
-if ($Install) {
-    New-Item -ItemType Directory -Force $root | Out-Null
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
-        Copy-Item (Join-Path $source $name) (Join-Path $root $name) -Force
-    }
-    # Keep the installed folder self-contained: the same switches work from there.
-    $ownScript = Join-Path $source "install.ps1"
-    if (Test-Path $ownScript) { Copy-Item $ownScript (Join-Path $root "install.ps1") -Force }
-    Write-Output "installed the packaged files to $root"
-}
-
-$registered = Get-RegisteredDll
 if ($registered -ne $dll) {
-    if (-not (Test-Elevated)) {
-        Write-Output "the Yivacy profile is not registered for this copy yet:"
-        Write-Output ("  registered: {0}" -f $(if ($registered) { $registered } else { "<none>" }))
-        Write-Output ("  this build: {0}" -f $dll)
-        Write-Output "open PowerShell as administrator and run:"
-        Write-Output ("  & '{0}'{1}" -f $PSCommandPath, $(if ($Install) { " -Install" } else { "" }))
-        exit 3
-    }
+    Stop-ProductRuntime
     & $cli tsf unregister | Out-Null
     & $cli tsf register $dll
     if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"; exit 4 }
     Write-Output "registered $dll"
-} else {
-    Write-Output "profile already registered for this copy: $dll"
 }
 
 if ((Test-Elevated) -and -not $TaskName) {
-    Start-InteractiveSetup
+    Stop-ProductRuntime
+    Start-InteractiveSetup -VersionPath $runtimeRoot
     exit 0
 }
 
+Stop-ProductRuntime
+Restart-TsfHost
 & $cli tsf activate
 if ($LASTEXITCODE -ne 0) {
     Remove-SetupTask
     Write-Output "yivacy tsf activate failed (exit $LASTEXITCODE)"
     exit 4
 }
-Write-Output "activated the Yivacy Pinyin profile"
-Write-Output "the TSF bridge will start the engine and candidate window when the profile is loaded"
+Write-Output "activated Yivacy Pinyin version $(Split-Path $runtimeRoot -Leaf)"
+Write-Output "the TSF bridge will start the engine and candidate window from this version"
 Remove-SetupTask
-
 exit 0

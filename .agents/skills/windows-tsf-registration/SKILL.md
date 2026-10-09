@@ -17,14 +17,34 @@ Use this skill whenever the Windows TSF DLL, language profile, COM registration,
 
 ## Development commands
 
+The bridge is one of three parts and lives in `src/tsf` (the crate root is that directory). Rebuild and reload only the bridge with:
+
 ```powershell
-cargo build --target x86_64-pc-windows-msvc -p yivacy-tsf --locked --offline
-$dll = (Resolve-Path .\target\x86_64-pc-windows-msvc\debug\yivacy_tsf.dll).Path
+.\tools\dev\bridge.ps1 -Register -Activate   # elevated: build, stop hosts, stage, register, activate
+.\tools\dev\bridge.ps1                       # rebuild and stage artifacts\yivacy_tsf.dll
+```
+
+`artifacts/` is the single runtime location, so the registered path is always `artifacts\yivacy_tsf.dll` and never a cargo target directory. By hand:
+
+```powershell
+cargo build -p yivacy-tsf -p yivacy-cli --locked --offline
+$dll = (Resolve-Path .\artifacts\yivacy_tsf.dll).Path
 cargo run --package yivacy-cli -- tsf unregister
 cargo run --package yivacy-cli -- tsf register $dll
 ```
 
-Start the Tauri candidate process separately. It is not responsible for registering or activating the TSF profile.
+`yivacy_tsf.dll` is mapped in `ctfmon.exe` and in every host application that loaded the text service, so staging fails while they run; `bridge.ps1` lists those processes. Restart the hosts, or sign out and back in, to load a new build.
+
+Run the backend separately (`src/engine/`); the bridge connects to it and claims no keys while it is absent:
+
+```powershell
+.\tools\dev\engine.ps1        # rebuild, stage, and restart the backend process
+.\tools\dev\status.ps1        # artifacts contents and which build of each part is live
+```
+
+Start the Tauri candidate window (`src/ui/`) separately (`.\tools\dev\ui.ps1`). It is not responsible for registering or activating the TSF profile. `cargo xtask package` builds all three parts plus the CLI into `artifacts/`.
+
+After activation, `.\tools\dev\windows-tsf-smoke.ps1` runs the end-to-end acceptance pass: it opens a WinForms host, types a key sequence, and reports the pre-edit length, the commit text, whether the candidate window appeared, and whether the DLL is loaded in the host. It writes its JSON report and bridge log into `build\`.
 
 ## Activation fallback diagnosis
 

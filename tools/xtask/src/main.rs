@@ -16,10 +16,16 @@ fn run(args: Vec<String>) -> Result<i32, String> {
     match args.as_slice() {
         [command] if command == "check" => {
             run_cargo(&root, &["fmt", "--all", "--", "--check"])?;
+            check_boundaries_inner(&root)?;
             run_cargo(
                 &root,
                 &["check", "--workspace", "--all-targets", "--locked", "--offline"],
             )
+        }
+        [command] if command == "check-boundaries" => {
+            check_boundaries_inner(&root)?;
+            println!("dependency boundaries hold: the TSF bridge and the candidate window compile against yivacy-ipc only");
+            Ok(0)
         }
         [command] if command == "test-core" => {
             run_cargo(&root, &["test", "--workspace", "--locked", "--offline"])
@@ -125,9 +131,386 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         {
             install_smoke(&root)
         }
-        [] => Err("expected task name: check, test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark, compatibility --hosts <list>, install-smoke --upgrade --rollback".to_owned()),
+        [command] if command == "package" => package(&root, false),
+        [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
+        [] => Err("expected task name: check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark, compatibility --hosts <list>, install-smoke --upgrade --rollback".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
+}
+
+/// Folder that holds the built product. It is also the single runtime location:
+/// the registered bridge DLL, the backend process, and the window all run from
+/// here, so the registered path never depends on a cargo target directory.
+const ARTIFACTS_DIR: &str = "artifacts";
+/// Frontend root (Tauri project plus Vite sources).
+const FRONTEND_DIR: &str = "src/ui";
+/// Frontend manifest checked by the dependency boundary guard.
+const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
+/// Contract sources that declare one protocol version per channel.
+const IPC_CHANNEL_SOURCES: &[(&str, &str)] = &[
+    ("candidate", "src/shared/ipc/src/candidate.rs"),
+    ("settings", "src/shared/ipc/src/settings.rs"),
+    ("engine", "src/shared/ipc/src/engine.rs"),
+];
+
+/// One built file copied into [`ARTIFACTS_DIR`].
+struct Artifact {
+    part: &'static str,
+    name: &'static str,
+    source: Vec<String>,
+}
+
+/// Builds every part and stages the product into one folder.
+///
+/// The frontend is always built for production (`custom-protocol`), so the
+/// staged window embeds its page and never needs the Vite dev server.
+fn package(root: &Path, debug: bool) -> Result<i32, String> {
+    if !cfg!(windows) {
+        return Err(
+            "packaging builds the Windows TSF bridge and the WebView2 window; run it on Windows"
+                .to_owned(),
+        );
+    }
+    let profile = if debug { "debug" } else { "release" };
+    let frontend = root.join(FRONTEND_DIR);
+    if !frontend.join("node_modules").is_dir() {
+        return Err(format!(
+            "{FRONTEND_DIR}/node_modules is missing; run `npm install` in {FRONTEND_DIR}/ first"
+        ));
+    }
+
+    let mut backend_args = vec!["build", "--locked", "--offline"];
+    if !debug {
+        backend_args.push("--release");
+    }
+    let mut engine_args = backend_args.clone();
+    engine_args.extend(["-p", "yivacy-engine", "-p", "yivacy-cli"]);
+    let code = run_cargo(root, &engine_args)?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let mut bridge_args = backend_args.clone();
+    bridge_args.extend(["-p", "yivacy-tsf"]);
+    let code = run_cargo(root, &bridge_args)?;
+    if code != 0 {
+        return Ok(code);
+    }
+
+    // The window embeds `src/ui/dist`, so the page bundle has to exist first.
+    // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
+    let code = run_in(&frontend, "npm.cmd", &["run", "build"]).map_err(|error| {
+        format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
+    })?;
+    if code != 0 {
+        return Ok(code);
+    }
+    let mut window_args = vec![
+        "build",
+        "--locked",
+        "--offline",
+        "--features",
+        "custom-protocol",
+        "--manifest-path",
+        FRONTEND_MANIFEST,
+    ];
+    if !debug {
+        window_args.push("--release");
+    }
+    let code = run_cargo(root, &window_args)?;
+    if code != 0 {
+        return Ok(code);
+    }
+
+    let artifacts = [
+        Artifact {
+            part: "engine",
+            name: "yivacy-engine.exe",
+            source: vec!["target".into(), profile.into(), "yivacy-engine.exe".into()],
+        },
+        Artifact {
+            part: "tsf",
+            name: "yivacy_tsf.dll",
+            source: vec!["target".into(), profile.into(), "yivacy_tsf.dll".into()],
+        },
+        Artifact {
+            part: "ui",
+            name: "yivacy-candidate-ui.exe",
+            source: vec![
+                FRONTEND_DIR.into(),
+                "src-tauri".into(),
+                "target".into(),
+                profile.into(),
+                "yivacy-candidate-ui.exe".into(),
+            ],
+        },
+        Artifact {
+            part: "tool",
+            name: "yivacy.exe",
+            source: vec!["target".into(), profile.into(), "yivacy.exe".into()],
+        },
+    ];
+
+    let output_dir = root.join(ARTIFACTS_DIR);
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|error| format!("could not create {ARTIFACTS_DIR}/: {error}"))?;
+    let mut entries = Vec::with_capacity(artifacts.len());
+    for artifact in &artifacts {
+        let source = artifact
+            .source
+            .iter()
+            .fold(root.to_path_buf(), |path, part| path.join(part));
+        let bytes = std::fs::metadata(&source)
+            .map_err(|error| {
+                format!(
+                    "{} is missing ({error}); the build did not produce it",
+                    source.display()
+                )
+            })?
+            .len();
+        let destination = output_dir.join(artifact.name);
+        std::fs::copy(&source, &destination).map_err(|error| {
+            format!(
+                "could not write {} ({error}); stop the process that is running it and retry",
+                destination.display()
+            )
+        })?;
+        let sha256 = sha256_file(&destination)?;
+        println!(
+            "packaged {} ({profile}, {bytes} bytes, sha256 {})",
+            artifact.name,
+            &sha256[..16]
+        );
+        entries.push(ArtifactEntry {
+            part: artifact.part.to_owned(),
+            path: artifact.name.to_owned(),
+            bytes,
+            sha256,
+        });
+    }
+
+    let protocols = IPC_CHANNEL_SOURCES
+        .iter()
+        .map(|(channel, source)| {
+            Ok((
+                (*channel).to_owned(),
+                protocol_version(root, channel, source)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let manifest = manifest_value(profile, &protocols, &entries, root);
+    let manifest_path = output_dir.join("manifest.json");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| format!("could not serialize the manifest: {error}"))?,
+    )
+    .map_err(|error| format!("could not write {}: {error}", manifest_path.display()))?;
+    println!("wrote {}", manifest_path.display());
+    Ok(0)
+}
+
+/// One manifest row for a staged file.
+struct ArtifactEntry {
+    part: String,
+    path: String,
+    bytes: u64,
+    sha256: String,
+}
+
+fn manifest_value(
+    profile: &str,
+    protocols: &[(String, u16)],
+    entries: &[ArtifactEntry],
+    root: &Path,
+) -> serde_json::Value {
+    let (git_head, git_dirty) = git_state(root);
+    serde_json::json!({
+        "product": "Yivacy IME",
+        "profile": profile,
+        "built_ms": now_ms(),
+        "git_head": git_head,
+        "git_dirty": git_dirty,
+        "protocols": protocols
+            .iter()
+            .map(|(channel, version)| (channel.clone(), serde_json::Value::from(*version)))
+            .collect::<serde_json::Map<String, serde_json::Value>>(),
+        "files": entries
+            .iter()
+            .map(|entry| serde_json::json!({
+                "part": entry.part,
+                "path": entry.path,
+                "bytes": entry.bytes,
+                "sha256": entry.sha256,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Reads one channel's wire version from the contract source.
+///
+/// Recording the constants instead of restating them keeps the manifest honest:
+/// a renamed or removed constant fails packaging instead of drifting silently.
+fn protocol_version(root: &Path, channel: &str, source: &str) -> Result<u16, String> {
+    let path = root.join(source);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let constant = format!(
+        "pub const {}_PROTOCOL_VERSION: u16 =",
+        channel.to_uppercase()
+    );
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix(&constant) {
+            let digits: String = rest
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            return digits
+                .parse()
+                .map_err(|_| format!("{source}: could not parse the {channel} protocol version"));
+        }
+    }
+    Err(format!(
+        "{source}: no `pub const {}_PROTOCOL_VERSION` declaration",
+        channel.to_uppercase()
+    ))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok(hex)
+}
+
+fn git_state(root: &Path) -> (Option<String>, bool) {
+    let head = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|head| !head.is_empty());
+    let dirty = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(root)
+        .output()
+        .map(|output| !String::from_utf8_lossy(&output.stdout).trim().is_empty())
+        .unwrap_or(true);
+    (head, dirty)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// Algorithm crates that must never enter the TSF bridge binary.
+///
+/// The bridge is loaded by ctfmon and by every TSF host process, so linking an
+/// algorithm crate would force a host restart for every backend change.
+const BRIDGE_FORBIDDEN: &[&str] = &[
+    "yivacy-runtime",
+    "yivacy-types",
+    "yivacy-ffi",
+    "yivacy-dict",
+    "yivacy-model",
+    "yivacy-pack",
+    "yivacy-input",
+    "yivacy-profile",
+    "yivacy-user",
+    "yivacy-compile",
+    "yivacy-engine",
+    "yivacy-harness",
+];
+
+/// Bridge crates that must never enter the backend service.
+const ENGINE_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
+
+/// Verifies the three-part dependency seam before anything is built.
+fn check_boundaries_inner(root: &Path) -> Result<(), String> {
+    let bridge = dependency_tree(root, "yivacy-tsf")?;
+    for forbidden in BRIDGE_FORBIDDEN {
+        if bridge
+            .iter()
+            .any(|line| line.starts_with(&format!("{forbidden} v")))
+        {
+            return Err(format!(
+                "the TSF bridge must not depend on {forbidden}; publish the value through yivacy-ipc instead"
+            ));
+        }
+    }
+    if !bridge.iter().any(|line| line.starts_with("yivacy-ipc v")) {
+        return Err("the TSF bridge must depend on yivacy-ipc".to_owned());
+    }
+
+    let engine = dependency_tree(root, "yivacy-engine")?;
+    for forbidden in ENGINE_FORBIDDEN {
+        if engine
+            .iter()
+            .any(|line| line.starts_with(&format!("{forbidden} v")))
+        {
+            return Err(format!(
+                "the backend service must not depend on {forbidden}"
+            ));
+        }
+    }
+
+    let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
+        .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
+    for line in frontend.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, _)) = line.split_once('=') {
+            let name = name.trim();
+            if name.starts_with("yivacy-") && name != "yivacy-ipc" {
+                return Err(format!(
+                    "the candidate window must only depend on yivacy-ipc, found {name}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dependency_tree(root: &Path, package: &str) -> Result<Vec<String>, String> {
+    let output = Command::new("cargo")
+        .args([
+            "tree",
+            "--offline",
+            "--prefix",
+            "none",
+            "-e",
+            "normal",
+            "-p",
+            package,
+        ])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("could not start cargo tree: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo tree failed for {package}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 fn compatibility(root: &Path, hosts: &str) -> Result<i32, String> {
@@ -209,4 +592,58 @@ fn run_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
         .status()
         .map_err(|error| format!("could not start cargo: {error}"))?;
     Ok(status.code().unwrap_or(1))
+}
+
+fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<i32, String> {
+    let status = Command::new(program)
+        .args(arguments)
+        .current_dir(directory)
+        .status()
+        .map_err(|error| format!("could not start {program}: {error}"))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{manifest_value, now_ms, protocol_version, workspace_root, ArtifactEntry};
+
+    fn entry(part: &str, name: &str) -> ArtifactEntry {
+        ArtifactEntry {
+            part: part.to_owned(),
+            path: name.to_owned(),
+            bytes: 42,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn protocol_versions_come_from_the_contract_sources() {
+        let root = workspace_root().expect("repository root is discoverable");
+        for (channel, source) in super::IPC_CHANNEL_SOURCES {
+            let version = protocol_version(&root, channel, source)
+                .unwrap_or_else(|error| panic!("{channel}: {error}"));
+            assert_eq!(version, 1, "{channel} protocol version");
+        }
+        assert!(protocol_version(&root, "missing", "src/shared/ipc/src/engine.rs").is_err());
+    }
+
+    #[test]
+    fn manifest_records_profile_protocols_and_files() {
+        let root = workspace_root().expect("repository root is discoverable");
+        let entries = [
+            entry("engine", "yivacy-engine.exe"),
+            entry("tsf", "yivacy_tsf.dll"),
+        ];
+        let protocols = vec![("candidate".to_owned(), 1u16), ("engine".to_owned(), 2u16)];
+        let manifest = manifest_value("release", &protocols, &entries, &root);
+        assert_eq!(manifest["product"], "Yivacy IME");
+        assert_eq!(manifest["profile"], "release");
+        assert_eq!(manifest["protocols"]["engine"], 2);
+        assert_eq!(manifest["protocols"]["candidate"], 1);
+        assert_eq!(manifest["files"][1]["path"], "yivacy_tsf.dll");
+        assert_eq!(manifest["files"][1]["bytes"], 42);
+        assert_eq!(manifest["files"][0]["part"], "engine");
+        assert!(manifest["built_ms"].as_u64().unwrap_or(0) > 0);
+        assert!(manifest["built_ms"].as_u64().unwrap_or(u64::MAX) <= now_ms());
+    }
 }

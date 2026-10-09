@@ -4,9 +4,31 @@ Yivacy IME is a privacy-first, offline input engine. Its portable session/model 
 
 ## Current implementation milestone
 
-This workspace implements the portable M2 core and the testable M3 boundaries in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, and a bounded settings IPC contract.
+This workspace implements the portable M2 core and the testable M3 boundaries in [`06-实施任务与验收清单`](.agents/06-实施任务与验收清单.md): stable value types and ABI version, built-in exact-code profiles, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, a bounded settings IPC contract, and the versioned engine channel that connects the TSF bridge to the backend process.
 
-The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface; the full settings UI, local transport, and optional reranker remain release-stage work.
+The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface; the full settings UI and the optional reranker remain release-stage work.
+
+On Windows the product runs as three parts with independent build and restart scopes: the algorithm backend process, the TSF bridge DLL, and the candidate window. See [Three parts, three restart scopes](#three-parts-three-restart-scopes).
+
+## Repository layout
+
+```text
+src/                     # the product: three parts plus the shared contract
+  engine/                # algorithm backend: the engine process plus every algorithm and data crate
+    yivacy-engine/       #   yivacy-engine.exe
+    yivacy-runtime/ yivacy-types/ yivacy-profile/ yivacy-input/ yivacy-dict/
+    yivacy-model/ yivacy-pack/ yivacy-compile/ yivacy-user/ yivacy-ffi/
+  tsf/                   # Windows TSF bridge crate (yivacy_tsf.dll), crate root directly here
+  ui/                    # candidate window (Tauri + Vite, its own cargo workspace)
+  shared/ipc/            # the only crate all three parts compile: candidate / settings / engine channels
+tools/                   # development tools, not part of the product
+  yivacy-cli/ yivacy-harness/ yivacy-harness-cli/ xtask/ dev/
+tests/fixtures/          # dictionary, harness and golden fixtures
+artifacts/               # built product: the single runtime location (git-ignored)
+build/                   # local scratch: packs, logs (git-ignored)
+```
+
+`src/engine/*` and `src/tsf` are members of the root cargo workspace; `src/ui` is a separate Tauri workspace. Only `src/shared/ipc` (package `yivacy-ipc`) is shared, and `cargo xtask check-boundaries` fails the build if the bridge or the window grows a dependency on an algorithm crate (or the backend on a bridge crate).
 
 ## Commands
 
@@ -16,6 +38,9 @@ Requires Rust stable and the pinned offline dependencies in `Cargo.toml` / `Carg
 cargo fmt --all -- --check
 cargo test --workspace --locked --offline
 cargo xtask check
+cargo xtask check-boundaries
+cargo xtask package
+cargo xtask package --debug
 cargo xtask test-core
 cargo xtask test-core --golden
 cargo xtask tsf-harness --script tests/fixtures/empty.json
@@ -26,12 +51,21 @@ cargo xtask compatibility --hosts win32,wpf,winui,chromium,office
 cargo xtask tsf-harness --script tests/fixtures/golden.json
 cargo xtask build-pack
 cargo xtask build-win
+cargo run --package yivacy-cli -- engine status
+```
+
+Run the backend on its own and check that it answers the documented request sequence:
+
+```powershell
+cargo run --package yivacy-engine -- --pack build\base.yvp --log build\engine.log
+cargo test --package yivacy-engine --test engine_pipe --locked --offline
+cargo test --package yivacy-tsf --test engine_process_pairing --locked --offline
 ```
 
 The candidate popup is rendered by Tauri/WebView2 rather than Rust drawing APIs. Build the frontend and check its Windows wrapper with:
 
 ```powershell
-cd tools/yivacy-candidate-ui
+cd ui
 npm install
 npm run build
 cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
@@ -64,37 +98,111 @@ The portable golden harness runs without starting TSF. The CLI emits only succes
 cargo run --package yivacy-harness-cli -- --script tests/fixtures/basic.json
 ```
 
-On Windows, registration is a separate developer step. Open an elevated PowerShell because the TSF profile/category manager may require administrator access, then register the DLL's absolute path:
+On Windows, registration is a separate developer step. Open an elevated PowerShell because the TSF profile/category manager may require administrator access, then register the staged DLL's absolute path:
 
 ```powershell
-cargo build --target x86_64-pc-windows-msvc --target-dir target\tsf-final -p yivacy-tsf -p yivacy-cli --locked --offline
-$dll = (Resolve-Path .\target\tsf-final\x86_64-pc-windows-msvc\debug\yivacy_tsf.dll).Path
-$cli = (Resolve-Path .\target\tsf-final\x86_64-pc-windows-msvc\debug\yivacy.exe).Path
+cargo xtask package --debug     # or: cargo build -p yivacy-tsf -p yivacy-cli --locked --offline
+$dll = (Resolve-Path .\artifacts\yivacy_tsf.dll).Path
+$cli = (Resolve-Path .\artifacts\yivacy.exe).Path
 & $cli tsf unregister
 & $cli tsf register $dll
 & $cli tsf activate
+```
+
+`.\tools\dev\bridge.ps1 -Register -Activate` does the same after rebuilding, and it prints the previously registered path when it differs.
+
 Start the candidate UI separately with the helper script. It starts the Vite page when needed and launches the debug Tauri process at the same user integrity level as the TSF host:
 
 ```powershell
-& .\tools\yivacy-candidate-ui\start-candidate.ps1
+& .\tools\dev\ui.ps1
 ```
 
-Do not start `src-tauri\target\debug\yivacy-candidate-ui.exe` directly from an elevated PowerShell. The debug Tauri binary expects the Vite page at `http://127.0.0.1:1420/`; the helper waits for that page and uses a limited interactive task when the caller is elevated.
-```
+Do not start the debug window binary directly from an elevated PowerShell. That build expects the Vite page at `http://127.0.0.1:1420/`; the helper waits for that page and uses a limited interactive task when the caller is elevated. The packaged window (`cargo xtask package`, no `--debug`) embeds its page and needs no dev server.
 
 After changing the registered DLL, restart the TSF host (for example, restart `ctfmon.exe` or sign out and back in) before selecting Yivacy. Keep the absolute DLL path unchanged while the profile is enabled.
 
 `cargo run --package yivacy-cli -- tsf activate` switches the current user session to Yivacy Pinyin after registration. A DLL loaded by the TSF host must remain at the registered path while it is enabled. The registration command uses `ITfInputProcessorProfileMgr::RegisterProfile`; it does not modify user dictionaries or learning data.
+
+## Packaged artifacts
+
+`cargo xtask package` builds every part and stages the product into one folder, which is also the single runtime location:
+
+```powershell
+cargo xtask package            # release, window embeds its page
+cargo xtask package --debug    # same layout, debug profile
+```
+
+```text
+artifacts/
+  yivacy-engine.exe          # algorithm backend process
+  yivacy_tsf.dll             # Windows TSF bridge (register this absolute path)
+  yivacy-candidate-ui.exe    # candidate window (page embedded in release)
+  yivacy.exe                 # CLI: tsf register|unregister|activate, engine status|stop, dictionaries
+  manifest.json              # profile, build time, git head, per-file size and SHA-256, channel protocol versions
+```
+
+Run the packaged product:
+
+```powershell
+.\artifacts\yivacy-engine.exe --log build\engine.log     # 1. backend
+.\artifacts\yivacy-candidate-ui.exe                      # 2. candidate window
+.\artifacts\yivacy.exe engine status                     # is the backend answering?
+```
+
+The four files are self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the three channel protocol versions by reading them from `src/shared/ipc`, so a version bump shows up in the packaged product instead of drifting silently. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
+
+## Three parts, three restart scopes
+
+The Windows product is three processes and libraries that compile and restart independently. Each one talks to the others only through versioned contracts in `src/shared/ipc`.
+
+| Part | Built from | Change it and restart | Left running |
+| --- | --- | --- | --- |
+| Algorithm backend | `src/engine/yivacy-engine` (`yivacy-engine.exe`) | `.\tools\dev\engine.ps1` | `ctfmon`, the bridge DLL, the candidate window |
+| TSF bridge | `src/tsf` (`yivacy_tsf.dll`) | `.\tools\dev\bridge.ps1` (+ TSF host restart) | the backend process, the candidate window |
+| Candidate window | `src/ui` (Tauri/WebView2) | Vite HMR, or `.\tools\dev\ui.ps1` | the backend process, `ctfmon`, the bridge DLL |
+
+- `.\tools\dev\engine.ps1` rebuilds, stages, and restarts the backend. Algorithm crates (`yivacy-runtime`, `yivacy-dict`, `yivacy-model`, ...) only live in this process, so ranking, segmentation, packs, and profiles change without touching the TSF host.
+- `.\tools\dev\bridge.ps1` rebuilds the bridge and stages it as `artifacts\yivacy_tsf.dll`. The bridge is the only part that needs a TSF host restart, because Windows keeps the DLL mapped in `ctfmon.exe` and in every host application; the script lists the processes that still hold it when staging fails.
+- `.\tools\dev\ui.ps1` rebuilds, stages, and restarts only the candidate window. TypeScript, CSS, and HTML changes apply through Vite HMR without any restart.
+- `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, engine pid and start time, the registered bridge DLL, the window process, the local pipes, and the backend's own status response.
+- `cargo run --package yivacy-cli -- engine status|stop [--pipe <name>]` queries or stops the backend over the engine channel.
+
+The candidate endpoint serves one bridge connection at a time. If a host process still holds a bridge instance from a previous build while the registered DLL path changes, restart that host (or sign out and back in) so the old instance lets go of the pipe; the window stays hidden until the live bridge connects.
+
+When the backend is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim. The backend is started by the developer (`engine.ps1`); the bridge never creates processes.
+
+`.\tools\dev\windows-tsf-smoke.ps1` is the end-to-end acceptance run: it opens a minimal WinForms host, activates the profile, types a key sequence, and reports what the host document, the candidate window, and the loaded DLL did. It needs the profile registered and the backend plus window running; the JSON report and the bridge log land in `build\`. Run it twice - with the backend running and stopped - to see the commit path and the no-key-swallowing path.
+
+## Ignore rules
+
+Build and runtime output is ignored per part, so a fresh clone only carries sources:
+
+| File | Covers |
+| --- | --- |
+| `.gitignore` | the workspace `target/`, local `*.log`/`*.tmp` output, editor and Windows noise |
+| `src/ui/.gitignore` | `node_modules/`, the Vite `dist/`, and the Tauri target/gen/icons folders |
+| `artifacts/.gitignore` | the whole packaged product (rebuild it with `cargo xtask package`) |
+| `build/.gitignore` | the local scratch folder: packs, engine/bridge logs, smoke reports |
+
+Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
+
+## Dependency seams
+
+- `yivacy-ipc` is the only crate compiled by all three parts. It holds the candidate channel, the settings envelope, and the engine channel with their own protocol versions.
+- `yivacy-tsf` and the candidate window compile against `yivacy-ipc` only. Cargo rebuilds a crate whenever one of its dependencies changes, so sharing `yivacy-types` with the bridge would force a bridge rebuild - and a TSF host restart - for every algorithm change.
+- `yivacy-types` and the other algorithm crates stay inside the backend; the backend projects internal `Snapshot`/`Action` values onto the engine channel's `SessionView`/`EngineAction` mirrors.
+- `cargo xtask check-boundaries` fails if the bridge or the window grows an algorithm dependency, or if the backend grows a bridge dependency. `cargo xtask check` runs it first.
 
 ## Architectural boundaries
 
 - `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-pack`, and `yivacy-runtime` contain no Windows APIs.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
-- `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](crates/yivacy-ffi/include/yivacy_ffi.h).
-- `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, module lifetime counters, per-context key sinks, and synchronous edit sessions. It does not draw the candidate UI.
-- `yivacy-tsf` exposes a platform-neutral key/composition bridge; the Windows adapter routes each context through its own core session and applies immutable UTF-16 composition and commit updates without reimplementing core state. A failed edit session restores the checkpoint and returns the key to the host.
-- `yivacy-settings` validates the versioned settings IPC request envelope, candidate snapshots/actions, deadlines, request ids, and path aliases before a platform transport schedules work.
+- `yivacy-engine` owns the engine and every live session on one thread, serves the engine channel, and answers each request with exactly one response. It performs no host work and depends on no TSF crate.
+- `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](src/engine/yivacy-ffi/include/yivacy_ffi.h).
+- `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, module lifetime counters, per-context key sinks, synchronous edit sessions, and the engine client. It does not draw the candidate UI and owns no algorithm state.
+- `yivacy-tsf` exposes a platform-neutral key policy and view adapter; the Windows adapter attaches one backend session per document context, applies immutable UTF-16 composition and commit updates, and returns the key to the host whenever the backend cannot answer. `OnTestKeyDown` answers from cached state without an inter-process round trip.
+- `yivacy-ipc::settings` validates the versioned settings request envelope, deadlines, request ids, and path aliases before a platform transport schedules work.
 - The JSON harness and core unit suite run without network access or launching a host application.
 
 The learning recovery suite covers schema rejection, queue saturation, export/import replacement, and SQLite lock errors:

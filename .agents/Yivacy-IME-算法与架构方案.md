@@ -10,7 +10,7 @@ Rime 只承担**字表和词典来源**的角色。Yivacy 不实现 Rime schema�
 
 1. Rime `*.dict.yaml` 和同类 YAML 字表在构建阶段导入，编译成 Yivacy Pack（`.yvp`），运行时不解析 YAML。
 2. 使用代码 Trie/FST、候选图、Viterbi/小 beam 搜索、n-gram 和本地用户学习，获得可解释且低延迟的智能排序。
-3. Windows 输入服务用 Rust `windows` crate 实现 TSF；设置工具用 Tauri 2 + React，所有算法仍在 Rust。
+3. Windows 输入服务拆成两部分：TSF 桥用 Rust `windows` crate 实现 TSF 适配，算法与状态机全部在独立的后端进程；候选窗口用 Tauri 2 + WebView2，运行在第三个进程。
 4. 先完成拼音和通用表格码两条稳定路径，再增加双拼、五笔等 profile；神经模型只作为可关闭的后续重排器。
 
 建议的首发验收目标（普通四核 Windows 笔记本、约 100 万词条）：
@@ -149,13 +149,11 @@ score(path) =
 
 ## 4. 总体架构
 
+三部分各自独立编译和重启，之间只通过 `yivacy-ipc` 的版本化契约通信：算法后端进程、TSF 桥 DLL、候选窗口进程。
+
 ```text
-Windows TSF Rust DLL
-  |- key event / composition / candidate popup
-  `- yivacy-ffi
-        |
-        v
-Rust yivacy-runtime
+yivacy-engine.exe (算法后端进程)
+  Rust yivacy-runtime
   |- Session 状态机
   |- KeyNormalizer / Processor
   |- Segmentor
@@ -167,16 +165,29 @@ Rust yivacy-runtime
         +--> immutable .yvp pack (mmap)
         +--> user profile SQLite WAL
         `--> optional local reranker
-
-Tauri 2 + React settings app
-  `- 通过 CLI/本地 IPC 管理 profile、词典、导入导出和诊断
+        ^
+        |  engine channel: \\.\pipe\YivacyIME-Engine-v1
+        |  (Hello / Attach / Input / Status / Detach / Shutdown)
+        |
+yivacy_tsf.dll (TSF 桥, 被 ctfmon 与各宿主 in-proc 加载)
+  |- ITfTextInputProcessor / ITfKeyEventSink / composition
+  |- 按键策略与视图适配（只编译 yivacy-ipc）
+  `- candidate channel: \\.\pipe\YivacyIME-Candidate-v1
+        ^
+        |
+yivacy-candidate-ui.exe (Tauri 2 + WebView2 候选窗口，前端进程)
+  `- 渲染候选、主题、DPI、鼠标交互
 ```
 
 ### 4.1 Rust workspace
 
+三端放在 `src/` 下各占一个目录，契约单独成目录，构建产物集中在根目录的 `artifacts/`：
+
 ```text
-crates/
-  yivacy-types       # KeyStroke, Segment, Candidate, Snapshot
+src/shared/ipc       # 三端唯一共享的 wire 契约：candidate / settings / engine 三个通道
+
+src/engine/          # 算法后端（yivacy-engine.exe）与全部算法、数据 crate
+  yivacy-types       # KeyStroke, Segment, Candidate, Snapshot（后端内部值类型）
   yivacy-profile     # 代码 profile 和输入规则
   yivacy-dict        # Rime 字表/词典导入、清洗、诊断
   yivacy-compile     # Trie/FST、n-gram、.yvp 写入
@@ -185,21 +196,32 @@ crates/
   yivacy-model       # 候选图、评分、Viterbi/beam
   yivacy-user        # SQLite WAL、词频、导入导出
   yivacy-runtime     # Engine、Session、缓存和生命周期
-  yivacy-ffi         # 稳定 C ABI，供 TSF 和设置工具调用
-  yivacy-tsf         # Windows TSF cdylib
-tools/yivacy-cli     # 导入、构建、诊断和基准命令
-apps/yivacy-settings # Tauri 2 + React
+  yivacy-ffi         # 稳定 C 进程内 ABI，供嵌入方调用
+  yivacy-engine      # 后端进程（yivacy-engine.exe）与其会话宿主
+
+src/tsf              # Windows TSF cdylib（桥）；crate 根目录直接在这里，不再套一层同名目录
+
+src/ui               # Tauri 2 + WebView2 候选窗口（独立 cargo workspace）
+
+tools/               # 开发工具，不属于三端
+  yivacy-cli         # 导入、构建、诊断、基准与 engine status/stop
+  yivacy-harness     # JSON 脚本 runner（lib）
+  yivacy-harness-cli # 脚本 runner 可执行文件
+  xtask              # check / check-boundaries / package / harness / benchmark
+  dev                # 三段重启脚本、status 与 WinForms 验收
+
 tests/fixtures       # Rime 词典、golden snapshot、压力数据
+artifacts/           # 构建产物与唯一运行位置（含 manifest.json，git 忽略）
 ```
 
-核心 crate 不引用 Windows。`yivacy-tsf` 只依赖 `yivacy-ffi`；设置程序通过 CLI 或本地 IPC 调用同一套 Rust 服务接口。
+核心 algorithm crate 不引用 Windows，并且只存在于 `src/engine/` 与后端进程。`src/shared/ipc`（包名 `yivacy-ipc`）是三端唯一共享的编译期依赖；`src/tsf` 只依赖它，`src/engine/yivacy-engine` 不依赖任何桥 crate。依赖方向由 `cargo xtask check-boundaries` 强制。
 
 ### 4.2 生命周期和状态
 
-- `Engine`：进程级共享，只读加载 `.yvp` 和 n-gram。
-- `Session`：每个 TSF 文档上下文独立，保存代码缓冲、光标、分段和候选页。
+- `Engine`：后端进程级共享，只读加载 `.yvp` 和 n-gram，由 `yivacy-engine` 的单一会话线程持有。
+- `Session`：每个 TSF 文档上下文独立，由后端按 `context_id` 持有；连接断开即回收。
 - `UserOverlay`：内存中的用户词频快照；提交事件进入无阻塞队列，由单一写线程批量写 SQLite。
-- `Snapshot`：一次动作产生的不可变候选快照，宿主复制后更新组合串和候选窗口。
+- `Snapshot`：后端一次动作产生的不可变状态；`yivacy-engine` 将其投影为 `SessionView` 后经引擎通道发送，桥不再看到内部类型。
 
 ```text
 Idle -> Composing -> CandidateVisible -> Selecting -> Commit -> Idle
@@ -212,7 +234,7 @@ Idle -> Composing -> CandidateVisible -> Selecting -> Commit -> Idle
 
 ### 5.1 技术决策
 
-基线选择 **Rust `windows` crate + `windows-core`** 作为输入服务技术栈。原因是：
+基线选择 **Rust `windows` crate + `windows-core`** 作为 TSF 桥技术栈。原因是：
 
 - 核心、Windows 宿主、构建、测试和发布都能由 Cargo 统一驱动。
 - `windows` crate 提供 Windows SDK 的类型化绑定，COM 接口签名在编译期暴露问题。
@@ -221,25 +243,31 @@ Idle -> Composing -> CandidateVisible -> Selecting -> Commit -> Idle
 
 TSF 的 COM 类使用 `#[implement(...)]` 和显式 `DllGetClassObject`/`DllCanUnloadNow`；所有 COM 回调只做事件转换、组合串更新和候选窗口刷新。若某个 TSF 接口在 windows-rs 绑定中存在缺口，只增加局部的 `windows-sys`/ABI 封装，保持宿主边界清晰。
 
-### 5.2 TSF 宿主职责
+### 5.2 TSF 桥职责
 
-TSF 实现范围：
+桥实现范围：
 
 - `ITfTextInputProcessor`/`ITfTextInputProcessorEx`：激活、停用、线程绑定。
-- `ITfKeyEventSink`：将 `OnTestKeyDown`、`OnKeyDown`、`OnKeyUp` 转为 `Action`。
+- `ITfKeyEventSink`：把 `OnTestKeyDown`、`OnKeyDown`、`OnKeyUp` 转成引擎通道动作；`OnTestKeyDown` 用缓存状态本地判定，不发起跨进程往返。
 - `ITfContextComposition`、`ITfComposition`：创建、更新和结束组合串。
-- 焦点、文档上下文和 session 生命周期管理。
+- 焦点、文档上下文和后端会话生命周期管理：每个上下文一条后端会话，断开即回收。
+- 引擎通道客户端：一条连接内严格一请求一响应，100 ms 请求超时，后台监控线程负责重连与代次（generation）发布。
 - COM 类工厂、语言 profile 注册、卸载和故障保护。
+- 候选窗口传输：把后端视图与 `GetTextExt` 锚点组成 `CandidateSnapshot` 发给窗口进程。
 
-候选窗口使用独立的 Tauri 2/WebView2 进程。TSF 只通过版本化命名管道发送不可变候选快照和屏幕锚点，Tauri 前端负责候选列表布局、主题、DPI、鼠标点击和显示隐藏；动作回传时携带 `context_id`、`revision` 和 `candidate_id`，由 TSF/runtime 再次校验。
+桥不持有算法状态、不读文件、不写用户数据、不创建进程。后端不可用时桥把按键交回宿主，并把正在组合的预编辑文本原样上屏。
+
+候选窗口使用独立的 Tauri 2/WebView2 进程。桥只通过版本化命名管道发送不可变候选快照和屏幕锚点，Tauri 前端负责候选列表布局、主题、DPI、鼠标点击和显示隐藏；动作回传时携带 `context_id`、`revision` 和 `candidate_id`，由后端会话再次校验。
 
 处理流程：
 
 ```text
 TSF key event
-  -> KeyStroke / Action
-  -> yivacy_session_handle()
-  -> Snapshot
+  -> KeyStroke / EngineAction
+  -> 本地策略判定（是否需要接管）
+  -> engine channel Input{context_id, revision, action}
+  -> 后端 Session::handle
+  -> SessionView (preedit_utf16 / cursor / commit / candidates)
   -> SetText / SetSelection
   -> candidate popup update
   -> commit or keep composition
@@ -249,21 +277,28 @@ TSF key event
 
 ### 5.3 设置工具
 
-设置程序采用 Tauri 2 + React/TypeScript，运行在独立进程，不参与按键热路径。首版页面只包含：profile 选择、词典导入/启用/禁用、用户词典编辑、导入导出、隐私开关、诊断日志和重载。
+设置程序采用 Tauri 2 + React/TypeScript，与候选窗口同属前端部分，运行在独立进程，不参与按键热路径。首版页面只包含：profile 选择、词典导入/启用/禁用、用户词典编辑、导入导出、隐私开关、诊断日志和重载。
 
-输入服务和设置程序之间使用版本化本地 IPC 或 `yivacy-cli` 子进程，不共享 SQLite 连接。设置变更写入临时文件并原子替换，再通过命名事件通知 TSF 重载。
+设置程序与算法后端进程之间使用 `yivacy-ipc::settings` 的版本化请求信封，不经过桥、不共享 SQLite 连接。后端按请求服务：路径 alias 先校验再 canonicalize，落在数据目录白名单内，长操作返回 job id 供轮询。
 
 ### 5.4 Agent 开发工作流
 
 ```text
-cargo xtask check       # Rust workspace、格式和 lint
-cargo xtask build-pack  # 导入 Rime 词典并生成 .yvp
-cargo xtask test-core   # golden、算法和性能测试
-cargo xtask build-win   # Windows TSF cdylib + Tauri settings
-cargo xtask register    # 测试机注册/卸载 TSF profile
+cargo xtask check              # 格式、依赖缝与 workspace 检查
+cargo xtask check-boundaries   # 三端依赖方向强制
+cargo xtask package            # 构建全部产物到 artifacts/ 并写 manifest.json
+cargo xtask build-pack         # 导入 Rime 词典并生成 .yvp
+cargo xtask test-core          # golden、算法和性能测试
+cargo xtask build-win          # Windows TSF cdylib
+.\tools\dev\engine.ps1         # 只重启算法后端（落地到 artifacts/）
+.\tools\dev\bridge.ps1         # 重建桥并重新加载（需重启 TSF 宿主）
+.\tools\dev\ui.ps1             # 只重启候选窗口
+.\tools\dev\status.ps1         # artifacts 内容与三端当前构建
 ```
 
-核心测试可以在不启动 TSF 的情况下运行；Windows 集成测试使用一个最小 Win32 编辑框宿主验证组合串、提交和候选窗口。这样 Agent 每次改动都有可重复的编译、单元、golden 和集成检查。
+三端各自的开发循环都只重建并重启自己那一段，其余两段继续运行；最终交付物统一落在 `artifacts/`：`yivacy-engine.exe`、`yivacy_tsf.dll`、`yivacy-candidate-ui.exe`（release 时资源内嵌）、`yivacy.exe` 与 `manifest.json`。
+
+核心测试可以在不启动 TSF 的情况下运行；跨进程契约由 `yivacy-engine` 的 `engine_pipe` 集成测试和 `yivacy-tsf` 的 `engine_process_pairing` 测试覆盖；Windows 集成测试使用一个最小 Win32 编辑框宿主验证组合串、提交和候选窗口。这样 Agent 每次改动都有可重复的编译、单元、golden、依赖缝和集成检查。
 
 ## 6. 数据和用户学习
 

@@ -1,0 +1,11 @@
+# 前端（Tauri + Vite，独立 cargo workspace）
+# 依赖与页面产物由 Vite/npm 生成，Tauri 的目标目录与生成物同理；
+# 源码在 src/ 与 src-tauri/src/，配置在 package.json、vite.config.ts、src-tauri/tauri.conf.json。
+
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Tauri 图标资源由工具生成/拷贝；如需把它们纳入版本控制，删掉这一行即可。
+src-tauri/icons/

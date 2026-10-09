@@ -1,38 +1,59 @@
 # Yivacy IME：Windows TSF 与设置工具落地
 
-本文件把 Windows 首发前端拆成宿主、组合串、候选窗口、注册安装和设置进程五个边界。TSF 只适配平台；输入规则、候选排序和用户学习仍由 Rust runtime 负责。
+本文件把 Windows 首发前端拆成后端进程、TSF 桥、候选窗口、注册安装和设置进程五个边界。TSF 只适配平台；输入规则、候选排序和用户学习由独立的后端进程负责。
+
+## 0. 进程与重启范围
+
+三部分各自独立编译和重启，各占 `src/` 下的一个目录，之间只通过 `src/shared/ipc`（包名 `yivacy-ipc`）的版本化契约通信：
+
+| 部分 | 目录 | 工件 | 开发循环 | 重启影响 |
+| --- | --- | --- | --- | --- |
+| 算法后端 | `src/engine/` | `yivacy-engine.exe` | `.\tools\dev\engine.ps1` | 只重启后端；桥自动重连，宿主与候选窗不受影响 |
+| TSF 桥 | `src/tsf/` | `yivacy_tsf.dll` | `.\tools\dev\bridge.ps1` | 需重启 TSF 宿主（ctfmon 与各宿主进程映射着 DLL） |
+| 候选窗口 | `src/ui/` | `yivacy-candidate-ui.exe` | Vite HMR 或 `.\tools\dev\ui.ps1` | 只重启窗口；后端与桥继续运行 |
+
+约束：
+
+- 桥不创建进程，也不做文件 I/O；后端进程由开发者或后续安装器启动。
+- 桥只编译 `src/shared/ipc`。共享 `yivacy-types` 会让任何算法改动触发 DLL 重建，从而要求 TSF 宿主重启。
+- 构建产物集中在 `artifacts/`，它同时是开发机上的唯一运行位置：三个 dev 脚本各自构建后把自己的产物刷到该目录并从那里启动；注册的 DLL 也指向 `artifacts\yivacy_tsf.dll`，因此注册路径不随 cargo target 目录变化。
+- `cargo xtask package [--debug]` 一次构建全部四件产物（含默认 release、前端资源内嵌的候选窗与 `yivacy.exe`），并写出 `manifest.json`（profile、构建时间、git head、每个文件 SHA-256、三个通道协议版本）。
+- `.\tools\dev\status.ps1` 报告三端当前运行的构建（artifacts 各文件与 manifest、后端 pid/启动时间、注册表指向的 DLL、窗口进程、本地管道、后端 status 响应）。
 
 ## 1. 线程和 COM 模型
 
 - TSF DLL 不创建全局 UI 线程来处理按键；每个 TSF 文档上下文绑定到宿主线程，在该线程完成 COM 回调要求的上下文读写。
 - COM 对象使用 `#[implement]` 生成，类工厂显式实现 `DllGetClassObject` 和 `DllCanUnloadNow`；所有引用计数、线程模型和卸载状态有集成测试。
 - `ITfThreadMgr` 激活后创建 thread manager event sink、key event sink 和 compartment event sink；停用时按注册逆序解除连接点。
-- runtime engine 可以跨 session 共享，但 Session 不跨 TSF 文档上下文共享。设置 IPC、SQLite 写线程和候选绘制不在 key sink 中同步等待。
+- 后端进程用单一线程持有 `Engine` 与全部 `Session`，满足 `Session` 的创建线程约束；设置 IPC、SQLite 写线程和候选绘制都不在 key sink 中同步等待。
+- 每个 TextService 实例（每个 TSF 线程一份）持有一条引擎通道连接，连接内严格一请求一响应；连接断开即由后端回收该连接的会话。
 
 ## 2. 按键处理顺序
 
-当前 `yivacy-tsf` 已实现 COM activation、每个 `ITfContext` 独立 session、`ITfKeyEventSink` 的 TestKey/KeyDown 路由，以及同步 edit session。候选窗口由独立 Tauri/WebView2 UI 渲染，同一份不可变 snapshot 通过版本化本地 IPC 发送。
+当前 `yivacy-tsf` 已实现 COM activation、每个 `ITfContext` 一条后端会话、`ITfKeyEventSink` 的 TestKey/KeyDown 路由，以及同步 edit session。候选窗口由独立 Tauri/WebView2 UI 渲染，同一份不可变 snapshot 通过版本化本地 IPC 发送。
 
 ```text
 OnTestKeyDown
-  -> 判断 profile 是否消费
-  -> 返回是否接管
+  -> 读缓存的 composing 状态，本地判定是否接管（不发起 IPC、不创建会话）
+  -> 检测到后端失联时先结束遗留组合串
 
 OnKeyDown
   -> 读取 virtual key / modifiers / unicode
-  -> 转换为 Action
-  -> Session::handle
-  -> 应用 Snapshot
+  -> 转换为 EngineAction
+  -> 需要时 Attach 后端会话，发送 Input{revision, action}
+  -> 应用 SessionView（组合串、光标、提交文本）
+  -> 转发候选 snapshot
   -> 标记 key handled
 ```
 
 规则：
 
-1. `OnTestKeyDown` 只能做无副作用判断，不推进代码缓冲、不学习、不刷新窗口。
+1. `OnTestKeyDown` 在会话健康时无副作用：答案来自缓存状态，不做跨进程往返；唯一的例外是后端失联后的恢复，它不消费按键。
 2. 系统快捷键、AltGr、Ctrl/Alt/Win 组合和应用保留键先走 profile/平台白名单；不消费的键交给宿主。
-3. 只在 `OnKeyDown` 成功生成快照后返回 handled；异常时恢复旧快照并交回宿主，避免吞键。
+3. 只在 `OnKeyDown` 成功生成并应用视图后返回 handled；后端无法应答（未运行、崩溃、超时、协议不匹配）时返回 false 并把键交回宿主，避免吞键。
 4. `OnKeyUp` 只更新需要长按或修饰键状态的 profile，不触发候选重排。
 5. 重入时使用 session revision；旧回调不能覆盖新快照。
+6. 后端失联时，正在组合的预编辑文本原样上屏并结束组合串，随后按键透传；后端恢复后该上下文在下次按键时重新 Attach 全新会话。
 
 ## 3. 组合串更新
 
@@ -113,22 +134,24 @@ IPC 约束：
 - 仅监听当前用户 SID 的本地端点，启动时随机生成 session token；请求带 protocol version、request id 和 deadline。
 - 每个请求限制大小、执行时间和并发数；长导入返回 job id，设置程序轮询状态，不阻塞窗口。
 - 返回结构只包含诊断、计数和路径别名；原始词文本只有在用户主动编辑或导出时返回。
-- 输入服务不接受来自设置 UI 的任意 SQL、文件路径或动态代码；所有路径通过 allowlist 和 canonicalize 校验。
-- IPC 失败不会让 TSF 重启；设置程序可以重新连接，输入服务继续使用当前配置。
+- 设置请求由后端进程服务，桥不参与该通道；后端不接受任意 SQL、文件路径或动态代码，所有路径通过 allowlist 和 canonicalize 校验。
+- IPC 失败不会让 TSF 重启；设置程序可以重新连接，后端继续使用当前配置。
 
 ## 8. 热重载和恢复
 
-设置更新触发本地命名事件。TSF 收到事件后执行：
+后端进程是算法的唯一宿主，因此重新加载由它的生命周期完成：
 
 ```text
-mark reload_pending
-wait until active edit session ends (<= 200 ms)
-load and verify new manifest/pack
-swap Engine for new sessions
-keep existing sessions on old Engine
+developer restarts yivacy-engine (tools\dev\engine.ps1)
+  -> 旧连接断开，后端回收该连接的会话
+  -> 桥在下一次按键回调检测到连接变化
+  -> 结束遗留组合串（预编辑文本原样上屏）并清空缓存视图
+  -> 监控线程重连后，上下文在下次按键时 Attach 全新会话
 ```
 
-如果新包校验失败，保留旧 engine，设置 UI 显示诊断。若输入服务崩溃，系统重新激活 TSF 后从最后一个 verified manifest 启动；用户 profile 和学习数据库不在 DLL 进程内缓存未提交写入。
+如果新包校验失败，`yivacy-engine` 以退出码 4 结束并保留旧进程；桥在无后端时把按键交回宿主。若后端崩溃，桥不吞键，`tools\dev\status.ps1` 显示后端不在运行；重新启动后输入立即恢复。用户 profile 和学习数据库不在 DLL 进程内缓存未提交写入。
+
+引擎通道的请求/响应契约见 `yivacy-ipc::engine`：连接首帧必须是 `Hello`（带 protocol version、client id、client build），版本不匹配由双方各自拒绝；`Attach` 幂等；`Input` 携带 revision，陈旧 revision 返回可读错误码；连接断开即回收会话；单帧上限 64 KiB，单引擎上下文上限 256。
 
 ## 9. 设置页范围
 
@@ -147,9 +170,18 @@ keep existing sessions on old Engine
 仓库提供最小 Win32 harness：启动指定 profile、发送确定性按键序列、读取 composition/candidate/commit 事件并输出 JSON。开发命令：
 
 ```text
-cargo xtask register --dev
+cargo xtask package [--debug]                # 构建全部产物到 artifacts/ + manifest.json
+cargo xtask check-boundaries                 # 强制三端依赖缝
+.\tools\dev\engine.ps1                       # 重建并重启后端进程（落地到 artifacts/）
+.\tools\dev\bridge.ps1 [-Register -Activate] # 重建 DLL 并重新加载（需重启 TSF 宿主）
+.\tools\dev\ui.ps1 [-Preview]                # 只重启候选窗口（dev 构建，依赖 Vite）
+.\tools\dev\status.ps1                       # artifacts 内容与三端当前运行的构建
+.\tools\dev\windows-tsf-smoke.ps1            # WinForms 宿主端到端验收（报告写到 build/）
 cargo xtask tsf-harness --profile pinyin --script tests/fixtures/basic.json
+cargo xtask register --dev
 cargo xtask unregister --dev
 ```
 
-harness 不依赖 Office 或浏览器，先覆盖状态机和 UTF-16 边界；应用兼容测试再使用真实宿主。
+`windows-tsf-smoke.ps1` 需要 profile 已注册、后端与候选窗已启动；先后端在/不在两种状态各跑一次，分别验证提交路径与"无后端时不吞键"。
+
+harness 不依赖 Office 或浏览器，先覆盖状态机和 UTF-16 边界；应用兼容测试再使用真实宿主。跨进程契约由 `yivacy-engine` 的 `engine_pipe` 集成测试（真实进程 + 重启恢复）与 `yivacy-tsf` 的 `engine_process_pairing` 测试（真实桥客户端 + 真实后端）覆盖，两者都不需要启动 TSF。

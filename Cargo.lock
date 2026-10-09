@@ -590,6 +590,10 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "yivacy-cli"
@@ -600,6 +604,7 @@ dependencies = [
  "windows",
  "yivacy-compile",
  "yivacy-dict",
+ "yivacy-ipc",
  "yivacy-pack",
  "yivacy-profile",
  "yivacy-runtime",
@@ -631,6 +636,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-engine"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "yivacy-ipc",
+ "yivacy-pack",
+ "yivacy-runtime",
+ "yivacy-types",
+]
+
+[[package]]
 name = "yivacy-ffi"
 version = "0.1.0"
 dependencies = [
@@ -657,7 +673,6 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "yivacy-harness",
- "yivacy-runtime",
 ]
 
 [[package]]
@@ -666,6 +681,14 @@ version = "0.1.0"
 dependencies = [
  "yivacy-profile",
  "yivacy-types",
+]
+
+[[package]]
+name = "yivacy-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -708,24 +731,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-settings"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "yivacy-tsf"
 version = "0.1.0"
 dependencies = [
  "serde",
  "windows",
  "windows-core",
- "yivacy-ffi",
- "yivacy-runtime",
- "yivacy-settings",
- "yivacy-types",
+ "yivacy-ipc",
 ]
 
 [[package]]

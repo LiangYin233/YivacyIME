@@ -1,23 +1,26 @@
-# Rust build outputs
-/target/
-/build/
+# 通用忽略规则。各部件自己的产物由所在目录的 .gitignore 负责：
+#   src/ui/.gitignore        前端依赖与打包产物
+#   artifacts/.gitignore     打包交付物
+#   build/.gitignore         本机临时目录（pack、日志、验收报告）
 
-# Windows and editor artifacts
-Thumbs.db
-Desktop.ini
+# Rust workspace 目标目录：src/engine 与 src/tsf 的产物都落在这里
+/target/
+
+# 本机运行产物
+*.log
+*.tmp
+*.yvp.tmp
+
+# 编辑器
 .vs/
-.idea/
 .vscode/
+.idea/
 *.user
 *.suo
+*.swp
+*~
 
-# Temporary pack and working files
-*.yvp.tmp
-*.tmp
-
-# Tauri/Vite frontend dependencies and bundles
-tools/yivacy-candidate-ui/node_modules/
-tools/yivacy-candidate-ui/dist/
-tools/yivacy-candidate-ui/src-tauri/target/
-tools/yivacy-candidate-ui/src-tauri/gen/
-tools/yivacy-candidate-ui/src-tauri/icons/
+# Windows 资源管理器
+Thumbs.db
+Desktop.ini
+*.lnk

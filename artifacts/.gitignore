@@ -1,0 +1,5 @@
+# 打包交付物：由 `cargo xtask package`（默认 release，`--debug` 可选）生成。
+# 内容自洽，可整个目录拷到别的机器运行；manifest.json 记录构建配置与哈希，因此不入版本控制。
+
+*
+!.gitignore

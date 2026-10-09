@@ -138,10 +138,25 @@ artifacts/
   yivacy_tsf.dll             # Windows TSF bridge (register this absolute path)
   yivacy-candidate-ui.exe    # candidate window (page embedded in release)
   yivacy.exe                 # CLI: tsf register|unregister|activate, engine status|stop, dictionaries
+  install.ps1                # generated register/install/run script for exactly this build
   manifest.json              # profile, build time, git head, per-file size and SHA-256, channel protocol versions
 ```
 
-Run the packaged product:
+Every package run also writes `install.ps1`, which is the script the folder is meant to be used through:
+
+```powershell
+.\artifacts\install.ps1              # register this build (needs elevation) and start backend + window
+.\artifacts\install.ps1 -Install     # copy to %LOCALAPPDATA%\YivacyIME\bin, register that copy, then start
+.\artifacts\install.ps1 -NoStart     # register only
+.\artifacts\install.ps1 -Stop        # stop backend and window
+.\artifacts\install.ps1 -Unregister  # remove the profile and product-owned registry keys
+```
+
+Registration writes HKCU and calls the TSF profile and category APIs, so it needs an elevated PowerShell; starting the parts does not, and the script says so instead of failing halfway. After a DLL change, restart `ctfmon` and the applications that already loaded the old copy, or sign out and back in. `-Install` keeps the registered path in `%LOCALAPPDATA%` so a later `cargo xtask package` can overwrite the build folder while the product keeps running.
+
+The script source lives in [`tools/packaging/install.ps1`](tools/packaging/install.ps1); the packaged copy only adds a header naming the build (profile, UTC time, git head) so a folder that was copied elsewhere still says which build it holds.
+
+Run the packaged product by hand instead:
 
 ```powershell
 .\artifacts\yivacy-engine.exe --log build\engine.log     # 1. backend

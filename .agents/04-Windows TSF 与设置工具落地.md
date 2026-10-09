@@ -17,7 +17,8 @@
 - 桥不创建进程，也不做文件 I/O；后端进程由开发者或后续安装器启动。
 - 桥只编译 `src/shared/ipc`。共享 `yivacy-types` 会让任何算法改动触发 DLL 重建，从而要求 TSF 宿主重启。
 - 构建产物集中在 `artifacts/`，它同时是开发机上的唯一运行位置：三个 dev 脚本各自构建后把自己的产物刷到该目录并从那里启动；注册的 DLL 也指向 `artifacts\yivacy_tsf.dll`，因此注册路径不随 cargo target 目录变化。
-- `cargo xtask package [--debug]` 一次构建全部四件产物（含默认 release、前端资源内嵌的候选窗与 `yivacy.exe`），并写出 `manifest.json`（profile、构建时间、git head、每个文件 SHA-256、三个通道协议版本）。
+- `cargo xtask package [--debug]` 一次构建全部四件产物（含默认 release、前端资源内嵌的候选窗与 `yivacy.exe`），写出 `manifest.json`（profile、构建时间、git head、每个文件 SHA-256、三个通道协议版本），并把版本化的注册/安装/运行脚本 [`tools/packaging/install.ps1`](../tools/packaging/install.ps1) 写到 `artifacts\install.ps1`（仅多一段标明本次构建的头部）。
+- `artifacts\install.ps1` 是这套产物的使用入口：默认校验文件齐全 → 检查注册路径是否就是本目录的 DLL →（需要时，用管理员）`tsf unregister/register/activate` → 启动后端与候选窗并打印后端状态；另有 `-Install`（复制到 `%LOCALAPPDATA%\YivacyIME\bin` 并注册该副本，之后重新打包不会与运行中的进程抢文件）、`-Stop`、`-Unregister`、`-NoStart`、`-Foreground`。首次注册后需重启 ctfmon 与已加载旧 DLL 的宿主，或注销重登。
 - `.\tools\dev\status.ps1` 报告三端当前运行的构建（artifacts 各文件与 manifest、后端 pid/启动时间、注册表指向的 DLL、窗口进程、本地管道、后端 status 响应）。
 
 ## 1. 线程和 COM 模型

@@ -24,7 +24,7 @@ The bridge is one of three parts and lives in `src/tsf` (the crate root is that 
 .\tools\dev\bridge.ps1                       # rebuild and stage artifacts\yivacy_tsf.dll
 ```
 
-`artifacts/` is the single runtime location, so the registered path is always `artifacts\yivacy_tsf.dll` and never a cargo target directory. By hand:
+`artifacts/` is the single runtime location, so the registered path is always `artifacts\yivacy_tsf.dll` and never a cargo target directory. `cargo xtask package` writes `artifacts\install.ps1` for exactly that: run it elevated to register this build and start the backend plus the window (`-Stop`, `-Unregister`, `-Install`, `-NoStart` switch the other behaviours). By hand:
 
 ```powershell
 cargo build -p yivacy-tsf -p yivacy-cli --locked --offline

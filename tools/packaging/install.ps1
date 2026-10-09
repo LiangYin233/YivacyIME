@@ -7,9 +7,13 @@
     with the four binaries, so it always matches the build that sits next to it.
 
     Default action: make sure the staged bridge DLL is the registered one, then
-    start the backend and the candidate window. Registration writes HKCU and
-    calls the TSF profile and category APIs, so it needs an elevated PowerShell;
-    starting the parts does not.
+    activate the Yivacy profile in the interactive user session. Registration
+    writes HKCU and calls the TSF profile and category APIs, so it needs an
+    elevated PowerShell; activation runs at the same integrity level as ctfmon.
+
+    The TSF bridge starts the engine and candidate window when Windows activates
+    the profile. The installer only registers the profile and does not own their
+    runtime lifetime.
 
     After the DLL changes, applications that already loaded the old copy
     (ctfmon, Notepad, Word, browsers) must be restarted - or sign out and back in
@@ -24,28 +28,16 @@
     Unregister the TSF profile and remove the product-owned HKCU keys. User
     dictionaries and learning data are never touched.
 
-.PARAMETER Stop
-    Stop the backend process and the candidate window.
-
-.PARAMETER NoStart
-    Register only; do not start the backend or the window.
-
-.PARAMETER Foreground
-    Run the backend in this console instead of hidden, so its log stays visible.
-
 .EXAMPLE
     .\install.ps1
     .\install.ps1 -Install
-    .\install.ps1 -Stop
     .\install.ps1 -Unregister
 #>
 [CmdletBinding()]
 param(
     [switch]$Install,
     [switch]$Unregister,
-    [switch]$Stop,
-    [switch]$NoStart,
-    [switch]$Foreground
+    [string]$TaskName
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,20 +55,49 @@ function Test-Elevated {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+function Relaunch-Elevated {
+    $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $arguments = @(
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        ('"{0}"' -f $PSCommandPath)
+    )
+    if ($Install) { $arguments += "-Install" }
+    if ($Unregister) { $arguments += "-Unregister" }
+    Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
+}
+
+if (-not $TaskName -and -not (Test-Elevated)) {
+    Write-Output "requesting administrator permission..."
+    Relaunch-Elevated
+    exit 0
+}
+
 function Get-RegisteredDll {
     if (Test-Path $clsidKey) { return (Get-ItemProperty $clsidKey).'(default)' }
     return $null
 }
 
-function Stop-Part {
-    foreach ($name in @("yivacy-engine", "yivacy-candidate-ui")) {
-        $process = Get-Process $name -ErrorAction SilentlyContinue
-        if ($process) {
-            $process | Stop-Process -Force
-            Write-Output "stopped $name (pid $($process[0].Id))"
-        }
+function Remove-SetupTask {
+    if ($TaskName) {
+        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
-    Start-Sleep -Milliseconds 200
+}
+
+function Start-InteractiveSetup {
+    $taskName = "YivacyIME-Setup-$PID"
+    $taskScript = if ($Install) { Join-Path $root "install.ps1" } else { $PSCommandPath }
+    $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -TaskName `"$taskName`""
+    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $root
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $task = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
+    Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+    Write-Output "registered the profile; continuing in the interactive user session"
 }
 
 $root = $source
@@ -85,8 +106,6 @@ if ($Install) { $root = Join-Path $env:LOCALAPPDATA "YivacyIME\bin" }
 $cli = Join-Path $root $cliName
 if (-not (Test-Path $cli)) { $cli = Join-Path $source $cliName }
 $dll = Join-Path $root $dllName
-$engine = Join-Path $root $engineName
-$window = Join-Path $root $windowName
 
 if ($Unregister) {
     if (-not (Test-Elevated)) {
@@ -99,12 +118,6 @@ if ($Unregister) {
     exit 0
 }
 
-if ($Stop) {
-    Stop-Part
-    Write-Output "backend and candidate window stopped; keys now pass to the host application"
-    exit 0
-}
-
 foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
     if (-not (Test-Path (Join-Path $source $name))) {
         Write-Output "$name is missing from $source; run cargo xtask package to build the product"
@@ -114,7 +127,6 @@ foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
 
 if ($Install) {
     New-Item -ItemType Directory -Force $root | Out-Null
-    Stop-Part
     foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
         Copy-Item (Join-Path $source $name) (Join-Path $root $name) -Force
     }
@@ -134,42 +146,27 @@ if ($registered -ne $dll) {
         Write-Output ("  & '{0}'{1}" -f $PSCommandPath, $(if ($Install) { " -Install" } else { "" }))
         exit 3
     }
-    Stop-Part
     & $cli tsf unregister | Out-Null
     & $cli tsf register $dll
     if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"; exit 4 }
-    & $cli tsf activate
-    if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf activate failed (exit $LASTEXITCODE)"; exit 4 }
-    Write-Output "registered $dll and activated the Yivacy Pinyin profile"
-    Write-Output "restart ctfmon and every application that already loaded the old DLL, or sign out and back in"
+    Write-Output "registered $dll"
 } else {
     Write-Output "profile already registered for this copy: $dll"
 }
 
-if ($NoStart) { exit 0 }
-
-Stop-Part
-$log = Join-Path $env:TEMP "yivacy-engine.log"
-if ($Foreground) {
-    Write-Output "running $engine --log $log (Ctrl+C stops the backend)"
-    & $engine --log $log
-    exit $LASTEXITCODE
+if ((Test-Elevated) -and -not $TaskName) {
+    Start-InteractiveSetup
+    exit 0
 }
 
-$backend = Start-Process -FilePath $engine -ArgumentList @("--log", $log) -PassThru -WindowStyle Hidden
-Write-Output "backend started (pid $($backend.Id)), log $log"
-$candidate = Start-Process -FilePath $window -WorkingDirectory $root -PassThru -WindowStyle Hidden
-Write-Output "candidate window started (pid $($candidate.Id))"
-
-Start-Sleep -Milliseconds 600
-$status = & $cli engine status 2>$null
-if ($LASTEXITCODE -eq 0) {
-    try {
-        $parsed = $status | ConvertFrom-Json
-        Write-Output ("backend answering: build {0}, profile {1}, sessions {2}" -f $parsed.engine_build, $parsed.profile_id, $parsed.session_count)
-    } catch {
-        Write-Output "backend answered, but its status could not be read"
-    }
-} else {
-    Write-Output "backend is not answering yet; check $log"
+& $cli tsf activate
+if ($LASTEXITCODE -ne 0) {
+    Remove-SetupTask
+    Write-Output "yivacy tsf activate failed (exit $LASTEXITCODE)"
+    exit 4
 }
+Write-Output "activated the Yivacy Pinyin profile"
+Write-Output "the TSF bridge will start the engine and candidate window when the profile is loaded"
+Remove-SetupTask
+
+exit 0

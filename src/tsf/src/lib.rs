@@ -38,15 +38,20 @@ mod windows_tsf {
     use super::transport::CandidateTransport;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
+    use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
     use windows::Win32::Foundation::{
-        CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
+        GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_ALREADY_EXISTS,
+        E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
     };
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, HKL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
     };
@@ -56,7 +61,8 @@ mod windows_tsf {
         ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
         ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
         GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END,
-        TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION, TF_SELECTIONSTYLE,
+        TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
+        TF_SELECTION, TF_SELECTIONSTYLE,
     };
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
@@ -528,6 +534,7 @@ mod windows_tsf {
             self.contexts.borrow_mut().clear();
             self.generation.set(0);
             self.thread_id.set(thread_id);
+            ensure_runtime_processes();
 
             let manager = thread_manager.ok()?.clone();
             let key_sink: ITfKeyEventSink = self.to_interface();
@@ -780,7 +787,6 @@ mod windows_tsf {
         };
 
         let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
-        let text_ext_range = range.clone();
         if let Some(commit) = &update.commit_utf16 {
             unsafe { range.SetText(ec, 0, commit)? };
             unsafe { current.EndComposition(ec)? };
@@ -809,11 +815,17 @@ mod windows_tsf {
                 context.SetSelection(ec, &[selection])
             })?;
         }
-        if let Ok(view) = unsafe { context.GetActiveView() } {
-            let mut rect = RECT::default();
-            let mut clipped = false.into();
-            if unsafe { view.GetTextExt(ec, &text_ext_range, &mut rect, &mut clipped) }.is_ok() {
-                *anchor.borrow_mut() = rect;
+        if !update.end_composition && update.commit_utf16.is_none() {
+            if let Ok(view) = unsafe { context.GetActiveView() } {
+                // GetTextExt must use a range fetched after SetText; the range
+                // captured before the update can be empty for the first key.
+                let text_ext_range = unsafe { current.GetRange() }?;
+                let mut rect = RECT::default();
+                let mut clipped = false.into();
+                if unsafe { view.GetTextExt(ec, &text_ext_range, &mut rect, &mut clipped) }.is_ok()
+                {
+                    *anchor.borrow_mut() = rect;
+                }
             }
         }
         Ok(())
@@ -949,6 +961,97 @@ mod windows_tsf {
         }
     }
 
+    fn current_module_path() -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::System::LibraryLoader::{
+            GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        };
+
+        let mut module = windows::Win32::Foundation::HMODULE::default();
+        let address = DllGetClassObject as *const () as *const u16;
+        unsafe {
+            if GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                    | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                PCWSTR(address),
+                &mut module,
+            )
+            .is_err()
+            {
+                return None;
+            }
+        }
+        let mut path = [0u16; 32768];
+        let length = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
+        if length == 0 || length >= path.len() {
+            return None;
+        }
+        Some(PathBuf::from(std::ffi::OsString::from_wide(
+            &path[..length],
+        )))
+    }
+
+    fn ensure_runtime_processes() {
+        let Some(module_path) = current_module_path() else {
+            tsf_debug("runtime launch skipped: module path unavailable");
+            return;
+        };
+        let Some(directory) = module_path.parent() else {
+            tsf_debug("runtime launch skipped: module directory unavailable");
+            return;
+        };
+        let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime-v1\0".encode_utf16().collect();
+        let mutex =
+            unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
+        let Ok(mutex) = mutex else {
+            tsf_debug("runtime launch skipped: mutex creation failed");
+            return;
+        };
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        let _runtime_mutex = mutex;
+
+        let log_path = std::env::temp_dir().join("yivacy-engine.log");
+        let engine_path = directory.join("yivacy-engine.exe");
+        if engine_path.is_file() {
+            let result = Command::new(&engine_path)
+                .arg("--log")
+                .arg(&log_path)
+                .current_dir(directory)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn();
+            match result {
+                Ok(_) => tsf_debug("runtime engine started"),
+                Err(error) => tsf_debug(&format!("runtime engine start failed: {error}")),
+            }
+        } else {
+            tsf_debug("runtime engine not found beside TSF DLL");
+        }
+
+        let window_path = directory.join("yivacy-candidate-ui.exe");
+        if window_path.is_file() {
+            let result = Command::new(&window_path)
+                .current_dir(directory)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(0x0800_0000)
+                .spawn();
+            match result {
+                Ok(_) => tsf_debug("runtime candidate window started"),
+                Err(error) => tsf_debug(&format!("runtime candidate window start failed: {error}")),
+            }
+        } else {
+            tsf_debug("runtime candidate window not found beside TSF DLL");
+        }
+    }
+
     /// Activates the registered Yivacy profile for the current TSF session.
     pub fn activate_current_user() -> windows::core::Result<()> {
         use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -964,7 +1067,7 @@ mod windows_tsf {
                     &CLSID_YIVACY_IME,
                     &GUID_YIVACY_PINYIN_PROFILE,
                     HKL::default(),
-                    0,
+                    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE | TF_IPPMF_FORSESSION,
                 )
             }
         })();

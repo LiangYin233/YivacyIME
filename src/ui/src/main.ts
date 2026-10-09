@@ -27,8 +27,17 @@ function send(action: unknown) {
   }
 }
 
+function uiDebug(message: string) {
+  try {
+    console.debug(`[yivacy-candidate] ${message}`);
+  } catch {
+    // Console access can be unavailable in a restricted WebView.
+  }
+}
+
 function render(snapshot: CandidateSnapshot) {
   current = snapshot;
+  uiDebug(`snapshot revision=${snapshot.revision} visible=${snapshot.visible} candidates=${snapshot.candidates.length}`);
   document.body.classList.toggle("preview", snapshot.context_id === "preview");
   document.body.classList.toggle("hidden", !snapshot.visible || snapshot.candidates.length === 0);
   root.replaceChildren();
@@ -64,12 +73,17 @@ window.addEventListener("message", (event) => {
 });
 
 if ("__TAURI_INTERNALS__" in window) {
-  void listen<CandidateSnapshot>("candidate-snapshot", (event) => render(event.payload));
+  void listen<CandidateSnapshot>("candidate-snapshot", (event) => render(event.payload))
+    .then(() => uiDebug("candidate-snapshot listener ready"))
+    .catch((error) => uiDebug(`candidate-snapshot listener failed: ${String(error)}`));
   void invoke<CandidateSnapshot | null>("get_candidate_snapshot")
     .then((snapshot) => {
+      uiDebug(`initial snapshot ${snapshot ? "loaded" : "empty"}`);
       if (snapshot) render(snapshot);
     })
-    .catch(() => undefined);
+    .catch((error) => uiDebug(`initial snapshot failed: ${String(error)}`));
+} else {
+  uiDebug("Tauri internals unavailable");
 }
 
 render({ protocol_version: 1, context_id: "preview", revision: 1, visible: false, page_index: 0, page_count: 0, anchor: { left: 0, top: 0, right: 0, bottom: 0 }, candidates: [] });

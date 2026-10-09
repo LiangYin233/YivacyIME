@@ -182,11 +182,11 @@ The Windows product is three processes and libraries that compile and restart in
 - `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, engine pid and start time, the registered bridge DLL, the window process, the local pipes, and the backend's own status response.
 - `cargo run --package yivacy-cli -- engine status|stop [--pipe <name>]` queries or stops the backend over the engine channel.
 
-The candidate endpoint serves one bridge connection at a time. If a host process still holds a bridge instance from a previous build while the registered DLL path changes, restart that host (or sign out and back in) so the old instance lets go of the pipe; the window stays hidden until the live bridge connects.
+The TSF bridge starts the packaged engine and candidate window from the registered DLL directory when the profile is activated. The candidate endpoint serves one bridge connection at a time. If a host process still holds a bridge instance from a previous build while the registered DLL path changes, restart that host (or sign out and back in) so the old instance lets go of the pipe; the window stays hidden until the live bridge connects.
 
-When the backend is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim. The backend is started by the developer (`engine.ps1`); the bridge never creates processes.
+When the backend is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim.
 
-`.\tools\dev\windows-tsf-smoke.ps1` is the end-to-end acceptance run: it opens a minimal WinForms host, activates the profile, types a key sequence, and reports what the host document, the candidate window, and the loaded DLL did. It needs the profile registered and the backend plus window running; the JSON report and the bridge log land in `build\`. Run it twice - with the backend running and stopped - to see the commit path and the no-key-swallowing path.
+`.\tools\dev\windows-tsf-smoke.ps1` is the end-to-end acceptance run: it opens a minimal WinForms host, activates the profile, types a key sequence, and reports what the host document, the candidate window, and the loaded DLL did. It verifies the runtime auto-start path and writes the JSON report and bridge log into `build\`.
 
 ## Ignore rules
 

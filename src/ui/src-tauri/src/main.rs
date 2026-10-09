@@ -261,11 +261,15 @@ fn main() {
             candidate_action
         ])
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("candidate") {
+                window.set_decorations(false)?;
+                window.set_always_on_top(true)?;
+            }
             let state = app.state::<CandidateState>().inner().clone();
             let preview_mode = std::env::args().any(|arg| arg == "--preview");
             if preview_mode {
                 if let Some(window) = app.get_webview_window("candidate") {
-                    window.set_decorations(true)?;
+                    window.set_decorations(false)?;
                     window.set_always_on_top(true)?;
                     window.show()?;
                     window.set_focus()?;

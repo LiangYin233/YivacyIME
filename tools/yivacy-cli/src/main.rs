@@ -59,11 +59,12 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command] if domain == "tsf" && command == "unregister" => {
             tsf_registration(false, None)
         }
+        [domain, command] if domain == "tsf" && command == "activate" => tsf_activate(),
         _ => {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate");
                 2
             }
         }
@@ -518,6 +519,30 @@ fn benchmark(sizes: &str) -> i32 {
         );
     }
     0
+}
+
+fn tsf_activate() -> i32 {
+    #[cfg(windows)]
+    {
+        match yivacy_tsf::activate_current_user() {
+            Ok(()) => {
+                println!("TSF profile activation succeeded");
+                0
+            }
+            Err(error) => {
+                eprintln!(
+                    "TSF profile activation failed (HRESULT 0x{:08x})",
+                    error.code().0 as u32
+                );
+                4
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("TSF profile activation requires a Windows host");
+        2
+    }
 }
 
 fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {

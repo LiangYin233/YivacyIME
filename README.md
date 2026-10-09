@@ -67,13 +67,24 @@ cargo run --package yivacy-harness-cli -- --script tests/fixtures/basic.json
 On Windows, registration is a separate developer step. Open an elevated PowerShell because the TSF profile/category manager may require administrator access, then register the DLL's absolute path:
 
 ```powershell
-cargo build --target x86_64-pc-windows-msvc -p yivacy-tsf --locked --offline
-$dll = (Resolve-Path .\target\x86_64-pc-windows-msvc\debug\yivacy_tsf.dll).Path
-cargo run --package yivacy-cli -- tsf register $dll
-Start-Process .\tools\yivacy-candidate-ui\src-tauri\target\debug\yivacy-candidate-ui.exe
+cargo build --target x86_64-pc-windows-msvc --target-dir target\tsf-final -p yivacy-tsf -p yivacy-cli --locked --offline
+$dll = (Resolve-Path .\target\tsf-final\x86_64-pc-windows-msvc\debug\yivacy_tsf.dll).Path
+$cli = (Resolve-Path .\target\tsf-final\x86_64-pc-windows-msvc\debug\yivacy.exe).Path
+& $cli tsf unregister
+& $cli tsf register $dll
+& $cli tsf activate
+Start the candidate UI separately with the helper script. It starts the Vite page when needed and launches the debug Tauri process at the same user integrity level as the TSF host:
+
+```powershell
+& .\tools\yivacy-candidate-ui\start-candidate.ps1
 ```
 
-Use `cargo run --package yivacy-cli -- tsf unregister` to remove the product-owned registration. A DLL loaded by the TSF host must remain at the registered path while it is enabled. The registration command uses `ITfInputProcessorProfileMgr::RegisterProfile`; it does not modify user dictionaries or learning data.
+Do not start `src-tauri\target\debug\yivacy-candidate-ui.exe` directly from an elevated PowerShell. The debug Tauri binary expects the Vite page at `http://127.0.0.1:1420/`; the helper waits for that page and uses a limited interactive task when the caller is elevated.
+```
+
+After changing the registered DLL, restart the TSF host (for example, restart `ctfmon.exe` or sign out and back in) before selecting Yivacy. Keep the absolute DLL path unchanged while the profile is enabled.
+
+`cargo run --package yivacy-cli -- tsf activate` switches the current user session to Yivacy Pinyin after registration. A DLL loaded by the TSF host must remain at the registered path while it is enabled. The registration command uses `ITfInputProcessorProfileMgr::RegisterProfile`; it does not modify user dictionaries or learning data.
 
 ## Architectural boundaries
 

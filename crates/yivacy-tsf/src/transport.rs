@@ -6,25 +6,33 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+fn transport_debug(message: &str) {
+    let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "Yivacy transport {message}");
+    }
+}
 use yivacy_settings::{
     decode_candidate_message, encode_candidate_message, CandidateAction, CandidateSnapshot,
-    CandidateWireMessage, CANDIDATE_PIPE_NAME,
+    CandidateWireMessage, CANDIDATE_PIPE_NAME, MAX_REQUEST_BYTES,
 };
 
-use super::ICandidateActionSink;
-
 const SNAPSHOT_QUEUE_CAPACITY: usize = 8;
+const ACTION_QUEUE_CAPACITY: usize = 32;
+
 pub struct CandidateTransport {
     snapshots: Arc<SnapshotQueue>,
+    actions: Arc<Mutex<VecDeque<CandidateAction>>>,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
-
-struct MarshaledSinkStream(std::mem::ManuallyDrop<windows::Win32::System::Com::IStream>);
-
-// CoMarshalInterThreadInterfaceInStream creates this reference specifically for
-// transfer to another COM-initialized thread, which consumes it exactly once.
-unsafe impl Send for MarshaledSinkStream {}
 
 struct SnapshotQueue {
     values: Mutex<VecDeque<CandidateSnapshot>>,
@@ -65,21 +73,24 @@ impl SnapshotQueue {
 }
 
 impl CandidateTransport {
-    pub fn start(stream: windows::Win32::System::Com::IStream) -> Self {
-        let stream = MarshaledSinkStream(std::mem::ManuallyDrop::new(stream));
+    /// Starts the pipe worker. Thread creation failure is recoverable: the IME
+    /// keeps processing text and simply runs without the candidate surface.
+    pub fn start() -> std::io::Result<Self> {
         let snapshots = Arc::new(SnapshotQueue::new());
+        let actions = Arc::new(Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)));
+        let action_queue = Arc::clone(&actions);
         let snapshot_queue = Arc::clone(&snapshots);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let worker = thread::Builder::new()
             .name("yivacy-candidate-pipe".to_owned())
-            .spawn(move || transport_worker(snapshot_queue, worker_stop, stream))
-            .expect("candidate transport thread should start");
-        Self {
+            .spawn(move || transport_worker(snapshot_queue, action_queue, worker_stop))?;
+        Ok(Self {
             snapshots,
+            actions,
             stop,
             worker: Some(worker),
-        }
+        })
     }
 
     /// Never waits for the UI process or pipe connection.
@@ -87,42 +98,39 @@ impl CandidateTransport {
         self.snapshots.push(snapshot);
         true
     }
+
+    /// Drains validated candidate actions on the TSF-owned thread.
+    pub fn drain_actions(&self) -> Vec<CandidateAction> {
+        let Ok(mut actions) = self.actions.lock() else {
+            return Vec::new();
+        };
+        actions.drain(..).collect()
+    }
 }
 
 impl Drop for CandidateTransport {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.snapshots.wake_all();
-        // The worker may be inside a synchronous COM proxy call back to the
-        // TSF apartment. Detach after signalling it so Deactivate cannot
-        // deadlock waiting for the apartment to service that call.
-        let _ = self.worker.take();
+        if let Some(worker) = self.worker.take() {
+            if worker.thread().id() != thread::current().id() {
+                let _ = worker.join();
+            }
+        }
     }
 }
 
 fn transport_worker(
     snapshot_queue: Arc<SnapshotQueue>,
+    actions: Arc<Mutex<VecDeque<CandidateAction>>>,
     stop: Arc<AtomicBool>,
-    mut stream: MarshaledSinkStream,
 ) {
-    use windows::Win32::System::Com::StructuredStorage::CoGetInterfaceAndReleaseStream;
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-
-    if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
-        unsafe { std::mem::ManuallyDrop::drop(&mut stream.0) };
-        return;
-    }
-    let Ok(sink) =
-        (unsafe { CoGetInterfaceAndReleaseStream::<_, ICandidateActionSink>(&*stream.0) })
-    else {
-        unsafe { CoUninitialize() };
-        return;
-    };
     while !stop.load(Ordering::Acquire) {
         let Some(pipe) = connect_pipe() else {
             sleep_or_stop(&stop, Duration::from_millis(250));
             continue;
         };
+        transport_debug("pipe connected");
         let Ok(writer) = pipe.try_clone() else {
             sleep_or_stop(&stop, Duration::from_millis(250));
             continue;
@@ -131,38 +139,48 @@ fn transport_worker(
         let writer_connected = Arc::clone(&connected);
         let writer_snapshots = Arc::clone(&snapshot_queue);
         let writer_stop = Arc::clone(&stop);
-        let writer_thread = thread::spawn(move || {
-            let mut writer = writer;
-            while writer_connected.load(Ordering::Acquire) && !writer_stop.load(Ordering::Acquire) {
-                match writer_snapshots.pop_timeout(Duration::from_millis(100)) {
-                    Some(snapshot) => {
-                        let message = CandidateWireMessage::Snapshot(snapshot);
-                        let Ok(mut bytes) = encode_candidate_message(&message) else {
-                            continue;
-                        };
-                        bytes.push(b'\n');
-                        use std::io::Write;
-                        if writer.write_all(&bytes).is_err() {
-                            writer_connected.store(false, std::sync::atomic::Ordering::Release);
-                            break;
+        let writer_thread = match thread::Builder::new()
+            .name("yivacy-candidate-pipe-writer".to_owned())
+            .spawn(move || {
+                let mut writer = writer;
+                while writer_connected.load(Ordering::Acquire)
+                    && !writer_stop.load(Ordering::Acquire)
+                {
+                    match writer_snapshots.pop_timeout(Duration::from_millis(100)) {
+                        Some(snapshot) => {
+                            let message = CandidateWireMessage::Snapshot(snapshot);
+                            let Ok(mut bytes) = encode_candidate_message(&message) else {
+                                continue;
+                            };
+                            bytes.push(b'\n');
+                            use std::io::Write;
+                            if writer.write_all(&bytes).is_err() {
+                                transport_debug("snapshot write failed");
+                                writer_connected.store(false, Ordering::Release);
+                                break;
+                            }
+                            transport_debug("snapshot written");
                         }
+                        None => {}
                     }
-                    None => {}
                 }
+            }) {
+            Ok(worker) => worker,
+            Err(_) => {
+                sleep_or_stop(&stop, Duration::from_millis(250));
+                continue;
             }
-        });
+        };
 
-        read_actions(pipe, &sink, &connected, &stop);
+        read_actions(pipe, &actions, &connected, &stop);
         connected.store(false, Ordering::Release);
         let _ = writer_thread.join();
     }
-    drop(sink);
-    unsafe { CoUninitialize() };
 }
 
 fn read_actions(
     mut pipe: std::fs::File,
-    sink: &ICandidateActionSink,
+    actions: &Arc<Mutex<VecDeque<CandidateAction>>>,
     connected: &AtomicBool,
     stop: &AtomicBool,
 ) {
@@ -170,7 +188,6 @@ fn read_actions(
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Pipes::PeekNamedPipe;
-    use yivacy_settings::MAX_REQUEST_BYTES;
 
     let handle = HANDLE(pipe.as_raw_handle() as _);
     let mut pending = Vec::with_capacity(1024);
@@ -203,40 +220,18 @@ fn read_actions(
                 line.pop();
             }
             if let Ok(CandidateWireMessage::Action(action)) = decode_candidate_message(&line) {
-                dispatch_action(sink, action);
+                if let Ok(mut queue) = actions.lock() {
+                    if queue.len() >= ACTION_QUEUE_CAPACITY {
+                        queue.pop_front();
+                    }
+                    queue.push_back(action);
+                }
             }
         }
         if pending.len() > MAX_REQUEST_BYTES {
             pending.clear();
         }
     }
-}
-
-fn dispatch_action(sink: &ICandidateActionSink, action: CandidateAction) {
-    let (context_id, revision, kind, value) = match action {
-        CandidateAction::Select {
-            context_id,
-            revision,
-            candidate_id,
-        } => (context_id, revision, 1, candidate_id),
-        CandidateAction::Page {
-            context_id,
-            revision,
-            delta,
-        } => (context_id, revision, 2, u32::from(delta as u8)),
-        CandidateAction::Cancel {
-            context_id,
-            revision,
-        } => (context_id, revision, 3, 0),
-    };
-    let context_id: Vec<u16> = context_id.encode_utf16().collect();
-    let Ok(length) = u32::try_from(context_id.len()) else {
-        return;
-    };
-    let _ = unsafe {
-        sink.dispatch(context_id.as_ptr(), length, revision, kind, value)
-            .ok()
-    };
 }
 
 fn sleep_or_stop(stop: &AtomicBool, duration: Duration) {
@@ -269,8 +264,34 @@ fn connect_pipe() -> Option<std::fs::File> {
 
 #[cfg(test)]
 mod tests {
-    use super::SnapshotQueue;
-    use yivacy_settings::{CandidateSnapshot, ScreenRect, PROTOCOL_VERSION};
+    use super::{CandidateTransport, SnapshotQueue};
+    use std::time::Duration;
+    use yivacy_settings::{CandidateItem, CandidateSnapshot, ScreenRect, PROTOCOL_VERSION};
+
+    #[test]
+    fn snapshot_queue_is_non_blocking_and_bounded() {
+        let transport = CandidateTransport::start().expect("candidate worker starts");
+        let snapshot = CandidateSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            context_id: "ctx-1".to_owned(),
+            revision: 1,
+            visible: true,
+            page_index: 0,
+            page_count: 1,
+            selected_candidate_id: None,
+            anchor: ScreenRect::default(),
+            candidates: vec![CandidateItem {
+                id: 1,
+                ordinal: 1,
+                text: "书".to_owned(),
+                annotation: None,
+            }],
+        };
+        for _ in 0..8 {
+            assert!(transport.send_snapshot(snapshot.clone()));
+        }
+        assert!(transport.send_snapshot(snapshot));
+    }
 
     #[test]
     fn snapshot_queue_evicts_oldest_revision_when_full() {
@@ -289,8 +310,8 @@ mod tests {
             });
         }
         let first = queue
-            .pop_timeout(std::time::Duration::ZERO)
-            .expect("queue should retain a snapshot");
+            .pop_timeout(Duration::ZERO)
+            .expect("queue retains newest snapshots");
         assert_eq!(first.revision, 2);
     }
 }

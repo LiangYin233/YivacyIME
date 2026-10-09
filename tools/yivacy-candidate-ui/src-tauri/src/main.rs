@@ -8,6 +8,16 @@ use tauri::{
 };
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
+
+fn ui_debug(message: &str) {
+    let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "Yivacy UI {message}");
+    }
+}
 use yivacy_settings::{
     decode_candidate_message, CandidateAction, CandidateSnapshot, CandidateWireMessage, ScreenRect,
     CANDIDATE_PIPE_NAME,
@@ -31,6 +41,19 @@ fn set_candidate_snapshot(
     snapshot: CandidateSnapshot,
 ) -> Result<(), UiError> {
     set_candidate_snapshot_inner(&app, state.inner(), snapshot)
+}
+
+#[tauri::command]
+fn get_candidate_snapshot(
+    state: State<'_, CandidateState>,
+) -> Result<Option<CandidateSnapshot>, UiError> {
+    state
+        .snapshot
+        .lock()
+        .map(|snapshot| snapshot.clone())
+        .map_err(|_| UiError {
+            code: "state_lock".to_owned(),
+        })
 }
 
 #[tauri::command]
@@ -147,8 +170,10 @@ fn start_pipe_listener(app: AppHandle, state: CandidateState) {
                 }
             };
             if server.connect().await.is_err() {
+                ui_debug("pipe connect failed");
                 continue;
             }
+            ui_debug("pipe connected");
             let (reader, mut writer) = tokio::io::split(server);
             let mut lines = tokio::io::BufReader::new(reader).lines();
             let (action_tx, mut action_rx) = mpsc::channel::<CandidateAction>(16);
@@ -159,9 +184,17 @@ fn start_pipe_listener(app: AppHandle, state: CandidateState) {
                 tokio::select! {
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
-                        let Ok(message) = decode_candidate_message(line.as_bytes()) else { continue };
+                        let Ok(message) = decode_candidate_message(line.as_bytes()) else {
+                            ui_debug("snapshot decode failed");
+                            continue;
+                        };
                         if let CandidateWireMessage::Snapshot(snapshot) = message {
-                            let _ = set_candidate_snapshot_inner(&app, &state, snapshot);
+                            ui_debug("snapshot received");
+                            if let Err(error) = set_candidate_snapshot_inner(&app, &state, snapshot) {
+                                ui_debug(&format!("snapshot apply failed {}", error.code));
+                            } else {
+                                ui_debug("snapshot applied");
+                            }
                         }
                     }
                     action = action_rx.recv() => {
@@ -224,16 +257,75 @@ fn main() {
         .manage(CandidateState::default())
         .invoke_handler(tauri::generate_handler![
             set_candidate_snapshot,
+            get_candidate_snapshot,
             candidate_action
         ])
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("candidate") {
+            let state = app.state::<CandidateState>().inner().clone();
+            let preview_mode = std::env::args().any(|arg| arg == "--preview");
+            if preview_mode {
+                if let Some(window) = app.get_webview_window("candidate") {
+                    window.set_decorations(true)?;
+                    window.set_always_on_top(true)?;
+                    window.show()?;
+                    window.set_focus()?;
+                }
+                let preview_app = app.handle().clone();
+                let preview_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                    let main_app = preview_app.clone();
+                    let _ = preview_app.run_on_main_thread(move || {
+                        let preview = CandidateSnapshot {
+                            protocol_version: yivacy_settings::PROTOCOL_VERSION,
+                            context_id: "preview".to_owned(),
+                            revision: 1,
+                            visible: true,
+                            page_index: 0,
+                            page_count: 1,
+                            selected_candidate_id: Some(1),
+                            anchor: ScreenRect {
+                                left: 240,
+                                top: 180,
+                                right: 280,
+                                bottom: 210,
+                            },
+                            candidates: vec![
+                                yivacy_settings::CandidateItem {
+                                    id: 1,
+                                    ordinal: 1,
+                                    text: "书".to_owned(),
+                                    annotation: Some("preview".to_owned()),
+                                },
+                                yivacy_settings::CandidateItem {
+                                    id: 2,
+                                    ordinal: 2,
+                                    text: "数".to_owned(),
+                                    annotation: Some("preview".to_owned()),
+                                },
+                                yivacy_settings::CandidateItem {
+                                    id: 3,
+                                    ordinal: 3,
+                                    text: "树".to_owned(),
+                                    annotation: Some("preview".to_owned()),
+                                },
+                            ],
+                        };
+                        let _ = set_candidate_snapshot_inner(&main_app, &preview_state, preview);
+                        if let Some(window) = main_app.get_webview_window("candidate") {
+                            let _ = window.set_size(PhysicalSize::new(480, 180));
+                            let _ = window.set_position(Position::Physical(PhysicalPosition::new(100, 100)));
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    });
+                });
+            } else if let Some(window) = app.get_webview_window("candidate") {
                 window.hide()?;
             }
-            start_pipe_listener(
-                app.handle().clone(),
-                app.state::<CandidateState>().inner().clone(),
-            );
+            if !preview_mode {
+                start_pipe_listener(app.handle().clone(), state);
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

@@ -29,6 +29,7 @@ function send(action: unknown) {
 
 function render(snapshot: CandidateSnapshot) {
   current = snapshot;
+  document.body.classList.toggle("preview", snapshot.context_id === "preview");
   document.body.classList.toggle("hidden", !snapshot.visible || snapshot.candidates.length === 0);
   root.replaceChildren();
   if (!snapshot.visible) return;
@@ -64,6 +65,11 @@ window.addEventListener("message", (event) => {
 
 if ("__TAURI_INTERNALS__" in window) {
   void listen<CandidateSnapshot>("candidate-snapshot", (event) => render(event.payload));
+  void invoke<CandidateSnapshot | null>("get_candidate_snapshot")
+    .then((snapshot) => {
+      if (snapshot) render(snapshot);
+    })
+    .catch(() => undefined);
 }
 
 render({ protocol_version: 1, context_id: "preview", revision: 1, visible: false, page_index: 0, page_count: 0, anchor: { left: 0, top: 0, right: 0, bottom: 0 }, candidates: [] });

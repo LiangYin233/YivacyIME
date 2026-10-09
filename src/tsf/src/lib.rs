@@ -43,14 +43,16 @@ mod windows_tsf {
     use std::process::{Command, Stdio};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
     use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
     use windows::Win32::Foundation::{
-        GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, ERROR_ALREADY_EXISTS,
-        E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
+        CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION,
+        ERROR_ALREADY_EXISTS, E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
     };
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, HKL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
@@ -66,9 +68,9 @@ mod windows_tsf {
     };
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
-        KeyModifiers, SessionView,
+        KeyModifiers, SessionView, ENGINE_PIPE_NAME,
     };
-    use yivacy_ipc::{CandidateAction, ScreenRect};
+    use yivacy_ipc::{CandidateAction, ScreenRect, CANDIDATE_PIPE_NAME};
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -172,9 +174,15 @@ mod windows_tsf {
         /// into a consistent state, and it never depends on a key being consumed.
         fn reconcile(&self) {
             self.reconcile_host_terminations();
-            let Some(health) = self.engine.borrow().as_ref().map(EngineClient::health) else {
+            let engine = self.engine.borrow();
+            let Some(client) = engine.as_ref() else {
                 return;
             };
+            let mut health = client.health();
+            if !health.connected {
+                ensure_runtime_processes();
+                health = client.health();
+            }
             if connection_changed(self.generation.get(), health.generation, health.connected) {
                 if health.connected {
                     tsf_debug(&format!(
@@ -559,6 +567,11 @@ mod windows_tsf {
                     tsf_debug(&format!(
                         "engine client started for client {}",
                         client.client_id()
+                    ));
+                    let connected = client.wait_connected(Duration::from_secs(2));
+                    tsf_debug(&format!(
+                        "engine initial connection {}",
+                        if connected { "ready" } else { "pending" }
                     ));
                     self.engine.borrow_mut().replace(client);
                 }
@@ -993,6 +1006,15 @@ mod windows_tsf {
         )))
     }
 
+    fn runtime_pipe_ready(name: &str) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        let path: Vec<u16> = std::ffi::OsStr::new(name)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        unsafe { WaitNamedPipeW(windows::core::PCWSTR(path.as_ptr()), 50).as_bool() }
+    }
+
     fn ensure_runtime_processes() {
         let Some(module_path) = current_module_path() else {
             tsf_debug("runtime launch skipped: module path unavailable");
@@ -1003,52 +1025,76 @@ mod windows_tsf {
             return;
         };
         let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime-v1\0".encode_utf16().collect();
-        let mutex =
-            unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
+        let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
         let Ok(mutex) = mutex else {
             tsf_debug("runtime launch skipped: mutex creation failed");
             return;
         };
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = CloseHandle(mutex);
+            }
             return;
         }
-        let _runtime_mutex = mutex;
 
-        let log_path = std::env::temp_dir().join("yivacy-engine.log");
+        let temp = std::env::temp_dir();
         let engine_path = directory.join("yivacy-engine.exe");
-        if engine_path.is_file() {
-            let result = Command::new(&engine_path)
-                .arg("--log")
-                .arg(&log_path)
-                .current_dir(directory)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(0x0800_0000)
-                .spawn();
+        if !runtime_pipe_ready(ENGINE_PIPE_NAME) && engine_path.is_file() {
+            let log_path = temp.join("yivacy-engine.log");
+            let stdout = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path);
+            let stderr = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path);
+            let result = match (stdout, stderr) {
+                (Ok(stdout), Ok(stderr)) => Command::new(&engine_path)
+                    .arg("--log")
+                    .arg(&log_path)
+                    .current_dir(directory)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(stdout))
+                    .stderr(Stdio::from(stderr))
+                    .creation_flags(0x0800_0000)
+                    .spawn(),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
             match result {
                 Ok(_) => tsf_debug("runtime engine started"),
                 Err(error) => tsf_debug(&format!("runtime engine start failed: {error}")),
             }
-        } else {
-            tsf_debug("runtime engine not found beside TSF DLL");
         }
 
         let window_path = directory.join("yivacy-candidate-ui.exe");
-        if window_path.is_file() {
-            let result = Command::new(&window_path)
-                .current_dir(directory)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(0x0800_0000)
-                .spawn();
+        if !runtime_pipe_ready(CANDIDATE_PIPE_NAME) && window_path.is_file() {
+            let log_path = temp.join("yivacy-candidate-ui.log");
+            let stdout = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path);
+            let stderr = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path);
+            let result = match (stdout, stderr) {
+                (Ok(stdout), Ok(stderr)) => Command::new(&window_path)
+                    .current_dir(directory)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(stdout))
+                    .stderr(Stdio::from(stderr))
+                    .creation_flags(0x0800_0000)
+                    .spawn(),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
             match result {
                 Ok(_) => tsf_debug("runtime candidate window started"),
                 Err(error) => tsf_debug(&format!("runtime candidate window start failed: {error}")),
             }
-        } else {
-            tsf_debug("runtime candidate window not found beside TSF DLL");
+        }
+        unsafe {
+            let _ = CloseHandle(mutex);
         }
     }
 

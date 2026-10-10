@@ -65,10 +65,11 @@ mod tests {
     }
 
     #[test]
-    fn profile_tag_is_deterministic_and_validated() {
+    fn profile_tag_is_deterministic_and_rejects_unknown_profiles() {
         let dictionary = built_in_entries();
-        let first = compile_for_profile("table", &dictionary).expect("table profile should work");
-        let second = compile_for_profile("table", &dictionary).expect("table profile should work");
+        let first = compile_for_profile("pinyin", &dictionary).expect("pinyin profile should work");
+        let second =
+            compile_for_profile("pinyin", &dictionary).expect("pinyin profile should work");
         assert_eq!(first, second);
         assert!(compile_for_profile("missing", &dictionary).is_err());
     }

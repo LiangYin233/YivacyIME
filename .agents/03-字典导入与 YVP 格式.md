@@ -51,7 +51,7 @@ RawEntry {
 
 ## 4. 重复项和优先级
 
-重复键默认为 `(profile_id, code, text)`。合并策略显式设置为 `sum`、`max` 或 `first`，默认 `max`；优先级高的 source 在同分时胜出。相同文本不同 code 保留为不同路径，供反查和 profile 切换使用。
+重复键默认为 `(profile_id, code, text)`。合并策略显式设置为 `sum`、`max` 或 `first`，默认 `max`；优先级高的 source 在同分时胜出。相同文本不同 code 保留为不同路径，供反查使用。
 
 所有丢弃和合并都写入报告：文件、行号、原始字段、最终 action 和原因。报告可以是人类可读文本，也可以是稳定排序的 JSON：
 
@@ -72,8 +72,6 @@ RawEntry {
 导入命令必须明确指定 `--profile`，或从包头部的受信 manifest 读取。导入器检查：
 
 - code 字符是否在 alphabet 中；
-- 分段方式是否能解释至少一个 code；
-- 最大长度、分隔符、模糊规则是否相互矛盾；
 - candidate page size 和模型上限是否在运行时支持范围内。
 
 字典不携带完整 Rime schema 时，不尝试从词条反推按键规则。无法映射的 code 进入错误报告，不生成“猜测 profile”。

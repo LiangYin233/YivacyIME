@@ -11,7 +11,7 @@ Rime 只承担**字表和词典来源**的角色。Yivacy 不实现 Rime schema�
 1. Rime `*.dict.yaml` 和同类 YAML 字表在构建阶段导入，编译成 Yivacy Pack（`.yvp`），运行时不解析 YAML。
 2. 使用代码 Trie/FST、候选图、Viterbi/小 beam 搜索、n-gram 和本地用户学习，获得可解释且低延迟的智能排序。
 3. Windows 输入服务拆成两部分：TSF 桥用 Rust `windows` crate 实现 TSF 适配，算法与状态机全部在独立的后端进程；候选窗口用 Tauri 2 + WebView2，运行在第三个进程。
-4. 先完成拼音和通用表格码两条稳定路径，再增加双拼、五笔等 profile；神经模型只作为可关闭的后续重排器。
+4. 先完成拼音这一条稳定路径；神经模型只作为可关闭的后续重排器。
 
 建议的首发验收目标（普通四核 Windows 笔记本、约 100 万词条）：
 
@@ -45,28 +45,13 @@ weight: 120
 source: "rime/luna.dict.yaml"
 ```
 
-导入器不执行 Rime schema，也不解释 Rime 的按键规则。Rime 词典本身通常不包含完整的代码分段和按键语义，因此用户需要在 Yivacy 中选择一个代码 profile。
+导入器不执行 Rime schema，也不解释 Rime 的按键规则。Rime 词典本身通常不包含完整的代码分段和按键语义，因此按键规则由 Yivacy 的固定拼音 profile 提供。
 
 ### 2.2 Yivacy Code Profile
 
-代码 profile 是 Yivacy 自己的最小配置，负责定义代码字母表、分段方式和候选策略。首发内置：
+代码 profile 是 Yivacy 自己的最小配置，负责定义代码字母表、最大长度和候选策略。内置唯一方案：
 
-- `pinyin`：拼音音节分段，支持全拼、简拼和可配置模糊对。
-- `double_pinyin`：双拼键位映射后进入拼音音节层。
-- `table`：通用表格码，支持定长、分隔符和最大长度约束。
-
-自定义 profile 使用简单的 TOML/YAML，不承诺 Rime schema 语义。例如：
-
-```yaml
-id: pinyin
-alphabet: abcdefghijklmnopqrstuvwxyz
-segmentation: syllable
-max_code_length: 32
-fuzzy:
-  - [n, l]
-  - [in, ing]
-candidate_page_size: 9
-```
+- `pinyin`：全拼，字母表 `a-z` 加音节分隔符 `'`，最大编码长度 32，每页 9 个候选。
 
 字表和词典只提供 `text/code/weight`；profile 决定如何把用户按键变成查询代码。该边界既能导入 Rime 数据，也不会把 Rime 的配置运行时带入 Yivacy。
 
@@ -102,7 +87,7 @@ struct KeyStroke {
 
 ### 3.2 代码分段
 
-从代码串的每个位置沿 Trie 向前查找，生成 `start -> end` 的代码边。拼音保留代价最低的前 8 个分段；表格码按 profile 的定长或分隔符约束直接分段。每一条边记录模糊或纠错惩罚，精确匹配永远优先。
+从代码串的每个位置沿 Trie 向前查找，生成 `start -> end` 的代码边。拼音保留代价最低的前 8 个分段。精确匹配永远优先，未匹配的尾部保留为 raw token。
 
 ### 3.3 词典索引
 
@@ -128,9 +113,6 @@ score(path) =
   + w_recent  * recency_boost
   + w_bigram  * log P(word_i | word_{i-1})
   + w_trigram * log P(word_i | word_{i-2}, word_{i-1})
-  + w_seg     * segmentation_cost
-  + w_fuzzy   * fuzzy_penalty
-  + w_edit    * edit_distance_penalty
 ```
 
 权重和 n-gram 结果在包中量化保存。缺少上下文时回退到 unigram；未登录词使用字级模型或固定惩罚。输入长度、边数、beam 宽度和总时间都有硬上限。
@@ -140,8 +122,6 @@ score(path) =
 首发提供以下本地能力：
 
 - 上下文整句排序。
-- 简拼、双拼和可配置模糊音。
-- 仅在精确召回不足时启用的编辑距离 1 错拼修复。
 - 用户短语、最近使用提升和按 profile 的词频学习。
 - 中英文、数字、符号和 emoji 的混合输入。
 
@@ -277,7 +257,7 @@ TSF key event
 
 ### 5.3 设置工具
 
-设置程序采用 Tauri 2 + React/TypeScript，与候选窗口同属前端部分，运行在独立进程，不参与按键热路径。首版页面只包含：profile 选择、词典导入/启用/禁用、用户词典编辑、导入导出、隐私开关、诊断日志和重载。
+设置程序采用 Tauri 2 + React/TypeScript，与候选窗口同属前端部分，运行在独立进程，不参与按键热路径。首版页面只包含：词典导入/启用/禁用、用户词典编辑、导入导出、隐私开关、诊断日志和重载。
 
 设置程序与算法后端进程之间使用 `yivacy-ipc::settings` 的版本化请求信封，不经过桥、不共享 SQLite 连接。后端按请求服务：路径 alias 先校验再 canonicalize，落在数据目录白名单内，长操作返回 job id 供轮询。
 
@@ -308,7 +288,7 @@ cargo xtask build-win          # Windows TSF cdylib
 Header
   magic / format_version / profile_id / source_hash / checksum
 Profile section
-  alphabet / segmentation / fuzzy rules / key actions
+  alphabet / candidate page size
 Code index
   FST or double-array Trie -> candidate range
 Entry section
@@ -353,18 +333,18 @@ CREATE TABLE context_count(
 ### 7.1 正确性
 
 - Rime 字典 YAML：`columns`、缺省权重、重复项、空行、注释、Unicode 和错误行号。
-- profile：全拼、双拼、表格码、定长和可变长分段、模糊音、错拼。
+- profile：全拼、未完成音节和边界长度。
 - golden snapshot：固定按键序列、用户状态和 profile，验证 preedit、候选顺序和提交文本。
 - TSF：记事本、Win32 编辑框、WPF、WinUI、Chromium、Office 等类别。
 - FFI/崩溃：错误句柄、并发释放、损坏包、超长输入、异常 Unicode 和热重载。
 
 ### 7.2 性能
 
-在 10 万、50 万、100 万和 300 万词条上测量：启动、mmap、按键 P50/P95/P99、峰值内存、候选构建分配次数、整句解码和用户写入延迟。精确命中、零命中、模糊命中、连续退格必须分别有基线。
+在 10 万、50 万、100 万和 300 万词条上测量：启动、mmap、按键 P50/P95/P99、峰值内存、候选构建分配次数、整句解码和用户写入延迟。精确命中、零命中、前缀命中和连续退格必须分别有基线。
 
 ### 7.3 质量
 
-统计 Top-1、Top-5、整句准确率、平均候选位置、模糊输入召回率和学习前后变化。离线语料记录来源和许可证；用户数据不回传。
+统计 Top-1、Top-5、整句准确率、平均候选位置和学习前后变化。离线语料记录来源和许可证；用户数据不回传。
 
 ## 8. 分阶段实施
 
@@ -377,7 +357,7 @@ CREATE TABLE context_count(
 ### M1：字表/词典和单段输入（2-3 周）
 
 - Rime YAML 字典导入、诊断、`.yvp`、FST/Trie 查找。
-- 拼音或通用表格码 profile 的按键、候选、退格和提交。
+- 拼音 profile 的按键、候选、退格和提交。
 - Rust TSF 组合串和候选窗口。
 
 交付：可以在常见 Windows 编辑器中完成单段输入的开发版。
@@ -390,8 +370,8 @@ CREATE TABLE context_count(
 
 ### M3：智能输入和设置工具（2-4 周）
 
-- 简拼、双拼、模糊音、编辑距离 1、混合输入。
-- Tauri 设置程序、profile 管理、词典管理、诊断和日志脱敏。
+- 中英文、数字、符号和 emoji 的混合输入。
+- Tauri 设置程序、词典管理、诊断和日志脱敏。
 - 安装包、自动重载、DPI 和候选窗口体验优化。
 
 ### M4：可选高级重排
@@ -404,7 +384,7 @@ CREATE TABLE context_count(
 | 风险 | 处理 |
 | --- | --- |
 | Rime 词典格式存在变体 | 按 `columns` 解析，逐行诊断，保留源哈希和导入版本 |
-| 字典没有代码分段规则 | 由 Yivacy profile 提供代码字母表、分段方式和候选策略 |
+| 字典没有代码分段规则 | 由固定拼音 profile 提供代码字母表、长度和候选策略 |
 | Rust TSF COM 实现复杂 | `yivacy-tsf` 独立 crate、最小接口、compile-time bindings、Win32 测试宿主 |
 | TSF 宿主行为不一致 | 维护应用兼容矩阵，核心只接收 Action 和输出 Snapshot |
 | 词典过大 | mmap、紧凑索引、按 profile 加载、限制模型常驻内存 |

@@ -76,7 +76,11 @@ function cloneDefault(): SettingsState {
 function loadLocalSettings(): SettingsState {
   try {
     const stored = localStorage.getItem("yivacy-settings");
-    if (stored) return { ...cloneDefault(), ...JSON.parse(stored) } as SettingsState;
+    if (stored) {
+      const merged = { ...cloneDefault(), ...JSON.parse(stored) } as SettingsState;
+      merged.profile_id = "pinyin";
+      return merged;
+    }
   } catch {
     // Local preview can run with storage disabled.
   }
@@ -169,7 +173,6 @@ function sectionContent(): string {
 
 function overviewPage(): string {
   return `<div class="page-stack">
-    <section class="section-band profile-band"><div class="section-copy"><span class="section-kicker">CURRENT PROFILE</span><h2>输入方案</h2><p>方案决定编码规则和候选分页方式。切换后会在下一个输入会话生效。</p></div><div class="profile-control"><label for="profile-select">当前方案</label><select id="profile-select"><option value="pinyin" ${settings.profile_id === "pinyin" ? "selected" : ""}>拼音 · pinyin</option><option value="table" ${settings.profile_id === "table" ? "selected" : ""}>通用表格码 · table</option></select><span class="field-hint">内置方案已通过契约校验</span></div></section>
     <section class="content-grid two-columns"><div class="panel"><div class="panel-heading"><div><span class="section-kicker">KEYBOARD</span><h2>快捷键</h2></div><span class="panel-meta">全局</span></div><div class="shortcut-row"><label for="shortcut-input">切换输入法</label><input id="shortcut-input" value="${escapeHtml(settings.shortcut)}" aria-label="切换输入法快捷键"/><button class="secondary-button" id="shortcut-save">保存</button></div><p class="panel-note">快捷键由 Windows 输入服务接管，冲突时以系统设置为准。</p></div><div class="panel"><div class="panel-heading"><div><span class="section-kicker">LEARNING</span><h2>个性化学习</h2></div><label class="toggle"><input id="learning-toggle" type="checkbox" ${settings.learning_enabled ? "checked" : ""}/><span></span></label></div><p class="panel-note">仅记录成功提交的候选，不保存未提交的组合串。</p><div class="metric-line"><span>用户词条</span><strong>${settings.user_entries.length}</strong><span class="metric-muted">已启用</span></div></div></section>
     <section class="panel status-panel"><div class="panel-heading"><div><span class="section-kicker">RUNTIME STATUS</span><h2>运行状态</h2></div><button class="text-button" data-section="system">查看全部状态 <span>→</span></button></div><div class="status-grid"><div class="status-item"><span class="status-icon blue">◎</span><div><span>算法引擎</span><strong>${statusLabel(settings.engine_status)}</strong></div></div><div class="status-item"><span class="status-icon green">✓</span><div><span>TSF 注册</span><strong>${statusLabel(settings.tsf_status)}</strong></div></div><div class="status-item"><span class="status-icon amber">▤</span><div><span>当前词库</span><strong>${escapeHtml(settings.active_pack)}</strong></div></div></div></section>
     <section class="callout"><span class="callout-icon">i</span><div><strong>隐私边界</strong><p>Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p></div><button class="text-button" data-section="system">管理数据 →</button></section>
@@ -186,7 +189,7 @@ function dictionaryRow(item: DictionaryItem): string {
 
 function userPage(): string {
   const rows = settings.user_entries.length ? settings.user_entries.map((entry) => `<tr><td><strong>${escapeHtml(entry.text)}</strong></td><td><code>${escapeHtml(entry.code)}</code></td><td>${entry.frequency}</td><td>${escapeHtml(entry.updated)}</td><td><button class="row-menu" data-delete-entry="${escapeHtml(entry.id)}" title="删除词条" aria-label="删除词条">×</button></td></tr>`).join("") : `<tr><td colspan="5" class="empty-state">还没有学习词条</td></tr>`;
-  return `<div class="page-stack"><section class="section-band compact-band"><div class="section-copy"><span class="section-kicker">LOCAL LEARNING</span><h2>用户词条</h2><p>这些数据只来自你主动提交的候选，可随时导出、删除或清空。</p></div><div class="button-row"><button class="secondary-button" id="user-import">导入</button><button class="primary-button" id="user-export">导出数据</button></div></section><section class="stats-strip"><div><span>词条总数</span><strong>${settings.user_entries.length}</strong></div><div><span>本周新增</span><strong>12</strong></div><div><span>数据空间</span><strong>${settings.user_entries.length ? "48 KB" : "0 KB"}</strong></div></section><section class="panel table-panel"><div class="table-toolbar"><div class="table-summary"><strong>最近使用</strong><span>按提交次数排序</span></div><button class="text-danger" id="user-clear">清空当前方案</button></div><div class="user-table-wrap"><table><thead><tr><th>词条</th><th>编码</th><th>使用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section><div class="privacy-note"><span class="lock-icon">⌑</span><span>未提交的预编辑文本不会进入用户词典、日志或诊断报告。</span></div></div>`;
+  return `<div class="page-stack"><section class="section-band compact-band"><div class="section-copy"><span class="section-kicker">LOCAL LEARNING</span><h2>用户词条</h2><p>这些数据只来自你主动提交的候选，可随时导出、删除或清空。</p></div><div class="button-row"><button class="secondary-button" id="user-import">导入</button><button class="primary-button" id="user-export">导出数据</button></div></section><section class="stats-strip"><div><span>词条总数</span><strong>${settings.user_entries.length}</strong></div><div><span>本周新增</span><strong>12</strong></div><div><span>数据空间</span><strong>${settings.user_entries.length ? "48 KB" : "0 KB"}</strong></div></section><section class="panel table-panel"><div class="table-toolbar"><div class="table-summary"><strong>最近使用</strong><span>按提交次数排序</span></div><button class="text-danger" id="user-clear">清空用户词条</button></div><div class="user-table-wrap"><table><thead><tr><th>词条</th><th>编码</th><th>使用次数</th><th>最近使用</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section><div class="privacy-note"><span class="lock-icon">⌑</span><span>未提交的预编辑文本不会进入用户词典、日志或诊断报告。</span></div></div>`;
 }
 
 function systemPage(): string {
@@ -199,10 +202,6 @@ function bindSettingsEvents() {
     renderSettings();
   }));
   document.querySelector("#refresh-button")?.addEventListener("click", () => void refreshSettings());
-  document.querySelector<HTMLSelectElement>("#profile-select")?.addEventListener("change", (event) => {
-    const profile = (event.target as HTMLSelectElement).value;
-    void updateSettings("settings_set_profile", { profile_id: profile }, () => { settings.profile_id = profile; }, "输入方案已更新");
-  });
   document.querySelector("#shortcut-save")?.addEventListener("click", () => {
     const input = document.querySelector<HTMLInputElement>("#shortcut-input");
     const shortcut = input?.value.trim() ?? "";
@@ -241,7 +240,7 @@ function bindSettingsEvents() {
 }
 
 async function clearUserData() {
-  if (!window.confirm("确定清空当前方案的全部用户词条吗？此操作无法撤销。")) return;
+  if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
   await updateSettings("settings_reset_user_data", { profile_id: settings.profile_id }, () => { settings.user_entries = []; }, "用户词典已清空");
 }
 

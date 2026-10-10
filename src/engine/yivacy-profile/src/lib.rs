@@ -3,28 +3,6 @@
 use serde::{Deserialize, Serialize};
 use yivacy_types::{ErrorCode, YivacyError};
 
-/// Case-normalization rule for dictionary codes.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CaseMode {
-    /// Convert ASCII letters to lowercase before lookup.
-    Lowercase,
-    /// Preserve input case.
-    Preserve,
-    /// Convert ASCII letters to uppercase before lookup.
-    Uppercase,
-}
-
-/// Code segmentation contract selected by the profile.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SegmentationMode {
-    /// A single full code is looked up as an exact key.
-    Exact,
-    /// Variable-length table code, reserved for later segmentation support.
-    Table,
-}
-
 /// Validated input and dictionary policy used by the core session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputProfile {
@@ -36,42 +14,23 @@ pub struct InputProfile {
     pub max_code_length: u16,
     /// Maximum candidates displayed on one page.
     pub candidate_page_size: u16,
-    /// ASCII case normalization applied before lookup.
-    pub case_mode: CaseMode,
-    /// Code segmentation policy.
-    pub segmentation: SegmentationMode,
 }
 
 impl InputProfile {
-    /// Returns the first built-in full-code profile.
+    /// Returns the built-in full-pinyin profile.
     pub fn pinyin() -> Self {
         Self {
             id: "pinyin".to_owned(),
             alphabet: "abcdefghijklmnopqrstuvwxyz'".to_owned(),
             max_code_length: 32,
             candidate_page_size: 9,
-            case_mode: CaseMode::Lowercase,
-            segmentation: SegmentationMode::Exact,
         }
     }
 
-    /// Returns a built-in generic table-code profile.
-    pub fn table() -> Self {
-        Self {
-            id: "table".to_owned(),
-            alphabet: "abcdefghijklmnopqrstuvwxyz0123456789".to_owned(),
-            max_code_length: 32,
-            candidate_page_size: 9,
-            case_mode: CaseMode::Lowercase,
-            segmentation: SegmentationMode::Table,
-        }
-    }
-
-    /// Loads a built-in profile by its stable id and validates its contract.
+    /// Loads the built-in profile by its stable id and validates its contract.
     pub fn builtin(id: &str) -> Result<Self, YivacyError> {
         let profile = match id {
             "pinyin" => Self::pinyin(),
-            "table" => Self::table(),
             _ => return Err(YivacyError::new(ErrorCode::UnsupportedProfile)),
         };
         profile.validate()?;
@@ -114,11 +73,7 @@ impl InputProfile {
         if !ch.is_ascii_alphabetic() {
             return ch;
         }
-        match self.case_mode {
-            CaseMode::Lowercase => ch.to_ascii_lowercase(),
-            CaseMode::Preserve => ch,
-            CaseMode::Uppercase => ch.to_ascii_uppercase(),
-        }
+        ch.to_ascii_lowercase()
     }
 
     /// Returns whether one scalar belongs to this profile's alphabet.
@@ -129,13 +84,12 @@ impl InputProfile {
 
 #[cfg(test)]
 mod tests {
-    use super::{InputProfile, SegmentationMode};
+    use super::InputProfile;
     use yivacy_types::ErrorCode;
 
     #[test]
-    fn builtins_have_unique_ascii_alphabets() {
+    fn pinyin_profile_validates_and_rejects_unknown_ids() {
         assert!(InputProfile::pinyin().validate().is_ok());
-        assert_eq!(InputProfile::table().segmentation, SegmentationMode::Table);
         assert_eq!(
             InputProfile::builtin("unknown").err().map(|e| e.code()),
             Some(ErrorCode::UnsupportedProfile)

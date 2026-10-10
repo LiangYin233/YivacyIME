@@ -176,19 +176,6 @@ fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<Setting
 }
 
 #[tauri::command]
-fn settings_set_profile(
-    settings: State<'_, SettingsStateStore>,
-    profile_id: String,
-) -> Result<SettingsState, UiError> {
-    if !matches!(profile_id.as_str(), "pinyin" | "table") {
-        return Err(UiError {
-            code: "invalid_profile".to_owned(),
-        });
-    }
-    settings.update(|state| state.profile_id = profile_id)
-}
-
-#[tauri::command]
 fn settings_set_shortcut(
     settings: State<'_, SettingsStateStore>,
     shortcut: String,
@@ -625,7 +612,6 @@ fn main() {
             get_candidate_snapshot,
             candidate_action,
             settings_get_state,
-            settings_set_profile,
             settings_set_shortcut,
             settings_set_learning,
             settings_set_log_level,

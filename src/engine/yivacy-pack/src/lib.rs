@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn profile_tag_mismatch_is_rejected_before_dictionary_decode() {
-        let bytes = encode_for_profile("table", &built_in_entries());
+        let bytes = encode_for_profile("alt", &built_in_entries());
         assert_eq!(
             decode_for_profile("pinyin", &bytes)
                 .err()
@@ -517,7 +517,7 @@ mod tests {
             Some(ErrorCode::UnsupportedPack)
         );
         assert_eq!(
-            decode_for_profile("table", &bytes)
+            decode_for_profile("alt", &bytes)
                 .expect("matching profile should decode")
                 .candidate_count(),
             built_in_entries().candidate_count()

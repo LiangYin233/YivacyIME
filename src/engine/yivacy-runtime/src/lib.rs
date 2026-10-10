@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_input::InputBuffer;
-use yivacy_profile::{InputProfile, SegmentationMode};
+use yivacy_profile::InputProfile;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
     LearningSink, Segment, SegmentKind, Snapshot, SnapshotStatus, YivacyError,
@@ -254,7 +254,7 @@ impl Session {
         }
 
         let code = draft_input.as_string();
-        let segments = exact_segments(&self.dictionary, &code, self.profile.segmentation)?;
+        let segments = exact_segments(&self.dictionary, &code)?;
 
         let selected_index = draft_selection.and_then(|selected_id| {
             draft_candidates
@@ -428,11 +428,7 @@ fn current_page_slice(candidates: &[Candidate], page_index: u16, page_size: usiz
 /// Produces a deterministic full-coverage segmentation for one code buffer.
 /// At each position the longest exact dictionary code wins; unmatched input is
 /// retained as a raw scalar so composition text is never silently discarded.
-fn exact_segments(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    mode: SegmentationMode,
-) -> Result<Vec<Segment>, YivacyError> {
+fn exact_segments(dictionary: &MemoryDictionary, code: &str) -> Result<Vec<Segment>, YivacyError> {
     if code.is_empty() {
         return Ok(Vec::new());
     }
@@ -441,13 +437,11 @@ fn exact_segments(
     let mut start = 0usize;
     while start < chars.len() {
         let mut exact_end = None;
-        if mode == SegmentationMode::Exact {
-            for end in (start + 1..=chars.len()).rev() {
-                let slice: String = chars[start..end].iter().collect();
-                if !dictionary.lookup(&slice, 1).is_empty() {
-                    exact_end = Some(end);
-                    break;
-                }
+        for end in (start + 1..=chars.len()).rev() {
+            let slice: String = chars[start..end].iter().collect();
+            if !dictionary.lookup(&slice, 1).is_empty() {
+                exact_end = Some(end);
+                break;
             }
         }
         let end = exact_end.unwrap_or(start + 1);

@@ -720,12 +720,12 @@ mod tests {
         let path = path("clear");
         let mut store = LearningStore::open(&path).expect("store should open");
         let mut other = event();
-        other.profile_id = "table".to_owned();
+        other.profile_id = "alt".to_owned();
         store.record(event());
         store.record(other);
         store.clear_profile("pinyin").expect("profile should clear");
         assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 0);
-        assert_eq!(store.overlay().frequency("table", "shu", "数"), 1);
+        assert_eq!(store.overlay().frequency("alt", "shu", "数"), 1);
         drop(store);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
@@ -769,13 +769,13 @@ mod tests {
 
         let mut target = LearningStore::open(&target_path).expect("target should open");
         let mut other = event();
-        other.profile_id = "table".to_owned();
+        other.profile_id = "alt".to_owned();
         target.record(other);
         target
             .import_json(&bytes)
             .expect("import should replace rows");
         assert_eq!(target.overlay().frequency("pinyin", "shu", "数"), 1);
-        assert_eq!(target.overlay().frequency("table", "shu", "数"), 0);
+        assert_eq!(target.overlay().frequency("alt", "shu", "数"), 0);
 
         drop(source);
         drop(target);

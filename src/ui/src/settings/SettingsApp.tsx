@@ -29,8 +29,13 @@ export function SettingsApp() {
 
   return (
     <div className="settings-shell">
+      <header className="app-topbar">
+        <div className="window-controls" aria-hidden="true"><span></span><span></span><span></span></div>
+        <div className="topbar-title"><span className="topbar-mark">Y</span><strong>Yivacy IME · 偏好设置</strong></div>
+        <div className="topbar-actions"><span className="sync-pill"><span className="sync-dot"></span>{hasTauri ? "服务在线" : "浏览器预览"}</span></div>
+      </header>
       <aside className="settings-sidebar">
-        <div className="brand"><div className="brand-mark">Y</div><div><strong>Yivacy</strong><span>IME 设置</span></div></div>
+        <div className="brand"><div className="brand-mark">Y</div><div><strong>Yivacy IME</strong><span>输入法设置</span></div></div>
         <nav className="settings-nav" aria-label="设置导航">
           {NAV.map(({ section, icon, label }) => (
             <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} onClick={() => setActiveSection(section)}>
@@ -49,13 +54,14 @@ export function SettingsApp() {
       <main className="settings-main">
         <header className="settings-header">
           <div>
-            <div className="eyebrow">YIVACY IME / SETTINGS</div>
+            <div className="eyebrow">输入法设置 / {activeSection.toUpperCase()}</div>
             <h1>{sectionTitle(activeSection)}</h1>
             <p>{sectionDescription(activeSection)}</p>
           </div>
           <div className="header-actions">
+            <div className="engine-pill"><span className={`status-dot status-${settings.engine_status}`}></span><span>引擎状态：{statusLabel(settings.engine_status)}</span></div>
+            <button className="secondary-button reset-button" title="刷新设置状态" onClick={() => void refresh()}>↻ 刷新状态</button>
             <button className="icon-button" id="refresh-button" title="刷新状态" aria-label="刷新状态" onClick={() => void refresh()}>↻</button>
-            <div className="engine-pill"><span className={`status-dot status-${settings.engine_status}`}></span><span>引擎{statusLabel(settings.engine_status)}</span></div>
           </div>
         </header>
         {renderSection(activeSection)}

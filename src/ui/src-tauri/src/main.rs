@@ -262,6 +262,9 @@ struct CandidateState {
     snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
 }
 
+#[derive(Clone, Default)]
+struct CandidateWindowMetrics(Arc<Mutex<Option<u32>>>);
+
 #[tauri::command]
 fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<SettingsState, UiError> {
     settings.get()
@@ -481,6 +484,32 @@ fn get_candidate_snapshot(
             code: "state_lock".to_owned(),
         })
 }
+
+#[tauri::command]
+fn candidate_content_size(
+    app: AppHandle,
+    metrics: State<'_, CandidateWindowMetrics>,
+    width: u32,
+    height: u32,
+) -> Result<(), UiError> {
+    let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
+        code: "candidate_window_missing".to_owned(),
+    })?;
+    let width = width.clamp(320, 1600);
+    let requested_height = height.clamp(56, 360);
+    let height = *metrics.0.lock().map_err(|_| UiError {
+        code: "candidate_metrics_lock".to_owned(),
+    })?.get_or_insert(requested_height);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let physical_width = (f64::from(width) * scale).round() as u32;
+    let physical_height = (f64::from(height) * scale).round() as u32;
+    window
+        .set_size(PhysicalSize::new(physical_width, physical_height))
+        .map_err(|_| UiError {
+            code: "candidate_resize_failed".to_owned(),
+        })
+}
+
 
 #[tauri::command]
 fn candidate_action(
@@ -718,17 +747,10 @@ fn action_revision(action: &CandidateAction) -> u64 {
 fn position_window(
     window: &WebviewWindow,
     anchor: ScreenRect,
-    count: usize,
+    _count: usize,
 ) -> Result<(), UiError> {
-    let width = 320u32;
-    let height = (count.clamp(1, 8) as u32 * 40 + 16).clamp(56, 336);
     let x = anchor.left;
     let y = anchor.bottom;
-    window
-        .set_size(PhysicalSize::new(width, height))
-        .map_err(|_| UiError {
-            code: "candidate_resize_failed".to_owned(),
-        })?;
     window
         .set_position(Position::Physical(PhysicalPosition::new(x, y)))
         .map_err(|_| UiError {
@@ -783,10 +805,12 @@ fn main() {
 
     tauri::Builder::default()
         .manage(CandidateState::default())
+        .manage(CandidateWindowMetrics::default())
         .manage(SettingsStateStore::default())
         .invoke_handler(tauri::generate_handler![
             set_candidate_snapshot,
             get_candidate_snapshot,
+            candidate_content_size,
             candidate_action,
             settings_get_state,
             settings_set_shortcut,
@@ -880,7 +904,6 @@ fn main() {
                         };
                         let _ = set_candidate_snapshot_inner(&main_app, &preview_state, preview);
                         if let Some(window) = main_app.get_webview_window("candidate") {
-                            let _ = window.set_size(PhysicalSize::new(480, 180));
                             let _ = window
                                 .set_position(Position::Physical(PhysicalPosition::new(100, 100)));
                             let _ = window.show();

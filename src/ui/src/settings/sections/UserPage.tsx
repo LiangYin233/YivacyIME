@@ -1,7 +1,7 @@
 import { useSettings } from "../store";
 
 export function UserPage() {
-  const { settings, update, clearUserData, exportUserData, showToast } = useSettings();
+  const { settings, update, clearUserData, exportUserData } = useSettings();
   const entries = settings.user_entries;
 
   return (
@@ -9,14 +9,8 @@ export function UserPage() {
       <section className="section-band compact-band">
         <div className="section-copy"><span className="section-kicker">LOCAL LEARNING</span><h2>用户词条</h2><p>这些数据只来自你主动提交的候选，可随时导出、删除或清空。</p></div>
         <div className="button-row">
-          <button className="secondary-button" id="user-import" onClick={() => showToast("请通过后端设置服务导入版本化 JSON", "error")}>导入</button>
           <button className="primary-button" id="user-export" onClick={() => void exportUserData()}>导出数据</button>
         </div>
-      </section>
-      <section className="stats-strip">
-        <div><span>词条总数</span><strong>{entries.length}</strong></div>
-        <div><span>本周新增</span><strong>12</strong></div>
-        <div><span>数据空间</span><strong>{entries.length ? "48 KB" : "0 KB"}</strong></div>
       </section>
       <section className="panel table-panel">
         <div className="table-toolbar">

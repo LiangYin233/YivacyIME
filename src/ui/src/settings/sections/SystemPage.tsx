@@ -36,11 +36,7 @@ export function SystemPage() {
           <div className="setting-list">
             <div className="setting-line">
               <span><strong>启用个性化学习</strong><small>只记录成功提交的候选</small></span>
-              <Toggle
-                id="system-learning-toggle"
-                checked={settings.learning_enabled}
-                onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启" : "个性化学习已关闭")}
-              />
+              <Toggle id="system-learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启" : "个性化学习已关闭")} />
             </div>
             <div className="setting-line">
               <span><strong>数据目录</strong><small>{settings.data_dir}</small></span>
@@ -64,16 +60,12 @@ export function SystemPage() {
           <p className="panel-note">导出的报告只包含版本、状态和错误码，不包含输入内容。</p>
           <button className="primary-button full-button" id="apply-runtime" onClick={applyRuntime}>应用配置并重启引擎</button>
           <button className="secondary-button full-button" id="diagnostics-export" onClick={exportDiagnostics}>导出诊断报告 <span>↓</span></button>
-          <div className="request-id">最近请求 <code>req-settings-7f2a</code></div>
         </div>
       </section>
       <section className="panel status-panel">
-        <div className="panel-heading">
-          <div><span className="section-kicker">INSTALLATION</span><h2>安装状态</h2></div>
-          <button className="text-button" onClick={() => showToast("没有可用的回滚操作", "error")}>回滚上一版本</button>
-        </div>
+        <div className="panel-heading"><div><span className="section-kicker">INSTALLATION</span><h2>安装状态</h2></div></div>
         <div className="install-grid">
-          <div className="install-item"><span className="status-icon green">✓</span><div><span>当前 pack</span><strong>{settings.active_pack}</strong><small>已校验 · 可回滚</small></div></div>
+          <div className="install-item"><span className="status-icon green">✓</span><div><span>当前 pack</span><strong>{settings.active_pack}</strong><small>已校验</small></div></div>
           <div className="install-item"><span className="status-icon green">✓</span><div><span>Windows TSF</span><strong>{statusLabel(settings.tsf_status)}</strong><small>配置已生效</small></div></div>
           <div className="install-item"><span className="status-icon blue">●</span><div><span>协议版本</span><strong>Settings v1</strong><small>候选 v1 · 引擎 v1</small></div></div>
         </div>

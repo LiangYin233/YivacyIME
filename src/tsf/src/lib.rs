@@ -57,10 +57,10 @@ mod windows_tsf {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
-    use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
+    use windows::core::{implement, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF,
-        ERROR_ALREADY_EXISTS, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
+        ERROR_ALREADY_EXISTS, E_FAIL, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
@@ -71,24 +71,19 @@ mod windows_tsf {
     };
     use windows::Win32::UI::TextServices::{
         CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
-        IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfCompartment, ITfCompartmentMgr,
-        ITfComposition, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
-        ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider,
-        ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfEditSession_Impl,
-        ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
-        ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemMgr,
-        ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfProperty, ITfRange, ITfSource,
-        ITfSource_Impl, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
-        TfLBIClick, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
+        IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfCompartmentMgr, ITfComposition,
+        ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
+        ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession,
+        ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
+        ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
+        ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
+        GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
         GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
         GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
         GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
-        TF_AE_NONE, TF_ANCHOR_END, TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE,
-        TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_READWRITE,
-        TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO,
-        TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_STATUS, TF_LBI_STATUS_BTN_TOGGLED,
-        TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_BTN_TOGGLE, TF_LBI_TEXT, TF_LBI_TOOLTIP, TF_LS_SOLID,
-        TF_SELECTION, TF_SELECTIONSTYLE,
+        TF_AE_NONE, TF_ANCHOR_END, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE,
+        TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
+        TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
     };
     use yivacy_data::DataRoot;
     use yivacy_ipc::engine::{
@@ -1044,7 +1039,10 @@ mod windows_tsf {
     }
 
     impl ITfKeyEventSink_Impl for TextService_Impl {
-        fn OnSetFocus(&self, _foreground: windows::core::BOOL) -> windows::core::Result<()> {
+        fn OnSetFocus(&self, foreground: windows::core::BOOL) -> windows::core::Result<()> {
+            if !foreground.as_bool() {
+                self.degrade_all();
+            }
             Ok(())
         }
 
@@ -1300,6 +1298,19 @@ mod windows_tsf {
             unsafe { range.SetText(ec, 0, commit)? };
             unsafe { current.EndComposition(ec)? };
             composition.borrow_mut().composition = None;
+            tsf_result("Range.Collapse(commit)", unsafe {
+                range.Collapse(ec, TF_ANCHOR_END)
+            })?;
+            let selection = TF_SELECTION {
+                range: std::mem::ManuallyDrop::new(Some(range)),
+                style: TF_SELECTIONSTYLE {
+                    ase: TF_AE_NONE,
+                    fInterimChar: false.into(),
+                },
+            };
+            tsf_result("Context.SetSelection(commit)", unsafe {
+                context.SetSelection(ec, &[selection])
+            })?;
         } else if update.end_composition {
             unsafe {
                 range.SetText(ec, 0, &[])?;

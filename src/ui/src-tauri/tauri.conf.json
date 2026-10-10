@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Yivacy Candidate",
+  "productName": "Yivacy UI",
   "version": "0.1.0",
-  "identifier": "com.yivacy.ime.candidate",
+  "identifier": "com.yivacy.ime.ui",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -13,10 +13,10 @@
       {
         "label": "candidate",
         "title": "Yivacy Candidates",
-        "width": 480,
-        "height": 180,
-        "minWidth": 160,
-        "minHeight": 44,
+        "width": 640,
+        "height": 72,
+        "minWidth": 360,
+        "minHeight": 56,
         "visible": false,
         "decorations": false,
         "transparent": false,

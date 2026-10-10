@@ -38,6 +38,13 @@ export function sendCandidate(action: unknown) {
   }
 }
 
+export function syncCandidateContentSize(width: number, height: number) {
+  if (hasTauri) {
+    void invoke("candidate_content_size", { width: Math.ceil(width), height: Math.ceil(height) })
+      .catch((error) => uiDebug(`candidate resize failed: ${String(error)}`));
+  }
+}
+
 /**
  * Subscribes to candidate snapshots: the Tauri event plus the initial fetch
  * inside the window, or the `window.message` channel used by the browser

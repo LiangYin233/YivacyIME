@@ -25,6 +25,20 @@
         "focus": false,
         "resizable": false,
         "shadow": false
+      },
+      {
+        "label": "settings",
+        "title": "Yivacy IME 设置",
+        "url": "index.html?settings=1",
+        "width": 1040,
+        "height": 760,
+        "minWidth": 680,
+        "minHeight": 560,
+        "visible": false,
+        "resizable": true,
+        "decorations": true,
+        "skipTaskbar": false,
+        "focus": true
       }
     ],
     "security": {

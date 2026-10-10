@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
 };
@@ -14,7 +14,11 @@ fn ui_debug(message: &str) {
         return;
     };
     use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(file, "Yivacy UI {message}");
     }
 }
@@ -23,10 +27,121 @@ use yivacy_ipc::{
     CANDIDATE_PIPE_NAME,
 };
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct DictionaryItem {
+    id: String,
+    name: String,
+    entries: u64,
+    hash: String,
+    license: String,
+    enabled: bool,
+    source: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct UserEntry {
+    id: String,
+    text: String,
+    code: String,
+    frequency: u64,
+    updated: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct SettingsState {
+    profile_id: String,
+    shortcut: String,
+    learning_enabled: bool,
+    data_dir: String,
+    log_level: String,
+    active_pack: String,
+    engine_status: String,
+    tsf_status: String,
+    dictionaries: Vec<DictionaryItem>,
+    user_entries: Vec<UserEntry>,
+}
+
 #[derive(Clone, Default)]
-struct CandidateState {
-    snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
-    action_tx: Arc<Mutex<Option<mpsc::Sender<CandidateAction>>>>,
+struct SettingsStateStore(Arc<Mutex<Option<SettingsState>>>);
+
+impl SettingsStateStore {
+    fn get(&self) -> Result<SettingsState, UiError> {
+        let mut state = self.0.lock().map_err(|_| UiError {
+            code: "state_lock".to_owned(),
+        })?;
+        if state.is_none() {
+            *state = Some(default_settings());
+        }
+        Ok(state.clone().expect("settings state initialized"))
+    }
+
+    fn update(&self, update: impl FnOnce(&mut SettingsState)) -> Result<SettingsState, UiError> {
+        let mut state = self.0.lock().map_err(|_| UiError {
+            code: "state_lock".to_owned(),
+        })?;
+        if state.is_none() {
+            *state = Some(default_settings());
+        }
+        let current = state.as_mut().expect("settings state initialized");
+        update(current);
+        Ok(current.clone())
+    }
+}
+
+fn default_settings() -> SettingsState {
+    SettingsState {
+        profile_id: "pinyin".to_owned(),
+        shortcut: "Ctrl + Space".to_owned(),
+        learning_enabled: true,
+        data_dir: "%LOCALAPPDATA%\\YivacyIME".to_owned(),
+        log_level: "warn".to_owned(),
+        active_pack: "内置中文词库 · 2025.02".to_owned(),
+        engine_status: "running".to_owned(),
+        tsf_status: "registered".to_owned(),
+        dictionaries: vec![
+            DictionaryItem {
+                id: "builtin-zh".to_owned(),
+                name: "内置中文词库".to_owned(),
+                entries: 184_320,
+                hash: "sha256: 8d93…a21f".to_owned(),
+                license: "MIT".to_owned(),
+                enabled: true,
+                source: "Yivacy 官方".to_owned(),
+            },
+            DictionaryItem {
+                id: "user-terms".to_owned(),
+                name: "用户词典".to_owned(),
+                entries: 128,
+                hash: "本地生成".to_owned(),
+                license: "用户数据".to_owned(),
+                enabled: true,
+                source: "本机".to_owned(),
+            },
+        ],
+        user_entries: vec![
+            UserEntry {
+                id: "1".to_owned(),
+                text: "隐私计算".to_owned(),
+                code: "ysjs".to_owned(),
+                frequency: 42,
+                updated: "今天 09:24".to_owned(),
+            },
+            UserEntry {
+                id: "2".to_owned(),
+                text: "输入法".to_owned(),
+                code: "srf".to_owned(),
+                frequency: 31,
+                updated: "昨天 18:12".to_owned(),
+            },
+            UserEntry {
+                id: "3".to_owned(),
+                text: "候选快照".to_owned(),
+                code: "hxkz".to_owned(),
+                frequency: 18,
+                updated: "3 天前".to_owned(),
+            },
+        ],
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -34,6 +149,158 @@ struct UiError {
     code: String,
 }
 
+#[derive(Clone, Default)]
+struct CandidateState {
+    snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
+    action_tx: Arc<Mutex<Option<mpsc::Sender<CandidateAction>>>>,
+}
+
+#[tauri::command]
+fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<SettingsState, UiError> {
+    settings.get()
+}
+
+#[tauri::command]
+fn settings_set_profile(
+    settings: State<'_, SettingsStateStore>,
+    profile_id: String,
+) -> Result<SettingsState, UiError> {
+    if !matches!(profile_id.as_str(), "pinyin" | "table") {
+        return Err(UiError {
+            code: "invalid_profile".to_owned(),
+        });
+    }
+    settings.update(|state| state.profile_id = profile_id)
+}
+
+#[tauri::command]
+fn settings_set_shortcut(
+    settings: State<'_, SettingsStateStore>,
+    shortcut: String,
+) -> Result<SettingsState, UiError> {
+    if shortcut.trim().is_empty() || shortcut.len() > 64 {
+        return Err(UiError {
+            code: "invalid_shortcut".to_owned(),
+        });
+    }
+    settings.update(|state| state.shortcut = shortcut)
+}
+
+#[tauri::command]
+fn settings_set_learning(
+    settings: State<'_, SettingsStateStore>,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    settings.update(|state| state.learning_enabled = enabled)
+}
+
+#[tauri::command]
+fn settings_set_log_level(
+    settings: State<'_, SettingsStateStore>,
+    level: String,
+) -> Result<SettingsState, UiError> {
+    if !matches!(level.as_str(), "error" | "warn" | "info") {
+        return Err(UiError {
+            code: "invalid_log_level".to_owned(),
+        });
+    }
+    settings.update(|state| state.log_level = level)
+}
+
+#[tauri::command]
+fn settings_set_dictionary_enabled(
+    settings: State<'_, SettingsStateStore>,
+    id: String,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    settings.update(|state| {
+        if let Some(dictionary) = state
+            .dictionaries
+            .iter_mut()
+            .find(|dictionary| dictionary.id == id)
+        {
+            dictionary.enabled = enabled;
+        }
+    })
+}
+
+#[tauri::command]
+fn settings_import_dictionary(
+    settings: State<'_, SettingsStateStore>,
+    path_alias: String,
+) -> Result<SettingsState, UiError> {
+    if !yivacy_ipc::validate_path_alias(&path_alias) {
+        return Err(UiError {
+            code: "unsafe_path".to_owned(),
+        });
+    }
+    settings.update(|state| {
+        state.dictionaries.push(DictionaryItem {
+            id: format!("import-{}", state.dictionaries.len() + 1),
+            name: "新导入词库".to_owned(),
+            entries: 0,
+            hash: "待校验".to_owned(),
+            license: "待确认".to_owned(),
+            enabled: false,
+            source: path_alias,
+        })
+    })
+}
+
+#[tauri::command]
+fn settings_delete_user_entry(
+    settings: State<'_, SettingsStateStore>,
+    id: String,
+) -> Result<SettingsState, UiError> {
+    settings.update(|state| state.user_entries.retain(|entry| entry.id != id))
+}
+
+#[tauri::command]
+fn settings_reset_user_data(
+    settings: State<'_, SettingsStateStore>,
+    profile_id: String,
+) -> Result<SettingsState, UiError> {
+    settings.update(|state| {
+        if state.profile_id == profile_id {
+            state.user_entries.clear();
+        }
+    })
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct ExportOperation {
+    operation_id: String,
+}
+
+#[tauri::command]
+fn settings_export_user_data(
+    settings: State<'_, SettingsStateStore>,
+    profile_id: String,
+    format: String,
+) -> Result<ExportOperation, UiError> {
+    if profile_id.is_empty() || format != "json" {
+        return Err(UiError {
+            code: "invalid_export_request".to_owned(),
+        });
+    }
+    let _ = settings.get()?;
+    Ok(ExportOperation {
+        operation_id: format!("export-{}", std::process::id()),
+    })
+}
+
+#[tauri::command]
+fn open_settings(app: AppHandle) -> Result<(), UiError> {
+    let window = app.get_webview_window("settings").ok_or_else(|| UiError {
+        code: "settings_window_missing".to_owned(),
+    })?;
+    window.show().map_err(|_| UiError {
+        code: "settings_show_failed".to_owned(),
+    })?;
+    window.set_focus().map_err(|_| UiError {
+        code: "settings_focus_failed".to_owned(),
+    })
+}
 #[tauri::command]
 fn set_candidate_snapshot(
     app: AppHandle,
@@ -255,10 +522,22 @@ fn set_candidate_snapshot_inner(
 fn main() {
     tauri::Builder::default()
         .manage(CandidateState::default())
+        .manage(SettingsStateStore::default())
         .invoke_handler(tauri::generate_handler![
             set_candidate_snapshot,
             get_candidate_snapshot,
-            candidate_action
+            candidate_action,
+            settings_get_state,
+            settings_set_profile,
+            settings_set_shortcut,
+            settings_set_learning,
+            settings_set_log_level,
+            settings_set_dictionary_enabled,
+            settings_import_dictionary,
+            settings_delete_user_entry,
+            settings_reset_user_data,
+            settings_export_user_data,
+            open_settings
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("candidate") {
@@ -267,6 +546,13 @@ fn main() {
             }
             let state = app.state::<CandidateState>().inner().clone();
             let preview_mode = std::env::args().any(|arg| arg == "--preview");
+            let settings_mode = std::env::args().any(|arg| arg == "--settings");
+            if settings_mode {
+                if let Some(window) = app.get_webview_window("settings") {
+                    window.show()?;
+                    window.set_focus()?;
+                }
+            }
             if preview_mode {
                 if let Some(window) = app.get_webview_window("candidate") {
                     window.set_decorations(false)?;
@@ -318,7 +604,8 @@ fn main() {
                         let _ = set_candidate_snapshot_inner(&main_app, &preview_state, preview);
                         if let Some(window) = main_app.get_webview_window("candidate") {
                             let _ = window.set_size(PhysicalSize::new(480, 180));
-                            let _ = window.set_position(Position::Physical(PhysicalPosition::new(100, 100)));
+                            let _ = window
+                                .set_position(Position::Physical(PhysicalPosition::new(100, 100)));
                             let _ = window.show();
                             let _ = window.set_focus();
                         }

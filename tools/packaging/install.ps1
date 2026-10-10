@@ -53,6 +53,7 @@ function Relaunch-Elevated {
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath))
     if ($Install) { $arguments += "-Install" }
     if ($Unregister) { $arguments += "-Unregister" }
+    if ($RuntimePath) { $arguments += @("-RuntimePath", ('"{0}"' -f $RuntimePath)) }
     Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
 }
 
@@ -72,6 +73,35 @@ function Stop-ProductRuntime {
         Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 300
+}
+
+function Test-LocalEndpoint {
+    param([string]$Address)
+    $hostName, $port = $Address.Split(':')
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.ConnectAsync($hostName, [int]$port).Wait(250)
+        return $client.Connected
+    } catch {
+        return $false
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Write-RuntimeDiagnostics {
+    $engineReady = Test-LocalEndpoint "127.0.0.1:27990"
+    $candidateReady = Test-LocalEndpoint "127.0.0.1:27991"
+    $engine = Get-Process -Name "yivacy-engine" -ErrorAction SilentlyContinue
+    $window = Get-Process -Name "yivacy-ui" -ErrorAction SilentlyContinue
+    Write-Output ("runtime engine={0} (process={1}), ui={2} (process={3})" -f `
+        $(if ($engineReady) { "listening" } else { "closed" }),
+        $(if ($engine) { "running" } else { "missing" }),
+        $(if ($candidateReady) { "listening" } else { "closed" }),
+        $(if ($window) { "running" } else { "missing" }))
+    if (-not $engineReady -or -not $candidateReady) {
+        Write-Output "TSF activated, but one or more runtime endpoints did not start; inspect %TEMP%\yivacy-engine.log and %TEMP%\yivacy-ui.log"
+    }
 }
 
 function Restart-TsfHost {
@@ -100,7 +130,16 @@ function Start-InteractiveSetup {
     $task = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
     Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
     Start-ScheduledTask -TaskName $taskName
-    Write-Output "registered the profile; continuing in the interactive user session"
+    for ($attempt = 0; $attempt -lt 40; $attempt++) {
+        Start-Sleep -Milliseconds 250
+        $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($info -and $info.LastRunTime -gt [datetime]::Now.AddSeconds(-15) -and $info.State -eq "Ready") {
+            Write-Output ("interactive setup task completed (exit {0})" -f $info.LastTaskResult)
+            return $info.LastTaskResult -eq 0
+        }
+    }
+    Write-Output "interactive setup task did not report completion; inspect Task Scheduler"
+    return $false
 }
 
 $registered = Get-RegisteredDll
@@ -134,7 +173,10 @@ if ($Install) {
 } elseif ($RuntimePath) {
     $runtimeRoot = $RuntimePath
 } else {
-    $runtimeRoot = if ($registered -and (Test-Path $registered)) { Split-Path $registered -Parent } else { $source }
+    # A package invoked directly must register the files beside this script. Reusing
+    # the previously registered directory makes upgrades fail when artifact names
+    # or contents change between versions.
+    $runtimeRoot = $source
 }
 
 $cli = Join-Path $runtimeRoot $cliName
@@ -156,7 +198,9 @@ if ($registered -ne $dll) {
 
 if ((Test-Elevated) -and -not $TaskName) {
     Stop-ProductRuntime
-    Start-InteractiveSetup -VersionPath $runtimeRoot
+    if (-not (Start-InteractiveSetup -VersionPath $runtimeRoot)) {
+        exit 4
+    }
     exit 0
 }
 
@@ -168,6 +212,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Output "yivacy tsf activate failed (exit $LASTEXITCODE)"
     exit 4
 }
+Write-RuntimeDiagnostics
 Write-Output "activated Yivacy Pinyin version $(Split-Path $runtimeRoot -Leaf)"
 Write-Output "the TSF bridge will start the engine and candidate window from this version"
 Remove-SetupTask

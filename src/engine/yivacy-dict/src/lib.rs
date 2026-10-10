@@ -362,7 +362,7 @@ fn parse_rime_file(
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let fields: Vec<&str> = trimmed.split_whitespace().collect();
+        let fields = parse_rime_row(trimmed, &columns);
         let required_fields = columns.len();
         if fields.len() < required_fields {
             diagnostics.push(ImportDiagnostic {
@@ -377,6 +377,7 @@ fn parse_rime_file(
         let raw_code = fields[code_index.unwrap()].trim();
         let code: String = raw_code
             .chars()
+            .filter(|ch| !ch.is_whitespace())
             .map(|ch| profile.normalize_code_char(ch))
             .collect();
         if text.is_empty() || text.chars().count() > 256 {
@@ -400,7 +401,8 @@ fn parse_rime_file(
             });
             continue;
         }
-        let weight = match weight_index.and_then(|index| fields.get(index).copied()) {
+        let weight = match weight_index.and_then(|index| fields.get(index).map(String::as_str)) {
+            Some(value) if value.trim().is_empty() => 0,
             Some(value) => match parse_weight(value) {
                 Some(weight) => weight,
                 None => {
@@ -494,6 +496,59 @@ fn parse_rime_header(
     Some(columns)
 }
 
+fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
+    if line.contains('\t') {
+        let mut fields: Vec<String> = line.split('\t').map(str::trim).map(str::to_owned).collect();
+        if fields.len() == columns.len().saturating_sub(1)
+            && columns.iter().any(|column| column == "weight")
+        {
+            let weight_index = columns
+                .iter()
+                .position(|column| column == "weight")
+                .unwrap();
+            fields.insert(weight_index, String::new());
+        }
+        return fields;
+    }
+
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let Some(text_index) = columns.iter().position(|column| column == "text") else {
+        return tokens.iter().map(|token| (*token).to_owned()).collect();
+    };
+    let Some(code_index) = columns.iter().position(|column| column == "code") else {
+        return tokens.iter().map(|token| (*token).to_owned()).collect();
+    };
+    let weight_index = columns.iter().position(|column| column == "weight");
+    let weight_token_index = weight_index.and_then(|index| {
+        let token_index = match index {
+            0 => Some(0),
+            1 => Some(1),
+            _ => tokens.len().checked_sub(1),
+        }?;
+        parse_weight(tokens.get(token_index)?).map(|_| token_index)
+    });
+    let mut values: Vec<&str> = tokens.clone();
+    if let Some(token_index) = weight_token_index {
+        values.remove(token_index);
+    }
+    if values.len() < 2 {
+        return tokens.iter().map(|token| (*token).to_owned()).collect();
+    }
+
+    let mut fields = vec![String::new(); columns.len()];
+    if text_index < code_index {
+        fields[text_index] = values[0].to_owned();
+        fields[code_index] = values[1..].concat();
+    } else {
+        fields[code_index] = values[0].to_owned();
+        fields[text_index] = values[1..].join(" ");
+    }
+    if let (Some(weight_index), Some(token_index)) = (weight_index, weight_token_index) {
+        fields[weight_index] = tokens[token_index].to_owned();
+    }
+    fields
+}
+
 fn parse_weight(value: &str) -> Option<i32> {
     let number = value.parse::<f64>().ok()?;
     if !number.is_finite() || number < 0.0 || number > f64::from(i32::MAX) {
@@ -567,7 +622,7 @@ mod tests {
     #[test]
     fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
         let path = temporary_path("diagnostic", "yaml");
-        let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n词 ci 3\n词 ci 7\n坏 invalid! 2\n缺少列 ci\n";
+        let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n词 ci 3\n词 ci 7\n坏 invalid! 2\n缺少列\n";
         std::fs::write(&path, contents).expect("fixture should write");
         let report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
         assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 7);
@@ -582,6 +637,19 @@ mod tests {
             .diagnostics
             .iter()
             .all(|diagnostic| !diagnostic.message.contains("invalid!")));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rime_import_joins_spaced_pinyin_and_accepts_tabbed_rows() {
+        let path = temporary_path("spaced-pinyin", "yaml");
+        let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n阿爸父\ta ba fu\t100\n输入法 shu ru fa\n";
+        std::fs::write(&path, contents).expect("fixture should write");
+        let report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
+        assert_eq!(report.dictionary.lookup("abafu", 9)[0].text, "阿爸父");
+        assert_eq!(report.dictionary.lookup("abafu", 9)[0].weight, 100);
+        assert_eq!(report.dictionary.lookup("shurufa", 9)[0].weight, 0);
+        assert!(report.diagnostics.is_empty());
         let _ = std::fs::remove_file(path);
     }
 

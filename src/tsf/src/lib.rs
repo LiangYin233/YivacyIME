@@ -1177,22 +1177,47 @@ mod windows_tsf {
         .is_ok()
     }
 
+    /// Writes startup diagnostics even when opt-in TSF tracing is disabled.
+    ///
+    /// This path is deliberately separate from the input trace: it records only
+    /// paths, process ids, endpoint state, and OS errors, never user text.
+    fn runtime_log(message: &str) {
+        use std::io::Write;
+        let path = std::env::temp_dir().join("yivacy-tsf-runtime.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "Yivacy runtime pid={} {message}", std::process::id());
+        }
+    }
+
     fn ensure_runtime_processes() {
         let Some(module_path) = current_module_path() else {
+            runtime_log("launch skipped: module path unavailable");
             tsf_debug("runtime launch skipped: module path unavailable");
             return;
         };
         let Some(directory) = module_path.parent() else {
+            runtime_log("launch skipped: module directory unavailable");
             tsf_debug("runtime launch skipped: module directory unavailable");
             return;
         };
+        runtime_log(&format!(
+            "module={} directory={}",
+            module_path.display(),
+            directory.display()
+        ));
         let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime-v1\0".encode_utf16().collect();
         let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
         let Ok(mutex) = mutex else {
+            runtime_log("launch skipped: mutex creation failed");
             tsf_debug("runtime launch skipped: mutex creation failed");
             return;
         };
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            runtime_log("launch skipped: another runtime supervisor is active");
             unsafe {
                 let _ = CloseHandle(mutex);
             }
@@ -1200,8 +1225,15 @@ mod windows_tsf {
         }
 
         let temp = std::env::temp_dir();
+        let engine_ready = runtime_http_ready(ENGINE_HTTP_ADDR);
         let engine_path = directory.join("yivacy-engine.exe");
-        if !runtime_http_ready(ENGINE_HTTP_ADDR) && engine_path.is_file() {
+        runtime_log(&format!(
+            "engine path={} exists={} endpoint_ready={}",
+            engine_path.display(),
+            engine_path.is_file(),
+            engine_ready
+        ));
+        if !engine_ready && engine_path.is_file() {
             let log_path = temp.join("yivacy-engine.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
@@ -1224,13 +1256,32 @@ mod windows_tsf {
                 (Err(error), _) | (_, Err(error)) => Err(error),
             };
             match result {
-                Ok(_) => tsf_debug("runtime engine started"),
-                Err(error) => tsf_debug(&format!("runtime engine start failed: {error}")),
+                Ok(child) => {
+                    runtime_log(&format!(
+                        "engine started pid={} log={}",
+                        child.id(),
+                        log_path.display()
+                    ));
+                    tsf_debug("runtime engine started");
+                }
+                Err(error) => {
+                    runtime_log(&format!("engine start failed error={error}"));
+                    tsf_debug(&format!("runtime engine start failed: {error}"));
+                }
             }
+        } else if !engine_ready {
+            runtime_log("engine start skipped: executable missing");
         }
 
+        let candidate_ready = runtime_http_ready(CANDIDATE_HTTP_ADDR);
         let window_path = directory.join("yivacy-ui.exe");
-        if !runtime_http_ready(CANDIDATE_HTTP_ADDR) && window_path.is_file() {
+        runtime_log(&format!(
+            "ui path={} exists={} endpoint_ready={}",
+            window_path.display(),
+            window_path.is_file(),
+            candidate_ready
+        ));
+        if !candidate_ready && window_path.is_file() {
             let log_path = temp.join("yivacy-ui.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
@@ -1251,9 +1302,21 @@ mod windows_tsf {
                 (Err(error), _) | (_, Err(error)) => Err(error),
             };
             match result {
-                Ok(_) => tsf_debug("runtime candidate window started"),
-                Err(error) => tsf_debug(&format!("runtime candidate window start failed: {error}")),
+                Ok(child) => {
+                    runtime_log(&format!(
+                        "ui started pid={} log={}",
+                        child.id(),
+                        log_path.display()
+                    ));
+                    tsf_debug("runtime candidate window started");
+                }
+                Err(error) => {
+                    runtime_log(&format!("ui start failed error={error}"));
+                    tsf_debug(&format!("runtime candidate window start failed: {error}"));
+                }
             }
+        } else if !candidate_ready {
+            runtime_log("ui start skipped: executable missing");
         }
         unsafe {
             let _ = CloseHandle(mutex);

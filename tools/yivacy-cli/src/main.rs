@@ -65,7 +65,7 @@ fn run(args: Vec<String>) -> i32 {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
                 2
             }
         }
@@ -100,7 +100,13 @@ fn run_dict_extended(args: &[String]) -> i32 {
                 eprintln!("dict import-rime requires --out <pack.yvp>");
                 return 2;
             };
-            import_rime(Path::new(input), &profile, Path::new(&output))
+            let allow_invalid = args.iter().any(|arg| arg == "--allow-invalid");
+            import_rime(
+                Path::new(input),
+                &profile,
+                Path::new(&output),
+                allow_invalid,
+            )
         }
         _ => 2,
     }
@@ -150,13 +156,13 @@ fn check_rime(path: &Path, profile: &str, strict: bool) -> i32 {
     0
 }
 
-fn import_rime(input: &Path, profile: &str, output: &Path) -> i32 {
+fn import_rime(input: &Path, profile: &str, output: &Path, allow_invalid: bool) -> i32 {
     let report = match load_rime(input, profile) {
         Ok(report) => report,
         Err(code) => return code,
     };
     print_rime_diagnostics(&report);
-    if report.has_errors(true) {
+    if report.has_errors(true) && !allow_invalid {
         return 3;
     }
     let manifest = match report.manifest_bytes() {

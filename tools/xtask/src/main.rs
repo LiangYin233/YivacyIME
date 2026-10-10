@@ -248,9 +248,19 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
             ],
         },
         Artifact {
-            part: "tool",
-            name: "yivacy.exe",
-            source: vec!["target".into(), profile.into(), "yivacy.exe".into()],
+            part: "icon",
+            name: "logo.ico",
+            source: vec!["assets".into(), "logo.ico".into()],
+        },
+        Artifact {
+            part: "icon",
+            name: "yivacy-zh.ico",
+            source: vec!["assets".into(), "yivacy-zh.ico".into()],
+        },
+        Artifact {
+            part: "icon",
+            name: "yivacy-en.ico",
+            source: vec!["assets".into(), "yivacy-en.ico".into()],
         },
     ];
 

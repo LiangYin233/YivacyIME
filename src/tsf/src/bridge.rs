@@ -110,6 +110,8 @@ pub enum KeyRoute {
     PassThrough,
     /// The bridge claims the key and routes `action` into the session.
     Action(TsfAction),
+    /// Toggle the Chinese/English input mode and consume the key.
+    ToggleMode,
     /// The profile cannot accept the key. The bridge ends the live composition
     /// (the pending pre-edit is inserted verbatim) and leaves the key to the
     /// host, which types the character it produced.
@@ -130,6 +132,12 @@ pub enum InputMode {
 /// keeps the TSF layer from creating a composition or consuming editing keys
 /// while the indicator says `英`.
 pub fn route_for_mode(mode: InputMode, event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
+    if matches!(
+        event.virtual_key,
+        virtual_key::SHIFT | virtual_key::LEFT_SHIFT | virtual_key::RIGHT_SHIFT
+    ) {
+        return KeyRoute::ToggleMode;
+    }
     match mode {
         InputMode::Chinese => route_for_key(event, state),
         InputMode::English => KeyRoute::PassThrough,
@@ -555,6 +563,14 @@ mod tests {
                 composing(9)
             ),
             KeyRoute::PassThrough
+        );
+        assert_eq!(
+            route_for_mode(InputMode::Chinese, key(virtual_key::SHIFT), composing(9)),
+            KeyRoute::ToggleMode
+        );
+        assert_eq!(
+            route_for_mode(InputMode::English, key(virtual_key::SHIFT), IDLE),
+            KeyRoute::ToggleMode
         );
     }
 

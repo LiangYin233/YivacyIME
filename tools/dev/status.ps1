@@ -97,7 +97,7 @@ if ($ui) {
 
 Write-Output ""
 Write-Output "== local endpoints =="
-$endpoints = @("127.0.0.1:27990", "127.0.0.1:27991")
+$endpoints = @("127.0.0.1:27990", "127.0.0.1:27991", "127.0.0.1:27992")
 foreach ($endpoint in $endpoints) {
     $hostName, $port = $endpoint.Split(':')
     $open = $false

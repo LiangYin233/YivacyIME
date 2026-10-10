@@ -3,6 +3,8 @@ use crate::{validate_identifier, ProtocolErrorCode, MAX_REQUEST_BYTES, MAX_REQUE
 use serde::{Deserialize, Serialize};
 
 pub const CONTROL_PROTOCOL_VERSION: u16 = 1;
+/// Local HTTP endpoint owned by the TSF runtime supervisor.
+pub const CONTROL_HTTP_ADDR: &str = "127.0.0.1:27992";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RuntimeConfig {
@@ -113,6 +115,10 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ProtocolErrorCode>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_control_endpoint_is_separate_from_candidate_channel() {
+        assert_ne!(CONTROL_HTTP_ADDR, crate::CANDIDATE_HTTP_ADDR);
+    }
     #[test]
     fn apply_round_trip_is_bounded() {
         let request = ControlRequest {

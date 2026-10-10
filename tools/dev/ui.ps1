@@ -8,9 +8,10 @@
     any restart. This script is for the Rust side of the window or for a clean
     reload, and it never touches ctfmon or the engine process.
 
-    This stages a development build: it loads its page from Vite on
-    http://127.0.0.1:1420/. `cargo xtask package` stages the production window
-    instead, which embeds the page and needs no dev server.
+    This stages an embedded development-profile build: it first builds the Vite page into
+    src\ui\dist, then enables Tauri custom-protocol so the staged executable loads
+    that page without a dev server. `cargo xtask package` stages the production
+    release window the same way.
 
     When the caller is elevated, the window is started through a limited
     interactive scheduled task so it runs at the same integrity level as the TSF
@@ -30,13 +31,20 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $uiRoot = Join-Path $root "src\ui"
 $artifacts = Join-Path $root "artifacts"
-$exe = Join-Path $artifacts "yivacy-ui.exe"
-
-if ($Build) {
+$built = Join-Path $uiRoot "src-tauri\target\debug\yivacy-ui.exe"
+$exe = Join-Path $artifacts "yivacy-ui.exe" {
+    Push-Location $uiRoot
+    try {
+        $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+        & $npm run build
+        if ($LASTEXITCODE -ne 0) { throw "Vite production build for the candidate window failed" }
+    } finally {
+        Pop-Location
+    }
     Push-Location (Join-Path $uiRoot "src-tauri")
     try {
-        cargo build --offline
-        if ($LASTEXITCODE -ne 0) { throw "cargo build for the candidate window failed" }
+        cargo build --features custom-protocol --offline
+        if ($LASTEXITCODE -ne 0) { throw "cargo build for the embedded candidate window failed" }
     } finally {
         Pop-Location
     }
@@ -44,24 +52,7 @@ if ($Build) {
 $built = Join-Path $uiRoot "src-tauri\target\debug\yivacy-ui.exe"
 if (-not (Test-Path $built)) { throw "candidate window binary not found: $built (pass -Build)" }
 
-# The debug Tauri binary loads its page from the Vite dev server.
-$ready = $false
-try {
-    $response = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:1420/ -TimeoutSec 1
-    $ready = $response.StatusCode -eq 200
-} catch { }
-if (-not $ready) {
-    $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
-    Start-Process -WindowStyle Hidden -FilePath $npm -ArgumentList "run", "dev" -WorkingDirectory $uiRoot
-    for ($i = 0; $i -lt 50; $i++) {
-        Start-Sleep -Milliseconds 200
-        try {
-            $response = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:1420/ -TimeoutSec 1
-            if ($response.StatusCode -eq 200) { $ready = $true; break }
-        } catch { }
-    }
-}
-if (-not $ready) { throw "Vite candidate frontend did not start on http://127.0.0.1:1420/" }
+# The staged debug Tauri binary embeds the production frontend via custom-protocol.
 
 Get-Process yivacy-ui -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
@@ -69,7 +60,7 @@ Start-Sleep -Milliseconds 300
 New-Item -ItemType Directory -Force $artifacts | Out-Null
 Copy-Item $built $exe -Force
 $staged = Get-Item $exe
-Write-Output ("staged {0} (debug, Vite-backed, {1:N0} bytes, {2})" -f $staged.FullName, $staged.Length, $staged.LastWriteTime)
+Write-Output ("staged {0} (debug, embedded frontend, {1:N0} bytes, {2})" -f $staged.FullName, $staged.Length, $staged.LastWriteTime)
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $elevated = (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole(

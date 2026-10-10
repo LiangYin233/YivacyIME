@@ -185,7 +185,7 @@ fn send_runtime_control(request: yivacy_ipc::runtime_control::ControlRequest) ->
     use std::io::{Read, Write};
     use std::net::TcpStream;
     let body = yivacy_ipc::runtime_control::encode_request(&request).map_err(|_| UiError { code: "invalid_runtime_config".to_owned() })?;
-    let mut stream = TcpStream::connect_timeout(&"127.0.0.1:27991".parse().unwrap(), std::time::Duration::from_millis(500)).map_err(|_| UiError { code: "tsf_control_unavailable".to_owned() })?;
+    let mut stream = TcpStream::connect_timeout(&yivacy_ipc::runtime_control::CONTROL_HTTP_ADDR.parse().unwrap(), std::time::Duration::from_millis(500)).map_err(|_| UiError { code: "tsf_control_unavailable".to_owned() })?;
     write!(stream, "POST /runtime-control HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
     stream.write_all(&body).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
     stream.shutdown(std::net::Shutdown::Write).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;

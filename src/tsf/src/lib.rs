@@ -79,16 +79,18 @@ mod windows_tsf {
         ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemMgr,
         ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfProperty, ITfRange, ITfSource,
         ITfSource_Impl, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
-        TfLBIClick, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_LBI_INPUTMODE,
-        GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+        TfLBIClick, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
+        GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
         GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-        GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END, TF_CONVERSIONMODE_ALPHANUMERIC,
-        TF_CONVERSIONMODE_NATIVE, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE,
-        TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
-        TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_STATUS,
-        TF_LBI_STATUS_BTN_TOGGLED, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_BTN_TOGGLE, TF_LBI_TEXT,
-        TF_LBI_TOOLTIP, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
+        GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
+        TF_AE_NONE, TF_ANCHOR_END, TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE,
+        TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_READWRITE,
+        TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LANGBARITEMINFO,
+        TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_STATUS, TF_LBI_STATUS_BTN_TOGGLED,
+        TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_BTN_TOGGLE, TF_LBI_TEXT, TF_LBI_TOOLTIP, TF_LS_SOLID,
+        TF_SELECTION, TF_SELECTIONSTYLE,
     };
+    use yivacy_data::DataRoot;
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
         KeyModifiers, SessionView, ENGINE_HTTP_ADDR,
@@ -105,6 +107,12 @@ mod windows_tsf {
         GUID::from_u128(0x7b4f0ec9_7aa2_4f1e_9f6f_7d7c53a65e11);
     /// Simplified Chinese language id.
     pub const LANG_CHINESE_SIMPLIFIED: u16 = 0x0804;
+    /// Windows 8+ capability category: the TIP supplies an immersive input UI.
+    const GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: GUID =
+        GUID::from_u128(0x13a016df_560b_46cd_947a_4c3af1e0e35d);
+    /// Windows 8+ capability category: the TIP participates in the system tray input indicator.
+    const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: GUID =
+        GUID::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
     /// Built-in profile requested from the backend for every document context.
     const PROFILE_ID: &str = "pinyin";
     const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
@@ -894,6 +902,8 @@ mod windows_tsf {
             let item: ITfLangBarItem = button.cast()?;
             let manager: ITfLangBarItemMgr = manager.cast()?;
             unsafe { manager.AddItem(&item)? };
+            unsafe { item.Show(true.into())? };
+            tsf_debug("language bar item registered");
             self.language_bar
                 .borrow_mut()
                 .replace(LanguageBarRegistration { manager, item });
@@ -925,6 +935,7 @@ mod windows_tsf {
             thread_id: u32,
         ) -> windows::core::Result<()> {
             tsf_debug("Activate entered");
+            runtime_log(&format!("Activate entered thread_id={thread_id}"));
             self.remove_language_bar();
             self.notifier.borrow_mut().take();
             self.transport.borrow_mut().take();
@@ -938,7 +949,13 @@ mod windows_tsf {
 
             let manager = thread_manager.ok()?.clone();
             if let Err(error) = self.install_language_bar(&manager, thread_id) {
+                runtime_log(&format!(
+                    "language bar install failed hresult=0x{:08x}",
+                    error.code().0 as u32
+                ));
                 tsf_error("language bar AddItem", &error);
+            } else {
+                runtime_log("language bar item registered");
             }
             let key_sink: ITfKeyEventSink = self.to_interface();
             let keystroke_manager: ITfKeystrokeMgr =
@@ -1001,6 +1018,7 @@ mod windows_tsf {
             self.thread_manager.borrow_mut().replace(manager);
             self.thread_id.set(thread_id);
             tsf_debug("Activate completed");
+            runtime_log("Activate completed");
             Ok(())
         }
 
@@ -1053,6 +1071,7 @@ mod windows_tsf {
                     Ok(false.into())
                 }
                 KeyRoute::Action(_) => Ok(true.into()),
+                KeyRoute::ToggleMode => Ok(true.into()),
                 KeyRoute::EndComposition => {
                     // A key the profile cannot accept must not leave its
                     // composition behind, and only here is the document still
@@ -1092,6 +1111,14 @@ mod windows_tsf {
             let key = context_key(&context);
             match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
                 KeyRoute::PassThrough => Ok(false.into()),
+                KeyRoute::ToggleMode => {
+                    if let Err(error) = self.mode.toggle() {
+                        tsf_debug(&format!("Shift input mode toggle failed: {error}"));
+                    } else {
+                        self.reconcile_input_mode();
+                    }
+                    Ok(true.into())
+                }
                 KeyRoute::EndComposition => {
                     // Hosts that never call `OnTestKeyDown` (wordpad, for one)
                     // route the key straight here, and a host that does re-ask
@@ -1547,7 +1574,9 @@ mod windows_tsf {
     /// paths, process ids, endpoint state, and OS errors, never user text.
     fn runtime_log(message: &str) {
         use std::io::Write;
-        let path = std::env::temp_dir().join("yivacy-tsf-runtime.log");
+        let root = DataRoot::default_for_current_user();
+        let _ = root.ensure_layout();
+        let path = root.logs_dir().join("tsf-runtime.log");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1589,7 +1618,8 @@ mod windows_tsf {
             return;
         }
 
-        let temp = std::env::temp_dir();
+        let logs_dir = DataRoot::default_for_current_user();
+        let _ = logs_dir.ensure_layout();
         let engine_ready = runtime_http_ready(ENGINE_HTTP_ADDR);
         let engine_path = directory.join("yivacy-engine.exe");
         runtime_log(&format!(
@@ -1599,7 +1629,7 @@ mod windows_tsf {
             engine_ready
         ));
         if !engine_ready && engine_path.is_file() {
-            let log_path = temp.join("yivacy-engine.log");
+            let log_path = logs_dir.logs_dir().join("engine.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1647,7 +1677,7 @@ mod windows_tsf {
             candidate_ready
         ));
         if !candidate_ready && window_path.is_file() {
-            let log_path = temp.join("yivacy-ui.log");
+            let log_path = logs_dir.logs_dir().join("ui.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1782,7 +1812,13 @@ mod windows_tsf {
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
             })?;
         let description: Vec<u16> = "Yivacy Pinyin".encode_utf16().collect();
-        let icon_path: Vec<u16> = dll_path.encode_utf16().collect();
+        let icon_file = std::path::Path::new(&dll_path).with_file_name("logo.ico");
+        let icon_path = if icon_file.is_file() {
+            icon_file.to_string_lossy().into_owned()
+        } else {
+            dll_path.clone()
+        };
+        let icon_path: Vec<u16> = icon_path.encode_utf16().collect();
         registration_step(
             "register language profile",
             ignore_already_exists(unsafe {
@@ -1807,9 +1843,14 @@ mod windows_tsf {
         for category in [
             GUID_TFCAT_CATEGORY_OF_TIP,
             GUID_TFCAT_TIP_KEYBOARD,
+            GUID_TFCAT_TIPCAP_SECUREMODE,
+            GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+            GUID_TFCAT_TIPCAP_COMLESS,
             GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
             GUID_TFCAT_TIPCAP_DUALMODE,
             GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
         ] {
             registration_step(
                 "register TSF category",
@@ -1907,9 +1948,14 @@ mod windows_tsf {
             for category in [
                 GUID_TFCAT_CATEGORY_OF_TIP,
                 GUID_TFCAT_TIP_KEYBOARD,
+                GUID_TFCAT_TIPCAP_SECUREMODE,
+                GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+                GUID_TFCAT_TIPCAP_COMLESS,
                 GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
                 GUID_TFCAT_TIPCAP_DUALMODE,
                 GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+                GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+                GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
             ] {
                 let _ = unsafe {
                     categories.UnregisterCategory(&CLSID_YIVACY_IME, &category, &CLSID_YIVACY_IME)

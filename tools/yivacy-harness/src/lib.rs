@@ -138,6 +138,7 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
         );
         let (consumed, snapshot, committed) = match route {
             KeyRoute::PassThrough => (false, current, None),
+            KeyRoute::ToggleMode => (true, current, None),
             KeyRoute::EndComposition => {
                 // The sink inserts the pending pre-edit verbatim into the host
                 // document (a TSF edit session this runner cannot model) and

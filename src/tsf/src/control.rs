@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use yivacy_data::{DataRoot, RuntimeConfig as DataRuntimeConfig};
 use yivacy_ipc::engine::ENGINE_HTTP_ADDR;
 use yivacy_ipc::runtime_control::{
-    decode_request, ControlCommand, ControlResponse, ControlStatus, CONTROL_PROTOCOL_VERSION,
+    decode_request, ControlCommand, ControlResponse, ControlStatus, CONTROL_HTTP_ADDR,
+    CONTROL_PROTOCOL_VERSION,
 };
 
-pub const CONTROL_ADDR: &str = "127.0.0.1:27991";
+pub const CONTROL_ADDR: &str = CONTROL_HTTP_ADDR;
 
 pub fn start(module_directory: &Path) {
     let directory = module_directory.to_path_buf();

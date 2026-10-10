@@ -40,6 +40,9 @@ $cliName = "yivacy.exe"
 $engineName = "yivacy-engine.exe"
 $dllName = "yivacy_tsf.dll"
 $windowName = "yivacy-ui.exe"
+$logoIconName = "logo.ico"
+$zhIconName = "yivacy-zh.ico"
+$enIconName = "yivacy-en.ico"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
 
 function Test-Elevated {
@@ -92,13 +95,15 @@ function Test-LocalEndpoint {
 function Write-RuntimeDiagnostics {
     $engineReady = Test-LocalEndpoint "127.0.0.1:27990"
     $candidateReady = Test-LocalEndpoint "127.0.0.1:27991"
+    $controlReady = Test-LocalEndpoint "127.0.0.1:27992"
     $engine = Get-Process -Name "yivacy-engine" -ErrorAction SilentlyContinue
     $window = Get-Process -Name "yivacy-ui" -ErrorAction SilentlyContinue
-    Write-Output ("runtime engine={0} (process={1}), ui={2} (process={3})" -f `
+    Write-Output ("runtime engine={0} (process={1}), ui={2} (process={3}), control={4}" -f `
         $(if ($engineReady) { "listening" } else { "closed" }),
         $(if ($engine) { "running" } else { "missing" }),
         $(if ($candidateReady) { "listening" } else { "closed" }),
-        $(if ($window) { "running" } else { "missing" }))
+        $(if ($window) { "running" } else { "missing" }),
+        $(if ($controlReady) { "listening" } else { "closed" }))
     if (-not $engineReady -or -not $candidateReady) {
         Write-Output "TSF activated, but one or more runtime endpoints did not start; inspect %TEMP%\yivacy-engine.log and %TEMP%\yivacy-ui.log"
     }
@@ -155,7 +160,7 @@ if ($Unregister) {
 }
 
 if ($Install) {
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
+    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName)) {
         if (-not (Test-Path (Join-Path $source $name))) {
             Write-Output "$name is missing from $source; run cargo xtask package to build the product"
             exit 2
@@ -164,7 +169,7 @@ if ($Install) {
     $hash = (Get-FileHash (Join-Path $source $dllName) -Algorithm SHA256).Hash.ToLowerInvariant()
     $runtimeRoot = Join-Path $installedRoot (Join-Path "versions" $hash)
     New-Item -ItemType Directory -Force $runtimeRoot | Out-Null
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
+    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName)) {
         Copy-Item (Join-Path $source $name) (Join-Path $runtimeRoot $name) -Force
     }
     New-Item -ItemType Directory -Force $installedRoot | Out-Null
@@ -181,7 +186,7 @@ if ($Install) {
 
 $cli = Join-Path $runtimeRoot $cliName
 $dll = Join-Path $runtimeRoot $dllName
-foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
+foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName)) {
     if (-not (Test-Path (Join-Path $runtimeRoot $name))) {
         Write-Output "$name is missing from $runtimeRoot"
         exit 2
@@ -189,12 +194,14 @@ foreach ($name in @($engineName, $dllName, $windowName, $cliName)) {
 }
 
 if ($registered -ne $dll) {
-    Stop-ProductRuntime
-    & $cli tsf unregister | Out-Null
-    & $cli tsf register $dll
-    if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"; exit 4 }
-    Write-Output "registered $dll"
+    Write-Output "the profile currently points at: $registered"
 }
+
+Stop-ProductRuntime
+& $cli tsf unregister | Out-Null
+& $cli tsf register $dll
+if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"; exit 4 }
+Write-Output "registered $dll (profile and TSF categories refreshed)"
 
 if ((Test-Elevated) -and -not $TaskName) {
     Stop-ProductRuntime

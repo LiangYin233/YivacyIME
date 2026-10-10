@@ -56,18 +56,25 @@ impl CandidateTransport {
                 while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            // The listener polls non-blockingly so the worker can
-                            // be stopped; an accepted socket must still block, or
-                            // a request that has not fully arrived yet reads as
-                            // WouldBlock and the reply is never written.
-                            let _ = stream.set_nonblocking(false);
-                            handle_request(
-                                &mut stream,
-                                &worker_snapshot,
-                                &worker_actions,
-                                &worker_wake,
-                                &worker_settings_open,
-                            )
+                            // Keep each connection independent. The candidate UI keeps a
+                            // polling connection alive, so handling it inline would block
+                            // later requests such as the language-bar settings signal.
+                            let snapshot = Arc::clone(&worker_snapshot);
+                            let actions = Arc::clone(&worker_actions);
+                            let wake = Arc::clone(&worker_wake);
+                            let settings_open = Arc::clone(&worker_settings_open);
+                            let _ = thread::Builder::new()
+                                .name("yivacy-candidate-http-connection".to_owned())
+                                .spawn(move || {
+                                    let _ = stream.set_nonblocking(false);
+                                    handle_request(
+                                        &mut stream,
+                                        &snapshot,
+                                        &actions,
+                                        &wake,
+                                        &settings_open,
+                                    );
+                                });
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(10))

@@ -2,7 +2,7 @@ use super::{request_settings_window, tsf_debug, CLSID_YIVACY_IME};
 use crate::bridge::InputMode;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID};
+use windows::core::{implement, IUnknown, Interface, Ref, BSTR, GUID, PCWSTR};
 use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT};
 use windows::Win32::System::Variant::{VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 use windows::Win32::UI::TextServices::{
@@ -10,8 +10,8 @@ use windows::Win32::UI::TextServices::{
     ITfLangBarItemMgr, ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfSource, ITfSource_Impl,
     GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_LBI_INPUTMODE,
     TF_CONVERSIONMODE_ALPHANUMERIC, TF_CONVERSIONMODE_NATIVE, TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT,
-    TF_LBI_CLK_RIGHT, TF_LBI_STATUS, TF_LBI_STATUS_BTN_TOGGLED, TF_LBI_STYLE_BTN_BUTTON,
-    TF_LBI_STYLE_BTN_TOGGLE, TF_LBI_TEXT, TF_LBI_TOOLTIP,
+    TF_LBI_CLK_RIGHT, TF_LBI_ICON, TF_LBI_STATUS, TF_LBI_STATUS_BTN_TOGGLED,
+    TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_SHOWNINTRAY, TF_LBI_TEXT, TF_LBI_TOOLTIP,
 };
 
 #[derive(Clone)]
@@ -88,7 +88,7 @@ impl LanguageBarState {
         self.mode.set(next);
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(sink) = self.sink.borrow().as_ref() {
-            unsafe { sink.OnUpdate(TF_LBI_STATUS)? };
+            unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON)? };
         }
         Ok(())
     }
@@ -97,6 +97,34 @@ impl LanguageBarState {
 #[implement(ITfLangBarItemButton, ITfSource)]
 pub(crate) struct LanguageBarItem {
     pub(crate) state: Rc<LanguageBarState>,
+}
+
+fn load_mode_icon(
+    mode: InputMode,
+) -> windows::core::Result<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    let module = super::current_module_path()
+        .ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
+    let file = module.with_file_name(match mode {
+        InputMode::Chinese => "yivacy-zh.ico",
+        InputMode::English => "yivacy-en.ico",
+    });
+    let path: Vec<u16> = file
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let handle = unsafe {
+        windows::Win32::UI::WindowsAndMessaging::LoadImageW(
+            None,
+            PCWSTR(path.as_ptr()),
+            windows::Win32::UI::WindowsAndMessaging::IMAGE_ICON,
+            0,
+            0,
+            windows::Win32::UI::WindowsAndMessaging::LR_LOADFROMFILE
+                | windows::Win32::UI::WindowsAndMessaging::LR_DEFAULTSIZE,
+        )?
+    };
+    Ok(windows::Win32::UI::WindowsAndMessaging::HICON(handle.0))
 }
 
 impl ITfLangBarItem_Impl for LanguageBarItem_Impl {
@@ -108,7 +136,7 @@ impl ITfLangBarItem_Impl for LanguageBarItem_Impl {
         value.clsidService = CLSID_YIVACY_IME;
         value.guidItem = GUID_LBI_INPUTMODE;
         value.dwStyle =
-            TF_LBI_TEXT | TF_LBI_TOOLTIP | TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_TOGGLE;
+            TF_LBI_TEXT | TF_LBI_TOOLTIP | TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
         let description: Vec<u16> = "Yivacy 中英文输入模式".encode_utf16().collect();
         for (slot, unit) in value.szDescription.iter_mut().zip(description) {
             *slot = unit;
@@ -157,13 +185,13 @@ impl ITfLangBarItemButton_Impl for LanguageBarItem_Impl {
         Ok(())
     }
     fn GetIcon(&self) -> windows::core::Result<windows::Win32::UI::WindowsAndMessaging::HICON> {
-        Ok(Default::default())
+        load_mode_icon(self.state.mode())
     }
     fn GetText(&self) -> windows::core::Result<BSTR> {
         Ok(BSTR::from(if self.state.mode() == InputMode::Chinese {
             "中"
         } else {
-            "英"
+            "EN"
         }))
     }
 }

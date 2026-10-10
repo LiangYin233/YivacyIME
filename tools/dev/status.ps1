@@ -61,7 +61,7 @@ if (Test-Path $manifestPath) {
 
 Write-StagedFile "engine" "yivacy-engine.exe" $manifestTime
 Write-StagedFile "bridge" "yivacy_tsf.dll" $manifestTime
-Write-StagedFile "window" "yivacy-candidate-ui.exe" $manifestTime
+Write-StagedFile "window" "yivacy-ui.exe" $manifestTime
 Write-StagedFile "cli" "yivacy.exe" $manifestTime
 
 Write-Output ""
@@ -88,7 +88,7 @@ if (Test-Path $registeredKey) {
     Write-Output "bridge    not registered"
 }
 
-$ui = Get-Process yivacy-candidate-ui -ErrorAction SilentlyContinue
+$ui = Get-Process yivacy-ui -ErrorAction SilentlyContinue
 if ($ui) {
     Write-Output ("window    pid {0}, started {1}, {2}" -f $ui[0].Id, $ui[0].StartTime, $ui[0].Path)
 } else {

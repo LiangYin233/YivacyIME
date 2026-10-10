@@ -39,7 +39,7 @@ $root = if ($Install) { $installedRoot } else { $source }
 $cliName = "yivacy.exe"
 $engineName = "yivacy-engine.exe"
 $dllName = "yivacy_tsf.dll"
-$windowName = "yivacy-candidate-ui.exe"
+$windowName = "yivacy-ui.exe"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
 
 function Test-Elevated {
@@ -68,7 +68,7 @@ function Get-RegisteredDll {
 }
 
 function Stop-ProductRuntime {
-    foreach ($name in @("yivacy-engine", "yivacy-candidate-ui")) {
+    foreach ($name in @("yivacy-engine", "yivacy-ui")) {
         Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 300

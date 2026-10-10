@@ -175,7 +175,7 @@ yivacy_tsf.dll (TSF 桥, 被 ctfmon 与各宿主 in-proc 加载)
   `- candidate channel: \\.\pipe\YivacyIME-Candidate-v1
         ^
         |
-yivacy-candidate-ui.exe (Tauri 2 + WebView2 候选窗口，前端进程)
+yivacy-ui.exe (Tauri 2 + WebView2 候选窗口，前端进程)
   `- 渲染候选、主题、DPI、鼠标交互
 ```
 
@@ -296,7 +296,7 @@ cargo xtask build-win          # Windows TSF cdylib
 .\tools\dev\status.ps1         # artifacts 内容与三端当前构建
 ```
 
-三端各自的开发循环都只重建并重启自己那一段，其余两段继续运行；最终交付物统一落在 `artifacts/`：`yivacy-engine.exe`、`yivacy_tsf.dll`、`yivacy-candidate-ui.exe`（release 时资源内嵌）、`yivacy.exe` 与 `manifest.json`。
+三端各自的开发循环都只重建并重启自己那一段，其余两段继续运行；最终交付物统一落在 `artifacts/`：`yivacy-engine.exe`、`yivacy_tsf.dll`、`yivacy-ui.exe`（release 时资源内嵌）、`yivacy.exe` 与 `manifest.json`。
 
 核心测试可以在不启动 TSF 的情况下运行；跨进程契约由 `yivacy-engine` 的 `engine_pipe` 集成测试和 `yivacy-tsf` 的 `engine_process_pairing` 测试覆盖；Windows 集成测试使用一个最小 Win32 编辑框宿主验证组合串、提交和候选窗口。这样 Agent 每次改动都有可重复的编译、单元、golden、依赖缝和集成检查。
 

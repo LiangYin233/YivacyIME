@@ -238,13 +238,13 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
         },
         Artifact {
             part: "ui",
-            name: "yivacy-candidate-ui.exe",
+            name: "yivacy-ui.exe",
             source: vec![
                 FRONTEND_DIR.into(),
                 "src-tauri".into(),
                 "target".into(),
                 profile.into(),
-                "yivacy-candidate-ui.exe".into(),
+                "yivacy-ui.exe".into(),
             ],
         },
         Artifact {
@@ -794,7 +794,7 @@ mod tests {
             "the script registers the staged DLL"
         );
         assert!(
-            template.contains("yivacy-candidate-ui.exe"),
+            template.contains("yivacy-ui.exe"),
             "the script starts the window"
         );
     }

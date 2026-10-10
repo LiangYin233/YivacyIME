@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Rebuilds, stages, and restarts only the Yivacy candidate window (src\ui\,
-    Tauri/WebView2) as artifacts\yivacy-candidate-ui.exe.
+    Tauri/WebView2) as artifacts\yivacy-ui.exe.
 
 .DESCRIPTION
     TypeScript, CSS and HTML changes are picked up by the Vite dev server without
@@ -30,7 +30,7 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $uiRoot = Join-Path $root "src\ui"
 $artifacts = Join-Path $root "artifacts"
-$exe = Join-Path $artifacts "yivacy-candidate-ui.exe"
+$exe = Join-Path $artifacts "yivacy-ui.exe"
 
 if ($Build) {
     Push-Location (Join-Path $uiRoot "src-tauri")
@@ -41,7 +41,7 @@ if ($Build) {
         Pop-Location
     }
 }
-$built = Join-Path $uiRoot "src-tauri\target\debug\yivacy-candidate-ui.exe"
+$built = Join-Path $uiRoot "src-tauri\target\debug\yivacy-ui.exe"
 if (-not (Test-Path $built)) { throw "candidate window binary not found: $built (pass -Build)" }
 
 # The debug Tauri binary loads its page from the Vite dev server.
@@ -63,7 +63,7 @@ if (-not $ready) {
 }
 if (-not $ready) { throw "Vite candidate frontend did not start on http://127.0.0.1:1420/" }
 
-Get-Process yivacy-candidate-ui -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process yivacy-ui -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
 New-Item -ItemType Directory -Force $artifacts | Out-Null
@@ -78,7 +78,7 @@ $arguments = @()
 if ($Preview) { $arguments += "--preview" }
 
 if ($elevated) {
-    $task = "YivacyCandidateUI-$($identity.User.Value.Replace('\','-'))"
+    $task = "YivacyUI-$($identity.User.Value.Replace('\','-'))"
     $wrapper = Join-Path $PSScriptRoot "ui-user.ps1"
     $action = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `
         -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wrapper`"" `
@@ -94,7 +94,7 @@ if ($elevated) {
     } else {
         Start-Process -WindowStyle Hidden -FilePath $exe -WorkingDirectory $artifacts
     }
-    Write-Output "candidate window started (pid $(Get-Process yivacy-candidate-ui -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id))"
+    Write-Output "candidate window started (pid $(Get-Process yivacy-ui -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id))"
 }
 
 Write-Output "changed part: candidate window only - ctfmon and the engine process keep running"

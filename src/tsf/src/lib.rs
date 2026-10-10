@@ -1229,9 +1229,9 @@ mod windows_tsf {
             }
         }
 
-        let window_path = directory.join("yivacy-candidate-ui.exe");
+        let window_path = directory.join("yivacy-ui.exe");
         if !runtime_http_ready(CANDIDATE_HTTP_ADDR) && window_path.is_file() {
-            let log_path = temp.join("yivacy-candidate-ui.log");
+            let log_path = temp.join("yivacy-ui.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)

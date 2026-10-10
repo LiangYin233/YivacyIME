@@ -10,7 +10,7 @@
 | --- | --- | --- | --- | --- |
 | 算法后端 | `src/engine/` | `yivacy-engine.exe` | `.\tools\dev\engine.ps1` | 只重启后端；桥自动重连，宿主与候选窗不受影响 |
 | TSF 桥 | `src/tsf/` | `yivacy_tsf.dll` | `.\tools\dev\bridge.ps1` | 需重启 TSF 宿主（ctfmon 与各宿主进程映射着 DLL） |
-| 候选窗口 | `src/ui/` | `yivacy-candidate-ui.exe` | Vite HMR 或 `.\tools\dev\ui.ps1` | 只重启窗口；后端与桥继续运行 |
+| 候选窗口 | `src/ui/` | `yivacy-ui.exe` | Vite HMR 或 `.\tools\dev\ui.ps1` | 只重启窗口；后端与桥继续运行 |
 
 约束：
 

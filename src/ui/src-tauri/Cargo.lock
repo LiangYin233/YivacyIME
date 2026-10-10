@@ -4221,7 +4221,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-candidate-ui"
+name = "yivacy-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "yivacy-ui"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -4231,14 +4239,6 @@ dependencies = [
  "tokio",
  "windows",
  "yivacy-ipc",
-]
-
-[[package]]
-name = "yivacy-ipc"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

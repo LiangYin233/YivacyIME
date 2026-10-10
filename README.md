@@ -136,7 +136,7 @@ cargo xtask package --debug    # same layout, debug profile
 artifacts/
   yivacy-engine.exe          # algorithm backend process
   yivacy_tsf.dll             # Windows TSF bridge (register this absolute path)
-  yivacy-candidate-ui.exe    # candidate window (page embedded in release)
+  yivacy-ui.exe    # candidate window (page embedded in release)
   yivacy.exe                 # CLI: tsf register|unregister|activate, engine status|stop, dictionaries
   install.ps1                # generated register/install/run script for exactly this build
   manifest.json              # profile, build time, git head, per-file size and SHA-256, channel protocol versions
@@ -158,7 +158,7 @@ For diagnostics, the packaged binaries can still be run directly:
 
 ```powershell
 .\artifacts\yivacy-engine.exe --log build\engine.log     # 1. backend
-.\artifacts\yivacy-candidate-ui.exe                      # 2. candidate window
+.\artifacts\yivacy-ui.exe                      # 2. candidate window
 .\artifacts\yivacy.exe engine status                     # is the backend answering?
 ```
 

@@ -49,12 +49,12 @@ public static class PreviewWindowGuard {
 }
 '@
 Add-Type -TypeDefinition $src -Language CSharp
-$exe = Join-Path $root 'src-tauri\target\debug\yivacy-candidate-ui.exe'
-Get-Process yivacy-candidate-ui -ErrorAction SilentlyContinue | Stop-Process -Force
+$exe = Join-Path $root 'src-tauri\target\debug\yivacy-ui.exe'
+Get-Process yivacy-ui -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Process -WindowStyle Hidden -FilePath $exe -ArgumentList '--preview' -WorkingDirectory (Split-Path -Parent $exe)
 for (;;) {
   if (-not [PreviewWindowGuard]::Ensure()) {
-    $process = Get-Process yivacy-candidate-ui -ErrorAction SilentlyContinue
+    $process = Get-Process yivacy-ui -ErrorAction SilentlyContinue
     if (-not $process) { break }
   }
   Start-Sleep -Milliseconds 500

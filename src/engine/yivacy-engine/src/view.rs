@@ -96,8 +96,16 @@ fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yivacy_dict::{DictionaryEntry, MemoryDictionary};
     use yivacy_ipc::engine::{error_code, KeyModifiers};
     use yivacy_runtime::Engine;
+
+    fn test_engine() -> Engine {
+        Engine::with_dictionary(MemoryDictionary::new([
+            DictionaryEntry::new("书", "shu", 100),
+            DictionaryEntry::new("树", "shu", 80),
+        ]))
+    }
 
     #[test]
     fn internal_error_codes_match_the_wire_mirror() {
@@ -144,7 +152,7 @@ mod tests {
 
     #[test]
     fn composed_session_projects_preedit_candidates_and_cursor() {
-        let engine = Engine::new();
+        let engine = test_engine();
         let mut session = engine.new_session("pinyin").expect("profile exists");
         for ch in ['s', 'h', 'u'] {
             let revision = session.snapshot().revision;
@@ -166,7 +174,7 @@ mod tests {
 
     #[test]
     fn commit_projects_utf16_and_ends_the_composition() {
-        let engine = Engine::new();
+        let engine = test_engine();
         let mut session = engine.new_session("pinyin").expect("profile exists");
         for ch in ['s', 'h', 'u'] {
             let revision = session.snapshot().revision;
@@ -191,7 +199,7 @@ mod tests {
 
     #[test]
     fn emoji_preedit_uses_utf16_code_units() {
-        let engine = Engine::new();
+        let engine = test_engine();
         let mut session = engine.new_session("pinyin").expect("profile exists");
         session
             .handle(0, Action::Key(KeyStroke::text('😀')))

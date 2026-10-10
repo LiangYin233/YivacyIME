@@ -20,5 +20,9 @@ yivacy-data.workspace = true
 windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 windows-core.workspace = true
 
+[dev-dependencies]
+yivacy-dict.workspace = true
+yivacy-pack.workspace = true
+
 [lints]
 workspace = true

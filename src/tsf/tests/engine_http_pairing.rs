@@ -8,8 +8,9 @@
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
@@ -57,6 +58,23 @@ fn engine_binary() -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+fn fixture_pack(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-tsf-pairing-{label}-{}-{}.yvp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let dictionary = yivacy_dict::MemoryDictionary::new([
+        yivacy_dict::DictionaryEntry::new("书", "shu", 100),
+        yivacy_dict::DictionaryEntry::new("数", "shu", 90),
+        yivacy_dict::DictionaryEntry::new("树", "shu", 80),
+        yivacy_dict::DictionaryEntry::new("输入法", "shurufa", 120),
+    ]);
+    yivacy_pack::write_atomic(&path, &dictionary).expect("pairing fixture pack should write");
+    path
+}
+
 struct Backend {
     child: Child,
     address: String,
@@ -67,9 +85,10 @@ impl Backend {
     ///
     /// Letting the engine pick and report its port removes the probe race that
     /// fixed test ports suffer from.
-    fn start(exe: &PathBuf) -> Self {
+    fn start(exe: &PathBuf, pack: &Path) -> Self {
         let mut child = Command::new(exe)
-            .args(["--address", "127.0.0.1:0"])
+            .args(["--address", "127.0.0.1:0", "--pack"])
+            .arg(pack)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -80,9 +99,10 @@ impl Backend {
     }
 
     /// Starts the backend on a fixed address, as the packaged product does.
-    fn start_at(exe: &PathBuf, address: &str) -> Self {
+    fn start_at(exe: &PathBuf, address: &str, pack: &Path) -> Self {
         let child = Command::new(exe)
-            .args(["--address", address])
+            .args(["--address", address, "--pack"])
+            .arg(pack)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -93,12 +113,12 @@ impl Backend {
         }
     }
 
-    fn restart_at(&mut self, exe: &PathBuf, address: &str) {
+    fn restart_at(&mut self, exe: &PathBuf, address: &str, pack: &Path) {
         self.stop();
         // A killed process can keep answering for a moment, so wait for the old
         // endpoint to go away before the replacement binds the same address.
         wait_until_closed(address, Duration::from_secs(10));
-        *self = Self::start_at(exe, address);
+        *self = Self::start_at(exe, address, pack);
     }
 
     fn stop(&mut self) {
@@ -171,7 +191,8 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
         eprintln!("skipping: build yivacy-engine first (cargo build --workspace)");
         return;
     };
-    let backend = Backend::start(&exe);
+    let pack = fixture_pack("composition");
+    let backend = Backend::start(&exe, &pack);
     let client = EngineClient::start_with_timeout(
         "pairing-test",
         Some(backend.address.clone()),
@@ -353,7 +374,8 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
     // The packaged product keeps one fixed engine address across restarts, so the
     // client can reconnect to the replacement without being reconfigured.
     let address = unused_address();
-    let mut backend = Backend::start_at(&exe, &address);
+    let pack = fixture_pack("restart");
+    let mut backend = Backend::start_at(&exe, &address, &pack);
     let client =
         EngineClient::start_with_timeout("pairing-test", Some(address.clone()), TEST_TIMEOUT)
             .expect("client should start");
@@ -379,7 +401,7 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
     );
     assert_eq!(view.revision, 1);
 
-    backend.restart_at(&exe, &address);
+    backend.restart_at(&exe, &address, &pack);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while client.health().generation < 2 && Instant::now() < deadline {

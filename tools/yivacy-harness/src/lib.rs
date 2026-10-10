@@ -75,9 +75,19 @@ pub struct TsfHarnessReport {
     pub final_snapshot: Snapshot,
 }
 
-/// Executes one parsed fixture against the built-in deterministic engine.
+fn harness_engine() -> Engine {
+    Engine::with_dictionary(yivacy_dict::MemoryDictionary::new([
+        yivacy_dict::DictionaryEntry::new("输入法", "shurufa", 120),
+        yivacy_dict::DictionaryEntry::new("输入", "shuru", 100),
+        yivacy_dict::DictionaryEntry::new("树", "shu", 80),
+        yivacy_dict::DictionaryEntry::new("书", "shu", 100),
+        yivacy_dict::DictionaryEntry::new("数", "shu", 90),
+    ]))
+}
+
+/// Executes one parsed fixture against the deterministic harness dictionary.
 pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
-    let mut session = Engine::new().new_session(&script.profile)?;
+    let mut session = harness_engine().new_session(&script.profile)?;
     let profile = script.profile;
     let mut events = Vec::with_capacity(script.actions.len());
     for scripted_action in script.actions {
@@ -111,7 +121,7 @@ pub fn run_file(path: &Path) -> Result<HarnessReport, Box<dyn std::error::Error>
 /// driving a real runtime session so the deterministic result does not depend on
 /// the backend process being available.
 pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError> {
-    let engine = Engine::new();
+    let engine = harness_engine();
     let mut session = engine.new_session(&script.profile)?;
     let profile = script.profile;
     let mut events = Vec::with_capacity(script.actions.len());

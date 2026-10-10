@@ -218,10 +218,15 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use yivacy_dict::{DictionaryEntry, MemoryDictionary};
     use yivacy_ipc::engine::{EngineAction, KeyStrokeView, ENGINE_PROTOCOL_VERSION as VERSION};
 
     fn host() -> EngineHost {
-        EngineHost::new(Engine::new(), "pinyin", None, "test")
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("书", "shu", 100),
+            DictionaryEntry::new("树", "shu", 80),
+        ]);
+        EngineHost::new(Engine::with_dictionary(dictionary), "pinyin", None, "test")
     }
 
     fn hello() -> EngineRequest {

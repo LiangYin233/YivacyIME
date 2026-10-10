@@ -8,22 +8,23 @@ const defaultSettings: SettingsState = {
   learning_enabled: true,
   data_dir: "%LOCALAPPDATA%\\YivacyIME",
   log_level: "warn",
-  active_pack: "内置词库 · 5 条",
+  active_pack: "暂无启用词库",
   engine_status: "running",
   tsf_status: "registered",
-  dictionaries: [
-    { id: "builtin-zh", name: "内置中文词库", entries: 5, hash: "builtin-5-entries", license: "MIT", enabled: true, source: "Yivacy 内置" },
-    { id: "user-terms", name: "用户词典", entries: 128, hash: "本地生成", license: "用户数据", enabled: true, source: "本机" },
-  ],
-  user_entries: [
-    { id: "1", text: "隐私计算", code: "ysjs", frequency: 42, updated: "今天 09:24" },
-    { id: "2", text: "输入法", code: "srf", frequency: 31, updated: "昨天 18:12" },
-    { id: "3", text: "候选快照", code: "hxkz", frequency: 18, updated: "3 天前" },
-  ],
+  dictionaries: [],
+  user_entries: [],
 };
 
 function cloneDefault(): SettingsState {
   return structuredClone(defaultSettings);
+}
+
+function isDefaultDemoEntry(entry: SettingsState["user_entries"][number]): boolean {
+  return (
+    (entry.id === "1" && entry.text === "隐私计算" && entry.code === "ysjs")
+    || (entry.id === "2" && entry.text === "输入法" && entry.code === "srf")
+    || (entry.id === "3" && entry.text === "候选快照" && entry.code === "hxkz")
+  );
 }
 
 function loadLocalSettings(): SettingsState {
@@ -32,6 +33,9 @@ function loadLocalSettings(): SettingsState {
     if (stored) {
       const merged = { ...cloneDefault(), ...JSON.parse(stored) } as SettingsState;
       merged.profile_id = "pinyin";
+      merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
+      merged.user_entries = merged.user_entries.filter((entry) => !isDefaultDemoEntry(entry));
+      if (merged.active_pack.startsWith("内置词库")) merged.active_pack = "暂无启用词库";
       return merged;
     }
   } catch {

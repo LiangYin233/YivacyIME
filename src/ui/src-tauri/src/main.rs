@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
     WindowEvent,};
@@ -106,59 +107,71 @@ impl SettingsStateStore {
 }
 
 fn default_settings() -> SettingsState {
+    let root = DataRoot::default_for_current_user();
+    let _ = root.ensure_layout();
+    let enabled_ids = root
+        .read_runtime_config()
+        .ok()
+        .flatten()
+        .map(|config| config.dictionary_ids)
+        .unwrap_or_default();
+    let dictionaries = discover_imported_dictionaries(&root, &enabled_ids);
     SettingsState {
         profile_id: "pinyin".to_owned(),
         shortcut: "Ctrl + Space".to_owned(),
         learning_enabled: true,
-        data_dir: DataRoot::default_for_current_user().path().to_string_lossy().into_owned(),
+        data_dir: root.path().to_string_lossy().into_owned(),
         log_level: "warn".to_owned(),
-        active_pack: "内置词库 · 5 条".to_owned(),
+        active_pack: "暂无启用词库".to_owned(),
         engine_status: "running".to_owned(),
         tsf_status: "registered".to_owned(),
-        dictionaries: vec![
-            DictionaryItem {
-                id: "builtin-zh".to_owned(),
-                name: "内置中文词库".to_owned(),
-                entries: 5,
-                hash: "builtin-5-entries".to_owned(),
-                license: "MIT".to_owned(),
-                enabled: true,
-                source: "Yivacy 官方".to_owned(),
-            },
-            DictionaryItem {
-                id: "user-terms".to_owned(),
-                name: "用户词典".to_owned(),
-                entries: 128,
-                hash: "本地生成".to_owned(),
-                license: "用户数据".to_owned(),
-                enabled: true,
-                source: "本机".to_owned(),
-            },
-        ],
-        user_entries: vec![
-            UserEntry {
-                id: "1".to_owned(),
-                text: "隐私计算".to_owned(),
-                code: "ysjs".to_owned(),
-                frequency: 42,
-                updated: "今天 09:24".to_owned(),
-            },
-            UserEntry {
-                id: "2".to_owned(),
-                text: "输入法".to_owned(),
-                code: "srf".to_owned(),
-                frequency: 31,
-                updated: "昨天 18:12".to_owned(),
-            },
-            UserEntry {
-                id: "3".to_owned(),
-                text: "候选快照".to_owned(),
-                code: "hxkz".to_owned(),
-                frequency: 18,
-                updated: "3 天前".to_owned(),
-            },
-        ],
+        dictionaries,
+        user_entries: Vec::new(),
     }
+}
+
+fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Vec<DictionaryItem> {
+    let Ok(entries) = std::fs::read_dir(root.dictionaries_dir()) else {
+        return Vec::new();
+    };
+    let mut dictionaries = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !id.starts_with("import-") {
+            continue;
+        }
+        let pack = path.join("pack.yvp");
+        let Ok(contents) = std::fs::read(&pack) else {
+            continue;
+        };
+        let Ok(dictionary) = yivacy_pack::decode_for_profile("pinyin", &contents) else {
+            continue;
+        };
+        let hash = Sha256::digest(&contents)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        dictionaries.push(DictionaryItem {
+            id: id.to_owned(),
+            name: id.trim_start_matches("import-").to_owned(),
+            entries: u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
+            hash: format!("sha256: {}…", &hash[..12]),
+            license: "待确认".to_owned(),
+            enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
+            source: "本地导入".to_owned(),
+        });
+    }
+    dictionaries.sort_by(|left, right| left.id.cmp(&right.id));
+    dictionaries
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -334,22 +347,42 @@ fn settings_import_dictionary(
             code: "dictionary_file_too_large".to_owned(),
         });
     }
+    let dictionary = yivacy_pack::decode_for_profile("pinyin", &contents).map_err(|_| UiError {
+        code: "invalid_dictionary_pack".to_owned(),
+    })?;
+    let entries = dictionary.candidate_count();
+    let hash = Sha256::digest(&contents)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
     let root = DataRoot::default_for_current_user();
     root.ensure_layout().map_err(|_| UiError {
         code: "data_dir_unavailable".to_owned(),
     })?;
-    let id = format!("import-{}", settings.get()?.dictionaries.len() + 1);
-    let target = root
-        .dictionary_pack(&id)
-        .map_err(|_| UiError {
-            code: "invalid_dictionary_id".to_owned(),
-        })?;
+    let mut serial = 1u64;
+    let (id, target) = loop {
+        let candidate_id = format!("import-{serial}");
+        let candidate_target = root
+            .dictionary_pack(&candidate_id)
+            .map_err(|_| UiError {
+                code: "invalid_dictionary_id".to_owned(),
+            })?;
+        if !candidate_target.is_file() {
+            break (candidate_id, candidate_target);
+        }
+        serial = serial.saturating_add(1);
+        if serial > 1_000_000 {
+            return Err(UiError {
+                code: "dictionary_limit_reached".to_owned(),
+            });
+        }
+    };
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|_| UiError {
             code: "dictionary_write_failed".to_owned(),
         })?;
     }
-    std::fs::write(&target, &contents).map_err(|_| UiError {
+    yivacy_pack::write_atomic_for_profile("pinyin", &target, &dictionary).map_err(|_| UiError {
         code: "dictionary_write_failed".to_owned(),
     })?;
     settings.update(|state| {
@@ -360,8 +393,8 @@ fn settings_import_dictionary(
                 .and_then(|name| name.to_str())
                 .unwrap_or("导入词库")
                 .to_owned(),
-            entries: 0,
-            hash: "待校验".to_owned(),
+            entries: u64::try_from(entries).unwrap_or(u64::MAX),
+            hash: format!("sha256: {}…", &hash[..12]),
             license: "待确认".to_owned(),
             enabled: false,
             source: source_name.to_owned(),
@@ -771,6 +804,13 @@ fn main() {
             if let Some(window) = app.get_webview_window("candidate") {
                 window.set_decorations(false)?;
                 window.set_always_on_top(true)?;
+                let candidate_window = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = candidate_window.hide();
+                    }
+                });
             }
             if let Some(window) = app.get_webview_window("settings") {
                 let settings_window = window.clone();

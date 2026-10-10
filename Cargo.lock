@@ -673,6 +673,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "yivacy-dict",
  "yivacy-runtime",
  "yivacy-tsf",
  "yivacy-types",
@@ -750,7 +751,9 @@ dependencies = [
  "windows",
  "windows-core",
  "yivacy-data",
+ "yivacy-dict",
  "yivacy-ipc",
+ "yivacy-pack",
 ]
 
 [[package]]

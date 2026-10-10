@@ -570,15 +570,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Empty dictionaries produce a safe, self-contained engine fixture.
+/// The product ships without default dictionary rows; users load verified YVP
+/// packs through the settings page or the CLI import workflow.
 pub fn built_in_entries() -> MemoryDictionary {
-    MemoryDictionary::new([
-        DictionaryEntry::new("输入法", "shurufa", 120),
-        DictionaryEntry::new("输入", "shuru", 100),
-        DictionaryEntry::new("树", "shu", 80),
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("数", "shu", 90),
-    ])
+    MemoryDictionary::new([])
 }
 
 #[cfg(test)]

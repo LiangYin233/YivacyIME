@@ -491,6 +491,13 @@ mod tests {
         }
     }
 
+    fn dictionary_engine() -> Engine {
+        Engine::with_dictionary(MemoryDictionary::new([
+            DictionaryEntry::new("书", "shu", 100),
+            DictionaryEntry::new("数", "shu", 90),
+        ]))
+    }
+
     fn temporary_pack_path(label: &str) -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         std::env::temp_dir().join(format!(
@@ -502,7 +509,7 @@ mod tests {
 
     #[test]
     fn session_runs_candidate_fallback_commit_and_returns_to_idle() {
-        let engine = Engine::new();
+        let engine = dictionary_engine();
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         assert_eq!(session.snapshot().status, SnapshotStatus::Idle);
 
@@ -528,7 +535,7 @@ mod tests {
 
     #[test]
     fn empty_input_cancel_and_repeated_reset_are_deterministic() {
-        let engine = Engine::new();
+        let engine = dictionary_engine();
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         let empty = session
             .handle(0, Action::Backspace)
@@ -547,7 +554,7 @@ mod tests {
 
     #[test]
     fn raw_input_fallback_and_stale_actions_are_explicit() {
-        let engine = Engine::new();
+        let engine = dictionary_engine();
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "zzq");
         let current_revision = session.snapshot().revision;
@@ -568,7 +575,7 @@ mod tests {
 
     #[test]
     fn selecting_is_cleared_when_an_edit_changes_candidate_meaning() {
-        let engine = Engine::new();
+        let engine = dictionary_engine();
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "shu");
         session
@@ -591,7 +598,7 @@ mod tests {
 
     #[test]
     fn candidate_ids_are_monotonic_across_snapshot_revisions() {
-        let engine = Engine::new();
+        let engine = dictionary_engine();
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "shu");
         let old_ids: Vec<_> = session
@@ -665,7 +672,7 @@ mod tests {
     #[test]
     fn learning_sink_receives_only_successful_commit_events() {
         let sink = Arc::new(RecordingSink::default());
-        let engine = Engine::new().with_learning_sink(Arc::clone(&sink));
+        let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "shu");
         assert!(sink.0.lock().expect("sink lock should work").is_empty());
@@ -682,7 +689,7 @@ mod tests {
     #[test]
     fn learning_event_uses_key_timestamp_bucket() {
         let sink = Arc::new(RecordingSink::default());
-        let engine = Engine::new().with_learning_sink(Arc::clone(&sink));
+        let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         for (index, key) in "shu".chars().enumerate() {
             let stroke = KeyStroke {

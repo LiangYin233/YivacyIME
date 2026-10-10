@@ -116,6 +116,26 @@ pub enum KeyRoute {
     EndComposition,
 }
 
+/// Current text-input mode projected by the Windows language bar.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum InputMode {
+    #[default]
+    Chinese,
+    English,
+}
+
+/// Routes a key according to the selected input mode.
+///
+/// English mode deliberately leaves every key to the host application. This
+/// keeps the TSF layer from creating a composition or consuming editing keys
+/// while the indicator says `英`.
+pub fn route_for_mode(mode: InputMode, event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
+    match mode {
+        InputMode::Chinese => route_for_key(event, state),
+        InputMode::English => KeyRoute::PassThrough,
+    }
+}
+
 /// Routes one host key event.
 ///
 /// The built-in pinyin profile fixes what this policy accepts: a lowercase
@@ -146,8 +166,9 @@ pub fn route_for_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
         // picked from the keyboard before Enter or a number key commits it.
         virtual_key::UP | virtual_key::LEFT => move_selection(state, -1),
         virtual_key::DOWN | virtual_key::RIGHT => move_selection(state, 1),
-        // Shift ends the composition instead of extending it, which keeps the
-        // shifted symbols (`!`, `@`, `+`) out of the candidate number keys.
+        // The Shift key ends the composition instead of extending it, so the
+        // symbol it produces (`!`, `@`, `+`) reaches the host with no candidate
+        // number key left to claim it.
         virtual_key::SHIFT | virtual_key::LEFT_SHIFT | virtual_key::RIGHT_SHIFT => {
             end_or_pass(state.composing)
         }
@@ -179,8 +200,9 @@ fn move_selection(state: CompositionState, delta: i16) -> KeyRoute {
         // Nothing to pick: the arrow keeps its host meaning.
         return KeyRoute::PassThrough;
     }
-    // The page's first candidate is the implicit selection, the same one Enter
-    // commits while no row is highlighted.
+    // No row is highlighted yet, so the page's first candidate is the one the
+    // highlight starts from - the same candidate Enter commits while nothing is
+    // highlighted. "Next" therefore moves off it and "previous" lands on it.
     let current = i32::from(state.selected_ordinal.max(1));
     let target = (current + i32::from(delta)).clamp(1, i32::from(state.page_ordinals));
     KeyRoute::Action(TsfAction::SelectCandidate {
@@ -300,7 +322,8 @@ const fn is_text_key(virtual_key: u16) -> bool {
         virtual_key,
         // space, digits 0-9, letters A-Z
         0x20 | 0x30..=0x39 | 0x41..=0x5a
-        // numpad digits and operators
+        // numpad digits and operators: the adapter names no character for these
+        // keys, so they are host text that ends a composition like `0` does
         | 0x60..=0x6f
         // OEM punctuation: ; = , - . / ` [ \ ] '
         | 0xba..=0xc0 | 0xdb..=0xde
@@ -322,6 +345,28 @@ pub const fn connection_changed(
     connected: bool,
 ) -> bool {
     !connected || cached_generation != current_generation
+}
+
+/// The update that ends a composition by inserting its pending pre-edit
+/// verbatim.
+///
+/// A key the profile cannot accept must never discard what the user typed, so
+/// the bridge writes the pre-edit into the document and ends the composition in
+/// one edit session, exactly as the backend-loss path does. The revision is not
+/// backend state: this update carries none.
+pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> SessionView {
+    SessionView {
+        revision: 0,
+        composing: false,
+        cursor_utf16: cursor_utf16.min(preedit_utf16.len() as u32),
+        commit_utf16: Some(preedit_utf16.clone()),
+        preedit_utf16,
+        end_composition: true,
+        page_index: 0,
+        page_count: 0,
+        selected_candidate_id: None,
+        candidates: Vec::new(),
+    }
 }
 
 /// The view the bridge publishes when a composition ends outside a backend
@@ -375,8 +420,8 @@ pub fn candidate_snapshot(
 mod tests {
     use super::{
         ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-        letter_from_virtual_key, route_for_key, virtual_key, CompositionState, KeyRoute, TsfAction,
-        TsfKeyEvent,
+        letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
+        CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
     };
     use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
     use yivacy_ipc::{CandidateItem, ScreenRect};
@@ -421,6 +466,16 @@ mod tests {
     fn caps_locked(character: char) -> TsfKeyEvent {
         TsfKeyEvent {
             unicode: Some(character),
+            caps_lock: true,
+            ..TsfKeyEvent::default()
+        }
+    }
+
+    /// CapsLock on and Shift held, which types a lowercase letter.
+    fn caps_locked_shifted(character: char) -> TsfKeyEvent {
+        TsfKeyEvent {
+            unicode: Some(character),
+            modifiers: KeyModifiers(KeyModifiers::SHIFT),
             caps_lock: true,
             ..TsfKeyEvent::default()
         }
@@ -481,6 +536,26 @@ mod tests {
             // An unassigned function key types no text at all.
             assert_eq!(route_for_key(key(0x70), state), KeyRoute::PassThrough);
         }
+    }
+
+    #[test]
+    fn input_mode_switch_controls_key_consumption() {
+        assert!(matches!(
+            route_for_mode(InputMode::Chinese, TsfKeyEvent::text('a'), IDLE),
+            KeyRoute::Action(TsfAction::Key(_))
+        ));
+        assert_eq!(
+            route_for_mode(InputMode::English, TsfKeyEvent::text('a'), IDLE),
+            KeyRoute::PassThrough
+        );
+        assert_eq!(
+            route_for_mode(
+                InputMode::English,
+                key(virtual_key::BACKSPACE),
+                composing(9)
+            ),
+            KeyRoute::PassThrough
+        );
     }
 
     #[test]
@@ -614,14 +689,42 @@ mod tests {
             KeyRoute::Action(TsfAction::Key(KeyStrokeView::text('a')))
         );
         // CapsLock on, or Shift held, types English text: the host gets the
-        // letter and no composition starts.
-        for event in [TsfKeyEvent::text('A'), caps_locked('A'), caps_locked('a')] {
+        // letter and no composition starts. CapsLock decides on its own, so a
+        // shifted letter under CapsLock is host text as well.
+        for event in [
+            TsfKeyEvent::text('A'),
+            caps_locked('A'),
+            caps_locked('a'),
+            caps_locked_shifted('a'),
+        ] {
             assert_eq!(
                 route_for_key(event, IDLE),
                 KeyRoute::PassThrough,
                 "{event:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_literal_commit_inserts_the_pending_preedit_verbatim() {
+        let preedit: Vec<u16> = "shu".encode_utf16().collect();
+        let view = literal_commit_view(preedit.clone(), 3);
+        assert!(view.validate().is_ok());
+        assert_eq!(view.commit_utf16, Some(preedit.clone()));
+        assert_eq!(view.preedit_utf16, preedit);
+        assert!(view.end_composition);
+        assert!(!view.composing);
+        assert_eq!(view.cursor_utf16, 3);
+        // The document write is the same pre-edit, so ending a composition never
+        // loses what the user typed, and the surface hides with it.
+        let snapshot = candidate_snapshot(&view, "ctx-1", ScreenRect::default())
+            .expect("a literal commit publishes");
+        assert!(!snapshot.visible);
+
+        // A cursor past the pre-edit cannot produce an invalid update.
+        let clamped = literal_commit_view("shu".encode_utf16().collect(), 99);
+        assert_eq!(clamped.cursor_utf16, 3);
+        assert!(clamped.validate().is_ok());
     }
 
     #[test]

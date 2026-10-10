@@ -291,8 +291,7 @@ fn settings_export_user_data(
     })
 }
 
-#[tauri::command]
-fn open_settings(app: AppHandle) -> Result<(), UiError> {
+fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
     let window = app.get_webview_window("settings").ok_or_else(|| UiError {
         code: "settings_window_missing".to_owned(),
     })?;
@@ -302,6 +301,11 @@ fn open_settings(app: AppHandle) -> Result<(), UiError> {
     window.set_focus().map_err(|_| UiError {
         code: "settings_focus_failed".to_owned(),
     })
+}
+
+#[tauri::command]
+fn open_settings(app: AppHandle) -> Result<(), UiError> {
+    show_settings_window(&app)
 }
 #[tauri::command]
 fn set_candidate_snapshot(
@@ -472,6 +476,21 @@ fn start_snapshot_poller(app: AppHandle, state: CandidateState) {
                     .and_then(|body| {
                         serde_json::from_slice::<Option<CandidateSnapshot>>(&body).ok()
                     });
+                let settings_open = client
+                    .as_mut()
+                    .and_then(|client| client.send("GET", "/settings", b""))
+                    .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+                    .and_then(|value| value.get("open").and_then(serde_json::Value::as_bool))
+                    .unwrap_or(false);
+                if settings_open {
+                    let target = app.clone();
+                    let window_target = target.clone();
+                    let _ = target.run_on_main_thread(move || {
+                        if let Err(error) = show_settings_window(&window_target) {
+                            ui_debug(&format!("settings HTTP signal failed {}", error.code));
+                        }
+                    });
+                }
                 match polled {
                     Some(Some(snapshot)) => {
                         let changed = last.as_ref() != Some(&Some(snapshot.clone()));

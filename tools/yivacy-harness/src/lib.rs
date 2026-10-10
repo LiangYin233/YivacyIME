@@ -139,9 +139,11 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
         let (consumed, snapshot, committed) = match route {
             KeyRoute::PassThrough => (false, current, None),
             KeyRoute::EndComposition => {
-                // The sink inserts the pending pre-edit verbatim and leaves the
-                // key to the host. Only the session state that follows is
-                // modelled here, and the composition is over either way.
+                // The sink inserts the pending pre-edit verbatim into the host
+                // document (a TSF edit session this runner cannot model) and
+                // leaves the key to the host. What is modelled here is the
+                // session state that follows: the composition is over either
+                // way, and the pre-edit is never part of the next code.
                 let result = session.handle(expected_revision, Action::Cancel)?;
                 (false, result.snapshot, result.committed)
             }
@@ -163,7 +165,11 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
     })
 }
 
-/// Ordinal one page position is addressed by, matching the wire contract.
+/// Ordinal one page position is addressed by.
+///
+/// The wire contract numbers a page `1..=len`, which is what `SessionView`
+/// carries, so a page position is the only ordinal an internal `Snapshot` can
+/// offer; the sink reads the same numbering from `CandidateItem::ordinal`.
 fn ordinal_of(index: usize) -> u16 {
     u16::try_from(index + 1).unwrap_or(u16::MAX)
 }
@@ -391,6 +397,30 @@ mod tests {
         assert!(!report.events.last().expect("an event").consumed);
         assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
         assert_eq!(report.final_snapshot.preedit, "");
+    }
+
+    #[test]
+    fn the_checked_in_tsf_fixture_reports_both_commit_routes() {
+        // The compatibility smoke runs this same fixture and only reads its exit
+        // code, so the sequence it encodes is pinned here.
+        let script: TsfHarnessScript =
+            serde_json::from_str(include_str!("../../../tests/fixtures/tsf-basic.json"))
+                .expect("the fixture parses");
+        let report = run_tsf(script).expect("the fixture runs");
+        let committed: Vec<&str> = report
+            .events
+            .iter()
+            .filter_map(|event| event.committed.as_ref())
+            .map(|commit| commit.text.as_str())
+            .collect();
+        assert_eq!(
+            committed,
+            vec!["数", "数"],
+            "the fixture commits through the number key and through the arrows plus Enter"
+        );
+        assert!(report.events.iter().all(|event| event.consumed));
+        assert_eq!(report.final_snapshot.preedit, "");
+        assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
     }
 
     #[test]

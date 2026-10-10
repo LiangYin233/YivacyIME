@@ -22,8 +22,8 @@ mod transport;
 
 pub use bridge::{
     ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-    letter_from_virtual_key, route_for_key, virtual_key, CompositionState, KeyRoute, TsfAction,
-    TsfKeyEvent,
+    letter_from_virtual_key, route_for_key, route_for_mode, virtual_key, CompositionState,
+    InputMode, KeyRoute, TsfAction, TsfKeyEvent,
 };
 
 #[cfg(not(windows))]
@@ -34,14 +34,19 @@ pub fn platform_available() -> bool {
 
 #[cfg(windows)]
 mod windows_tsf {
+    #[allow(dead_code)]
+    #[path = "../language_bar.rs"]
+    mod language_bar;
     use super::bridge::{
         ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-        letter_from_virtual_key, route_for_key, CompositionState, KeyRoute, TsfAction, TsfKeyEvent,
+        letter_from_virtual_key, literal_commit_view, route_for_mode, CompositionState, InputMode,
+        KeyRoute, TsfAction, TsfKeyEvent,
     };
     use super::debug;
     use super::engine_client::{EngineClient, EngineClientError};
     use super::notify::ThreadNotifier;
     use super::transport::CandidateTransport;
+    use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::os::windows::process::CommandExt;
@@ -50,10 +55,10 @@ mod windows_tsf {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
-    use windows::core::{implement, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
+    use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF,
-        ERROR_ALREADY_EXISTS, E_FAIL, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
+        ERROR_ALREADY_EXISTS, E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
@@ -64,16 +69,23 @@ mod windows_tsf {
     };
     use windows::Win32::UI::TextServices::{
         CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
-        IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfComposition, ITfContext,
-        ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
-        ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession,
-        ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
-        ITfKeystrokeMgr, ITfProperty, ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
-        ITfThreadMgr, GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP,
-        GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END,
-        TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_READWRITE,
-        TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID,
-        TF_SELECTION, TF_SELECTIONSTYLE,
+        IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfCompartment, ITfCompartmentMgr,
+        ITfComposition, ITfContext, ITfContextComposition, ITfDisplayAttributeInfo,
+        ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider,
+        ITfDisplayAttributeProvider_Impl, ITfEditSession, ITfEditSession_Impl,
+        ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
+        ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemButton_Impl, ITfLangBarItemMgr,
+        ITfLangBarItemSink, ITfLangBarItem_Impl, ITfMenu, ITfProperty, ITfRange, ITfSource,
+        ITfSource_Impl, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
+        TfLBIClick, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_LBI_INPUTMODE,
+        GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+        GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+        GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END, TF_CONVERSIONMODE_ALPHANUMERIC,
+        TF_CONVERSIONMODE_NATIVE, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE,
+        TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
+        TF_LANGBARITEMINFO, TF_LBI_CLK_LEFT, TF_LBI_CLK_RIGHT, TF_LBI_STATUS,
+        TF_LBI_STATUS_BTN_TOGGLED, TF_LBI_STYLE_BTN_BUTTON, TF_LBI_STYLE_BTN_TOGGLE, TF_LBI_TEXT,
+        TF_LBI_TOOLTIP, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
     };
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
@@ -266,6 +278,9 @@ mod windows_tsf {
         thread_id: Cell<u32>,
         transport: RefCell<Option<CandidateTransport>>,
         context_serial: Cell<u32>,
+        mode: Rc<LanguageBarState>,
+        observed_mode_generation: Cell<u64>,
+        language_bar: RefCell<Option<LanguageBarRegistration>>,
         /// True while this thread is inside one of our callbacks, so a message
         /// the host dispatches from inside a key callback cannot start a second
         /// edit session.
@@ -329,12 +344,29 @@ mod windows_tsf {
             )
         }
 
+        fn reconcile_input_mode(&self) {
+            let generation = self.mode.generation();
+            if generation == self.observed_mode_generation.get() {
+                return;
+            }
+            self.observed_mode_generation.set(generation);
+            self.degrade_all();
+            tsf_debug(&format!(
+                "input mode changed to {}",
+                match self.mode.mode() {
+                    InputMode::Chinese => "chinese",
+                    InputMode::English => "english",
+                }
+            ));
+        }
+
         /// Reconciles cached context state with the backend and with the host.
         ///
         /// Runs at the start of every keyboard callback: it is the only place
         /// that turns a lost backend connection or a host-terminated composition
         /// into a consistent state, and it never depends on a key being consumed.
         fn reconcile(&self) {
+            self.reconcile_input_mode();
             self.reconcile_host_terminations();
             let engine = self.engine.borrow();
             let Some(client) = engine.as_ref() else {
@@ -425,18 +457,7 @@ mod windows_tsf {
                 )
             };
             let (context, composition, preedit, cursor) = prepared;
-            let update = SessionView {
-                revision: 0,
-                composing: false,
-                cursor_utf16: cursor.min(preedit.len() as u32),
-                commit_utf16: Some(preedit.clone()),
-                preedit_utf16: preedit,
-                end_composition: true,
-                page_index: 0,
-                page_count: 0,
-                selected_candidate_id: None,
-                candidates: Vec::new(),
-            };
+            let update = literal_commit_view(preedit, cursor);
             if let Err(error) = request_update(&context, self.thread_id.get(), &update, composition)
             {
                 tsf_error("degradation edit session", &error);
@@ -853,6 +874,39 @@ mod windows_tsf {
             }
         }
 
+        fn install_language_bar(
+            &self,
+            manager: &ITfThreadMgr,
+            thread_id: u32,
+        ) -> windows::core::Result<()> {
+            let compartment_manager: ITfCompartmentMgr = manager.cast()?;
+            let compartment = unsafe {
+                compartment_manager
+                    .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)?
+            };
+            self.mode.reset(thread_id, compartment);
+            let button: ITfLangBarItemButton = LanguageBarItem {
+                state: Rc::clone(&self.mode),
+            }
+            .into();
+            let item: ITfLangBarItem = button.cast()?;
+            let manager: ITfLangBarItemMgr = manager.cast()?;
+            unsafe { manager.AddItem(&item)? };
+            self.language_bar
+                .borrow_mut()
+                .replace(LanguageBarRegistration { manager, item });
+            Ok(())
+        }
+
+        fn remove_language_bar(&self) {
+            if let Some(registration) = self.language_bar.borrow_mut().take() {
+                if let Err(error) = unsafe { registration.manager.RemoveItem(&registration.item) } {
+                    tsf_error("language bar RemoveItem", &error);
+                }
+            }
+            self.mode.clear();
+        }
+
         /// True while a greeted backend connection is published.
         fn engine_connected(&self) -> bool {
             self.engine
@@ -869,6 +923,7 @@ mod windows_tsf {
             thread_id: u32,
         ) -> windows::core::Result<()> {
             tsf_debug("Activate entered");
+            self.remove_language_bar();
             self.notifier.borrow_mut().take();
             self.transport.borrow_mut().take();
             self.engine.borrow_mut().take();
@@ -880,6 +935,9 @@ mod windows_tsf {
             ensure_runtime_processes();
 
             let manager = thread_manager.ok()?.clone();
+            if let Err(error) = self.install_language_bar(&manager, thread_id) {
+                tsf_error("language bar AddItem", &error);
+            }
             let key_sink: ITfKeyEventSink = self.to_interface();
             let keystroke_manager: ITfKeystrokeMgr =
                 tsf_result("QueryInterface(ITfKeystrokeMgr)", manager.cast())?;
@@ -908,7 +966,9 @@ mod windows_tsf {
                     let waker = notifier.waker();
                     if let Some(transport) = self.transport.borrow().as_ref() {
                         transport.set_action_waker(move || {
-                            waker.wake();
+                            if !waker.wake() {
+                                tsf_debug("candidate wake lost; the click waits for the next key");
+                            }
                         });
                     }
                     self.notifier.borrow_mut().replace(notifier);
@@ -949,6 +1009,7 @@ mod windows_tsf {
             self.notifier.borrow_mut().take();
             self.busy.set(false);
             self.detach_all();
+            self.remove_language_bar();
             self.transport.borrow_mut().take();
             self.engine.borrow_mut().take();
             let manager = self.thread_manager.borrow_mut().take();
@@ -983,7 +1044,7 @@ mod windows_tsf {
             };
             let event = normalize_key(wparam, lparam);
             let key = context_key(context);
-            match route_for_key(event, self.key_state(key)) {
+            match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
                 KeyRoute::PassThrough => Ok(false.into()),
                 KeyRoute::Action(_) if !self.engine_connected() => {
                     tsf_debug("engine unavailable; key passed through");
@@ -992,9 +1053,14 @@ mod windows_tsf {
                 KeyRoute::Action(_) => Ok(true.into()),
                 KeyRoute::EndComposition => {
                     // A key the profile cannot accept must not leave its
-                    // composition behind, and the host still owns the key: the
-                    // decision has to land in the test pass, because a sink that
-                    // refuses the key here is not asked again in `OnKeyDown`.
+                    // composition behind, and only here is the document still
+                    // ours to end: the TSF contract routes a key refused by
+                    // `OnTestKeyDown` straight to the host, so `OnKeyDown` is
+                    // not asked again and the host would otherwise type the
+                    // character into a live composition. Ending is idempotent -
+                    // a second call sees no composition - so a host that does
+                    // re-ask (or never asks here at all) lands on the same
+                    // state through `OnKeyDown`.
                     self.end_composition_for_host(key);
                     Ok(false.into())
                 }
@@ -1022,11 +1088,13 @@ mod windows_tsf {
             let event = normalize_key(wparam, lparam);
             let context = context.ok()?.clone();
             let key = context_key(&context);
-            match route_for_key(event, self.key_state(key)) {
+            match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
                 KeyRoute::PassThrough => Ok(false.into()),
                 KeyRoute::EndComposition => {
-                    // Hosts that ask again after a refused test pass land here;
-                    // ending an already ended composition is idempotent.
+                    // Hosts that never call `OnTestKeyDown` (wordpad, for one)
+                    // route the key straight here, and a host that does re-ask
+                    // after refusing it lands here too; ending an already ended
+                    // composition is a no-op.
                     self.end_composition_for_host(key);
                     Ok(false.into())
                 }
@@ -1321,6 +1389,9 @@ mod windows_tsf {
                     thread_id: Cell::new(0),
                     transport: RefCell::new(None),
                     context_serial: Cell::new(0),
+                    mode: Rc::new(LanguageBarState::default()),
+                    observed_mode_generation: Cell::new(0),
+                    language_bar: RefCell::new(None),
                     busy: Cell::new(false),
                 }),
                 notifier: RefCell::new(None),
@@ -1379,6 +1450,53 @@ mod windows_tsf {
         }
     }
 
+    fn request_settings_window() {
+        use std::io::Write;
+        use std::net::TcpStream;
+        let request = b"POST /settings/open HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let sent = CANDIDATE_HTTP_ADDR
+            .parse()
+            .ok()
+            .and_then(|address| {
+                TcpStream::connect_timeout(&address, Duration::from_millis(120)).ok()
+            })
+            .and_then(|mut stream| {
+                stream
+                    .set_write_timeout(Some(Duration::from_millis(120)))
+                    .ok()?;
+                stream.write_all(request).ok()
+            })
+            .is_some();
+        if sent {
+            return;
+        }
+
+        let Some(module_path) = current_module_path() else {
+            tsf_debug("settings launch skipped: module path unavailable");
+            return;
+        };
+        let Some(directory) = module_path.parent() else {
+            tsf_debug("settings launch skipped: module directory unavailable");
+            return;
+        };
+        let window_path = directory.join("yivacy-ui.exe");
+        if !window_path.is_file() {
+            tsf_debug("settings launch skipped: UI executable missing");
+            return;
+        }
+        match Command::new(&window_path)
+            .arg("--settings")
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+        {
+            Ok(child) => tsf_debug(&format!("settings UI started pid={}", child.id())),
+            Err(error) => tsf_debug(&format!("settings UI start failed: {error}")),
+        }
+    }
     fn current_module_path() -> Option<PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         use windows::core::PCWSTR;
@@ -1687,6 +1805,8 @@ mod windows_tsf {
             GUID_TFCAT_CATEGORY_OF_TIP,
             GUID_TFCAT_TIP_KEYBOARD,
             GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+            GUID_TFCAT_TIPCAP_DUALMODE,
+            GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
         ] {
             registration_step(
                 "register TSF category",
@@ -1785,6 +1905,8 @@ mod windows_tsf {
                 GUID_TFCAT_CATEGORY_OF_TIP,
                 GUID_TFCAT_TIP_KEYBOARD,
                 GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+                GUID_TFCAT_TIPCAP_DUALMODE,
+                GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
             ] {
                 let _ = unsafe {
                     categories.UnregisterCategory(&CLSID_YIVACY_IME, &category, &CLSID_YIVACY_IME)

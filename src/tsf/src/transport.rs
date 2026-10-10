@@ -4,7 +4,7 @@ use crate::debug;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use yivacy_ipc::{
@@ -42,10 +42,12 @@ impl CandidateTransport {
         let snapshot = Arc::new(Mutex::new(None));
         let actions = Arc::new(Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)));
         let wake: Arc<Mutex<Option<ActionWaker>>> = Arc::new(Mutex::new(None));
+        let settings_open = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_snapshot = Arc::clone(&snapshot);
         let worker_actions = Arc::clone(&actions);
         let worker_wake = Arc::clone(&wake);
+        let worker_settings_open = Arc::clone(&settings_open);
         let worker_stop = Arc::clone(&stop);
         let worker = thread::Builder::new()
             .name("yivacy-candidate-http".to_owned())
@@ -64,6 +66,7 @@ impl CandidateTransport {
                                 &worker_snapshot,
                                 &worker_actions,
                                 &worker_wake,
+                                &worker_settings_open,
                             )
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -142,6 +145,7 @@ fn handle_request(
     snapshot: &Arc<Mutex<Option<CandidateSnapshot>>>,
     actions: &Arc<Mutex<VecDeque<CandidateAction>>>,
     wake: &Arc<Mutex<Option<ActionWaker>>>,
+    settings_open: &Arc<AtomicBool>,
 ) {
     let mut pending = Vec::new();
     loop {
@@ -159,6 +163,17 @@ fn handle_request(
                 .and_then(Result::ok)
                 .unwrap_or_else(|| b"null".to_vec());
             write_response(stream, 200, &body)
+        } else if method == "GET" && path == "/settings" {
+            let open = settings_open.swap(false, std::sync::atomic::Ordering::AcqRel);
+            let body: &[u8] = if open {
+                br#"{"open":true}"#
+            } else {
+                br#"{"open":false}"#
+            };
+            write_response(stream, 200, body)
+        } else if method == "POST" && path == "/settings/open" {
+            settings_open.store(true, std::sync::atomic::Ordering::Release);
+            write_response(stream, 202, b"{}")
         } else if method == "POST" && path == "/candidate/action" {
             if let Ok(action) = decode_candidate_action(&body) {
                 let queued = if let Ok(mut queue) = actions.lock() {
@@ -368,6 +383,17 @@ mod tests {
             assert_eq!(decoded.revision, revision);
             assert_eq!(decoded.candidates[0].text, "书");
         }
+    }
+
+    #[test]
+    fn settings_open_signal_is_served_and_consumed_over_http() {
+        let (_transport, bound) =
+            CandidateTransport::start_at("127.0.0.1:0").expect("candidate HTTP server starts");
+        let mut window = Window::connect(&bound.to_string());
+        assert_eq!(window.call("GET", "/settings", b""), br#"{"open":false}"#);
+        assert_eq!(window.call("POST", "/settings/open", b""), b"{}".to_vec());
+        assert_eq!(window.call("GET", "/settings", b""), br#"{"open":true}"#);
+        assert_eq!(window.call("GET", "/settings", b""), br#"{"open":false}"#);
     }
 
     #[test]

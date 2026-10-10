@@ -70,7 +70,7 @@ OnKeyDown
 
 规则：
 
-1. `OnTestKeyDown` 在会话健康时不做跨进程往返，答案来自缓存状态；两个例外是后端失联后的恢复，以及"该键结束组合串"这一判定——后者必须落在 TestKeyDown 里，因为被 TestKeyDown 拒绝的键不会再到 `OnKeyDown`。
+1. `OnTestKeyDown` 在会话健康时不做跨进程往返，答案来自缓存状态；两个例外是后端失联后的恢复，以及"该键结束组合串"这一判定——按 TSF 契约，被 TestKeyDown 拒绝的键直接交给宿主、不会再进 `OnKeyDown`，所以文档改动必须落在 TestKeyDown 里，否则宿主会把字符打进仍然存活的组合串；结束组合串本身是幂等的（已结束则不再动），因此对从不调用 TestKeyDown 的宿主（如 wordpad）由 `OnKeyDown` 的同一分支兜底。
 2. 系统快捷键、AltGr、Ctrl/Alt/Win 组合和应用保留键先走 profile/平台白名单；不消费的键交给宿主。
 3. 只在 `OnKeyDown` 成功生成并应用视图后返回 handled；后端无法应答（未运行、崩溃、超时、协议不匹配）时返回 false 并把键交回宿主，避免吞键。
 4. `OnKeyUp` 只更新需要长按或修饰键状态的 profile，不触发候选重排。

@@ -146,9 +146,11 @@ impl Drop for ThreadNotifier {
         if self.close() {
             return;
         }
-        // The window outlives this owner: disabling the callback keeps a late
-        // message from running state that is about to be dropped, and both the
-        // window and its state are left for process teardown.
+        // Unreachable in practice: this type is `!Send` and the text service is
+        // apartment-bound, so teardown runs on the creating thread. The branch
+        // exists so that a teardown from another thread disables the callback
+        // and leaks both the window and its state, rather than freeing state a
+        // window can still call.
         // SAFETY: the pointer is either null or the state this owner created.
         if let Some(state) = unsafe { self.state.as_ref() } {
             state.enabled.store(false, Ordering::Release);

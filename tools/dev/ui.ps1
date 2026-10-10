@@ -31,8 +31,9 @@ $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $uiRoot = Join-Path $root "src\ui"
 $artifacts = Join-Path $root "artifacts"
-$built = Join-Path $uiRoot "src-tauri\target\debug\yivacy-ui.exe"
-$exe = Join-Path $artifacts "yivacy-ui.exe" {
+$exe = Join-Path $artifacts "yivacy-ui.exe"
+
+if ($Build) {
     Push-Location $uiRoot
     try {
         $npm = (Get-Command npm.cmd -ErrorAction Stop).Source

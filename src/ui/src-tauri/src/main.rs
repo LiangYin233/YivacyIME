@@ -274,7 +274,7 @@ fn settings_set_dictionary_enabled(
     })
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn settings_import_dictionary(
     settings: State<'_, SettingsStateStore>,
     path_alias: String,
@@ -315,7 +315,7 @@ fn settings_delete_user_entry(
     settings.update(|state| state.user_entries.retain(|entry| entry.id != id))
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn settings_reset_user_data(
     settings: State<'_, SettingsStateStore>,
     profile_id: String,
@@ -332,7 +332,7 @@ struct ExportOperation {
     operation_id: String,
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn settings_export_user_data(
     settings: State<'_, SettingsStateStore>,
     profile_id: String,

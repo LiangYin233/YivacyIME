@@ -60,15 +60,12 @@ fn run(args: Vec<String>) -> i32 {
             tsf_registration(false, None)
         }
         [domain, command] if domain == "tsf" && command == "activate" => tsf_activate(),
-        [domain, command, flag, pipe] if domain == "engine" && flag == "--pipe" => {
-            engine_command(command, Some(pipe))
-        }
-        [domain, command] if domain == "engine" => engine_command(command, None),
+        [domain, command] if domain == "engine" => engine_command(command),
         _ => {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop [--pipe <name>]");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
                 2
             }
         }
@@ -526,15 +523,14 @@ fn benchmark(sizes: &str) -> i32 {
 }
 
 /// Reports or stops the algorithm backend process over the engine channel.
-fn engine_command(command: &str, pipe: Option<&str>) -> i32 {
+fn engine_command(command: &str) -> i32 {
     #[cfg(windows)]
     {
         use std::time::Duration;
-        use yivacy_ipc::engine::{EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
+        use yivacy_ipc::engine::{EngineRequest, EngineResponse};
         use yivacy_tsf::engine_client::EngineClient;
 
-        let pipe_name = pipe.unwrap_or(ENGINE_PIPE_NAME).to_owned();
-        let client = match EngineClient::start("yivacy-cli", Some(pipe_name.clone())) {
+        let client = match EngineClient::start("yivacy-cli", None) {
             Ok(client) => client,
             Err(error) => {
                 eprintln!("engine client startup failed ({error})");
@@ -542,7 +538,7 @@ fn engine_command(command: &str, pipe: Option<&str>) -> i32 {
             }
         };
         if !client.wait_connected(Duration::from_millis(500)) {
-            eprintln!("no engine is listening on {pipe_name}");
+            eprintln!("no engine is listening on the local HTTP service");
             return 5;
         }
         let request = match command {
@@ -564,7 +560,7 @@ fn engine_command(command: &str, pipe: Option<&str>) -> i32 {
                 }
             }
             Ok(EngineResponse::Shutdown) => {
-                println!("engine shutdown requested on {pipe_name}");
+                println!("engine shutdown requested on the local HTTP service");
                 0
             }
             Ok(other) => {
@@ -579,7 +575,7 @@ fn engine_command(command: &str, pipe: Option<&str>) -> i32 {
     }
     #[cfg(not(windows))]
     {
-        let _ = (command, pipe);
+        let _ = command;
         eprintln!("engine commands require a Windows host");
         2
     }

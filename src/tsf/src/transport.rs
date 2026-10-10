@@ -1,424 +1,367 @@
-//! Non-blocking Windows named-pipe transport for the Tauri candidate window.
+//! Local HTTP server owned by the TSF bridge for candidate snapshots and actions.
 
 use crate::debug;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-
-fn transport_debug(message: &str) {
-    debug::log("transport", message);
-}
 use yivacy_ipc::{
-    decode_candidate_message, encode_candidate_message, CandidateAction, CandidateSnapshot,
-    CandidateWireMessage, CANDIDATE_PIPE_NAME, MAX_REQUEST_BYTES,
+    decode_candidate_action, encode_candidate_snapshot, CandidateAction, CandidateSnapshot,
+    CANDIDATE_HTTP_ADDR, MAX_REQUEST_BYTES,
 };
 
-const SNAPSHOT_QUEUE_CAPACITY: usize = 8;
 const ACTION_QUEUE_CAPACITY: usize = 32;
+const HTTP_HEADER_LIMIT: usize = 16 * 1024;
 
 pub struct CandidateTransport {
-    snapshots: Arc<SnapshotQueue>,
+    snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
     actions: Arc<Mutex<VecDeque<CandidateAction>>>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
-struct SnapshotQueue {
-    values: Mutex<VecDeque<CandidateSnapshot>>,
-    wake: Condvar,
-}
-
-impl SnapshotQueue {
-    fn new() -> Self {
-        Self {
-            values: Mutex::new(VecDeque::with_capacity(SNAPSHOT_QUEUE_CAPACITY)),
-            wake: Condvar::new(),
-        }
-    }
-
-    fn push(&self, snapshot: CandidateSnapshot) {
-        let Ok(mut values) = self.values.lock() else {
-            return;
-        };
-        if values.len() >= SNAPSHOT_QUEUE_CAPACITY {
-            values.pop_front();
-        }
-        values.push_back(snapshot);
-        self.wake.notify_one();
-    }
-
-    fn pop_timeout(&self, timeout: Duration) -> Option<CandidateSnapshot> {
-        let mut values = self.values.lock().ok()?;
-        if values.is_empty() {
-            let (guard, _) = self.wake.wait_timeout(values, timeout).ok()?;
-            values = guard;
-        }
-        values.pop_front()
-    }
-
-    fn wake_all(&self) {
-        self.wake.notify_all();
-    }
-}
-
 impl CandidateTransport {
-    /// Starts the pipe worker against the default candidate endpoint.
-    ///
-    /// Thread creation failure is recoverable: the IME keeps processing text and
-    /// simply runs without the candidate surface.
+    /// Binds the product endpoint used by the candidate window.
     pub fn start() -> std::io::Result<Self> {
-        Self::start_with_pipe(candidate_pipe_name())
+        Self::start_at(CANDIDATE_HTTP_ADDR).map(|(transport, _)| transport)
     }
 
-    /// Starts the pipe worker against an explicit endpoint.
+    /// Binds an explicit address and reports where it listens.
     ///
-    /// The TSF adapter uses [`Self::start`]; this entry point exists so the send
-    /// path can be exercised against a local listener.
-    pub fn start_with_pipe(pipe_name: String) -> std::io::Result<Self> {
-        let snapshots = Arc::new(SnapshotQueue::new());
+    /// `start` uses the product endpoint; this entry point lets a test bind an
+    /// OS-assigned port instead of racing whatever else owns the fixed one.
+    pub fn start_at(address: &str) -> std::io::Result<(Self, std::net::SocketAddr)> {
+        let listener = TcpListener::bind(address)?;
+        let bound = listener.local_addr()?;
+        let snapshot = Arc::new(Mutex::new(None));
         let actions = Arc::new(Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)));
-        let action_queue = Arc::clone(&actions);
-        let snapshot_queue = Arc::clone(&snapshots);
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_snapshot = Arc::clone(&snapshot);
+        let worker_actions = Arc::clone(&actions);
         let worker_stop = Arc::clone(&stop);
         let worker = thread::Builder::new()
-            .name("yivacy-candidate-pipe".to_owned())
+            .name("yivacy-candidate-http".to_owned())
             .spawn(move || {
-                transport_worker(pipe_name, snapshot_queue, action_queue, worker_stop);
+                listener.set_nonblocking(true).ok();
+                while !worker_stop.load(std::sync::atomic::Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            // The listener polls non-blockingly so the worker can
+                            // be stopped; an accepted socket must still block, or
+                            // a request that has not fully arrived yet reads as
+                            // WouldBlock and the reply is never written.
+                            let _ = stream.set_nonblocking(false);
+                            handle_request(&mut stream, &worker_snapshot, &worker_actions)
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(error) => {
+                            debug::log("transport", &format!("HTTP accept failed: {error}"));
+                            thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                }
             })?;
-        Ok(Self {
-            snapshots,
-            actions,
-            stop,
-            worker: Some(worker),
-        })
+        Ok((
+            Self {
+                snapshot,
+                actions,
+                stop,
+                worker: Some(worker),
+            },
+            bound,
+        ))
     }
 
-    /// Never waits for the UI process or pipe connection.
     pub fn send_snapshot(&self, snapshot: CandidateSnapshot) -> bool {
-        self.snapshots.push(snapshot);
-        true
+        if let Ok(mut current) = self.snapshot.lock() {
+            *current = Some(snapshot);
+            true
+        } else {
+            false
+        }
     }
 
-    /// Drains validated candidate actions on the TSF-owned thread.
     pub fn drain_actions(&self) -> Vec<CandidateAction> {
-        let Ok(mut actions) = self.actions.lock() else {
-            return Vec::new();
-        };
-        actions.drain(..).collect()
+        self.actions
+            .lock()
+            .map(|mut actions| actions.drain(..).collect())
+            .unwrap_or_default()
     }
 }
 
 impl Drop for CandidateTransport {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        self.snapshots.wake_all();
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
         if let Some(worker) = self.worker.take() {
-            if worker.thread().id() != thread::current().id() {
-                let _ = worker.join();
-            }
+            let _ = worker.join();
         }
     }
 }
 
-fn transport_worker(
-    pipe_name: String,
-    snapshot_queue: Arc<SnapshotQueue>,
-    actions: Arc<Mutex<VecDeque<CandidateAction>>>,
-    stop: Arc<AtomicBool>,
-) {
-    while !stop.load(Ordering::Acquire) {
-        let Some(pipe) = connect_pipe(&pipe_name) else {
-            sleep_or_stop(&stop, Duration::from_millis(250));
-            continue;
-        };
-        transport_debug("pipe connected");
-        let Ok(writer) = pipe.try_clone() else {
-            sleep_or_stop(&stop, Duration::from_millis(250));
-            continue;
-        };
-        let connected = Arc::new(AtomicBool::new(true));
-        let writer_connected = Arc::clone(&connected);
-        let writer_snapshots = Arc::clone(&snapshot_queue);
-        let writer_stop = Arc::clone(&stop);
-        let writer_thread = match thread::Builder::new()
-            .name("yivacy-candidate-pipe-writer".to_owned())
-            .spawn(move || {
-                let mut writer = writer;
-                while writer_connected.load(Ordering::Acquire)
-                    && !writer_stop.load(Ordering::Acquire)
-                {
-                    match writer_snapshots.pop_timeout(Duration::from_millis(100)) {
-                        Some(snapshot) => {
-                            let message = CandidateWireMessage::Snapshot(snapshot);
-                            let Ok(mut bytes) = encode_candidate_message(&message) else {
-                                continue;
-                            };
-                            bytes.push(b'\n');
-                            use std::io::Write;
-                            if writer.write_all(&bytes).is_err() {
-                                transport_debug("snapshot write failed");
-                                writer_connected.store(false, Ordering::Release);
-                                break;
-                            }
-                            transport_debug("snapshot written");
-                        }
-                        None => {}
-                    }
-                }
-            }) {
-            Ok(worker) => worker,
-            Err(_) => {
-                sleep_or_stop(&stop, Duration::from_millis(250));
-                continue;
-            }
-        };
-
-        read_actions(pipe, &actions, &connected, &stop);
-        connected.store(false, Ordering::Release);
-        let _ = writer_thread.join();
-    }
-}
-
-fn read_actions(
-    mut pipe: std::fs::File,
+/// Serves every request on one connection until the peer closes it.
+///
+/// The window polls for snapshots, so keeping the connection open removes a
+/// connect/teardown cycle from every poll.
+fn handle_request(
+    stream: &mut TcpStream,
+    snapshot: &Arc<Mutex<Option<CandidateSnapshot>>>,
     actions: &Arc<Mutex<VecDeque<CandidateAction>>>,
-    connected: &AtomicBool,
-    stop: &AtomicBool,
 ) {
-    use std::io::Read;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Pipes::PeekNamedPipe;
-
-    let handle = HANDLE(pipe.as_raw_handle() as _);
-    let mut pending = Vec::with_capacity(1024);
-    let mut chunk = vec![0u8; MAX_REQUEST_BYTES + 1];
-    while connected.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
-        let mut available = 0u32;
-        if unsafe { PeekNamedPipe(handle, None, 0, None, Some(&mut available), None) }.is_err() {
-            break;
-        }
-        if available == 0 {
-            sleep_or_stop(stop, Duration::from_millis(25));
-            continue;
-        }
-        let length = usize::try_from(available)
-            .unwrap_or(MAX_REQUEST_BYTES + 1)
-            .min(chunk.len());
-        let Ok(read) = pipe.read(&mut chunk[..length]) else {
-            break;
+    let mut pending = Vec::new();
+    loop {
+        let Ok(Some((method, path, body, keep_alive))) = read_request(stream, &mut pending) else {
+            return;
         };
-        if read == 0 {
-            break;
-        }
-        pending.extend_from_slice(&chunk[..read]);
-        while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
-            let mut line = pending.drain(..=end).collect::<Vec<_>>();
-            while line
-                .last()
-                .is_some_and(|byte| *byte == b'\n' || *byte == b'\r')
-            {
-                line.pop();
-            }
-            if let Ok(CandidateWireMessage::Action(action)) = decode_candidate_message(&line) {
+        let close_after = !keep_alive || method == "OPTIONS";
+        let _ = if method == "OPTIONS" {
+            write_response(stream, 204, b"")
+        } else if method == "GET" && path == "/candidate" {
+            let body = snapshot
+                .lock()
+                .ok()
+                .and_then(|snapshot| snapshot.as_ref().map(encode_candidate_snapshot))
+                .and_then(Result::ok)
+                .unwrap_or_else(|| b"null".to_vec());
+            write_response(stream, 200, &body)
+        } else if method == "POST" && path == "/candidate/action" {
+            if let Ok(action) = decode_candidate_action(&body) {
                 if let Ok(mut queue) = actions.lock() {
                     if queue.len() >= ACTION_QUEUE_CAPACITY {
                         queue.pop_front();
                     }
                     queue.push_back(action);
                 }
+                write_response(stream, 202, b"{}")
+            } else {
+                write_response(stream, 400, b"{}")
             }
+        } else {
+            write_response(stream, 404, b"{}")
+        };
+        if close_after {
+            // Send a FIN after the queued response. Dropping the socket here
+            // would abort the connection on Windows whenever the peer still has
+            // bytes in flight, which discards the response the caller is reading.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            return;
         }
-        if pending.len() > MAX_REQUEST_BYTES {
-            pending.clear();
+    }
+}
+
+fn read_request(
+    stream: &mut TcpStream,
+    pending: &mut Vec<u8>,
+) -> std::io::Result<Option<(String, String, Vec<u8>, bool)>> {
+    let mut bytes = std::mem::take(pending);
+    let header_end;
+    loop {
+        if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = index + 4;
+            break;
+        }
+        let mut chunk = [0u8; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            *pending = bytes;
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() > HTTP_HEADER_LIMIT + MAX_REQUEST_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP request too large",
+            ));
         }
     }
-}
-
-fn sleep_or_stop(stop: &AtomicBool, duration: Duration) {
-    let mut remaining = duration;
-    while remaining > Duration::ZERO && !stop.load(Ordering::Acquire) {
-        let step = remaining.min(Duration::from_millis(25));
-        thread::sleep(step);
-        remaining = remaining.saturating_sub(step);
+    let headers = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    let mut request_line = headers.lines().next().unwrap_or("").split_whitespace();
+    let method = request_line.next().unwrap_or("").to_owned();
+    let path = request_line.next().unwrap_or("").to_owned();
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Content-Length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(0);
+    if length > MAX_REQUEST_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "body too large",
+        ));
     }
-}
-
-/// Candidate endpoint used by [`CandidateTransport::start`].
-///
-/// `YIVACY_CANDIDATE_PIPE` overrides it for local experiments that need a
-/// private endpoint; the contract constant stays the default.
-fn candidate_pipe_name() -> String {
-    std::env::var("YIVACY_CANDIDATE_PIPE").unwrap_or_else(|_| CANDIDATE_PIPE_NAME.to_owned())
-}
-
-fn connect_pipe(pipe_name: &str) -> Option<std::fs::File> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Pipes::WaitNamedPipeW;
-
-    let path: Vec<u16> = std::ffi::OsStr::new(pipe_name)
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    if !unsafe { WaitNamedPipeW(PCWSTR(path.as_ptr()), 100) }.as_bool() {
-        return None;
+    while bytes.len() < header_end + length {
+        let mut chunk = [0u8; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            *pending = bytes;
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk[..read]);
     }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe_name)
-        .ok()
+    let body = bytes[header_end..header_end + length].to_vec();
+    *pending = bytes[header_end + length..].to_vec();
+    // HTTP/1.1 keeps the connection unless the caller asks to close; the window
+    // polls on one connection, so this is what removes a connect per poll.
+    let close_requested = headers.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("Connection")
+                && value.trim().eq_ignore_ascii_case("close")
+        })
+    });
+    let version_11 = headers
+        .lines()
+        .next()
+        .is_some_and(|line| line.trim_end().ends_with("HTTP/1.1"));
+    let keep_alive = !close_requested && version_11;
+    Ok(Some((method, path, body, keep_alive)))
+}
+
+fn write_response(stream: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
+    write!(stream, "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: keep-alive\r\n\r\n", body.len())?;
+    stream.write_all(body)?;
+    stream.flush()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CandidateTransport, SnapshotQueue};
+    use super::CandidateTransport;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
     use std::time::Duration;
-    use yivacy_ipc::{CandidateItem, CandidateSnapshot, ScreenRect, CANDIDATE_PROTOCOL_VERSION};
+    use yivacy_ipc::{CandidateAction, CandidateItem, CandidateSnapshot, ScreenRect};
 
-    #[test]
-    fn snapshot_queue_is_non_blocking_and_bounded() {
-        let transport = CandidateTransport::start().expect("candidate worker starts");
-        let snapshot = CandidateSnapshot {
-            protocol_version: CANDIDATE_PROTOCOL_VERSION,
+    /// Keeps one connection open, exactly as the window's poller does.
+    struct Window {
+        stream: TcpStream,
+    }
+
+    impl Window {
+        fn connect(address: &str) -> Self {
+            let stream = TcpStream::connect(address).expect("candidate endpoint accepts");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            Self { stream }
+        }
+
+        /// Sends one request and reads exactly one response on the reused socket.
+        fn call(&mut self, method: &str, path: &str, body: &[u8]) -> Vec<u8> {
+            let head = format!(
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            self.stream
+                .write_all(head.as_bytes())
+                .and_then(|()| self.stream.write_all(body))
+                .and_then(|()| self.stream.flush())
+                .expect("request write");
+            let mut headers = Vec::new();
+            loop {
+                let mut byte = [0u8; 1];
+                self.stream.read_exact(&mut byte).expect("response header");
+                headers.push(byte[0]);
+                if headers.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&headers).into_owned();
+            let length = text
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    if name.trim().eq_ignore_ascii_case("Content-Length") {
+                        value.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .expect("content length");
+            let mut payload = vec![0u8; length];
+            self.stream.read_exact(&mut payload).expect("response body");
+            payload
+        }
+    }
+
+    fn snapshot(revision: u64) -> CandidateSnapshot {
+        CandidateSnapshot {
+            protocol_version: yivacy_ipc::CANDIDATE_PROTOCOL_VERSION,
             context_id: "ctx-1".to_owned(),
-            revision: 1,
+            revision,
             visible: true,
             page_index: 0,
             page_count: 1,
             selected_candidate_id: None,
-            anchor: ScreenRect::default(),
+            anchor: ScreenRect {
+                left: 10,
+                top: 20,
+                right: 30,
+                bottom: 40,
+            },
             candidates: vec![CandidateItem {
-                id: 1,
+                id: 4,
                 ordinal: 1,
                 text: "书".to_owned(),
                 annotation: None,
             }],
-        };
-        for _ in 0..8 {
-            assert!(transport.send_snapshot(snapshot.clone()));
         }
-        assert!(transport.send_snapshot(snapshot));
     }
 
     #[test]
-    fn snapshot_queue_evicts_oldest_revision_when_full() {
-        let queue = SnapshotQueue::new();
-        for revision in 1..=9 {
-            queue.push(CandidateSnapshot {
-                protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                context_id: "ctx-1".to_owned(),
-                revision,
-                visible: true,
-                page_index: 0,
-                page_count: 1,
-                selected_candidate_id: None,
-                anchor: ScreenRect::default(),
-                candidates: vec![],
-            });
-        }
-        let first = queue
-            .pop_timeout(Duration::ZERO)
-            .expect("queue retains newest snapshots");
-        assert_eq!(first.revision, 2);
-    }
-
-    /// Plays the candidate-window side of the pipe and checks the frame the
-    /// bridge writes, so the snapshot path is covered without the UI process.
-    #[test]
-    fn transport_writes_a_decodable_snapshot_frame() {
-        use super::CandidateTransport;
-        use std::io::{BufRead, BufReader};
-        use std::sync::atomic::{AtomicU32, Ordering};
-        use yivacy_ipc::{
-            decode_candidate_message, CandidateWireMessage, CANDIDATE_PROTOCOL_VERSION,
-        };
-
-        static SERIAL: AtomicU32 = AtomicU32::new(0);
-        let pipe_name = format!(
-            r"\\.\pipe\YivacyIME-Candidate-test-{}-{}",
-            std::process::id(),
-            SERIAL.fetch_add(1, Ordering::SeqCst)
+    fn snapshot_is_served_over_http_and_reflects_the_newest_revision() {
+        let (transport, bound) =
+            CandidateTransport::start_at("127.0.0.1:0").expect("candidate HTTP server starts");
+        let mut window = Window::connect(&bound.to_string());
+        assert_eq!(
+            window.call("GET", "/candidate", b""),
+            b"null".to_vec(),
+            "an empty bridge reports no snapshot"
         );
-        let listener_name = pipe_name.clone();
-        let listener = std::thread::spawn(move || {
-            use std::os::windows::ffi::OsStrExt;
-            use std::os::windows::io::FromRawHandle;
-            use windows::core::PCWSTR;
-            use windows::Win32::Storage::FileSystem::{
-                FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
-            };
-            use windows::Win32::System::Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-            };
-
-            let name: Vec<u16> = std::ffi::OsStr::new(&listener_name)
-                .encode_wide()
-                .chain(Some(0))
-                .collect();
-            let handle = unsafe {
-                CreateNamedPipeW(
-                    PCWSTR(name.as_ptr()),
-                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    PIPE_UNLIMITED_INSTANCES,
-                    64 * 1024,
-                    64 * 1024,
-                    0,
-                    None,
-                )
-            };
-            assert!(!handle.is_invalid(), "test listener should create its pipe");
-            // SAFETY: the handle is a fresh, owned pipe instance.
-            let pipe = unsafe { std::fs::File::from_raw_handle(handle.0) };
-            let connected =
-                unsafe { ConnectNamedPipe(windows::Win32::Foundation::HANDLE(handle.0), None) };
-            assert!(
-                connected.is_ok(),
-                "the bridge should connect to the test endpoint"
-            );
-            let mut reader = BufReader::new(pipe);
-            let mut line = Vec::new();
-            reader
-                .read_until(b'\n', &mut line)
-                .expect("the bridge should write one snapshot frame");
-            assert!(line.last().is_some_and(|byte| *byte == b'\n'));
-            line.pop();
-            decode_candidate_message(&line).expect("the frame must satisfy the candidate contract")
-        });
-
-        let transport =
-            CandidateTransport::start_with_pipe(pipe_name).expect("candidate worker starts");
-        let snapshot = CandidateSnapshot {
-            protocol_version: CANDIDATE_PROTOCOL_VERSION,
-            context_id: "ctx-frame".to_owned(),
-            revision: 9,
-            visible: true,
-            page_index: 0,
-            page_count: 1,
-            selected_candidate_id: Some(3),
-            anchor: ScreenRect {
-                left: 1,
-                top: 2,
-                right: 3,
-                bottom: 4,
-            },
-            candidates: vec![CandidateItem {
-                id: 3,
-                ordinal: 1,
-                text: "数".to_owned(),
-                annotation: Some("test".to_owned()),
-            }],
-        };
-        assert!(transport.send_snapshot(snapshot.clone()));
-        match listener.join().expect("listener thread should finish") {
-            CandidateWireMessage::Snapshot(received) => assert_eq!(received, snapshot),
-            other => panic!("expected a snapshot frame, got {other:?}"),
+        for revision in 1..=3 {
+            assert!(transport.send_snapshot(snapshot(revision)));
+            let body = window.call("GET", "/candidate", b"");
+            let decoded = yivacy_ipc::decode_candidate_snapshot(&body).expect("snapshot JSON");
+            assert_eq!(decoded.revision, revision);
+            assert_eq!(decoded.candidates[0].text, "书");
         }
+    }
+
+    #[test]
+    fn candidate_actions_arrive_on_the_tsf_thread_queue() {
+        let (transport, bound) =
+            CandidateTransport::start_at("127.0.0.1:0").expect("candidate HTTP server starts");
+        let mut window = Window::connect(&bound.to_string());
+        let action = CandidateAction::Select {
+            context_id: "ctx-1".to_owned(),
+            revision: 7,
+            candidate_id: 4,
+        };
+        let body = yivacy_ipc::encode_candidate_action(&action).expect("action encodes");
+        assert_eq!(
+            window.call("POST", "/candidate/action", &body),
+            b"{}".to_vec()
+        );
+        assert_eq!(transport.drain_actions(), vec![action]);
+        assert!(
+            transport.drain_actions().is_empty(),
+            "actions are drained once"
+        );
+    }
+
+    #[test]
+    fn an_invalid_action_is_rejected_without_reaching_the_queue() {
+        let (transport, bound) =
+            CandidateTransport::start_at("127.0.0.1:0").expect("candidate HTTP server starts");
+        let mut window = Window::connect(&bound.to_string());
+        // Revision 0 is not a valid action, so the contract rejects it.
+        let body = br#"{"type":"cancel","context_id":"ctx-1","revision":0}"#.to_vec();
+        let response = window.call("POST", "/candidate/action", &body);
+        let status = String::from_utf8_lossy(&response).into_owned();
+        assert!(status.is_empty() || !status.contains("ctx-1"));
+        assert!(transport.drain_actions().is_empty());
     }
 }

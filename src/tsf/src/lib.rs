@@ -44,39 +44,45 @@ mod windows_tsf {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
-    use windows::core::{implement, IUnknownImpl, Interface, Ref, GUID, HRESULT};
+    use windows::core::{implement, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION,
-        ERROR_ALREADY_EXISTS, E_FAIL, E_POINTER, RECT, S_FALSE, S_OK,
+        CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF,
+        ERROR_ALREADY_EXISTS, E_FAIL, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
     };
-    use windows::Win32::System::Pipes::WaitNamedPipeW;
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, HKL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
     };
     use windows::Win32::UI::TextServices::{
-        CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr, ITfComposition,
-        ITfContext, ITfContextComposition, ITfEditSession, ITfEditSession_Impl,
-        ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
-        ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
-        GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END,
-        TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
+        CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
+        IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfComposition, ITfContext,
+        ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
+        ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession,
+        ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
+        ITfKeystrokeMgr, ITfProperty, ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl,
+        ITfThreadMgr, GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP,
+        GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END,
+        TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_READWRITE,
+        TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID,
         TF_SELECTION, TF_SELECTIONSTYLE,
     };
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
-        KeyModifiers, SessionView, ENGINE_PIPE_NAME,
+        KeyModifiers, SessionView, ENGINE_HTTP_ADDR,
     };
-    use yivacy_ipc::{CandidateAction, ScreenRect, CANDIDATE_PIPE_NAME};
+    use yivacy_ipc::{CandidateAction, ScreenRect, CANDIDATE_HTTP_ADDR};
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
     /// Stable TSF language-profile GUID.
     pub const GUID_YIVACY_PINYIN_PROFILE: GUID =
         GUID::from_u128(0xd2a68c89_6cc1_4cff_b287_3824632b346a);
+    /// Stable display-attribute GUID for the active pre-edit composition.
+    const GUID_YIVACY_COMPOSITION_ATTRIBUTE: GUID =
+        GUID::from_u128(0x7b4f0ec9_7aa2_4f1e_9f6f_7d7c53a65e11);
     /// Simplified Chinese language id.
     pub const LANG_CHINESE_SIMPLIFIED: u16 = 0x0804;
     /// Built-in profile requested from the backend for every document context.
@@ -102,6 +108,104 @@ mod windows_tsf {
     static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
     static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
     const MAX_CONTEXT_SESSIONS: usize = 128;
+
+    #[implement(ITfDisplayAttributeInfo)]
+    struct CompositionAttributeInfo;
+
+    impl ITfDisplayAttributeInfo_Impl for CompositionAttributeInfo_Impl {
+        fn GetGUID(&self) -> windows::core::Result<GUID> {
+            Ok(GUID_YIVACY_COMPOSITION_ATTRIBUTE)
+        }
+
+        fn GetDescription(&self) -> windows::core::Result<BSTR> {
+            Ok(BSTR::from("Yivacy composition"))
+        }
+
+        fn GetAttributeInfo(
+            &self,
+            attribute: *mut TF_DISPLAYATTRIBUTE,
+        ) -> windows::core::Result<()> {
+            if attribute.is_null() {
+                return Err(E_POINTER.into());
+            }
+            let mut value = TF_DISPLAYATTRIBUTE::default();
+            value.crText = TF_DA_COLOR {
+                r#type: TF_CT_COLORREF,
+                Anonymous: TF_DA_COLOR_0 {
+                    cr: COLORREF(0x00000000),
+                },
+            };
+            value.lsStyle = TF_LS_SOLID;
+            value.crLine = TF_DA_COLOR {
+                r#type: TF_CT_COLORREF,
+                Anonymous: TF_DA_COLOR_0 {
+                    cr: COLORREF(0x00a05a00),
+                },
+            };
+            // SAFETY: the caller supplied a non-null output pointer for this COM method.
+            unsafe { *attribute = value };
+            Ok(())
+        }
+
+        fn SetAttributeInfo(
+            &self,
+            _attribute: *const TF_DISPLAYATTRIBUTE,
+        ) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn Reset(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[implement(IEnumTfDisplayAttributeInfo)]
+    struct CompositionAttributeEnumerator {
+        yielded: Cell<bool>,
+    }
+
+    impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
+        fn Clone(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
+            Ok(CompositionAttributeEnumerator {
+                yielded: Cell::new(self.yielded.get()),
+            }
+            .into())
+        }
+
+        fn Next(
+            &self,
+            count: u32,
+            values: *mut Option<ITfDisplayAttributeInfo>,
+            fetched: *mut u32,
+        ) -> windows::core::Result<()> {
+            if values.is_null() || fetched.is_null() {
+                return Err(E_POINTER.into());
+            }
+            // SAFETY: COM supplies an output array with at least `count` entries.
+            unsafe { *fetched = 0 };
+            if count == 0 || self.yielded.replace(true) {
+                return Ok(());
+            }
+            // SAFETY: the output array and fetched pointer were validated above.
+            unsafe {
+                *values = Some(CompositionAttributeInfo.into());
+                *fetched = 1;
+            }
+            Ok(())
+        }
+
+        fn Reset(&self) -> windows::core::Result<()> {
+            self.yielded.set(false);
+            Ok(())
+        }
+
+        fn Skip(&self, count: u32) -> windows::core::Result<()> {
+            if count > 0 {
+                self.yielded.set(true);
+            }
+            Ok(())
+        }
+    }
 
     /// Keeps the COM DLL loaded while an implementation object is alive.
     struct ObjectLifetime;
@@ -129,7 +233,7 @@ mod windows_tsf {
         host_terminated: bool,
     }
 
-    #[implement(ITfTextInputProcessor, ITfKeyEventSink)]
+    #[implement(ITfTextInputProcessor, ITfKeyEventSink, ITfDisplayAttributeProvider)]
     struct TextService {
         _lifetime: ObjectLifetime,
         client_id: String,
@@ -140,6 +244,29 @@ mod windows_tsf {
         thread_id: Cell<u32>,
         transport: RefCell<Option<CandidateTransport>>,
         context_serial: Cell<u32>,
+    }
+
+    impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
+        fn EnumDisplayAttributeInfo(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
+            Ok(CompositionAttributeEnumerator {
+                yielded: Cell::new(false),
+            }
+            .into())
+        }
+
+        fn GetDisplayAttributeInfo(
+            &self,
+            guid: *const GUID,
+        ) -> windows::core::Result<ITfDisplayAttributeInfo> {
+            if guid.is_null() {
+                return Err(E_POINTER.into());
+            }
+            if unsafe { *guid } == GUID_YIVACY_COMPOSITION_ATTRIBUTE {
+                Ok(CompositionAttributeInfo.into())
+            } else {
+                Err(E_NOINTERFACE.into())
+            }
+        }
     }
 
     struct ContextState {
@@ -181,6 +308,7 @@ mod windows_tsf {
             let mut health = client.health();
             if !health.connected {
                 ensure_runtime_processes();
+                let _ = client.wait_connected(Duration::from_millis(400));
                 health = client.health();
             }
             if connection_changed(self.generation.get(), health.generation, health.connected) {
@@ -627,6 +755,7 @@ mod windows_tsf {
                 return Ok(false.into());
             };
             if !self.engine_connected() {
+                tsf_debug("engine unavailable; key passed through");
                 return Ok(false.into());
             }
             let key = context_key(context);
@@ -758,6 +887,34 @@ mod windows_tsf {
         Interface::as_raw(context) as usize
     }
 
+    fn apply_display_attribute(
+        context: &ITfContext,
+        ec: u32,
+        range: &ITfRange,
+    ) -> windows::core::Result<()> {
+        use std::mem::ManuallyDrop;
+        use windows::Win32::System::Variant::{
+            VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4,
+        };
+
+        let category: ITfCategoryMgr =
+            unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
+        let atom = unsafe { category.RegisterGUID(&GUID_YIVACY_COMPOSITION_ATTRIBUTE)? };
+        let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
+        let value = VARIANT {
+            Anonymous: VARIANT_0 {
+                Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                    vt: VT_I4,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: VARIANT_0_0_0 { lVal: atom as i32 },
+                }),
+            },
+        };
+        unsafe { property.SetValue(ec, range, &value)? };
+        Ok(())
+    }
     fn apply_update(
         context: &ITfContext,
         ec: u32,
@@ -814,6 +971,10 @@ mod windows_tsf {
             tsf_result("Range.SetText(preedit)", unsafe {
                 range.SetText(ec, 0, &update.preedit_utf16)
             })?;
+            tsf_result(
+                "Range.SetCompositionAttribute",
+                apply_display_attribute(context, ec, &range),
+            )?;
             tsf_result("Range.Collapse", unsafe {
                 range.Collapse(ec, TF_ANCHOR_END)
             })?;
@@ -1006,13 +1167,14 @@ mod windows_tsf {
         )))
     }
 
-    fn runtime_pipe_ready(name: &str) -> bool {
-        use std::os::windows::ffi::OsStrExt;
-        let path: Vec<u16> = std::ffi::OsStr::new(name)
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        unsafe { WaitNamedPipeW(windows::core::PCWSTR(path.as_ptr()), 50).as_bool() }
+    fn runtime_http_ready(address: &str) -> bool {
+        std::net::TcpStream::connect_timeout(
+            &address
+                .parse()
+                .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
+            Duration::from_millis(50),
+        )
+        .is_ok()
     }
 
     fn ensure_runtime_processes() {
@@ -1039,7 +1201,7 @@ mod windows_tsf {
 
         let temp = std::env::temp_dir();
         let engine_path = directory.join("yivacy-engine.exe");
-        if !runtime_pipe_ready(ENGINE_PIPE_NAME) && engine_path.is_file() {
+        if !runtime_http_ready(ENGINE_HTTP_ADDR) && engine_path.is_file() {
             let log_path = temp.join("yivacy-engine.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
@@ -1068,7 +1230,7 @@ mod windows_tsf {
         }
 
         let window_path = directory.join("yivacy-candidate-ui.exe");
-        if !runtime_pipe_ready(CANDIDATE_PIPE_NAME) && window_path.is_file() {
+        if !runtime_http_ready(CANDIDATE_HTTP_ADDR) && window_path.is_file() {
             let log_path = temp.join("yivacy-candidate-ui.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
@@ -1214,7 +1376,11 @@ mod windows_tsf {
         let categories: ITfCategoryMgr = registration_step("create ITfCategoryMgr", unsafe {
             CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
         })?;
-        for category in [GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_TIP_KEYBOARD] {
+        for category in [
+            GUID_TFCAT_CATEGORY_OF_TIP,
+            GUID_TFCAT_TIP_KEYBOARD,
+            GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+        ] {
             registration_step(
                 "register TSF category",
                 ignore_already_exists(unsafe {
@@ -1308,7 +1474,11 @@ mod windows_tsf {
             };
             let categories: ITfCategoryMgr =
                 unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-            for category in [GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_TIP_KEYBOARD] {
+            for category in [
+                GUID_TFCAT_CATEGORY_OF_TIP,
+                GUID_TFCAT_TIP_KEYBOARD,
+                GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+            ] {
                 let _ = unsafe {
                     categories.UnregisterCategory(&CLSID_YIVACY_IME, &category, &CLSID_YIVACY_IME)
                 };

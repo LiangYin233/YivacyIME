@@ -1,34 +1,37 @@
-//! Bridges the real client and the real backend process.
+//! Bridges the real HTTP engine client and the real backend process.
 //!
 //! This is the production pairing minus the COM layer: the same key policy, the
-//! same engine client, and the same `yivacy-engine.exe` the TSF host talks to.
+//! same `EngineClient`, and the same `yivacy-engine.exe` the TSF host talks to.
 //! It proves the split end to end on a machine where the DLL cannot be reloaded,
 //! because the registered bridge is mapped in long-running host processes.
-//!
-//! The test skips itself when the backend binary has not been built yet
-//! (`cargo build --workspace` or `cargo test --workspace` produces it).
 
 #![cfg(windows)]
 
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    AttachRequest, EngineRequest, EngineResponse, InputRequest, SessionView,
-    ENGINE_PROTOCOL_VERSION,
+    AttachRequest, DetachRequest, EngineRequest, EngineResponse, HelloRequest, InputRequest,
+    SessionView, ENGINE_PROTOCOL_VERSION,
 };
-use yivacy_tsf::engine_client::EngineClient;
+use yivacy_tsf::engine_client::{EngineClient, EngineClientError};
 use yivacy_tsf::{action_for_key, consumes, TsfAction, TsfKeyEvent};
 
-/// Request budget for the tests.
-///
-/// The bridge uses the 100 ms key-press deadline in production; a scripted test
-/// must not fail just because a loaded machine needed longer to answer.
-const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Keeps the channel budget generous so a loaded machine cannot flake the test.
+const TEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-static PIPE_SEQUENCE: AtomicU32 = AtomicU32::new(0);
+/// Returns a port the OS just reported as free.
+///
+/// Only tests that deliberately use one fixed address call this, and no other
+/// test binds a caller-chosen port, so the probe result stays free.
+fn unused_address() -> String {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port is available");
+    let port = probe.local_addr().expect("probe address").port();
+    drop(probe);
+    format!("127.0.0.1:{port}")
+}
 
 fn engine_binary() -> Option<PathBuf> {
     let mut directory = std::env::current_exe().ok()?;
@@ -42,23 +45,95 @@ fn engine_binary() -> Option<PathBuf> {
 
 struct Backend {
     child: Child,
-    pipe_name: String,
+    address: String,
 }
 
 impl Backend {
+    /// Starts the backend on an OS-assigned port and remembers that address.
+    ///
+    /// Letting the engine pick and report its port removes the probe race that
+    /// fixed test ports suffer from.
     fn start(exe: &PathBuf) -> Self {
-        let pipe_name = format!(
-            r"\\.\pipe\YivacyIME-Engine-pairing-{}-{}",
-            std::process::id(),
-            PIPE_SEQUENCE.fetch_add(1, Ordering::SeqCst)
-        );
+        let mut child = Command::new(exe)
+            .args(["--address", "127.0.0.1:0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("backend should start");
+        let stdout = child.stdout.take().expect("backend stdout is piped");
+        let address = read_ready_address(stdout, &mut child);
+        Self { child, address }
+    }
+
+    /// Starts the backend on a fixed address, as the packaged product does.
+    fn start_at(exe: &PathBuf, address: &str) -> Self {
         let child = Command::new(exe)
-            .args(["--pipe", &pipe_name])
+            .args(["--address", address])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("backend should start");
-        Self { child, pipe_name }
+        Self {
+            child,
+            address: address.to_owned(),
+        }
+    }
+
+    fn restart_at(&mut self, exe: &PathBuf, address: &str) {
+        self.stop();
+        // A killed process can keep answering for a moment, so wait for the old
+        // endpoint to go away before the replacement binds the same address.
+        wait_until_closed(address, Duration::from_secs(10));
+        *self = Self::start_at(exe, address);
+    }
+
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Blocks until nothing accepts connections at `address`, or the deadline passes.
+fn wait_until_closed(address: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let closed = match address.parse::<std::net::SocketAddr>() {
+            Ok(socket) => {
+                std::net::TcpStream::connect_timeout(&socket, Duration::from_millis(100)).is_err()
+            }
+            Err(_) => true,
+        };
+        if closed || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Reads backend output until the authoritative listening address appears, then
+/// drains the rest so the child never blocks on a full pipe.
+fn read_ready_address(stdout: ChildStdout, child: &mut Child) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut lines = BufReader::new(stdout).lines();
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "backend never reported a listening address"
+        );
+        match lines.next() {
+            Some(Ok(line)) => {
+                if let Some((_, address)) = line.rsplit_once("listening on HTTP ") {
+                    let address = address.trim().to_owned();
+                    std::thread::spawn(move || for _ in lines {});
+                    return address;
+                }
+            }
+            Some(Err(error)) => panic!("backend output could not be read: {error}"),
+            None => {
+                let status = child.wait().expect("backend exit status");
+                panic!("backend exited before reporting its address ({status})");
+            }
+        }
     }
 }
 
@@ -85,7 +160,7 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
     let backend = Backend::start(&exe);
     let client = EngineClient::start_with_timeout(
         "pairing-test",
-        Some(backend.pipe_name.clone()),
+        Some(backend.address.clone()),
         TEST_TIMEOUT,
     )
     .expect("client should start");
@@ -180,7 +255,7 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
     }
 
     client
-        .request(&EngineRequest::Detach(yivacy_ipc::engine::DetachRequest {
+        .request(&EngineRequest::Detach(DetachRequest {
             context_id: context_id.clone(),
         }))
         .expect("detach should be answered");
@@ -192,13 +267,13 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
         eprintln!("skipping: build yivacy-engine first (cargo build --workspace)");
         return;
     };
-    let mut backend = Backend::start(&exe);
-    let client = EngineClient::start_with_timeout(
-        "pairing-test",
-        Some(backend.pipe_name.clone()),
-        TEST_TIMEOUT,
-    )
-    .expect("client should start");
+    // The packaged product keeps one fixed engine address across restarts, so the
+    // client can reconnect to the replacement without being reconfigured.
+    let address = unused_address();
+    let mut backend = Backend::start_at(&exe, &address);
+    let client =
+        EngineClient::start_with_timeout("pairing-test", Some(address.clone()), TEST_TIMEOUT)
+            .expect("client should start");
     assert!(client.wait_connected(Duration::from_secs(10)));
 
     let context_id = "pairing-0000000000000002".to_owned();
@@ -223,14 +298,7 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
     );
     assert_eq!(view.revision, 1);
 
-    let _ = backend.child.kill();
-    let _ = backend.child.wait();
-    backend.child = Command::new(&exe)
-        .args(["--pipe", &backend.pipe_name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("backend restarts");
+    backend.restart_at(&exe, &address);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while client.health().generation < 2 && Instant::now() < deadline {
@@ -251,4 +319,27 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
     );
     assert_eq!(reattached.revision, 0);
     assert!(!reattached.composing);
+}
+
+#[test]
+fn requests_without_a_backend_report_not_connected() {
+    // Nothing is listening on a freshly probed port, which is what this asserts.
+    let unused = unused_address();
+    let client = EngineClient::start_with_timeout("pairing-test", Some(unused), TEST_TIMEOUT)
+        .expect("client should start");
+    assert!(!client.wait_connected(Duration::from_millis(300)));
+    assert!(!client.health().connected);
+    assert!(matches!(
+        client.request(&EngineRequest::Status),
+        Err(EngineClientError::NotConnected)
+    ));
+    // A hello is still attempted so the client can discover a late backend, but
+    // with nothing listening it must fail rather than report a healthy channel.
+    assert!(client
+        .request(&EngineRequest::Hello(HelloRequest {
+            protocol_version: ENGINE_PROTOCOL_VERSION,
+            client_id: "pairing-test".to_owned(),
+            client_build: "test".to_owned(),
+        }))
+        .is_err());
 }

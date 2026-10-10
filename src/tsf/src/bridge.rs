@@ -125,8 +125,10 @@ pub const fn connection_changed(
 
 /// Adapts one immutable backend view to the candidate-window wire value.
 ///
-/// The window receives only the visible page and the revision needed for
-/// stale-action checks; the anchor comes from the TSF text extent.
+/// The window receives the current page and the revision needed for stale-action
+/// checks; the anchor comes from the TSF text extent. `visible` tracks the live
+/// composition rather than the page: a composing session with no candidate rows
+/// still shows the surface, so an empty page never makes the window vanish.
 pub fn candidate_snapshot(
     view: &SessionView,
     context_id: &str,
@@ -136,7 +138,7 @@ pub fn candidate_snapshot(
         protocol_version: CANDIDATE_PROTOCOL_VERSION,
         context_id: context_id.to_owned(),
         revision: view.revision,
-        visible: view.composing && !view.candidates.is_empty(),
+        visible: view.composing,
         page_index: view.page_index,
         page_count: view.page_count,
         selected_candidate_id: view.selected_candidate_id,
@@ -284,10 +286,14 @@ mod tests {
         assert_eq!(snapshot.page_count, 1);
         assert_eq!(snapshot.anchor.bottom, 40);
 
-        let hidden = candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
+        let empty_page = candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
             .expect("empty page should validate");
-        assert!(!hidden.visible);
-        assert_eq!(hidden.page_count, 0);
+        assert!(empty_page.visible, "an empty page still shows the surface");
+        assert_eq!(empty_page.page_count, 0);
+
+        let ended = candidate_snapshot(&view(false, Vec::new()), "ctx-1", ScreenRect::default())
+            .expect("ended composition should validate");
+        assert!(!ended.visible);
     }
 
     #[test]

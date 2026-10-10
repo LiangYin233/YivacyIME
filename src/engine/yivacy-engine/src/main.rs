@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! yivacy-engine [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--log <path>]
+//! yivacy-engine [--address <host:port>] [--pack <path.yvp>] [--profile <id>] [--log <path>]
 //! ```
 //!
 //! The process owns the engine snapshot and every live input session. The
@@ -14,20 +14,20 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use yivacy_ipc::engine::ENGINE_PIPE_NAME;
+use yivacy_ipc::engine::ENGINE_HTTP_ADDR;
 use yivacy_runtime::Engine;
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
-/// This pipe name is already owned by a running engine.
-const EXIT_PIPE_BUSY: u8 = 3;
+/// The HTTP address is already owned by a running engine.
+const EXIT_ADDRESS_BUSY: u8 = 3;
 /// The requested pack could not be verified or loaded.
 const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
 
 struct Options {
-    pipe_name: String,
+    address: String,
     pack: Option<PathBuf>,
     profile: String,
     log: Option<PathBuf>,
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
 
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
-        pipe_name: ENGINE_PIPE_NAME.to_owned(),
+        address: ENGINE_HTTP_ADDR.to_owned(),
         pack: None,
         profile: "pinyin".to_owned(),
         log: None,
@@ -59,8 +59,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 .ok_or_else(|| format!("{} needs a value", args[index]))
         };
         match args[index].as_str() {
-            "--pipe" => {
-                options.pipe_name = value(index)?;
+            "--address" => {
+                options.address = value(index)?;
                 index += 2;
             }
             "--pack" => {
@@ -77,7 +77,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-engine [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--log <path>]"
+                    "usage: yivacy-engine [--address <host:port>] [--pack <path.yvp>] [--profile <id>] [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -108,15 +108,14 @@ fn run(options: Options) -> ExitCode {
             .map(|stem| stem.to_string_lossy().into_owned())
     });
     println!(
-        "yivacy-engine {} listening on {} (profile {}, dictionary {}, pack {})",
+        "yivacy-engine {} profile {} dictionary {} pack {}",
         env!("CARGO_PKG_VERSION"),
-        options.pipe_name,
         options.profile,
         engine.dictionary_size(),
         pack_id.as_deref().unwrap_or("builtin")
     );
     let server_options = yivacy_engine::server::ServerOptions {
-        pipe_name: options.pipe_name,
+        address: options.address,
         log_path: options.log,
     };
     match yivacy_engine::server::serve(
@@ -127,9 +126,9 @@ fn run(options: Options) -> ExitCode {
         server_options,
     ) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(yivacy_engine::server::ServerError::PipeBusy) => {
-            eprintln!("yivacy-engine: another engine already owns this pipe name");
-            ExitCode::from(EXIT_PIPE_BUSY)
+        Err(yivacy_engine::server::ServerError::AddressBusy) => {
+            eprintln!("yivacy-engine: another engine already owns the HTTP address");
+            ExitCode::from(EXIT_ADDRESS_BUSY)
         }
         Err(error) => {
             eprintln!("yivacy-engine: listener stopped ({error})");

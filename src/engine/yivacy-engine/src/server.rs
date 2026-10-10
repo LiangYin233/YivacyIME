@@ -1,130 +1,112 @@
-//! Windows named-pipe transport for the engine channel.
-//!
-//! One listener thread creates pipe instances and one thread per connection
-//! performs strict one-request/one-response round trips against the
-//! single-threaded [`EngineHost`](crate::host::EngineHost) that owns the
-//! sessions. Nothing here touches algorithm code.
-//!
-//! [`EngineRequest::Shutdown`] answers the caller and then ends the process: the
-//! backend keeps no durable state of its own, so an explicit exit is simpler and
-//! safer than unwinding a thread blocked in `ConnectNamedPipe`.
+//! Local HTTP transport for the engine channel.
 
-use std::ffi::OsStr;
+use std::collections::HashMap;
 use std::fmt;
-use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE};
-use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
-use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-};
-
+use crate::host::{ConnectionId, EngineHost};
 use yivacy_ipc::engine::{
-    decode_engine_request, encode_engine_response, EngineRequest, EngineResponse,
-    ENGINE_FRAME_DELIMITER, MAX_ENGINE_FRAME_BYTES,
+    decode_engine_request, encode_engine_response, validate_client_id, EngineRequest,
+    EngineResponse, ENGINE_HTTP_ADDR, MAX_ENGINE_FRAME_BYTES,
 };
 use yivacy_runtime::Engine;
 
-use crate::host::{ConnectionId, EngineHost};
-
-const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_millis(5_000);
+const HTTP_HEADER_LIMIT: usize = 16 * 1024;
+const CLIENT_HEADER: &str = "X-Yivacy-Client";
 
-/// Startup options for one engine listener.
+/// Maps a stable client identity to one engine connection.
+///
+/// HTTP requests are stateless, so connection identity cannot come from the TCP
+/// socket: every request would look like a brand new client and the host would
+/// reject its attach. The client therefore names itself in [`CLIENT_HEADER`] and
+/// keeps one engine-side identity for the lifetime of the process.
+#[derive(Default)]
+struct ClientRegistry {
+    next: u64,
+    by_client_id: HashMap<String, ConnectionId>,
+}
+
+impl ClientRegistry {
+    fn route(&mut self, client_id: &str) -> ConnectionId {
+        if let Some(connection) = self.by_client_id.get(client_id) {
+            return *connection;
+        }
+        self.next = self.next.saturating_add(1);
+        let connection = self.next;
+        self.by_client_id.insert(client_id.to_owned(), connection);
+        connection
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ServerOptions {
-    /// Full pipe name, including the `\\.\pipe\` prefix.
-    pub pipe_name: String,
-    /// Optional diagnostics file; user text is never written.
+    pub address: String,
     pub log_path: Option<PathBuf>,
 }
-
-/// Fatal listener failures.
 #[derive(Debug)]
 pub enum ServerError {
-    /// Another process already owns this pipe name.
-    PipeBusy,
-    /// The host thread stopped before the listener did.
+    AddressBusy,
     HostStopped,
     Io(std::io::Error),
-    Windows(windows::core::Error),
 }
-
 impl fmt::Display for ServerError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PipeBusy => write!(formatter, "another engine already owns this pipe"),
-            Self::HostStopped => write!(formatter, "engine host thread stopped unexpectedly"),
-            Self::Io(error) => write!(formatter, "{error}"),
-            Self::Windows(error) => write!(formatter, "{error}"),
+            Self::AddressBusy => write!(f, "another engine already owns the HTTP address"),
+            Self::HostStopped => write!(f, "engine host thread stopped unexpectedly"),
+            Self::Io(e) => write!(f, "{e}"),
         }
     }
 }
-
 impl std::error::Error for ServerError {}
-
 impl From<std::io::Error> for ServerError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
     }
 }
 
-impl From<windows::core::Error> for ServerError {
-    fn from(error: windows::core::Error) -> Self {
-        Self::Windows(error)
-    }
-}
-
+/// One request routed to the single-threaded host.
+///
+/// HTTP carries no connection teardown, so there is no disconnect message: a
+/// client that restarts simply greets again, which releases its stale sessions.
 enum HostMessage {
     Request {
         connection: ConnectionId,
         request: EngineRequest,
         reply: Sender<EngineResponse>,
     },
-    Disconnect {
-        connection: ConnectionId,
-    },
 }
-
-/// Logger that never records pre-edit, candidate, or document text.
 #[derive(Clone)]
 struct Logger {
     path: Option<PathBuf>,
 }
-
 impl Logger {
     fn new(path: Option<PathBuf>) -> Self {
         Self { path }
     }
-
     fn log(&self, message: &str) {
         let line = format!("Yivacy engine {message}");
         println!("{line}");
-        let Some(path) = &self.path else {
-            return;
-        };
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(file, "{line}");
+        if let Some(path) = &self.path {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(f, "{line}");
+            }
         }
     }
 }
 
-/// Runs the listener until a client sends [`EngineRequest::Shutdown`] or a fatal
-/// transport failure occurs.
 pub fn serve(
     engine: Engine,
     profile_id: String,
@@ -132,13 +114,30 @@ pub fn serve(
     engine_build: String,
     options: ServerOptions,
 ) -> Result<(), ServerError> {
-    let logger = Logger::new(options.log_path.clone());
+    let logger = Logger::new(options.log_path);
+    let listener = TcpListener::bind(if options.address.is_empty() {
+        ENGINE_HTTP_ADDR
+    } else {
+        &options.address
+    })
+    .map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            ServerError::AddressBusy
+        } else {
+            ServerError::Io(e)
+        }
+    })?;
+    // The bound address is authoritative: a request for port 0 asks the OS to
+    // pick one, and callers discover it from this line instead of racing a probe.
+    match listener.local_addr() {
+        Ok(address) => logger.log(&format!("listening on HTTP {address}")),
+        Err(error) => logger.log(&format!("listening (address unavailable: {error})")),
+    }
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
-    let host_alive = Arc::new(AtomicBool::new(true));
-    let next_connection = Arc::new(AtomicU64::new(1));
-
+    let alive = Arc::new(AtomicBool::new(true));
+    let clients = Arc::new(Mutex::new(ClientRegistry::default()));
+    let flag = Arc::clone(&alive);
     let host_logger = logger.clone();
-    let host_flag = Arc::clone(&host_alive);
     thread::Builder::new()
         .name("yivacy-engine-host".to_owned())
         .spawn(move || {
@@ -150,42 +149,25 @@ pub fn serve(
                 host_rx,
                 host_logger,
             );
-            host_flag.store(false, Ordering::Release);
-        })
-        .map_err(ServerError::Io)?;
-
-    let mut first_instance = true;
-    while host_alive.load(Ordering::Acquire) {
-        let pipe = match create_pipe(&options.pipe_name, first_instance) {
-            Ok(pipe) => pipe,
-            Err(error) if first_instance && is_pipe_busy(&error) => {
-                return Err(ServerError::PipeBusy);
-            }
-            Err(error) => return Err(ServerError::Windows(error)),
-        };
-        first_instance = false;
-        match connect_pipe(&pipe) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(error) => {
-                logger.log(&format!(
-                    "pipe connect failed (HRESULT 0x{:08x})",
-                    error.code().0 as u32
-                ));
+            flag.store(false, Ordering::Release);
+        })?;
+    for incoming in listener.incoming() {
+        if !alive.load(Ordering::Acquire) {
+            break;
+        }
+        let stream = match incoming {
+            Ok(s) => s,
+            Err(e) => {
+                logger.log(&format!("HTTP accept failed ({e})"));
                 continue;
             }
-        }
-        let connection = next_connection.fetch_add(1, Ordering::SeqCst);
-        let connection_tx = host_tx.clone();
-        let connection_logger = logger.clone();
-        if let Err(error) = thread::Builder::new()
-            .name(format!("yivacy-engine-conn-{connection}"))
-            .spawn(move || {
-                serve_connection(connection, pipe, connection_tx, connection_logger);
-            })
-        {
-            logger.log(&format!("connection thread failed to start ({error})"));
-        }
+        };
+        let tx = host_tx.clone();
+        let log = logger.clone();
+        let connection_clients = Arc::clone(&clients);
+        thread::Builder::new()
+            .name("yivacy-engine-http".to_owned())
+            .spawn(move || serve_connection(stream, tx, log, connection_clients))?;
     }
     Err(ServerError::HostStopped)
 }
@@ -195,78 +177,65 @@ fn run_host(
     profile_id: String,
     pack_id: Option<String>,
     engine_build: String,
-    host_rx: Receiver<HostMessage>,
+    rx: Receiver<HostMessage>,
     logger: Logger,
 ) {
     let mut host = EngineHost::new(engine, profile_id, pack_id, engine_build);
-    while let Ok(message) = host_rx.recv() {
-        match message {
-            HostMessage::Request {
-                connection,
-                request,
-                reply,
-            } => {
-                let is_shutdown = matches!(request, EngineRequest::Shutdown);
-                let response = host.handle(connection, request);
-                if reply.send(response).is_err() {
-                    logger.log(&format!("connection {connection} closed before its reply"));
-                }
-                if is_shutdown {
-                    logger.log("shutdown requested by a client");
-                    return;
-                }
-            }
-            HostMessage::Disconnect { connection } => host.disconnect(connection),
+    while let Ok(message) = rx.recv() {
+        let HostMessage::Request {
+            connection,
+            request,
+            reply,
+        } = message;
+        let shutdown = matches!(request, EngineRequest::Shutdown);
+        let response = host.handle(connection, request);
+        let _ = reply.send(response);
+        if shutdown {
+            logger.log("shutdown requested by a client");
+            return;
         }
     }
 }
 
 fn serve_connection(
-    connection: ConnectionId,
-    pipe: std::fs::File,
-    host_tx: Sender<HostMessage>,
+    mut stream: TcpStream,
+    tx: Sender<HostMessage>,
     logger: Logger,
+    clients: Arc<Mutex<ClientRegistry>>,
 ) {
-    let reader_source = match pipe.try_clone() {
-        Ok(handle) => handle,
-        Err(error) => {
-            logger.log(&format!("connection {connection} clone failed ({error})"));
-            return;
-        }
-    };
-    let mut reader = BufReader::new(reader_source);
-    let mut writer = BufWriter::new(pipe);
-    let mut greeted = false;
+    // Bytes already read past one request boundary are kept for the next one, so
+    // a keep-alive connection that delivers two requests in one segment is safe.
+    let mut pending = Vec::new();
     loop {
-        let frame = match read_frame(&mut reader) {
-            Ok(Some(frame)) => frame,
-            Ok(None) => break,
-            Err(error) => {
-                logger.log(&format!("connection {connection} read failed ({error})"));
-                break;
+        let (client_id, body, keep_alive) = match read_http_request(&mut stream, &mut pending) {
+            Ok(Some(parsed)) => parsed,
+            Ok(None) => return,
+            Err(e) => {
+                logger.log(&format!("HTTP request read failed ({e})"));
+                let _ = write_http_status(&mut stream, 400);
+                return;
             }
         };
-        let request = match decode_engine_request(&frame) {
-            Ok(request) => request,
+        let connection = match clients.lock() {
+            Ok(mut registry) => registry.route(&client_id),
+            Err(_) => {
+                logger.log("client registry lock failed");
+                return;
+            }
+        };
+        let request = match decode_engine_request(&body) {
+            Ok(r) => r,
             Err(code) => {
                 logger.log(&format!(
-                    "connection {connection} rejected a frame ({})",
+                    "connection {connection} rejected frame ({})",
                     code.as_u32()
                 ));
-                break;
+                let _ = write_http_status(&mut stream, 400);
+                return;
             }
         };
-        if !greeted {
-            if !matches!(request, EngineRequest::Hello(_)) {
-                logger.log(&format!(
-                    "connection {connection} sent a request before hello"
-                ));
-                break;
-            }
-            greeted = true;
-        }
         let (reply_tx, reply_rx) = mpsc::channel();
-        if host_tx
+        if tx
             .send(HostMessage::Request {
                 connection,
                 request,
@@ -274,138 +243,247 @@ fn serve_connection(
             })
             .is_err()
         {
-            break;
+            logger.log(&format!("connection {connection} could not reach the host"));
+            return;
         }
-        let Ok(response) = reply_rx.recv_timeout(HOST_REPLY_TIMEOUT) else {
-            logger.log(&format!(
-                "connection {connection} timed out waiting for the host"
-            ));
-            break;
+        let response = match reply_rx.recv_timeout(HOST_REPLY_TIMEOUT) {
+            Ok(r) => r,
+            Err(_) => {
+                logger.log(&format!("connection {connection} timed out"));
+                return;
+            }
         };
-        let shutting_down = matches!(response, EngineResponse::Shutdown);
-        if let Err(error) = write_response(&mut writer, &response) {
-            logger.log(&format!("connection {connection} write failed ({error})"));
-            break;
+        let shutdown = matches!(response, EngineResponse::Shutdown);
+        if let Err(e) = write_http_response(&mut stream, &response, keep_alive) {
+            logger.log(&format!("connection {connection} write failed ({e})"));
+            return;
         }
-        if shutting_down {
-            let _ = host_tx.send(HostMessage::Disconnect { connection });
+        if shutdown {
+            // Drain the socket before exiting so the client can read the reply
+            // instead of seeing an abortive close.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
             std::process::exit(0);
         }
+        if !keep_alive {
+            return;
+        }
     }
-    let _ = host_tx.send(HostMessage::Disconnect { connection });
 }
 
-fn write_response(
-    writer: &mut BufWriter<std::fs::File>,
-    response: &EngineResponse,
-) -> Result<(), ServerError> {
-    let mut bytes = encode_engine_response(response)
-        .map_err(|_| ServerError::Io(std::io::Error::other("engine response encoding failed")))?;
-    bytes.push(ENGINE_FRAME_DELIMITER);
-    writer.write_all(&bytes)?;
-    writer.flush()?;
-    Ok(())
-}
+/// One parsed request: caller identity, JSON body, and whether to reuse the
+/// connection for the next request.
+type ParsedRequest = (String, Vec<u8>, bool);
 
-/// Reads one delimiter-terminated frame, refusing to grow past the frame bound.
-fn read_frame(reader: &mut impl BufRead) -> std::io::Result<Option<Vec<u8>>> {
-    let mut frame = Vec::new();
+/// Reads one bounded engine request, returning its client identity and JSON body.
+///
+/// `pending` holds bytes already read past a previous request boundary; any bytes
+/// past this request are left there for the next call.
+fn read_http_request(
+    stream: &mut TcpStream,
+    pending: &mut Vec<u8>,
+) -> std::io::Result<Option<ParsedRequest>> {
+    // `pending` may already hold a whole boundary, so seed the buffer first.
+    let mut bytes = std::mem::take(pending);
+    let header_end;
     loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(if frame.is_empty() { None } else { Some(frame) });
+        if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = index + 4;
+            break;
         }
-        match available
-            .iter()
-            .position(|byte| *byte == ENGINE_FRAME_DELIMITER)
-        {
-            Some(index) => {
-                frame.extend_from_slice(&available[..index]);
-                reader.consume(index + 1);
-                while frame.last().is_some_and(|byte| *byte == b'\r') {
-                    frame.pop();
-                }
-                return Ok(Some(frame));
-            }
-            None => {
-                let consumed = available.len();
-                if frame.len() + consumed > MAX_ENGINE_FRAME_BYTES {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "engine frame exceeded the bound",
-                    ));
-                }
-                frame.extend_from_slice(available);
-                reader.consume(consumed);
-            }
+        let mut chunk = [0u8; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            *pending = bytes;
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+        if bytes.len() > HTTP_HEADER_LIMIT + MAX_ENGINE_FRAME_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP request too large",
+            ));
         }
     }
+    // The header block is copied out so the body loop below can grow `bytes`.
+    let headers = String::from_utf8_lossy(&bytes[..header_end]).into_owned();
+    if !headers.starts_with("POST /engine ") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid engine HTTP route",
+        ));
+    }
+    let client_id = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case(CLIENT_HEADER)
+                .then(|| value.trim().to_owned())
+        })
+        .filter(|value| validate_client_id(value))
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "missing or invalid client identity header",
+            )
+        })?;
+    let length = headers
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Content-Length:")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing content length")
+        })?;
+    if length > MAX_ENGINE_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "engine frame too large",
+        ));
+    }
+    while bytes.len() < header_end + length {
+        let mut chunk = [0u8; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "HTTP body closed",
+            ));
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
+    // HTTP/1.1 reuses the connection unless the client asks to close; that keeps
+    // one request per key event from churning sockets and ports.
+    let close_requested = headers.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("Connection")
+                && value.trim().eq_ignore_ascii_case("close")
+        })
+    });
+    let keep_alive = !close_requested && headers.starts_with("POST /engine HTTP/1.1");
+    let body = bytes[header_end..header_end + length].to_vec();
+    *pending = bytes[header_end + length..].to_vec();
+    Ok(Some((client_id, body, keep_alive)))
 }
 
-fn create_pipe(name: &str, first_instance: bool) -> windows::core::Result<std::fs::File> {
-    let name: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
-    let mut open_mode = PIPE_ACCESS_DUPLEX;
-    if first_instance {
-        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-    }
-    let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
-    let handle = unsafe {
-        CreateNamedPipeW(
-            PCWSTR(name.as_ptr()),
-            open_mode,
-            pipe_mode,
-            PIPE_UNLIMITED_INSTANCES,
-            PIPE_BUFFER_BYTES,
-            PIPE_BUFFER_BYTES,
-            0,
-            None,
-        )
-    };
-    if handle.is_invalid() {
-        return Err(windows::core::Error::from_thread());
-    }
-    // SAFETY: the handle is a fresh, owned pipe instance and nothing else closes it.
-    Ok(unsafe { std::fs::File::from_raw_handle(handle.0 as RawHandle) })
+fn write_http_response(
+    stream: &mut TcpStream,
+    response: &EngineResponse,
+    keep_alive: bool,
+) -> std::io::Result<()> {
+    let body = encode_engine_response(response).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "response encoding failed")
+    })?;
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {connection}\r\n\r\n", body.len())?;
+    stream.write_all(&body)?;
+    stream.flush()
 }
 
-fn connect_pipe(pipe: &std::fs::File) -> windows::core::Result<bool> {
-    let handle = HANDLE(pipe.as_raw_handle() as _);
-    match unsafe { ConnectNamedPipe(handle, None) } {
-        Ok(()) => Ok(true),
-        Err(error) if error.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(true),
-        Err(error) => Err(error),
-    }
-}
-
-fn is_pipe_busy(error: &windows::core::Error) -> bool {
-    error.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult()
-        || error.code() == windows::Win32::Foundation::ERROR_PIPE_BUSY.to_hresult()
+fn write_http_status(stream: &mut TcpStream, status: u16) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )?;
+    stream.flush()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{read_frame, MAX_ENGINE_FRAME_BYTES};
-    use std::io::{BufReader, Cursor};
+    use super::read_http_request;
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
 
     #[test]
-    fn frames_are_split_on_delimiters_and_trimmed() {
-        let source = b"{\"kind\":\"status\"}\n{\"kind\":\"shutdown\"}\r\n".to_vec();
-        let mut reader = BufReader::new(Cursor::new(source));
-        assert_eq!(
-            read_frame(&mut reader).unwrap().unwrap(),
-            br#"{"kind":"status"}"#.to_vec()
-        );
-        assert_eq!(
-            read_frame(&mut reader).unwrap().unwrap(),
-            br#"{"kind":"shutdown"}"#.to_vec()
-        );
-        assert!(read_frame(&mut reader).unwrap().is_none());
+    fn http_request_reads_client_identity_and_json_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_http_request(&mut stream, &mut Vec::new())
+                .unwrap()
+                .unwrap()
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(
+                b"POST /engine HTTP/1.1\r\nX-Yivacy-Client: bridge0\r\nContent-Length: 17\r\n\r\n{\"kind\":\"status\"}",
+            )
+            .unwrap();
+        let (client_id, body, keep_alive) = worker.join().unwrap();
+        assert_eq!(client_id, "bridge0");
+        assert_eq!(body, br#"{"kind":"status"}"#.to_vec());
+        assert!(keep_alive, "HTTP/1.1 without Connection: close is reused");
     }
 
     #[test]
-    fn oversized_frames_are_rejected_before_allocation_grows() {
-        let source = vec![b'x'; MAX_ENGINE_FRAME_BYTES + 2];
-        let mut reader = BufReader::new(Cursor::new(source));
-        assert!(read_frame(&mut reader).is_err());
+    fn a_close_request_ends_the_connection_after_one_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_http_request(&mut stream, &mut Vec::new())
+                .unwrap()
+                .unwrap()
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(
+                b"POST /engine HTTP/1.1\r\nX-Yivacy-Client: bridge0\r\nConnection: close\r\nContent-Length: 17\r\n\r\n{\"kind\":\"status\"}",
+            )
+            .unwrap();
+        let (_, _, keep_alive) = worker.join().unwrap();
+        assert!(!keep_alive);
+    }
+
+    #[test]
+    fn two_pipelined_requests_are_split_across_calls() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut pending = Vec::new();
+            let first = read_http_request(&mut stream, &mut pending)
+                .unwrap()
+                .unwrap();
+            let second = read_http_request(&mut stream, &mut pending)
+                .unwrap()
+                .unwrap();
+            (first.1, second.1)
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(
+                b"POST /engine HTTP/1.1\r\nX-Yivacy-Client: bridge0\r\nContent-Length: 17\r\n\r\n{\"kind\":\"status\"}POST /engine HTTP/1.1\r\nX-Yivacy-Client: bridge0\r\nContent-Length: 17\r\n\r\n{\"kind\":\"status\"}",
+            )
+            .unwrap();
+        let (first, second) = worker.join().unwrap();
+        assert_eq!(first, br#"{"kind":"status"}"#.to_vec());
+        assert_eq!(second, br#"{"kind":"status"}"#.to_vec());
+    }
+
+    #[test]
+    fn requests_without_a_valid_client_identity_are_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_http_request(&mut stream, &mut Vec::new()).is_err()
+        });
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .write_all(b"POST /engine HTTP/1.1\r\nContent-Length: 17\r\n\r\n{\"kind\":\"status\"}")
+            .unwrap();
+        assert!(worker.join().unwrap());
+    }
+
+    #[test]
+    fn one_client_identity_keeps_one_engine_connection() {
+        let mut registry = super::ClientRegistry::default();
+        let first = registry.route("bridge0");
+        assert_eq!(registry.route("bridge0"), first);
+        assert_ne!(registry.route("bridge1"), first);
     }
 }

@@ -2,7 +2,7 @@
 //! to reach the algorithm backend.
 //!
 //! Validation happens here, before any filesystem, profile, or user-data
-//! operation is scheduled. The transport (named pipe) and the handlers live in
+//! operation is scheduled. The transport (local HTTP) and the handlers live in
 //! the backend process.
 
 use crate::{

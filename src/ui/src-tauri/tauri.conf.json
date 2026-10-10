@@ -19,7 +19,7 @@
         "minHeight": 44,
         "visible": false,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "focus": false,

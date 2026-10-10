@@ -29,11 +29,10 @@ pub mod engine;
 pub mod settings;
 
 pub use candidate::{
-    decode_candidate_action, decode_candidate_message, decode_candidate_snapshot,
-    encode_candidate_action, encode_candidate_message, encode_candidate_snapshot,
-    validate_candidates, validate_context_id, CandidateAction, CandidateItem, CandidateSnapshot,
-    CandidateWireMessage, ScreenRect, CANDIDATE_PIPE_NAME, CANDIDATE_PROTOCOL_VERSION,
-    MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, MAX_CONTEXT_ID_BYTES,
+    decode_candidate_action, decode_candidate_snapshot, encode_candidate_action,
+    encode_candidate_snapshot, validate_candidates, validate_context_id, CandidateAction,
+    CandidateItem, CandidateSnapshot, ScreenRect, CANDIDATE_HTTP_ADDR, CANDIDATE_HTTP_BASE_URL,
+    CANDIDATE_PROTOCOL_VERSION, MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, MAX_CONTEXT_ID_BYTES,
 };
 pub use settings::{
     decode_request, encode_request, ExportFormat, OperationResult, SettingsCommand,

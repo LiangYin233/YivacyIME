@@ -6,14 +6,14 @@
     Answers the question this split exists for: after restarting one part, which
     process is running which build? It reports the contents of artifacts\ (the
     single runtime location), the packaged manifest, the running processes, the
-    registered bridge DLL, and the local pipes.
+    registered bridge DLL, and the local HTTP endpoints.
 
 .EXAMPLE
     .\tools\dev\status.ps1
 #>
 [CmdletBinding()]
 param(
-    [string]$Pipe = "\\.\pipe\YivacyIME-Engine-v1"
+    [string]$Address = "127.0.0.1:27990"
 )
 
 $ErrorActionPreference = "Continue"
@@ -97,16 +97,25 @@ if ($ui) {
 
 Write-Output ""
 Write-Output "== local endpoints =="
-$pipes = [System.IO.Directory]::GetFiles("\\.\pipe\") | Where-Object { $_ -match "Yivacy" }
-if ($pipes) { $pipes | ForEach-Object { Write-Output "pipe      $_" } } else { Write-Output "pipe      none" }
+$endpoints = @("127.0.0.1:27990", "127.0.0.1:27991")
+foreach ($endpoint in $endpoints) {
+    $hostName, $port = $endpoint.Split(':')
+    $open = $false
+    try {
+        $client = [System.Net.Sockets.TcpClient]::new()
+        $open = $client.ConnectAsync($hostName, [int]$port).Wait(200)
+        $client.Close()
+    } catch { }
+    Write-Output ("http      {0}  {1}" -f $endpoint, $(if ($open) { "listening" } else { "closed" }))
+}
 
 Write-Output ""
-Write-Output "== backend status ($Pipe) =="
+Write-Output "== backend status (HTTP $Address) =="
 $cli = Join-Path $artifacts "yivacy.exe"
 if (-not (Test-Path $cli)) { $cli = Join-Path $root "target\debug\yivacy.exe" }
 if (Test-Path $cli) {
-    & $cli engine status --pipe $Pipe
-    if ($LASTEXITCODE -ne 0) { Write-Output "engine is not reachable on $Pipe" }
+    & $cli engine status
+    if ($LASTEXITCODE -ne 0) { Write-Output "engine is not reachable on HTTP $Address" }
 } else {
     Write-Output "yivacy.exe not built yet (cargo build -p yivacy-cli or cargo xtask package)"
 }

@@ -16,8 +16,10 @@ pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 /// Maximum length of an opaque context identifier.
 pub const MAX_CONTEXT_ID_BYTES: usize = 128;
-/// Default local endpoint owned by the candidate window process.
-pub const CANDIDATE_PIPE_NAME: &str = r"\\.\pipe\YivacyIME-Candidate-v1";
+/// Local HTTP endpoint served by the TSF bridge for candidate state and actions.
+pub const CANDIDATE_HTTP_ADDR: &str = "127.0.0.1:27991";
+/// Local HTTP base URL used by the candidate WebView.
+pub const CANDIDATE_HTTP_BASE_URL: &str = "http://127.0.0.1:27991";
 
 /// Screen-space anchor supplied by the bridge to the candidate window.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -43,6 +45,10 @@ pub struct CandidateSnapshot {
     pub protocol_version: u16,
     pub context_id: String,
     pub revision: u64,
+    /// Window-layer instruction: show the candidate surface for this session.
+    ///
+    /// This tracks the live composition, not the page population, so a composing
+    /// session whose `candidates` list is empty still shows the surface.
     pub visible: bool,
     pub page_index: u16,
     pub page_count: u16,
@@ -68,14 +74,6 @@ pub enum CandidateAction {
         context_id: String,
         revision: u64,
     },
-}
-
-/// Messages exchanged by the bridge transport and the candidate process.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
-pub enum CandidateWireMessage {
-    Snapshot(CandidateSnapshot),
-    Action(CandidateAction),
 }
 
 /// Returns true when an opaque identifier is bounded and path-safe.
@@ -190,33 +188,6 @@ pub fn decode_candidate_action(bytes: &[u8]) -> Result<CandidateAction, Protocol
     Ok(action)
 }
 
-pub fn encode_candidate_message(
-    message: &CandidateWireMessage,
-) -> Result<Vec<u8>, ProtocolErrorCode> {
-    let bytes = match message {
-        CandidateWireMessage::Snapshot(snapshot) => encode_candidate_snapshot(snapshot)?,
-        CandidateWireMessage::Action(action) => encode_candidate_action(action)?,
-    };
-    let message = serde_json::to_vec(message).map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    if message.len() > crate::MAX_REQUEST_BYTES || bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    Ok(message)
-}
-
-pub fn decode_candidate_message(bytes: &[u8]) -> Result<CandidateWireMessage, ProtocolErrorCode> {
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    let message: CandidateWireMessage =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    match &message {
-        CandidateWireMessage::Snapshot(snapshot) => snapshot.validate()?,
-        CandidateWireMessage::Action(action) => action.validate()?,
-    }
-    Ok(message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,16 +256,6 @@ mod tests {
             snapshot.validate(),
             Err(ProtocolErrorCode::InvalidCandidateSnapshot)
         );
-    }
-
-    #[test]
-    fn candidate_wire_message_round_trips_and_reuses_validation() {
-        let message = CandidateWireMessage::Action(CandidateAction::Cancel {
-            context_id: "ctx-1".to_owned(),
-            revision: 3,
-        });
-        let bytes = encode_candidate_message(&message).expect("wire message should encode");
-        assert_eq!(decode_candidate_message(&bytes).unwrap(), message);
     }
 
     #[test]

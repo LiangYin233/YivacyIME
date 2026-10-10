@@ -260,11 +260,13 @@ async function exportDiagnostics() {
 }
 
 function sendCandidate(action: unknown) {
-  if (hasTauri) void invoke("candidate_action", { action }).catch(() => undefined); else window.parent.postMessage({ channel: "yivacy-candidate", action }, "*");
+  if (hasTauri) void invoke("candidate_action", { action }).catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
 }
 function uiDebug(message: string) { try { console.debug(`[yivacy-candidate] ${message}`); } catch { /* restricted WebView */ } }
+// The page only renders content. Hiding and showing belong to the window layer,
+// so this surface never toggles its own display state.
 function renderCandidate(snapshot: CandidateSnapshot) {
-  current = snapshot; uiDebug(`snapshot revision=${snapshot.revision} visible=${snapshot.visible} candidates=${snapshot.candidates.length}`); document.body.className = snapshot.context_id === "preview" ? "candidate-body preview" : "candidate-body"; document.body.classList.toggle("hidden", !snapshot.visible || snapshot.candidates.length === 0); root.replaceChildren(); if (!snapshot.visible) return;
+  current = snapshot; uiDebug(`snapshot revision=${snapshot.revision} visible=${snapshot.visible} candidates=${snapshot.candidates.length}`); document.body.className = snapshot.context_id === "preview" ? "candidate-body preview" : "candidate-body"; root.replaceChildren(); if (snapshot.candidates.length === 0) return;
   const list = document.createElement("ol"); list.className = "candidate-list";
   for (const item of snapshot.candidates) { const row = document.createElement("li"); row.className = "candidate-row"; row.classList.toggle("selected", item.id === snapshot.selected_candidate_id); row.innerHTML = `<span class="ordinal">${item.ordinal}</span><span class="text"></span>${item.annotation ? `<span class="annotation"></span>` : ""}`; row.querySelector(".text")!.textContent = item.text; if (item.annotation) row.querySelector(".annotation")!.textContent = item.annotation; row.addEventListener("mousedown", (event) => { event.preventDefault(); if (current) sendCandidate({ type: "select", context_id: current.context_id, revision: current.revision, candidate_id: item.id }); }); list.append(row); }
   root.append(list); const page = document.createElement("div"); page.className = "page-indicator"; page.textContent = `${snapshot.page_index + 1} / ${Math.max(snapshot.page_count, 1)}`; root.append(page);

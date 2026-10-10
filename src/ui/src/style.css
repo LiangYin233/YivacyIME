@@ -8,8 +8,7 @@
 body { margin: 0; min-width: 320px; background: #f4f6f8; }
 button, input, select { font: inherit; }
 button { cursor: pointer; }
-body.candidate-body { background: transparent; }
-body.candidate-body.hidden { display: none; }
+body.candidate-body { background: #fff; }
 #app-root { min-height: 100vh; }
 body.candidate-body #app-root { min-height: 0; }
 

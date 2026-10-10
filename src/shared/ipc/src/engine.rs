@@ -18,9 +18,11 @@ use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
 pub const ENGINE_PROTOCOL_VERSION: u16 = 1;
-/// Default local endpoint owned by the backend process.
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIME-Engine-v1";
-/// Largest accepted single engine frame, including the delimiter.
+/// Local HTTP endpoint served by the algorithm backend.
+pub const ENGINE_HTTP_ADDR: &str = "127.0.0.1:27990";
+/// Local HTTP base URL used by bridge and CLI clients.
+pub const ENGINE_HTTP_BASE_URL: &str = "http://127.0.0.1:27990";
+/// Largest accepted JSON body on the engine HTTP endpoint.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
 /// Largest number of live document contexts one engine accepts in total.
 pub const MAX_ENGINE_CONTEXTS: usize = 256;
@@ -32,8 +34,6 @@ pub const MAX_ENGINE_BUILD_BYTES: usize = 64;
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.
 pub const MAX_COMMIT_UTF16: usize = 1024;
-/// Frame delimiter for both engine directions.
-pub const ENGINE_FRAME_DELIMITER: u8 = b'\n';
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///

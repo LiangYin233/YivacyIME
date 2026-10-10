@@ -19,7 +19,7 @@
 [CmdletBinding()]
 param(
     [string]$Pack,
-    [string]$Pipe = "\\.\pipe\YivacyIME-Engine-v1",
+    [string]$Address = "127.0.0.1:27990",
     [switch]$Stop,
     [switch]$Foreground,
     [switch]$NoBuild
@@ -60,7 +60,7 @@ Copy-Item $built $exe -Force
 $staged = Get-Item $exe
 Write-Output ("staged {0} (debug, {1:N1} MB, {2})" -f $staged.FullName, ($staged.Length / 1MB), $staged.LastWriteTime)
 
-$engineArgs = @("--pipe", $Pipe, "--log", (Join-Path $root "build\engine.log"))
+$engineArgs = @("--address", $Address, "--log", (Join-Path $root "build\engine.log"))
 if ($Pack) {
     $engineArgs += @("--pack", (Resolve-Path $Pack).Path)
 }
@@ -72,6 +72,6 @@ if ($Foreground) {
 }
 
 $process = Start-Process -FilePath $exe -ArgumentList $engineArgs -PassThru -WindowStyle Hidden
-Write-Output "engine started (pid $($process.Id)) on $Pipe"
+Write-Output "engine started (pid $($process.Id)) on HTTP $Address"
 Write-Output "changed part: algorithm backend only - ctfmon, the TSF DLL and the candidate window keep running"
 Write-Output "note: artifacts\manifest.json still describes the last packaged build"

@@ -58,8 +58,8 @@ Run the backend on its own and check that it answers the documented request sequ
 
 ```powershell
 cargo run --package yivacy-engine -- --pack build\base.yvp --log build\engine.log
-cargo test --package yivacy-engine --test engine_pipe --locked --offline
-cargo test --package yivacy-tsf --test engine_process_pairing --locked --offline
+cargo test --package yivacy-engine --test engine_http --locked --offline
+cargo test --package yivacy-tsf --test engine_http_pairing --locked --offline
 ```
 
 The candidate popup is rendered by Tauri/WebView2 rather than Rust drawing APIs. Build the frontend and check its Windows wrapper with:
@@ -177,10 +177,10 @@ The Windows product is three processes and libraries that compile and restart in
 - `.\tools\dev\engine.ps1` rebuilds, stages, and restarts the backend. Algorithm crates (`yivacy-runtime`, `yivacy-dict`, `yivacy-model`, ...) only live in this process, so ranking, segmentation, packs, and profiles change without touching the TSF host.
 - `.\tools\dev\bridge.ps1` rebuilds the bridge and stages it as `artifacts\yivacy_tsf.dll`. The bridge is the only part that needs a TSF host restart, because Windows keeps the DLL mapped in `ctfmon.exe` and in every host application; the script lists the processes that still hold it when staging fails.
 - `.\tools\dev\ui.ps1` rebuilds, stages, and restarts only the candidate window. TypeScript, CSS, and HTML changes apply through Vite HMR without any restart.
-- `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, engine pid and start time, the registered bridge DLL, the window process, the local pipes, and the backend's own status response.
-- `cargo run --package yivacy-cli -- engine status|stop [--pipe <name>]` queries or stops the backend over the engine channel.
+- `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, engine pid and start time, the registered bridge DLL, the window process, the local HTTP endpoints, and the backend's own status response.
+- `cargo run --package yivacy-cli -- engine status|stop` queries or stops the backend over the engine HTTP channel.
 
-The TSF bridge starts the packaged engine and candidate window from the registered DLL directory when the profile is activated. The candidate endpoint serves one bridge connection at a time. If a host process still holds a bridge instance from a previous build while the registered DLL path changes, restart that host (or sign out and back in) so the old instance lets go of the pipe; the window stays hidden until the live bridge connects.
+The TSF bridge starts the packaged engine and candidate window from the registered DLL directory when the profile is activated. Both inter-process links are now local HTTP: the bridge posts engine requests to `127.0.0.1:27990` and serves the candidate surface on `127.0.0.1:27991`, where the window's Rust side polls `GET /candidate` and posts clicks to `POST /candidate/action`. Both links reuse one keep-alive connection, so one key event costs one request rather than a new socket. If a host process still holds a bridge instance from a previous build while the registered DLL path changes, restart that host (or sign out and back in) so the old instance releases the endpoint; the window stays hidden until it receives a visible snapshot.
 
 When the backend is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim.
 

@@ -2,7 +2,7 @@
 //!
 //! One host instance owns the `Engine` and every live `Session`, and is driven
 //! by validated [`EngineRequest`] values. It performs no I/O, so the whole
-//! request/response contract is unit-testable without a pipe, and the
+//! request/response contract is unit-testable without a transport, and the
 //! `yivacy_runtime` thread-affinity rule holds trivially: sessions are created
 //! and used on the single thread that owns the host.
 
@@ -18,7 +18,7 @@ use yivacy_runtime::{Engine, Session};
 
 use crate::view;
 
-/// Connection identifier assigned by the transport; unique per accepted pipe
+/// Connection identifier assigned by the transport; unique per accepted HTTP
 /// connection for the lifetime of the process.
 pub type ConnectionId = u64;
 
@@ -111,6 +111,14 @@ impl EngineHost {
     fn hello(&mut self, connection: ConnectionId, hello: HelloRequest) -> EngineResponse {
         if hello.protocol_version != ENGINE_PROTOCOL_VERSION {
             return error(None, error_code::PROTOCOL_MISMATCH);
+        }
+        // A repeated hello means the client is reusing its identity after a
+        // restart. Sessions never survive that, so anything still held for the
+        // previous registration is released before the new one is recorded.
+        if let Some(previous) = self.contexts.remove(&connection) {
+            for context_id in previous.contexts {
+                self.sessions.remove(&context_id);
+            }
         }
         self.contexts.insert(
             connection,

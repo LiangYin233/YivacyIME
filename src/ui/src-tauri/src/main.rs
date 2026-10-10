@@ -6,9 +6,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::sync::mpsc;
-
 #[cfg(windows)]
 fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::core::PCWSTR;
@@ -44,10 +41,7 @@ fn ui_debug(message: &str) {
         let _ = writeln!(file, "Yivacy UI {message}");
     }
 }
-use yivacy_ipc::{
-    decode_candidate_message, CandidateAction, CandidateSnapshot, CandidateWireMessage, ScreenRect,
-    CANDIDATE_PIPE_NAME,
-};
+use yivacy_ipc::{CandidateAction, CandidateSnapshot, ScreenRect};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DictionaryItem {
@@ -174,7 +168,6 @@ struct UiError {
 #[derive(Clone, Default)]
 struct CandidateState {
     snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
-    action_tx: Arc<Mutex<Option<mpsc::Sender<CandidateAction>>>>,
 }
 
 #[tauri::command]
@@ -385,23 +378,161 @@ fn candidate_action(
             });
         }
     }
-    let sender = state
-        .action_tx
-        .lock()
-        .map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })?
-        .clone()
-        .ok_or_else(|| UiError {
-            code: "transport_unavailable".to_owned(),
-        })?;
-    sender.try_send(action.clone()).map_err(|_| UiError {
-        code: "transport_queue_full".to_owned(),
-    })?;
+    post_candidate_action(&action)?;
     app.emit("candidate-action", action).map_err(|_| UiError {
         code: "candidate_action_emit_failed".to_owned(),
     })?;
     Ok(())
+}
+
+/// Local HTTP endpoint served by the TSF bridge for candidate state.
+const CANDIDATE_HTTP_ADDR: &str = "127.0.0.1:27991";
+/// How often the window asks the TSF bridge for its current snapshot.
+const SNAPSHOT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
+/// Budget for one candidate HTTP exchange.
+const CANDIDATE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// One keep-alive connection to the TSF candidate endpoint.
+struct CandidateHttpClient {
+    reader: std::io::BufReader<std::net::TcpStream>,
+    writer: std::net::TcpStream,
+}
+
+impl CandidateHttpClient {
+    fn connect() -> Option<Self> {
+        use std::net::TcpStream;
+        let address = CANDIDATE_HTTP_ADDR.parse().ok()?;
+        let writer = TcpStream::connect_timeout(&address, CANDIDATE_HTTP_TIMEOUT).ok()?;
+        writer.set_nodelay(true).ok()?;
+        writer.set_read_timeout(Some(CANDIDATE_HTTP_TIMEOUT)).ok()?;
+        writer
+            .set_write_timeout(Some(CANDIDATE_HTTP_TIMEOUT))
+            .ok()?;
+        let reader = std::io::BufReader::new(writer.try_clone().ok()?);
+        Some(Self { reader, writer })
+    }
+
+    fn send(&mut self, method: &str, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+        use std::io::{Read, Write};
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        self.writer
+            .write_all(head.as_bytes())
+            .and_then(|()| self.writer.write_all(body))
+            .and_then(|()| self.writer.flush())
+            .ok()?;
+        let mut headers = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            match self.reader.read(&mut byte) {
+                Ok(1) => headers.push(byte[0]),
+                _ => return None,
+            }
+            if headers.len() > 16 * 1024 {
+                return None;
+            }
+            if headers.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&headers).into_owned();
+        if !text.starts_with("HTTP/1.1 2") {
+            return None;
+        }
+        let length = text.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.trim().eq_ignore_ascii_case("Content-Length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })?;
+        let mut body = vec![0u8; length];
+        let mut filled = 0;
+        while filled < length {
+            match self.reader.read(&mut body[filled..]) {
+                Ok(0) | Err(_) => return None,
+                Ok(read) => filled += read,
+            }
+        }
+        Some(body)
+    }
+}
+
+/// Polls the TSF bridge for the current snapshot and applies it to the window.
+///
+/// The window is shown, positioned, and hidden here rather than in the page, so
+/// the candidate surface never depends on a WebView timer that may be throttled
+/// while the window is hidden.
+#[cfg(windows)]
+fn start_snapshot_poller(app: AppHandle, state: CandidateState) {
+    std::thread::Builder::new()
+        .name("yivacy-candidate-poll".to_owned())
+        .spawn(move || {
+            let mut client: Option<CandidateHttpClient> = None;
+            // `Ok(None)` is a healthy bridge with nothing to show; only a
+            // transport failure drops the connection.
+            let mut last: Option<Option<CandidateSnapshot>> = None;
+            loop {
+                if client.is_none() {
+                    client = CandidateHttpClient::connect();
+                }
+                let polled = client
+                    .as_mut()
+                    .and_then(|client| client.send("GET", "/candidate", b""))
+                    .and_then(|body| {
+                        serde_json::from_slice::<Option<CandidateSnapshot>>(&body).ok()
+                    });
+                match polled {
+                    Some(Some(snapshot)) => {
+                        let changed = last.as_ref() != Some(&Some(snapshot.clone()));
+                        last = Some(Some(snapshot.clone()));
+                        if changed {
+                            let target = app.clone();
+                            let current = state.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                if let Err(error) =
+                                    set_candidate_snapshot_inner(&target, &current, snapshot)
+                                {
+                                    ui_debug(&format!("snapshot apply failed {}", error.code));
+                                }
+                            });
+                        }
+                    }
+                    Some(None) => {
+                        if last.as_ref().is_some_and(Option::is_some) {
+                            last = Some(None);
+                            if let Some(window) = app.get_webview_window("candidate") {
+                                let _ = window.hide();
+                            }
+                        }
+                    }
+                    None => client = None,
+                }
+                std::thread::sleep(SNAPSHOT_POLL_INTERVAL);
+            }
+        })
+        .ok();
+}
+
+#[cfg(not(windows))]
+fn start_snapshot_poller(_app: AppHandle, _state: CandidateState) {}
+
+fn post_candidate_action(action: &CandidateAction) -> Result<(), UiError> {
+    let body = serde_json::to_vec(action).map_err(|_| UiError {
+        code: "candidate_encode_failed".to_owned(),
+    })?;
+    let mut client = CandidateHttpClient::connect().ok_or_else(|| UiError {
+        code: "transport_unavailable".to_owned(),
+    })?;
+    client
+        .send("POST", "/candidate/action", &body)
+        .map(|_| ())
+        .ok_or_else(|| UiError {
+            code: "candidate_send_failed".to_owned(),
+        })
 }
 
 fn action_context(action: &CandidateAction) -> &str {
@@ -442,70 +573,6 @@ fn position_window(
     Ok(())
 }
 
-#[cfg(windows)]
-fn start_pipe_listener(app: AppHandle, state: CandidateState) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            let server = match tokio::net::windows::named_pipe::ServerOptions::new()
-                .pipe_mode(tokio::net::windows::named_pipe::PipeMode::Message)
-                .max_instances(1)
-                .reject_remote_clients(true)
-                .create(CANDIDATE_PIPE_NAME)
-            {
-                Ok(server) => server,
-                Err(_) => {
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    continue;
-                }
-            };
-            if server.connect().await.is_err() {
-                ui_debug("pipe connect failed");
-                continue;
-            }
-            ui_debug("pipe connected");
-            let (reader, mut writer) = tokio::io::split(server);
-            let mut lines = tokio::io::BufReader::new(reader).lines();
-            let (action_tx, mut action_rx) = mpsc::channel::<CandidateAction>(16);
-            if let Ok(mut slot) = state.action_tx.lock() {
-                *slot = Some(action_tx);
-            }
-            loop {
-                tokio::select! {
-                    line = lines.next_line() => {
-                        let Ok(Some(line)) = line else { break };
-                        let Ok(message) = decode_candidate_message(line.as_bytes()) else {
-                            ui_debug("snapshot decode failed");
-                            continue;
-                        };
-                        if let CandidateWireMessage::Snapshot(snapshot) = message {
-                            ui_debug("snapshot received");
-                            if let Err(error) = set_candidate_snapshot_inner(&app, &state, snapshot) {
-                                ui_debug(&format!("snapshot apply failed {}", error.code));
-                            } else {
-                                ui_debug("snapshot applied");
-                            }
-                        }
-                    }
-                    action = action_rx.recv() => {
-                        let Some(action) = action else { break };
-                        let message = CandidateWireMessage::Action(action);
-                        let Ok(bytes) = yivacy_ipc::encode_candidate_message(&message) else { continue };
-                        if writer.write_all(&bytes).await.is_err() || writer.write_all(b"\n").await.is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-            if let Ok(mut slot) = state.action_tx.lock() {
-                *slot = None;
-            }
-        }
-    });
-}
-
-#[cfg(not(windows))]
-fn start_pipe_listener(_app: AppHandle, _state: CandidateState) {}
-
 fn set_candidate_snapshot_inner(
     app: &AppHandle,
     state: &CandidateState,
@@ -529,7 +596,10 @@ fn set_candidate_snapshot_inner(
         .map_err(|_| UiError {
             code: "snapshot_emit_failed".to_owned(),
         })?;
-    if snapshot.visible && !snapshot.candidates.is_empty() {
+    // The window layer hides only when the session says the surface is over.
+    // An empty candidate page still shows the window: the surface belongs to
+    // the composition, not to the page that happens to be in it.
+    if snapshot.visible {
         window.show().map_err(|_| UiError {
             code: "candidate_show_failed".to_owned(),
         })?;
@@ -642,7 +712,7 @@ fn main() {
                 window.hide()?;
             }
             if !preview_mode {
-                start_pipe_listener(app.handle().clone(), state);
+                start_snapshot_poller(app.handle().clone(), state);
             }
             Ok(())
         })

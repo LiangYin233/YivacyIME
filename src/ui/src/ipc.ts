@@ -1,0 +1,86 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { CandidateSnapshot } from "./types";
+
+/** True when the page runs inside the Tauri window rather than a plain browser. */
+export const hasTauri = "__TAURI_INTERNALS__" in window;
+
+export function uiDebug(message: string) {
+  try {
+    console.debug(`[yivacy-candidate] ${message}`);
+  } catch {
+    /* restricted WebView */
+  }
+}
+
+/**
+ * Calls a Tauri settings command and reports failures through `onError`.
+ * Returns `null` outside Tauri or when the command fails, so callers keep the
+ * local preview state instead.
+ */
+export async function invokeSettings<T>(
+  command: string,
+  args?: Record<string, unknown>,
+  onError?: (message: string) => void,
+): Promise<T | null> {
+  if (!hasTauri) return null;
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    onError?.(`操作失败：${String(error)}`);
+    return null;
+  }
+}
+
+export function sendCandidate(action: unknown) {
+  if (hasTauri) {
+    void invoke("candidate_action", { action }).catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
+  }
+}
+
+/**
+ * Subscribes to candidate snapshots: the Tauri event plus the initial fetch
+ * inside the window, or the `window.message` channel used by the browser
+ * preview. Returns an unsubscribe function.
+ */
+export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => void): () => void {
+  let unlisten: (() => void) | undefined;
+  let disposed = false;
+
+  const onMessage = (event: MessageEvent) => {
+    if (event.data?.channel === "yivacy-candidate" && event.data.type === "snapshot") {
+      handler(event.data.snapshot as CandidateSnapshot);
+    }
+  };
+  window.addEventListener("message", onMessage);
+
+  if (hasTauri) {
+    void listen<CandidateSnapshot>("candidate-snapshot", (event) => handler(event.payload))
+      .then((dispose) => {
+        if (disposed) dispose();
+        else unlisten = dispose;
+        uiDebug("candidate-snapshot listener ready");
+      })
+      .catch((error) => uiDebug(`candidate-snapshot listener failed: ${String(error)}`));
+    void invoke<CandidateSnapshot | null>("get_candidate_snapshot")
+      .then((snapshot) => {
+        if (snapshot) handler(snapshot);
+      })
+      .catch((error) => uiDebug(`initial snapshot failed: ${String(error)}`));
+  }
+
+  return () => {
+    disposed = true;
+    window.removeEventListener("message", onMessage);
+    unlisten?.();
+  };
+}
+
+export function downloadJson(filename: string, payload: string) {
+  const blob = new Blob([payload], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}

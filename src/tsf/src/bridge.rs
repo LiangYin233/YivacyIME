@@ -286,8 +286,9 @@ mod tests {
         assert_eq!(snapshot.page_count, 1);
         assert_eq!(snapshot.anchor.bottom, 40);
 
-        let empty_page = candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
-            .expect("empty page should validate");
+        let empty_page =
+            candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
+                .expect("empty page should validate");
         assert!(empty_page.visible, "an empty page still shows the surface");
         assert_eq!(empty_page.page_count, 0);
 

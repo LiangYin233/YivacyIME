@@ -14,8 +14,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use yivacy_data::DataRoot;
+use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_ipc::engine::ENGINE_HTTP_ADDR;
 use yivacy_runtime::Engine;
+use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_user::{LearningSinkAdapter, LearningStore};
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
@@ -31,6 +35,9 @@ struct Options {
     pack: Option<PathBuf>,
     profile: String,
     log: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    dictionary_ids: Vec<String>,
+    config_generation: u64,
 }
 
 fn main() -> ExitCode {
@@ -50,6 +57,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         pack: None,
         profile: "pinyin".to_owned(),
         log: None,
+        data_dir: None,
+        dictionary_ids: Vec::new(),
+        config_generation: 0,
     };
     let mut index = 0;
     while index < args.len() {
@@ -75,9 +85,23 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 options.log = Some(PathBuf::from(value(index)?));
                 index += 2;
             }
+            "--data-dir" => {
+                options.data_dir = Some(PathBuf::from(value(index)?));
+                index += 2;
+            }
+            "--dictionary-id" => {
+                options.dictionary_ids.push(value(index)?);
+                index += 2;
+            }
+            "--config-generation" => {
+                options.config_generation = value(index)?
+                    .parse()
+                    .map_err(|_| "--config-generation must be numeric".to_owned())?;
+                index += 2;
+            }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-engine [--address <host:port>] [--pack <path.yvp>] [--profile <id>] [--log <path>]"
+                    "usage: yivacy-engine [--address <host:port>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -87,30 +111,62 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     Ok(options)
 }
 
+fn load_dictionary(options: &Options, root: &DataRoot) -> Result<MemoryDictionary, YivacyError> {
+    if let Some(path) = &options.pack {
+        return yivacy_pack::load_file_for_profile(&options.profile, path);
+    }
+    let mut entries = built_in_entries().entries().cloned().collect::<Vec<_>>();
+    for id in &options.dictionary_ids {
+        let path = root
+            .dictionary_pack(id)
+            .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+        let dictionary = yivacy_pack::load_file_for_profile(&options.profile, &path)?;
+        entries.extend(dictionary.entries().cloned());
+    }
+    Ok(MemoryDictionary::new(entries))
+}
 #[cfg(windows)]
 fn run(options: Options) -> ExitCode {
-    let engine = match &options.pack {
-        Some(path) => match Engine::from_pack_file_for_profile(&options.profile, path) {
-            Ok(engine) => engine,
-            Err(failure) => {
-                eprintln!(
-                    "yivacy-engine: pack {} failed verification (error {})",
-                    path.display(),
-                    failure.code().as_u32()
-                );
-                return ExitCode::from(EXIT_PACK);
-            }
+    let root = match options.data_dir.as_ref() {
+        Some(path) => match DataRoot::from_path(path) {
+            Ok(root) => root,
+            Err(_) => return ExitCode::from(EXIT_USAGE),
         },
-        None => Engine::new(),
+        None => DataRoot::default_for_current_user(),
     };
+    if root.ensure_layout().is_err() {
+        return ExitCode::from(EXIT_PACK);
+    }
+    let dictionary = match load_dictionary(&options, &root) {
+        Ok(dictionary) => dictionary,
+        Err(failure) => {
+            eprintln!(
+                "yivacy-engine: dictionary load failed ({})",
+                failure.code().as_u32()
+            );
+            return ExitCode::from(EXIT_PACK);
+        }
+    };
+    let learning = match root
+        .profile_db(&options.profile)
+        .and_then(|path| LearningStore::open(path).map_err(|_| yivacy_data::DataError::Io))
+    {
+        Ok(store) => Some(LearningSinkAdapter::new(store)),
+        Err(_) => None,
+    };
+    let mut engine = Engine::with_dictionary(dictionary);
+    if let Some(sink) = learning {
+        engine = engine.with_learning_sink(sink);
+    }
     let pack_id = options.pack.as_ref().and_then(|path| {
         path.file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
     });
     println!(
-        "yivacy-engine {} profile {} dictionary {} pack {}",
+        "yivacy-engine {} profile {} generation {} dictionary {} pack {}",
         env!("CARGO_PKG_VERSION"),
         options.profile,
+        options.config_generation,
         engine.dictionary_size(),
         pack_id.as_deref().unwrap_or("builtin")
     );

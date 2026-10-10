@@ -159,6 +159,11 @@ impl MemoryDictionary {
         self.candidate_count
     }
 
+    /// Returns all entries in deterministic code/text order for controlled merging.
+    pub fn entries(&self) -> impl Iterator<Item = &DictionaryEntry> {
+        self.entries.values().flat_map(|entries| entries.iter())
+    }
+
     /// Returns all normalized codes in deterministic byte order for model
     /// construction. The returned strings borrow the immutable dictionary.
     pub fn codes(&self) -> impl Iterator<Item = &str> {

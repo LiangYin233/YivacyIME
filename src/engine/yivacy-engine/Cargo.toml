@@ -16,8 +16,11 @@ path = "src/main.rs"
 [dependencies]
 yivacy-ipc.workspace = true
 yivacy-pack.workspace = true
+yivacy-dict.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
+yivacy-data.workspace = true
+yivacy-user.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

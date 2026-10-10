@@ -4221,6 +4221,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-data"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "yivacy-ipc"
 version = "0.1.0"
 dependencies = [
@@ -4238,6 +4246,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "windows",
+ "yivacy-data",
  "yivacy-ipc",
 ]
 

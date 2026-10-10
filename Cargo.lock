@@ -624,6 +624,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-data"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
@@ -640,10 +648,13 @@ name = "yivacy-engine"
 version = "0.1.0"
 dependencies = [
  "windows",
+ "yivacy-data",
+ "yivacy-dict",
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-runtime",
  "yivacy-types",
+ "yivacy-user",
 ]
 
 [[package]]
@@ -735,8 +746,10 @@ name = "yivacy-tsf"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "windows",
  "windows-core",
+ "yivacy-data",
  "yivacy-ipc",
 ]
 
@@ -755,6 +768,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "yivacy-data",
  "yivacy-types",
 ]
 

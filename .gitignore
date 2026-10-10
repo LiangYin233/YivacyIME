@@ -11,7 +11,8 @@
 *.tmp
 *.yvp.tmp
 
-# 编辑器
+# 编辑器与本地开发工具
+.trae/
 .vs/
 .vscode/
 .idea/

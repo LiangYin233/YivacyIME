@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod candidate;
 pub mod engine;
+pub mod runtime_control;
 pub mod settings;
 
 pub use candidate::{

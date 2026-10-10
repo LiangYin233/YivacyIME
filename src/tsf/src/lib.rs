@@ -9,6 +9,8 @@
 //! host restart.
 
 mod bridge;
+#[cfg(windows)]
+mod control;
 mod debug;
 
 #[cfg(windows)]
@@ -1571,6 +1573,7 @@ mod windows_tsf {
             module_path.display(),
             directory.display()
         ));
+        crate::control::start(directory);
         let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime-v1\0".encode_utf16().collect();
         let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
         let Ok(mutex) = mutex else {

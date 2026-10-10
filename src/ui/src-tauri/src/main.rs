@@ -42,6 +42,7 @@ fn ui_debug(message: &str) {
     }
 }
 use yivacy_ipc::{CandidateAction, CandidateSnapshot, ScreenRect};
+use yivacy_data::DataRoot;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DictionaryItem {
@@ -109,7 +110,7 @@ fn default_settings() -> SettingsState {
         profile_id: "pinyin".to_owned(),
         shortcut: "Ctrl + Space".to_owned(),
         learning_enabled: true,
-        data_dir: "%LOCALAPPDATA%\\YivacyIME".to_owned(),
+        data_dir: DataRoot::default_for_current_user().path().to_string_lossy().into_owned(),
         log_level: "warn".to_owned(),
         active_pack: "内置中文词库 · 2025.02".to_owned(),
         engine_status: "running".to_owned(),
@@ -164,6 +165,53 @@ fn default_settings() -> SettingsState {
 struct UiError {
     code: String,
 }
+
+#[derive(Clone, Debug, Deserialize)]
+struct ApplyRuntimeRequest {
+    profile_id: String,
+    dictionary_ids: Vec<String>,
+    learning_enabled: bool,
+    log_level: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct RuntimeApplyResult {
+    accepted: bool,
+    generation: u64,
+    status: String,
+}
+
+fn send_runtime_control(request: yivacy_ipc::runtime_control::ControlRequest) -> Result<yivacy_ipc::runtime_control::ControlResponse, UiError> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let body = yivacy_ipc::runtime_control::encode_request(&request).map_err(|_| UiError { code: "invalid_runtime_config".to_owned() })?;
+    let mut stream = TcpStream::connect_timeout(&"127.0.0.1:27991".parse().unwrap(), std::time::Duration::from_millis(500)).map_err(|_| UiError { code: "tsf_control_unavailable".to_owned() })?;
+    write!(stream, "POST /runtime-control HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
+    stream.write_all(&body).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
+    stream.shutdown(std::net::Shutdown::Write).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).map_err(|_| UiError { code: "tsf_control_read_failed".to_owned() })?;
+    let payload = response.split(|byte| *byte == b'\n').last().ok_or_else(|| UiError { code: "tsf_control_invalid_response".to_owned() })?;
+    serde_json::from_slice(payload).map_err(|_| UiError { code: "tsf_control_invalid_response".to_owned() })
+}
+
+#[tauri::command]
+fn settings_apply_runtime(settings: State<'_, SettingsStateStore>, request: ApplyRuntimeRequest) -> Result<RuntimeApplyResult, UiError> {
+    let state = settings.update(|state| {
+        state.profile_id = request.profile_id.clone();
+        state.learning_enabled = request.learning_enabled;
+        state.log_level = request.log_level.clone();
+        for dictionary in &mut state.dictionaries { dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id); }
+    })?;
+    let generation = state.dictionaries.iter().filter(|item| item.enabled).count() as u64 + state.user_entries.len() as u64 + 1;
+    let command = yivacy_ipc::runtime_control::ControlCommand::Apply {
+        request_id: format!("ui-{}", generation),
+        config: yivacy_ipc::runtime_control::RuntimeConfig { generation, profile_id: state.profile_id.clone(), dictionary_ids: request.dictionary_ids, learning_enabled: state.learning_enabled, log_level: state.log_level.clone() },
+    };
+    let response = send_runtime_control(yivacy_ipc::runtime_control::ControlRequest { protocol_version: yivacy_ipc::runtime_control::CONTROL_PROTOCOL_VERSION, command })?;
+    Ok(RuntimeApplyResult { accepted: matches!(response.status, yivacy_ipc::runtime_control::ControlStatus::Accepted | yivacy_ipc::runtime_control::ControlStatus::Starting | yivacy_ipc::runtime_control::ControlStatus::Ready), generation: response.generation, status: format!("{:?}", response.status).to_lowercase() })
+}
+
 
 #[derive(Clone, Default)]
 struct CandidateState {
@@ -236,10 +284,20 @@ fn settings_import_dictionary(
             code: "unsafe_path".to_owned(),
         });
     }
+    let root = DataRoot::default_for_current_user();
+    root.ensure_layout().map_err(|_| UiError { code: "data_dir_unavailable".to_owned() })?;
+    let source = std::path::PathBuf::from(&path_alias);
+    if !source.is_relative() || source.components().any(|component| matches!(component, std::path::Component::ParentDir)) || !source.is_file() {
+        return Err(UiError { code: "dictionary_source_unavailable".to_owned() });
+    }
+    let id = format!("import-{}", settings.get()?.dictionaries.len() + 1);
+    let target = root.dictionary_pack(&id).map_err(|_| UiError { code: "invalid_dictionary_id".to_owned() })?;
+    if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|_| UiError { code: "dictionary_write_failed".to_owned() })?; }
+    std::fs::copy(&source, &target).map_err(|_| UiError { code: "dictionary_write_failed".to_owned() })?;
     settings.update(|state| {
         state.dictionaries.push(DictionaryItem {
-            id: format!("import-{}", state.dictionaries.len() + 1),
-            name: "新导入词库".to_owned(),
+            id,
+            name: source.file_stem().and_then(|name| name.to_str()).unwrap_or("导入词库").to_owned(),
             entries: 0,
             hash: "待校验".to_owned(),
             license: "待确认".to_owned(),
@@ -639,6 +697,7 @@ fn main() {
             settings_delete_user_entry,
             settings_reset_user_data,
             settings_export_user_data,
+            settings_apply_runtime,
             open_settings
         ])
         .setup(|app| {

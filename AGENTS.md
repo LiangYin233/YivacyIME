@@ -2,9 +2,9 @@
 
 ## Required artifact refresh
 
-After every repository change, update the corresponding files under `artifacts/` before considering the change complete. This includes source code, Rust or frontend code, configuration, packaging scripts, icons, manifests, and documentation changes that affect the shipped product.
+After completing a round of repository changes in one conversation, update the corresponding files under `artifacts/` before considering that round complete. This includes source code, Rust or frontend code, configuration, packaging scripts, icons, manifests, and documentation changes that affect the shipped product.
 
-Use the full packaging command by default:
+Do not rebuild `artifacts/` after every individual file edit. Finish the related edits and validation for the round first, then refresh the packaged output once.
 
 ```powershell
 cargo xtask package

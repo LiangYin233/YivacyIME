@@ -1586,6 +1586,20 @@ mod windows_tsf {
         }
     }
 
+    fn candidate_ui_running() -> bool {
+        let mutex_name: Vec<u16> = "Local\\YivacyIME-Candidate-v1\0".encode_utf16().collect();
+        let mutex =
+            unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
+        let Ok(mutex) = mutex else {
+            return false;
+        };
+        let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        unsafe {
+            let _ = CloseHandle(mutex);
+        }
+        exists
+    }
+
     fn ensure_runtime_processes() {
         let Some(module_path) = current_module_path() else {
             runtime_log("launch skipped: module path unavailable");
@@ -1676,7 +1690,7 @@ mod windows_tsf {
             window_path.is_file(),
             candidate_ready
         ));
-        if !candidate_ready && window_path.is_file() {
+        if !candidate_ui_running() && window_path.is_file() {
             let log_path = logs_dir.logs_dir().join("ui.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)

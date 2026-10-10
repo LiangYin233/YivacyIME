@@ -1,12 +1,17 @@
+import { hasTauri, invokeSettings } from "../../ipc";
 import { statusLabel } from "../format";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 
 export function SystemPage() {
-  const { settings, update, clearUserData, exportDiagnostics, showToast } = useSettings();
+  const { settings, update, refresh, clearUserData, exportDiagnostics, showToast } = useSettings();
 
-  const applyRuntime = () => {
-    void update(
+  const applyRuntime = async () => {
+    if (!hasTauri) {
+      showToast("浏览器预览模式不执行引擎重启");
+      return;
+    }
+    const result = await invokeSettings<{ accepted: boolean; generation: number; status: string }>(
       "settings_apply_runtime",
       {
         request: {
@@ -16,9 +21,11 @@ export function SystemPage() {
           log_level: settings.log_level,
         },
       },
-      () => {},
-      "配置已提交，engine 正在重启",
+      (message) => showToast(message, "error"),
     );
+    if (!result) return;
+    await refresh();
+    showToast(result.accepted ? "配置已提交，engine 已重启" : "engine 重启未完成", result.accepted ? "success" : "error");
   };
 
   return (

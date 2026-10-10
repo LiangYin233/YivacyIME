@@ -99,6 +99,8 @@ select:focus, input:focus { border-color: #75bcae; box-shadow: 0 0 0 3px #e6f5f0
 .callout .text-button { margin-left: auto; white-space: nowrap; }
 .primary-button, .secondary-button, .danger-button { min-height: 35px; border-radius: 5px; padding: 0 14px; font-size: 12px; }
 .primary-button { border: 1px solid #347f70; color: #fff; background: #3f9786; box-shadow: 0 1px 2px #adcfc7; }
+.file-picker-button { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.file-picker-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .primary-button:hover { background: #347f70; }
 .secondary-button { border: 1px solid #d3dee2; color: #536771; background: #fff; }
 .secondary-button:hover { border-color: #9bcfc2; color: #347f70; background: #f6fcfa; }

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
-};
+    WindowEvent,};
 #[cfg(windows)]
 fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::core::PCWSTR;
@@ -112,15 +112,15 @@ fn default_settings() -> SettingsState {
         learning_enabled: true,
         data_dir: DataRoot::default_for_current_user().path().to_string_lossy().into_owned(),
         log_level: "warn".to_owned(),
-        active_pack: "内置中文词库 · 2025.02".to_owned(),
+        active_pack: "内置词库 · 5 条".to_owned(),
         engine_status: "running".to_owned(),
         tsf_status: "registered".to_owned(),
         dictionaries: vec![
             DictionaryItem {
                 id: "builtin-zh".to_owned(),
                 name: "内置中文词库".to_owned(),
-                entries: 184_320,
-                hash: "sha256: 8d93…a21f".to_owned(),
+                entries: 5,
+                hash: "builtin-5-entries".to_owned(),
                 license: "MIT".to_owned(),
                 enabled: true,
                 source: "Yivacy 官方".to_owned(),
@@ -196,20 +196,51 @@ fn send_runtime_control(request: yivacy_ipc::runtime_control::ControlRequest) ->
 }
 
 #[tauri::command]
-fn settings_apply_runtime(settings: State<'_, SettingsStateStore>, request: ApplyRuntimeRequest) -> Result<RuntimeApplyResult, UiError> {
+async fn settings_apply_runtime(
+    settings: State<'_, SettingsStateStore>,
+    request: ApplyRuntimeRequest,
+) -> Result<RuntimeApplyResult, UiError> {
     let state = settings.update(|state| {
         state.profile_id = request.profile_id.clone();
         state.learning_enabled = request.learning_enabled;
         state.log_level = request.log_level.clone();
-        for dictionary in &mut state.dictionaries { dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id); }
+        for dictionary in &mut state.dictionaries {
+            dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id);
+        }
     })?;
-    let generation = state.dictionaries.iter().filter(|item| item.enabled).count() as u64 + state.user_entries.len() as u64 + 1;
+    let generation = state.dictionaries.iter().filter(|item| item.enabled).count() as u64
+        + state.user_entries.len() as u64
+        + 1;
     let command = yivacy_ipc::runtime_control::ControlCommand::Apply {
-        request_id: format!("ui-{}", generation),
-        config: yivacy_ipc::runtime_control::RuntimeConfig { generation, profile_id: state.profile_id.clone(), dictionary_ids: request.dictionary_ids, learning_enabled: state.learning_enabled, log_level: state.log_level.clone() },
+        request_id: format!("ui-{generation}"),
+        config: yivacy_ipc::runtime_control::RuntimeConfig {
+            generation,
+            profile_id: state.profile_id.clone(),
+            dictionary_ids: request.dictionary_ids,
+            learning_enabled: state.learning_enabled,
+            log_level: state.log_level.clone(),
+        },
     };
-    let response = send_runtime_control(yivacy_ipc::runtime_control::ControlRequest { protocol_version: yivacy_ipc::runtime_control::CONTROL_PROTOCOL_VERSION, command })?;
-    Ok(RuntimeApplyResult { accepted: matches!(response.status, yivacy_ipc::runtime_control::ControlStatus::Accepted | yivacy_ipc::runtime_control::ControlStatus::Starting | yivacy_ipc::runtime_control::ControlStatus::Ready), generation: response.generation, status: format!("{:?}", response.status).to_lowercase() })
+    let response = tauri::async_runtime::spawn_blocking(move || {
+        send_runtime_control(yivacy_ipc::runtime_control::ControlRequest {
+            protocol_version: yivacy_ipc::runtime_control::CONTROL_PROTOCOL_VERSION,
+            command,
+        })
+    })
+    .await
+    .map_err(|_| UiError {
+        code: "tsf_control_task_failed".to_owned(),
+    })??;
+    Ok(RuntimeApplyResult {
+        accepted: matches!(
+            response.status,
+            yivacy_ipc::runtime_control::ControlStatus::Accepted
+                | yivacy_ipc::runtime_control::ControlStatus::Starting
+                | yivacy_ipc::runtime_control::ControlStatus::Ready
+        ),
+        generation: response.generation,
+        status: format!("{:?}", response.status).to_lowercase(),
+    })
 }
 
 
@@ -277,32 +308,63 @@ fn settings_set_dictionary_enabled(
 #[tauri::command(rename_all = "snake_case")]
 fn settings_import_dictionary(
     settings: State<'_, SettingsStateStore>,
-    path_alias: String,
+    file_name: String,
+    contents: Vec<u8>,
 ) -> Result<SettingsState, UiError> {
-    if !yivacy_ipc::validate_path_alias(&path_alias) {
+    let file_name = file_name.trim();
+    let source_name = std::path::Path::new(file_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| *name == file_name)
+        .filter(|name| {
+            matches!(
+                std::path::Path::new(name)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .map(|extension| extension.to_ascii_lowercase())
+                    .as_deref(),
+                Some("yvp")
+            )
+        })
+        .ok_or_else(|| UiError {
+            code: "invalid_dictionary_file".to_owned(),
+        })?;
+    if contents.is_empty() || contents.len() > 64 * 1024 * 1024 {
         return Err(UiError {
-            code: "unsafe_path".to_owned(),
+            code: "dictionary_file_too_large".to_owned(),
         });
     }
     let root = DataRoot::default_for_current_user();
-    root.ensure_layout().map_err(|_| UiError { code: "data_dir_unavailable".to_owned() })?;
-    let source = std::path::PathBuf::from(&path_alias);
-    if !source.is_relative() || source.components().any(|component| matches!(component, std::path::Component::ParentDir)) || !source.is_file() {
-        return Err(UiError { code: "dictionary_source_unavailable".to_owned() });
-    }
+    root.ensure_layout().map_err(|_| UiError {
+        code: "data_dir_unavailable".to_owned(),
+    })?;
     let id = format!("import-{}", settings.get()?.dictionaries.len() + 1);
-    let target = root.dictionary_pack(&id).map_err(|_| UiError { code: "invalid_dictionary_id".to_owned() })?;
-    if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|_| UiError { code: "dictionary_write_failed".to_owned() })?; }
-    std::fs::copy(&source, &target).map_err(|_| UiError { code: "dictionary_write_failed".to_owned() })?;
+    let target = root
+        .dictionary_pack(&id)
+        .map_err(|_| UiError {
+            code: "invalid_dictionary_id".to_owned(),
+        })?;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| UiError {
+            code: "dictionary_write_failed".to_owned(),
+        })?;
+    }
+    std::fs::write(&target, &contents).map_err(|_| UiError {
+        code: "dictionary_write_failed".to_owned(),
+    })?;
     settings.update(|state| {
         state.dictionaries.push(DictionaryItem {
             id,
-            name: source.file_stem().and_then(|name| name.to_str()).unwrap_or("导入词库").to_owned(),
+            name: std::path::Path::new(source_name)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("导入词库")
+                .to_owned(),
             entries: 0,
             hash: "待校验".to_owned(),
             license: "待确认".to_owned(),
             enabled: false,
-            source: path_alias,
+            source: source_name.to_owned(),
         })
     })
 }
@@ -552,8 +614,13 @@ fn start_snapshot_poller(app: AppHandle, state: CandidateState) {
                 match polled {
                     Some(Some(snapshot)) => {
                         let changed = last.as_ref() != Some(&Some(snapshot.clone()));
+                        let window_visible = app
+                            .get_webview_window("candidate")
+                            .and_then(|window| window.is_visible().ok())
+                            .unwrap_or(false);
+                        let needs_reapply = snapshot.visible && !window_visible;
                         last = Some(Some(snapshot.clone()));
-                        if changed {
+                        if changed || needs_reapply {
                             let target = app.clone();
                             let current = state.clone();
                             let _ = app.run_on_main_thread(move || {
@@ -704,6 +771,15 @@ fn main() {
             if let Some(window) = app.get_webview_window("candidate") {
                 window.set_decorations(false)?;
                 window.set_always_on_top(true)?;
+            }
+            if let Some(window) = app.get_webview_window("settings") {
+                let settings_window = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = settings_window.hide();
+                    }
+                });
             }
             let state = app.state::<CandidateState>().inner().clone();
             let preview_mode = std::env::args().any(|arg| arg == "--preview");

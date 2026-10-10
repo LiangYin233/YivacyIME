@@ -8,11 +8,11 @@ const defaultSettings: SettingsState = {
   learning_enabled: true,
   data_dir: "%LOCALAPPDATA%\\YivacyIME",
   log_level: "warn",
-  active_pack: "内置中文词库 · 2025.02",
+  active_pack: "内置词库 · 5 条",
   engine_status: "running",
   tsf_status: "registered",
   dictionaries: [
-    { id: "builtin-zh", name: "内置中文词库", entries: 184320, hash: "sha256: 8d93…a21f", license: "MIT", enabled: true, source: "Yivacy 官方" },
+    { id: "builtin-zh", name: "内置中文词库", entries: 5, hash: "builtin-5-entries", license: "MIT", enabled: true, source: "Yivacy 内置" },
     { id: "user-terms", name: "用户词典", entries: 128, hash: "本地生成", license: "用户数据", enabled: true, source: "本机" },
   ],
   user_entries: [

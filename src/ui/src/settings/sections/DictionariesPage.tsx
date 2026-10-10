@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ChangeEvent } from "react";
 import type { DictionaryItem } from "../../types";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
@@ -11,24 +11,30 @@ export function DictionariesPage() {
   const normalizedQuery = query.toLowerCase();
   const visible = settings.dictionaries.filter((item) => item.name.toLowerCase().includes(normalizedQuery));
 
-  const importDictionary = () => {
-    const alias = window.prompt("输入词库路径别名", "imports/my-dictionary.yvp");
-    if (!alias) return;
+  const importDictionary = async (file: File) => {
+    const contents = Array.from(new Uint8Array(await file.arrayBuffer()));
     void update(
       "settings_import_dictionary",
-      { path_alias: alias },
+      { file_name: file.name, contents },
       (draft) => {
-        draft.dictionaries.push({ id: `import-${Date.now()}`, name: "新导入词库", entries: 0, hash: "待校验", license: "待确认", enabled: false, source: alias });
+        draft.dictionaries.push({ id: `import-${Date.now()}`, name: file.name.replace(/\.[^.]+$/, ""), entries: 0, hash: "待校验", license: "待确认", enabled: false, source: file.name });
       },
       "导入任务已提交",
     );
+  };
+
+  const onFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) void importDictionary(file);
   };
 
   return (
     <div className="page-stack">
       <section className="section-band compact-band">
         <div className="section-copy"><span className="section-kicker">PACK REGISTRY</span><h2>已安装词库</h2><p>词库替换会经过校验并在下一次会话加载，当前输入不会被中断。</p></div>
-        <button className="primary-button" id="dictionary-import" onClick={importDictionary}><span>＋</span> 导入词库</button>
+        <label className="primary-button file-picker-button" htmlFor="dictionary-file-input"><span>＋</span> 导入词库</label>
+        <input id="dictionary-file-input" className="file-picker-input" type="file" accept=".yvp" onChange={onFileSelected} />
       </section>
       <section className="panel table-panel">
         <div className="table-toolbar">

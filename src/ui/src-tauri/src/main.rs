@@ -9,6 +9,28 @@ use tauri::{
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "Local\\YivacyIME-Candidate-v1\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
+    if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return None;
+    }
+    Some(handle)
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> Option<()> {
+    Some(())
+}
+
 fn ui_debug(message: &str) {
     let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") else {
         return;
@@ -520,6 +542,11 @@ fn set_candidate_snapshot_inner(
 }
 
 fn main() {
+    let Some(_single_instance) = acquire_single_instance() else {
+        ui_debug("duplicate instance exited");
+        return;
+    };
+
     tauri::Builder::default()
         .manage(CandidateState::default())
         .manage(SettingsStateStore::default())

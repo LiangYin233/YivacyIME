@@ -16,6 +16,9 @@ tauri = { version = "2.2.0" }
 yivacy-ipc = { path = "../../shared/ipc" }
 tokio = { version = "1.53.2", features = ["io-util", "macros", "net", "sync", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 

@@ -1,0 +1,46 @@
+# YivacyIME Agent Instructions
+
+## Required artifact refresh
+
+After every repository change, update the corresponding files under `artifacts/` before considering the change complete. This includes source code, Rust or frontend code, configuration, packaging scripts, icons, manifests, and documentation changes that affect the shipped product.
+
+Use the full packaging command by default:
+
+```powershell
+cargo xtask package
+```
+
+This rebuilds the engine, TSF bridge, `yivacy-ui`, CLI, installer, and packaged icons, then stages the complete runtime in `artifacts/`.
+
+For an iteration that changes only the candidate UI, the development staging command may be used while working:
+
+```powershell
+.\tools\dev\ui.ps1 -Build
+```
+
+It must finish successfully and replace `artifacts/yivacy-ui.exe`. Before finalizing the change, run the full `cargo xtask package` command so all packaged files and `artifacts/manifest.json` match the current source tree.
+
+For TSF-only development, use the bridge helper first if needed, then run the full package command before committing:
+
+```powershell
+.\tools\dev\bridge.ps1
+cargo xtask package
+```
+
+Do not claim that a build is complete when only a file under `target/` was rebuilt. The runtime is loaded from `artifacts/`, and the registered TSF DLL must be the absolute `artifacts/yivacy_tsf.dll` path.
+
+## Verification
+
+After refreshing artifacts:
+
+1. Check that the expected files exist in `artifacts/`.
+2. Check `artifacts/manifest.json` and confirm its hashes and `git_dirty` state reflect the current build.
+3. For icon changes, compare the packaged icon files with the source assets and verify that the rebuilt `yivacy-ui.exe` embeds the intended icon.
+4. Run the relevant tests and checks, at minimum the focused package tests for the changed component.
+5. Check `git status` before committing. Generated files under `artifacts/` are normally ignored, but the packaged output must still be refreshed locally.
+
+## Runtime and registration
+
+Use the Windows TSF registration workflow for changes to the DLL, profile, categories, or registered icon. Register the exact absolute path to `artifacts/yivacy_tsf.dll`; do not register a relative path or a DLL from `target/`.
+
+Keep the packaged UI and icon resources beside the staged runtime files. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.

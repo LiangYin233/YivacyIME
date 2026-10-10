@@ -2,9 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use yivacy_runtime::Engine;
-use yivacy_tsf::{action_for_key, consumes, TsfAction, TsfKeyEvent};
-use yivacy_types::{Action, HandleResult, Snapshot, YivacyError};
+use yivacy_runtime::{Engine, Session};
+use yivacy_tsf::{route_for_key, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
+use yivacy_types::{Action, ErrorCode, HandleResult, Snapshot, YivacyError};
 
 /// Versioned fixture script. Each action may include the revision it observed.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -116,18 +116,39 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
     let profile = script.profile;
     let mut events = Vec::with_capacity(script.actions.len());
     for scripted_action in script.actions {
+        let current = session.snapshot().clone();
         let expected_revision = scripted_action
             .expected_revision
-            .unwrap_or(session.snapshot().revision);
-        let action = action_for_key(scripted_action.key);
-        let consumed =
-            action.is_some_and(|action| consumes(action, !session.snapshot().preedit.is_empty()));
-        let (snapshot, committed) = match action.filter(|_| consumed) {
-            Some(action) => {
-                let result = session.handle(expected_revision, runtime_action(action))?;
-                (result.snapshot, result.committed)
+            .unwrap_or(current.revision);
+        let route = route_for_key(
+            scripted_action.key,
+            CompositionState {
+                composing: !current.preedit.is_empty(),
+                page_ordinals: page_ordinals(&current),
+                selected_ordinal: current
+                    .selected_candidate_id
+                    .and_then(|selected| {
+                        current
+                            .candidates
+                            .iter()
+                            .position(|candidate| candidate.id == selected)
+                    })
+                    .map_or(0, ordinal_of),
+            },
+        );
+        let (consumed, snapshot, committed) = match route {
+            KeyRoute::PassThrough => (false, current, None),
+            KeyRoute::EndComposition => {
+                // The sink inserts the pending pre-edit verbatim and leaves the
+                // key to the host. Only the session state that follows is
+                // modelled here, and the composition is over either way.
+                let result = session.handle(expected_revision, Action::Cancel)?;
+                (false, result.snapshot, result.committed)
             }
-            None => (session.snapshot().clone(), None),
+            KeyRoute::Action(action) => {
+                let result = apply_host_action(&mut session, expected_revision, action, &current)?;
+                (true, result.snapshot, result.committed)
+            }
         };
         events.push(TsfHarnessEvent {
             consumed,
@@ -142,9 +163,40 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
     })
 }
 
-/// Maps one bridge action onto the runtime action model.
-fn runtime_action(action: TsfAction) -> Action {
-    match action {
+/// Ordinal one page position is addressed by, matching the wire contract.
+fn ordinal_of(index: usize) -> u16 {
+    u16::try_from(index + 1).unwrap_or(u16::MAX)
+}
+
+/// Highest ordinal the shown page exposes.
+fn page_ordinals(snapshot: &Snapshot) -> u16 {
+    if snapshot.candidates.is_empty() {
+        0
+    } else {
+        ordinal_of(snapshot.candidates.len() - 1)
+    }
+}
+
+/// Applies one claimed host action, mirroring the Windows sink: a numbered
+/// candidate is committed by id against the page the window is showing, and the
+/// session still checks that the id is visible.
+fn apply_host_action(
+    session: &mut Session,
+    expected_revision: u64,
+    action: TsfAction,
+    page: &Snapshot,
+) -> Result<HandleResult, YivacyError> {
+    let runtime_action = match action {
+        TsfAction::CommitCandidate { ordinal } => {
+            let candidate_id = page
+                .candidates
+                .iter()
+                .enumerate()
+                .find(|(index, _)| ordinal_of(*index) == ordinal)
+                .map(|(_, candidate)| candidate.id)
+                .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+            return session.commit_candidate(expected_revision, candidate_id);
+        }
         TsfAction::Key(stroke) => Action::Key(yivacy_types::KeyStroke {
             virtual_key: stroke.virtual_key,
             unicode: stroke.unicode,
@@ -157,7 +209,8 @@ fn runtime_action(action: TsfAction) -> Action {
         TsfAction::Cancel => Action::Cancel,
         TsfAction::Page { delta } => Action::Page { delta },
         TsfAction::SelectCandidate { ordinal } => Action::SelectCandidate { ordinal },
-    }
+    };
+    session.handle(expected_revision, runtime_action)
 }
 
 pub fn run_tsf_file(path: &Path) -> Result<TsfHarnessReport, Box<dyn std::error::Error>> {
@@ -178,6 +231,16 @@ mod tests {
             action: Action::Key(KeyStroke::text(ch)),
             expected_revision: None,
         }
+    }
+
+    /// Types one lowercase code through the host-key policy.
+    fn tsf_keys(code: &str) -> Vec<TsfScriptedAction> {
+        code.chars()
+            .map(|unicode| TsfScriptedAction {
+                key: TsfKeyEvent::text(unicode),
+                expected_revision: None,
+            })
+            .collect()
     }
 
     #[test]
@@ -232,17 +295,51 @@ mod tests {
     }
 
     #[test]
-    fn tsf_script_reports_consumption_and_commit_without_host_text() {
-        let mut actions = ['s', 'h', 'u']
-            .into_iter()
-            .map(|unicode| TsfScriptedAction {
-                key: TsfKeyEvent::text(unicode),
-                expected_revision: None,
-            })
-            .collect::<Vec<_>>();
+    fn tsf_script_puts_a_numbered_candidate_on_screen() {
+        let mut actions = tsf_keys("shu");
         actions.push(TsfScriptedAction {
             key: TsfKeyEvent {
                 virtual_key: b'2' as u16,
+                ..TsfKeyEvent::default()
+            },
+            expected_revision: None,
+        });
+        // A digit the page does not number is host text, not a pick.
+        actions.push(TsfScriptedAction {
+            key: TsfKeyEvent {
+                virtual_key: b'0' as u16,
+                ..TsfKeyEvent::default()
+            },
+            expected_revision: None,
+        });
+        let report = run_tsf(TsfHarnessScript {
+            profile: "pinyin".to_owned(),
+            actions,
+        })
+        .expect("TSF script should run");
+        assert!(report.events.iter().take(4).all(|event| event.consumed));
+        assert_eq!(
+            report.events[3]
+                .committed
+                .as_ref()
+                .map(|commit| commit.text.as_str()),
+            Some("数"),
+            "a number key commits the candidate it numbers"
+        );
+        assert!(
+            !report.events[4].consumed,
+            "an unnumbered digit belongs to the host"
+        );
+        assert_eq!(report.final_snapshot.preedit, "");
+        assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
+    }
+
+    #[test]
+    fn tsf_script_commits_the_candidate_the_arrows_pick() {
+        let mut actions = tsf_keys("shu");
+        actions.push(TsfScriptedAction {
+            key: TsfKeyEvent {
+                virtual_key: virtual_key::DOWN,
                 ..TsfKeyEvent::default()
             },
             expected_revision: None,
@@ -260,15 +357,63 @@ mod tests {
         })
         .expect("TSF script should run");
         assert!(report.events.iter().all(|event| event.consumed));
+        assert!(
+            report.events[3].snapshot.selected_candidate_id.is_some(),
+            "an arrow highlights a candidate"
+        );
         assert_eq!(
             report
                 .events
                 .last()
                 .and_then(|event| event.committed.as_ref())
                 .map(|commit| commit.text.as_str()),
-            Some("数")
+            Some("数"),
+            "Enter commits the candidate the arrows picked"
         );
         assert_eq!(report.final_snapshot.preedit, "");
+    }
+
+    #[test]
+    fn tsf_script_ends_the_composition_for_a_text_key_the_profile_rejects() {
+        let mut actions = tsf_keys("shu");
+        actions.push(TsfScriptedAction {
+            key: TsfKeyEvent {
+                virtual_key: 0xbb,
+                ..TsfKeyEvent::default()
+            },
+            expected_revision: None,
+        });
+        let report = run_tsf(TsfHarnessScript {
+            profile: "pinyin".to_owned(),
+            actions,
+        })
+        .expect("TSF script should run");
+        assert!(!report.events.last().expect("an event").consumed);
+        assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
+        assert_eq!(report.final_snapshot.preedit, "");
+    }
+
+    #[test]
+    fn tsf_script_keeps_letters_of_a_caps_locked_page_in_the_composition() {
+        let mut actions = tsf_keys("shu");
+        actions.push(TsfScriptedAction {
+            key: TsfKeyEvent {
+                unicode: Some('A'),
+                caps_lock: true,
+                ..TsfKeyEvent::default()
+            },
+            expected_revision: None,
+        });
+        let report = run_tsf(TsfHarnessScript {
+            profile: "pinyin".to_owned(),
+            actions,
+        })
+        .expect("TSF script should run");
+        assert!(
+            report.events.last().expect("an event").consumed,
+            "caps mode keeps feeding an open composition"
+        );
+        assert_eq!(report.final_snapshot.preedit, "shua");
     }
 
     #[test]

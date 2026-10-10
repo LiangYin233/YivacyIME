@@ -15,9 +15,13 @@ use yivacy_ipc::{
 const ACTION_QUEUE_CAPACITY: usize = 32;
 const HTTP_HEADER_LIMIT: usize = 16 * 1024;
 
+/// Callback the HTTP worker runs after it queues one candidate action.
+type ActionWaker = Arc<dyn Fn() + Send + Sync>;
+
 pub struct CandidateTransport {
     snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
     actions: Arc<Mutex<VecDeque<CandidateAction>>>,
+    wake: Arc<Mutex<Option<ActionWaker>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -37,9 +41,11 @@ impl CandidateTransport {
         let bound = listener.local_addr()?;
         let snapshot = Arc::new(Mutex::new(None));
         let actions = Arc::new(Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)));
+        let wake: Arc<Mutex<Option<ActionWaker>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_snapshot = Arc::clone(&snapshot);
         let worker_actions = Arc::clone(&actions);
+        let worker_wake = Arc::clone(&wake);
         let worker_stop = Arc::clone(&stop);
         let worker = thread::Builder::new()
             .name("yivacy-candidate-http".to_owned())
@@ -53,7 +59,12 @@ impl CandidateTransport {
                             // a request that has not fully arrived yet reads as
                             // WouldBlock and the reply is never written.
                             let _ = stream.set_nonblocking(false);
-                            handle_request(&mut stream, &worker_snapshot, &worker_actions)
+                            handle_request(
+                                &mut stream,
+                                &worker_snapshot,
+                                &worker_actions,
+                                &worker_wake,
+                            )
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(10))
@@ -69,11 +80,23 @@ impl CandidateTransport {
             Self {
                 snapshot,
                 actions,
+                wake,
                 stop,
                 worker: Some(worker),
             },
             bound,
         ))
+    }
+
+    /// Installs the callback the HTTP worker runs after it queues an action.
+    ///
+    /// A click arrives on the HTTP worker, while the edit session it needs may
+    /// only run on the TSF thread. This hook is what turns that click into work
+    /// on the owning thread instead of waiting for the next key press.
+    pub fn set_action_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut slot) = self.wake.lock() {
+            *slot = Some(Arc::new(waker));
+        }
     }
 
     pub fn send_snapshot(&self, snapshot: CandidateSnapshot) -> bool {
@@ -90,6 +113,14 @@ impl CandidateTransport {
             .lock()
             .map(|mut actions| actions.drain(..).collect())
             .unwrap_or_default()
+    }
+}
+
+/// Notifies the listener without holding its lock across the callback.
+fn wake_listener(wake: &Arc<Mutex<Option<ActionWaker>>>) {
+    let listener = wake.lock().ok().and_then(|slot| slot.clone());
+    if let Some(listener) = listener {
+        listener();
     }
 }
 
@@ -110,6 +141,7 @@ fn handle_request(
     stream: &mut TcpStream,
     snapshot: &Arc<Mutex<Option<CandidateSnapshot>>>,
     actions: &Arc<Mutex<VecDeque<CandidateAction>>>,
+    wake: &Arc<Mutex<Option<ActionWaker>>>,
 ) {
     let mut pending = Vec::new();
     loop {
@@ -129,11 +161,19 @@ fn handle_request(
             write_response(stream, 200, &body)
         } else if method == "POST" && path == "/candidate/action" {
             if let Ok(action) = decode_candidate_action(&body) {
-                if let Ok(mut queue) = actions.lock() {
+                let queued = if let Ok(mut queue) = actions.lock() {
                     if queue.len() >= ACTION_QUEUE_CAPACITY {
                         queue.pop_front();
                     }
                     queue.push_back(action);
+                    true
+                } else {
+                    false
+                };
+                if queued {
+                    // Hand the action to the owning thread without waiting for
+                    // the next key event.
+                    wake_listener(wake);
                 }
                 write_response(stream, 202, b"{}")
             } else {
@@ -363,5 +403,41 @@ mod tests {
         let status = String::from_utf8_lossy(&response).into_owned();
         assert!(status.is_empty() || !status.contains("ctx-1"));
         assert!(transport.drain_actions().is_empty());
+    }
+
+    #[test]
+    fn a_queued_candidate_action_wakes_the_owning_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let (transport, bound) =
+            CandidateTransport::start_at("127.0.0.1:0").expect("candidate HTTP server starts");
+        let woken = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&woken);
+        transport.set_action_waker(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let mut window = Window::connect(&bound.to_string());
+        let action = CandidateAction::Cancel {
+            context_id: "ctx-1".to_owned(),
+            revision: 3,
+        };
+        let body = yivacy_ipc::encode_candidate_action(&action).expect("action encodes");
+        assert_eq!(
+            window.call("POST", "/candidate/action", &body),
+            b"{}".to_vec()
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while woken.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            woken.load(Ordering::SeqCst),
+            1,
+            "queueing one action wakes its listener once"
+        );
+        assert_eq!(transport.drain_actions(), vec![action]);
     }
 }

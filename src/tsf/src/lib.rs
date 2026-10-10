@@ -15,10 +15,14 @@ mod debug;
 pub mod engine_client;
 
 #[cfg(windows)]
+mod notify;
+
+#[cfg(windows)]
 mod transport;
 
 pub use bridge::{
-    action_for_key, candidate_snapshot, connection_changed, consumes, virtual_key, TsfAction,
+    ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
+    letter_from_virtual_key, route_for_key, virtual_key, CompositionState, KeyRoute, TsfAction,
     TsfKeyEvent,
 };
 
@@ -31,10 +35,12 @@ pub fn platform_available() -> bool {
 #[cfg(windows)]
 mod windows_tsf {
     use super::bridge::{
-        action_for_key, candidate_snapshot, connection_changed, consumes, TsfKeyEvent,
+        ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
+        letter_from_virtual_key, route_for_key, CompositionState, KeyRoute, TsfAction, TsfKeyEvent,
     };
     use super::debug;
     use super::engine_client::{EngineClient, EngineClientError};
+    use super::notify::ThreadNotifier;
     use super::transport::CandidateTransport;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -54,7 +60,7 @@ mod windows_tsf {
     };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, HKL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+        GetKeyState, HKL, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
     };
     use windows::Win32::UI::TextServices::{
         CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
@@ -236,6 +242,22 @@ mod windows_tsf {
     #[implement(ITfTextInputProcessor, ITfKeyEventSink, ITfDisplayAttributeProvider)]
     struct TextService {
         _lifetime: ObjectLifetime,
+        /// Session state shared with the wake window, so a candidate action can
+        /// be applied on the thread that owns the contexts.
+        state: Rc<SharedState>,
+        notifier: RefCell<Option<ThreadNotifier>>,
+    }
+
+    impl core::ops::Deref for TextService {
+        type Target = SharedState;
+
+        fn deref(&self) -> &SharedState {
+            &self.state
+        }
+    }
+
+    /// Everything one text service owns on its TSF thread.
+    struct SharedState {
         client_id: String,
         engine: RefCell<Option<EngineClient>>,
         generation: Cell<u64>,
@@ -244,6 +266,19 @@ mod windows_tsf {
         thread_id: Cell<u32>,
         transport: RefCell<Option<CandidateTransport>>,
         context_serial: Cell<u32>,
+        /// True while this thread is inside one of our callbacks, so a message
+        /// the host dispatches from inside a key callback cannot start a second
+        /// edit session.
+        busy: Cell<bool>,
+    }
+
+    /// Clears the busy flag when the callback that set it returns.
+    struct CallbackGuard<'a>(&'a Cell<bool>);
+
+    impl Drop for CallbackGuard<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
     }
 
     impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
@@ -285,7 +320,7 @@ mod windows_tsf {
         }
     }
 
-    impl TextService {
+    impl SharedState {
         fn client_id() -> String {
             format!(
                 "{:x}{:x}",
@@ -328,17 +363,21 @@ mod windows_tsf {
         /// backend sessions, so a cancelled document context cannot leave a
         /// stale remote session behind.
         fn reconcile_host_terminations(&self) {
-            let terminated: Vec<usize> = self
+            let terminated: Vec<(usize, String)> = self
                 .contexts
                 .borrow()
                 .iter()
                 .filter(|(_, state)| state.composition.borrow().host_terminated)
-                .map(|(key, _)| *key)
+                .map(|(key, state)| (*key, state.context_id.clone()))
                 .collect();
-            for key in terminated {
+            for (key, context_id) in terminated {
+                let revision = self.cached_revision(key);
                 if let Some(state) = self.contexts.borrow().get(&key) {
                     state.composition.borrow_mut().host_terminated = false;
                 }
+                // The host ended this composition behind the bridge, so its
+                // candidates must leave the screen with it.
+                self.publish_ended_view(&context_id, revision);
                 self.detach_context(key);
                 tsf_debug("host terminated a composition; session detached");
             }
@@ -347,15 +386,17 @@ mod windows_tsf {
         /// Ends every live composition with its current pre-edit text and forgets
         /// the backend sessions, so the next key starts from a clean session.
         fn degrade_all(&self) {
-            let live: Vec<usize> = self
+            let live: Vec<(usize, String)> = self
                 .contexts
                 .borrow()
                 .iter()
                 .filter(|(_, state)| state.composing())
-                .map(|(key, _)| *key)
+                .map(|(key, state)| (*key, state.context_id.clone()))
                 .collect();
-            for key in live {
+            for (key, context_id) in live {
+                let revision = self.cached_revision(key);
                 self.commit_preedit_literally(key);
+                self.publish_ended_view(&context_id, revision);
             }
             for (_, state) in self.contexts.borrow_mut().iter_mut() {
                 state.attached = false;
@@ -400,6 +441,122 @@ mod windows_tsf {
             {
                 tsf_error("degradation edit session", &error);
             }
+        }
+
+        /// Ends one live composition because the profile cannot accept a key.
+        ///
+        /// The pending pre-edit is inserted verbatim, so the document never loses
+        /// what the user typed; the backend session is forgotten without a round
+        /// trip; and the ended view is published so the candidate window
+        /// disappears with the composition. The key itself stays with the host,
+        /// which types the character it produced.
+        fn end_composition_for_host(&self, key: usize) {
+            if !self.composing(key) {
+                return;
+            }
+            let revision = self.cached_revision(key);
+            let context_id = self
+                .contexts
+                .borrow()
+                .get(&key)
+                .map(|state| state.context_id.clone());
+            self.commit_preedit_literally(key);
+            if let Some(context_id) = context_id {
+                self.publish_ended_view(&context_id, revision);
+            }
+            self.forget_context(key);
+            tsf_debug("key ended the composition; the host keeps the key");
+        }
+
+        /// Publishes one ended view so the candidate window hides with its
+        /// composition.
+        ///
+        /// Every path that ends a composition publishes this: the window layer
+        /// derives show and hide from `visible`, so a path that only clears
+        /// bridge state would leave the candidates on screen.
+        fn publish_ended_view(&self, context_id: &str, revision: u64) {
+            let Ok(snapshot) =
+                candidate_snapshot(&ended_view(revision), context_id, ScreenRect::default())
+            else {
+                return;
+            };
+            if let Some(transport) = self.transport.borrow().as_ref() {
+                let _ = transport.send_snapshot(snapshot);
+            }
+        }
+
+        /// Forgets one backend session without a round trip.
+        ///
+        /// `Attach` is idempotent and resets a context to an idle session, so the
+        /// next key attaches a clean one and no request has to run on the key
+        /// path just to end a composition.
+        fn forget_context(&self, key: usize) {
+            if let Some(state) = self.contexts.borrow_mut().get_mut(&key) {
+                state.attached = false;
+                state.view = None;
+            }
+        }
+
+        /// Cached policy state for one context.
+        fn key_state(&self, key: usize) -> CompositionState {
+            self.contexts
+                .borrow()
+                .get(&key)
+                .map_or(CompositionState::default(), |state| {
+                    let view = state.view.as_ref();
+                    CompositionState {
+                        composing: state.composing(),
+                        page_ordinals: view
+                            .and_then(|view| view.candidates.iter().map(|item| item.ordinal).max())
+                            .unwrap_or(0),
+                        selected_ordinal: view
+                            .and_then(|view| {
+                                let selected = view.selected_candidate_id?;
+                                view.candidates
+                                    .iter()
+                                    .find(|item| item.id == selected)
+                                    .map(|item| item.ordinal)
+                            })
+                            .unwrap_or(0),
+                    }
+                })
+        }
+
+        /// Resolves one numbered candidate against the page the window shows.
+        fn candidate_id_at_ordinal(&self, key: usize, ordinal: u16) -> Option<u32> {
+            self.contexts
+                .borrow()
+                .get(&key)
+                .and_then(|state| state.view.as_ref())
+                .and_then(|view| {
+                    view.candidates
+                        .iter()
+                        .find(|candidate| candidate.ordinal == ordinal)
+                })
+                .map(|candidate| candidate.id)
+        }
+
+        /// Applies one claimed host key.
+        fn apply_host_action(&self, context: &ITfContext, key: usize, action: TsfAction) -> bool {
+            let engine_action = match action {
+                TsfAction::SelectCandidate { ordinal } => EngineAction::SelectCandidate { ordinal },
+                TsfAction::CommitCandidate { ordinal } => {
+                    let Some(candidate_id) = self.candidate_id_at_ordinal(key, ordinal) else {
+                        // The page no longer numbers that candidate, so the key
+                        // is one the profile cannot accept after all.
+                        self.end_composition_for_host(key);
+                        return false;
+                    };
+                    EngineAction::CommitCandidateId { candidate_id }
+                }
+                TsfAction::Key(stroke) => EngineAction::Key(stroke),
+                TsfAction::Backspace => EngineAction::Backspace,
+                TsfAction::Delete => EngineAction::Delete,
+                TsfAction::Commit => EngineAction::Commit,
+                TsfAction::Cancel => EngineAction::Cancel,
+                TsfAction::Page { delta } => EngineAction::Page { delta },
+            };
+            self.handle_action(context, key, engine_action)
         }
 
         /// Drops one backend session and clears the cached view.
@@ -552,8 +709,10 @@ mod windows_tsf {
                 Ok(anchor) => anchor,
                 Err(error) => {
                     tsf_error("RequestEditSession", &error);
+                    let revision = view.revision;
                     self.store_view(key, view);
                     self.commit_preedit_literally(key);
+                    self.publish_ended_view(&context_id, revision);
                     self.detach_context(key);
                     return false;
                 }
@@ -576,6 +735,9 @@ mod windows_tsf {
 
         /// Applies candidate-window actions on the TSF thread that owns the
         /// composition, so the host document is only touched from its own thread.
+        ///
+        /// Runs both from the key callbacks and from the wake window, so a click
+        /// lands immediately instead of waiting for the next key press.
         fn apply_pending_candidate_actions(&self) {
             let actions = self
                 .transport
@@ -586,6 +748,25 @@ mod windows_tsf {
             for action in actions {
                 self.apply_candidate_action(action);
             }
+        }
+
+        /// Marks this thread as inside one of our callbacks.
+        fn enter_callback(&self) -> CallbackGuard<'_> {
+            self.busy.set(true);
+            CallbackGuard(&self.busy)
+        }
+
+        /// Applies queued candidate actions for the wake window.
+        ///
+        /// Work is skipped while this thread is already inside a callback: a
+        /// message the host dispatches from inside a key callback must not start
+        /// a second edit session. Those actions stay queued for the next drain.
+        fn apply_woken_candidate_actions(&self) {
+            if self.busy.replace(true) {
+                return;
+            }
+            let _busy = CallbackGuard(&self.busy);
+            self.apply_pending_candidate_actions();
         }
 
         fn apply_candidate_action(&self, action: CandidateAction) {
@@ -609,12 +790,20 @@ mod windows_tsf {
                     revision,
                 } => (context_id, revision, EngineAction::Cancel),
             };
-            let key = self
-                .contexts
-                .borrow()
-                .iter()
-                .find_map(|(key, state)| (state.context_id == context_id).then_some(*key));
+            // The action names the revision the window rendered, so it applies
+            // only while that revision is still the one this context shows. A
+            // click that lost the race with a key event arrives after the
+            // composition is gone and would otherwise revive it.
+            let key = self.contexts.borrow().iter().find_map(|(key, state)| {
+                let current = state.attached
+                    && state
+                        .view
+                        .as_ref()
+                        .is_some_and(|view| view.revision == revision && view.composing);
+                (state.context_id == context_id && current).then_some(*key)
+            });
             let Some(key) = key else {
+                tsf_debug("candidate action dropped; the context no longer shows it");
                 return;
             };
             let response = {
@@ -641,10 +830,26 @@ mod windows_tsf {
             }
         }
 
+        /// Drops every backend session and takes the candidate surface off
+        /// screen, so a stopped text service cannot leave a window behind.
         fn detach_all(&self) {
             let keys: Vec<usize> = self.contexts.borrow().keys().copied().collect();
             for key in keys {
+                let context_id = self
+                    .contexts
+                    .borrow()
+                    .get(&key)
+                    .map(|state| state.context_id.clone());
+                let revision = self.cached_revision(key);
+                let composing = self.composing(key);
                 self.detach_context(key);
+                // `Deactivate` drops the transport right after this, so the
+                // hide has to be published while it is still running.
+                if composing {
+                    if let Some(context_id) = context_id {
+                        self.publish_ended_view(&context_id, revision);
+                    }
+                }
             }
         }
 
@@ -664,12 +869,14 @@ mod windows_tsf {
             thread_id: u32,
         ) -> windows::core::Result<()> {
             tsf_debug("Activate entered");
+            self.notifier.borrow_mut().take();
             self.transport.borrow_mut().take();
             self.engine.borrow_mut().take();
             self.thread_manager.borrow_mut().take();
             self.contexts.borrow_mut().clear();
             self.generation.set(0);
             self.thread_id.set(thread_id);
+            self.busy.set(false);
             ensure_runtime_processes();
 
             let manager = thread_manager.ok()?.clone();
@@ -689,6 +896,25 @@ mod windows_tsf {
                         error.raw_os_error().unwrap_or_default()
                     ));
                 }
+            }
+            // The wake window is what makes a candidate click apply at once: the
+            // HTTP worker posts it, and the host's message pump dispatches the
+            // callback on this thread, the only thread allowed to edit the
+            // contexts this service owns. Without it a click still applies, but
+            // only when the next key event drains the queue.
+            let state = Rc::clone(&self.state);
+            match ThreadNotifier::create(move || state.apply_woken_candidate_actions()) {
+                Some(notifier) => {
+                    let waker = notifier.waker();
+                    if let Some(transport) = self.transport.borrow().as_ref() {
+                        transport.set_action_waker(move || {
+                            waker.wake();
+                        });
+                    }
+                    self.notifier.borrow_mut().replace(notifier);
+                    tsf_debug("candidate wake window ready");
+                }
+                None => tsf_debug("candidate wake window unavailable; clicks wait for a key"),
             }
             match EngineClient::start(self.client_id.clone(), None) {
                 Ok(client) => {
@@ -718,6 +944,10 @@ mod windows_tsf {
 
         fn Deactivate(&self) -> windows::core::Result<()> {
             tsf_debug("Deactivate entered");
+            // Drop the wake window first, so a message that is already queued
+            // cannot apply an action while the transport is being torn down.
+            self.notifier.borrow_mut().take();
+            self.busy.set(false);
             self.detach_all();
             self.transport.borrow_mut().take();
             self.engine.borrow_mut().take();
@@ -743,23 +973,32 @@ mod windows_tsf {
             wparam: windows::Win32::Foundation::WPARAM,
             lparam: windows::Win32::Foundation::LPARAM,
         ) -> windows::core::Result<windows::core::BOOL> {
-            // Side-effect-free for healthy sessions: the answer comes from the
-            // cached composition state, never from an inter-process round trip.
-            // The reconciliation pass only reacts to a backend that went away.
+            // The answer comes from the cached composition state, never from an
+            // inter-process round trip. The reconciliation pass only reacts to a
+            // backend that went away.
+            let _busy = self.enter_callback();
             self.reconcile();
             let Ok(context) = context.ok() else {
                 return Ok(false.into());
             };
             let event = normalize_key(wparam, lparam);
-            let Some(action) = action_for_key(event) else {
-                return Ok(false.into());
-            };
-            if !self.engine_connected() {
-                tsf_debug("engine unavailable; key passed through");
-                return Ok(false.into());
-            }
             let key = context_key(context);
-            Ok(consumes(action, self.composing(key)).into())
+            match route_for_key(event, self.key_state(key)) {
+                KeyRoute::PassThrough => Ok(false.into()),
+                KeyRoute::Action(_) if !self.engine_connected() => {
+                    tsf_debug("engine unavailable; key passed through");
+                    Ok(false.into())
+                }
+                KeyRoute::Action(_) => Ok(true.into()),
+                KeyRoute::EndComposition => {
+                    // A key the profile cannot accept must not leave its
+                    // composition behind, and the host still owns the key: the
+                    // decision has to land in the test pass, because a sink that
+                    // refuses the key here is not asked again in `OnKeyDown`.
+                    self.end_composition_for_host(key);
+                    Ok(false.into())
+                }
+            }
         }
 
         fn OnTestKeyUp(
@@ -777,21 +1016,24 @@ mod windows_tsf {
             wparam: windows::Win32::Foundation::WPARAM,
             lparam: windows::Win32::Foundation::LPARAM,
         ) -> windows::core::Result<windows::core::BOOL> {
+            let _busy = self.enter_callback();
             self.reconcile();
             self.apply_pending_candidate_actions();
             let event = normalize_key(wparam, lparam);
             let context = context.ok()?.clone();
             let key = context_key(&context);
-            let Some(action) = action_for_key(event) else {
-                return Ok(false.into());
-            };
-            if !consumes(action, self.composing(key)) {
-                return Ok(false.into());
+            match route_for_key(event, self.key_state(key)) {
+                KeyRoute::PassThrough => Ok(false.into()),
+                KeyRoute::EndComposition => {
+                    // Hosts that ask again after a refused test pass land here;
+                    // ending an already ended composition is idempotent.
+                    self.end_composition_for_host(key);
+                    Ok(false.into())
+                }
+                KeyRoute::Action(action) => {
+                    Ok(self.apply_host_action(&context, key, action).into())
+                }
             }
-            if !self.handle_action(&context, key, action.into_action()) {
-                return Ok(false.into());
-            }
-            Ok(true.into())
         }
 
         fn OnKeyUp(
@@ -1010,9 +1252,16 @@ mod windows_tsf {
         _lparam: windows::Win32::Foundation::LPARAM,
     ) -> TsfKeyEvent {
         let virtual_key = u16::try_from(wparam.0).unwrap_or_default();
-        let unicode = ascii_from_virtual_key(virtual_key);
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        // The low-order bit of VK_CAPITAL is the toggle state, not the key state.
+        let capital = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
+        // The event reports the character the key actually types: only a
+        // lowercase letter is a code character, and CapsLock alone decides
+        // whether a letter starts a composition at all.
+        let unicode = letter_from_virtual_key(virtual_key, shift, capital)
+            .or_else(|| ascii_from_virtual_key(virtual_key));
         let mut modifiers = 0u16;
-        if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+        if shift {
             modifiers |= KeyModifiers::SHIFT;
         }
         if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
@@ -1028,17 +1277,8 @@ mod windows_tsf {
             virtual_key,
             unicode,
             modifiers: KeyModifiers(modifiers),
+            caps_lock: capital,
             timestamp_ms: 0,
-        }
-    }
-
-    fn ascii_from_virtual_key(virtual_key: u16) -> Option<char> {
-        if (b'A' as u16..=b'Z' as u16).contains(&virtual_key) {
-            char::from_u32(u32::from(virtual_key + 32))
-        } else if (b'0' as u16..=b'9' as u16).contains(&virtual_key) {
-            char::from_u32(u32::from(virtual_key))
-        } else {
-            None
         }
     }
 
@@ -1072,14 +1312,18 @@ mod windows_tsf {
             }
             let service: ITfTextInputProcessor = TextService {
                 _lifetime: ObjectLifetime::new(),
-                client_id: TextService::client_id(),
-                engine: RefCell::new(None),
-                generation: Cell::new(0),
-                contexts: RefCell::new(HashMap::new()),
-                thread_manager: RefCell::new(None),
-                thread_id: Cell::new(0),
-                transport: RefCell::new(None),
-                context_serial: Cell::new(0),
+                state: Rc::new(SharedState {
+                    client_id: SharedState::client_id(),
+                    engine: RefCell::new(None),
+                    generation: Cell::new(0),
+                    contexts: RefCell::new(HashMap::new()),
+                    thread_manager: RefCell::new(None),
+                    thread_id: Cell::new(0),
+                    transport: RefCell::new(None),
+                    context_serial: Cell::new(0),
+                    busy: Cell::new(false),
+                }),
+                notifier: RefCell::new(None),
             }
             .into();
             // SAFETY: the caller supplies a valid COM IID and output slot.

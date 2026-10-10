@@ -13,11 +13,25 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    AttachRequest, DetachRequest, EngineRequest, EngineResponse, HelloRequest, InputRequest,
-    SessionView, ENGINE_PROTOCOL_VERSION,
+    AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, HelloRequest,
+    InputRequest, KeyStrokeView, SessionView, ENGINE_PROTOCOL_VERSION,
 };
 use yivacy_tsf::engine_client::{EngineClient, EngineClientError};
-use yivacy_tsf::{action_for_key, consumes, TsfAction, TsfKeyEvent};
+use yivacy_tsf::{route_for_key, virtual_key, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
+
+/// The policy state of one composing session as the sink caches it.
+fn composing(page: &SessionView, selected_ordinal: u16) -> CompositionState {
+    CompositionState {
+        composing: page.composing,
+        page_ordinals: page
+            .candidates
+            .iter()
+            .map(|candidate| candidate.ordinal)
+            .max()
+            .unwrap_or(0),
+        selected_ordinal,
+    }
+}
 
 /// Keeps the channel budget generous so a loaded machine cannot flake the test.
 const TEST_TIMEOUT: Duration = Duration::from_secs(2);
@@ -186,14 +200,16 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
     let mut revision = attached.revision;
     let mut last = attached;
     for ch in ['s', 'h', 'u'] {
-        let action = action_for_key(TsfKeyEvent::text(ch)).expect("text keys map to an action");
-        assert!(consumes(action, last.composing));
+        let route = route_for_key(TsfKeyEvent::text(ch), composing(&last, 0));
+        let KeyRoute::Action(TsfAction::Key(stroke)) = route else {
+            panic!("a lowercase letter must be claimed");
+        };
         last = update(
             client
                 .request(&EngineRequest::Input(InputRequest {
                     context_id: context_id.clone(),
                     revision,
-                    action: action.into_action(),
+                    action: EngineAction::Key(stroke),
                 }))
                 .expect("input should be answered"),
         );
@@ -204,34 +220,49 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
     assert!(last.composing);
     assert!(!last.candidates.is_empty());
 
-    let select = action_for_key(TsfKeyEvent {
-        virtual_key: b'2' as u16,
-        ..TsfKeyEvent::default()
-    })
-    .expect("digit keys map to a selection");
-    assert!(matches!(select, TsfAction::SelectCandidate { ordinal: 2 }));
+    // An arrow picks a candidate without committing it: the highlight is what
+    // the candidate window renders as selected.
+    let route = route_for_key(
+        TsfKeyEvent {
+            virtual_key: virtual_key::DOWN,
+            ..TsfKeyEvent::default()
+        },
+        composing(&last, 0),
+    );
+    let KeyRoute::Action(TsfAction::SelectCandidate { ordinal }) = route else {
+        panic!("an arrow picks a candidate");
+    };
+    assert_eq!(
+        ordinal, 2,
+        "one arrow step moves off the implicit first row"
+    );
     let selected = update(
         client
             .request(&EngineRequest::Input(InputRequest {
                 context_id: context_id.clone(),
                 revision,
-                action: select.into_action(),
+                action: EngineAction::SelectCandidate { ordinal },
             }))
             .expect("selection should be answered"),
     );
     assert!(selected.selected_candidate_id.is_some());
+    assert!(selected.composing);
 
-    let commit = action_for_key(TsfKeyEvent {
-        virtual_key: 0x0d,
-        ..TsfKeyEvent::default()
-    })
-    .expect("enter maps to commit");
+    // Enter commits the picked candidate.
+    let route = route_for_key(
+        TsfKeyEvent {
+            virtual_key: virtual_key::ENTER,
+            ..TsfKeyEvent::default()
+        },
+        composing(&selected, 2),
+    );
+    assert_eq!(route, KeyRoute::Action(TsfAction::Commit));
     let committed = update(
         client
             .request(&EngineRequest::Input(InputRequest {
                 context_id: context_id.clone(),
                 revision: selected.revision,
-                action: commit.into_action(),
+                action: EngineAction::Commit,
             }))
             .expect("commit should be answered"),
     );
@@ -242,6 +273,58 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
         Some("数".encode_utf16().collect::<Vec<_>>())
     );
     assert!(committed.candidates.is_empty());
+
+    // A number key commits its candidate directly, resolving the ordinal the
+    // same way the sink does.
+    let mut last = committed;
+    revision = last.revision;
+    for ch in ['s', 'h', 'u'] {
+        let route = route_for_key(TsfKeyEvent::text(ch), composing(&last, 0));
+        let KeyRoute::Action(TsfAction::Key(stroke)) = route else {
+            panic!("a lowercase letter must be claimed");
+        };
+        last = update(
+            client
+                .request(&EngineRequest::Input(InputRequest {
+                    context_id: context_id.clone(),
+                    revision,
+                    action: EngineAction::Key(stroke),
+                }))
+                .expect("input should be answered"),
+        );
+        revision = last.revision;
+    }
+    let route = route_for_key(
+        TsfKeyEvent {
+            virtual_key: b'1' as u16,
+            ..TsfKeyEvent::default()
+        },
+        composing(&last, 0),
+    );
+    let KeyRoute::Action(TsfAction::CommitCandidate { ordinal }) = route else {
+        panic!("a number key commits the candidate it numbers");
+    };
+    assert_eq!(ordinal, 1);
+    let candidate_id = last
+        .candidates
+        .iter()
+        .find(|candidate| candidate.ordinal == ordinal)
+        .expect("the page numbers that candidate")
+        .id;
+    let committed = update(
+        client
+            .request(&EngineRequest::Input(InputRequest {
+                context_id: context_id.clone(),
+                revision,
+                action: EngineAction::CommitCandidateId { candidate_id },
+            }))
+            .expect("commit should be answered"),
+    );
+    assert!(committed.end_composition);
+    assert_eq!(
+        committed.commit_utf16,
+        Some("书".encode_utf16().collect::<Vec<_>>())
+    );
 
     let status = client
         .request(&EngineRequest::Status)
@@ -290,9 +373,7 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
             .request(&EngineRequest::Input(InputRequest {
                 context_id: context_id.clone(),
                 revision: 0,
-                action: action_for_key(TsfKeyEvent::text('s'))
-                    .expect("key maps")
-                    .into_action(),
+                action: EngineAction::Key(KeyStrokeView::text('s')),
             }))
             .expect("input should be answered"),
     );

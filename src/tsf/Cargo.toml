@@ -13,7 +13,9 @@ serde.workspace = true
 yivacy-ipc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
+# `Win32_Graphics_Gdi` carries the window-class bindings (`WNDCLASSW`,
+# `RegisterClassW`) the wake window needs, not a drawing dependency.
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 windows-core.workspace = true
 
 [lints]

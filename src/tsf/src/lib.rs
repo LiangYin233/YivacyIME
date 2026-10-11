@@ -1716,15 +1716,15 @@ mod windows_tsf {
         let logs_dir = crate::data::root();
         let _ = crate::data::ensure_layout(&logs_dir);
         let engine_ready = runtime_http_ready(ENGINE_HTTP_ADDR);
-        let engine_path = directory.join("yivacy-engine.exe");
+        let server_path = directory.join("yivacy-server.exe");
         runtime_log(&format!(
-            "engine path={} exists={} endpoint_ready={}",
-            engine_path.display(),
-            engine_path.is_file(),
+            "server path={} exists={} endpoint_ready={}",
+            server_path.display(),
+            server_path.is_file(),
             engine_ready
         ));
-        if !engine_ready && engine_path.is_file() {
-            let log_path = crate::data::logs_dir(&logs_dir).join("engine.log");
+        if !engine_ready && server_path.is_file() {
+            let log_path = crate::data::logs_dir(&logs_dir).join("server.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1736,7 +1736,7 @@ mod windows_tsf {
             let result = match (stdout, stderr) {
                 (Ok(stdout), Ok(stderr)) => {
                     let runtime_config = crate::data::read_runtime_config(&logs_dir).ok().flatten();
-                    let mut command = Command::new(&engine_path);
+                    let mut command = Command::new(&server_path);
                     command
                         .arg("--log")
                         .arg(&log_path)

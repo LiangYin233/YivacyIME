@@ -6,7 +6,7 @@
 .DESCRIPTION
     TypeScript, CSS and HTML changes are picked up by the Vite dev server without
     any restart. This script is for the Rust side of the window or for a clean
-    reload, and it never touches ctfmon or the engine process.
+    reload, and it never touches ctfmon or the server process.
 
     This stages an embedded development-profile build: it first builds the Vite page into
     src\ui\dist, then enables Tauri custom-protocol so the staged executable loads
@@ -89,6 +89,6 @@ if ($elevated) {
     Write-Output "candidate window started (pid $(Get-Process yivacy-ui -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id))"
 }
 
-Write-Output "changed part: candidate window only - ctfmon and the engine process keep running"
+Write-Output "changed part: candidate window only - ctfmon and the server process keep running"
 Write-Output "TypeScript/CSS changes apply through Vite HMR without any restart."
 Write-Output "note: this is a development build; run cargo xtask package to stage the production window"

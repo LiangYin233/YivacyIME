@@ -10,7 +10,7 @@ Do not rebuild `artifacts/` after every individual file edit. Finish the related
 cargo xtask package
 ```
 
-This rebuilds the engine, TSF bridge, `yivacy-ui`, CLI, installer, and packaged icons, then stages the complete runtime in `artifacts/`.
+This rebuilds the engine server (`yivacy-server` plus the algorithm library `yivacy-core` it links), TSF bridge, `yivacy-ui`, CLI, installer, and packaged icons, then stages the complete runtime in `artifacts/`.
 
 For an iteration that changes only the candidate UI, the development staging command may be used while working:
 
@@ -36,7 +36,7 @@ After refreshing artifacts:
 1. Check that the expected files exist in `artifacts/`.
 2. Check `artifacts/manifest.json` and confirm its hashes and `git_dirty` state reflect the current build.
 3. For icon changes, compare the packaged icon files with the source assets and verify that the rebuilt `yivacy-ui.exe` embeds the intended icon.
-4. Run the relevant tests and checks, at minimum the focused package tests for the changed component.
+4. Run the relevant tests and checks, at minimum the focused package tests for the changed component. `cargo xtask check-boundaries` must pass: the engine server links only `yivacy-ipc` and `yivacy-core`, and the algorithm library stays platform-neutral.
 5. Check `git status` before committing. Generated files under `artifacts/` are normally ignored, but the packaged output must still be refreshed locally.
 
 ## Runtime and registration

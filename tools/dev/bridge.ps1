@@ -109,5 +109,5 @@ if ($Activate) {
 }
 
 Write-Output "ctfmon restarts on demand. Host applications must be restarted (or sign out and back in) before they load this build."
-Write-Output "changed part: TSF bridge only - the engine process and the candidate window keep running"
+Write-Output "changed part: TSF bridge only - the server process and the candidate window keep running"
 Write-Output "note: artifacts\manifest.json still describes the last packaged build"

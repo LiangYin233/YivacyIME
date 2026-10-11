@@ -27,7 +27,7 @@ if (-not (Test-Elevated) -and -not $TaskName) {
     exit 0
 }
 
-foreach ($name in @("yivacy-engine", "yivacy-ui")) {
+foreach ($name in @("yivacy-server", "yivacy-ui")) {
     Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 Start-Sleep -Milliseconds 400

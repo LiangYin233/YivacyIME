@@ -26,7 +26,7 @@ fn protocol_versions_come_from_the_contract_sources() {
 #[test]
 fn manifest_records_profile_protocols_and_files() {
     let entries = [
-        entry("engine", "yivacy-engine.exe"),
+        entry("server", "yivacy-server.exe"),
         entry("tsf", "yivacy_tsf.dll"),
         entry("installer", "install.ps1"),
     ];
@@ -47,7 +47,7 @@ fn manifest_records_profile_protocols_and_files() {
     assert_eq!(manifest["protocols"]["candidate"], 2);
     assert_eq!(manifest["files"][1]["path"], "yivacy_tsf.dll");
     assert_eq!(manifest["files"][1]["bytes"], 42);
-    assert_eq!(manifest["files"][0]["part"], "engine");
+    assert_eq!(manifest["files"][0]["part"], "server");
     assert_eq!(manifest["files"][2]["path"], "install.ps1");
     assert_eq!(manifest["built_ms"], built_ms);
     assert_eq!(manifest["git_head"], "d089394");
@@ -119,5 +119,84 @@ fn the_install_script_template_is_versioned_and_written_with_a_header() {
     assert!(
         template.contains("yivacy-ui.exe"),
         "the script starts the window"
+    );
+}
+
+/// The manifests the boundary guard reads are the repository's own, so the
+/// guard is tested against the real files rather than a fixture that can drift.
+#[test]
+fn the_server_manifest_links_the_contract_and_the_algorithm_library_only() {
+    let root = workspace_root().expect("repository root is discoverable");
+    let manifest = std::fs::read_to_string(root.join(super::SERVER_MANIFEST))
+        .expect("the server manifest is tracked");
+    assert!(
+        !super::manifest_sections(&manifest).any(|section| section == "lib"),
+        "the engine server must stay a binary"
+    );
+    super::check_manifest_dependencies(&manifest, super::SERVER_ALLOWED, "the engine server")
+        .expect("the server links yivacy-ipc and yivacy-core only");
+    assert!(
+        root.join("src/server/src/main.rs").is_file(),
+        "the server keeps its binary entry point"
+    );
+}
+
+#[test]
+fn the_algorithm_library_manifest_has_no_platform_section() {
+    let root = workspace_root().expect("repository root is discoverable");
+    let manifest = std::fs::read_to_string(root.join(super::CORE_MANIFEST))
+        .expect("the algorithm library manifest is tracked");
+    assert!(
+        !super::manifest_sections(&manifest).any(|section| section.starts_with("target.")),
+        "the algorithm library must stay platform-neutral"
+    );
+    super::check_manifest_dependencies(&manifest, super::CORE_ALLOWED, "the algorithm library")
+        .expect("the library links algorithm crates only");
+}
+
+#[test]
+fn dependency_manifests_are_read_per_section() {
+    let manifest = r#"
+[package]
+name = "yivacy-server"
+
+[dependencies]
+yivacy-ipc.workspace = true
+yivacy-core = { path = "../engine/yivacy-core" }
+
+[dev-dependencies]
+yivacy-dict = { path = "../engine/yivacy-dict" }
+"#;
+    assert_eq!(
+        super::manifest_dependencies(manifest),
+        vec![
+            ("dependencies".to_owned(), "yivacy-ipc".to_owned()),
+            ("dependencies".to_owned(), "yivacy-core".to_owned()),
+            ("dev-dependencies".to_owned(), "yivacy-dict".to_owned()),
+        ]
+    );
+    // Test-only entries never reach the packaged artifact, so they are allowed
+    // even when the shipped allowlist would reject them.
+    super::check_manifest_dependencies(manifest, super::SERVER_ALLOWED, "the engine server")
+        .expect("only shipped dependencies are checked");
+}
+
+#[test]
+fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
+    let manifest = "[dependencies]\nyivacy-ipc.workspace = true\nyivacy-runtime.workspace = true\n";
+    let error =
+        super::check_manifest_dependencies(manifest, super::SERVER_ALLOWED, "the engine server")
+            .expect_err("an algorithm crate must not be a server dependency");
+    assert!(error.contains("yivacy-runtime"), "{error}");
+
+    let library = "[dependencies]\nyivacy-runtime.workspace = true\n\n[target.'cfg(windows)'.dependencies]\nwindows.workspace = true\n";
+    assert!(
+        super::check_manifest_dependencies(library, super::CORE_ALLOWED, "the algorithm library")
+            .is_err(),
+        "a platform crate must not be an algorithm library dependency"
+    );
+    assert!(
+        super::manifest_sections(library).any(|section| section.starts_with("target.")),
+        "the target section is visible to the platform-neutral guard"
     );
 }

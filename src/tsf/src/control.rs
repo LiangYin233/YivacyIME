@@ -96,14 +96,14 @@ fn apply(
     if data::write_runtime_config(&root, &data_config).is_err() {
         return failed(request_id, config.generation);
     }
-    let _ = stop_engine();
-    wait_engine(false, Duration::from_secs(2));
-    let engine_path = directory.join("yivacy-engine.exe");
-    if !engine_path.is_file() {
+    let _ = stop_server();
+    wait_server(false, Duration::from_secs(2));
+    let server_path = directory.join("yivacy-server.exe");
+    if !server_path.is_file() {
         return failed(request_id, config.generation);
     }
-    let log_path = data::logs_dir(&root).join("engine.log");
-    let mut command = Command::new(engine_path);
+    let log_path = data::logs_dir(&root).join("server.log");
+    let mut command = Command::new(server_path);
     command
         .arg("--profile")
         .arg(&config.profile_id)
@@ -126,7 +126,7 @@ fn apply(
     if spawned.is_err() {
         return failed(request_id, config.generation);
     }
-    if !wait_engine(true, Duration::from_secs(3)) {
+    if !wait_server(true, Duration::from_secs(3)) {
         return failed(request_id, config.generation);
     }
     ControlResponse {
@@ -150,7 +150,7 @@ fn failed(request_id: String, generation: u64) -> ControlResponse {
     }
 }
 
-fn wait_engine(ready: bool, timeout: Duration) -> bool {
+fn wait_server(ready: bool, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         let connected = TcpStream::connect_timeout(
@@ -167,7 +167,7 @@ fn wait_engine(ready: bool, timeout: Duration) -> bool {
         thread::sleep(Duration::from_millis(40));
     }
 }
-fn stop_engine() -> std::io::Result<()> {
+fn stop_server() -> std::io::Result<()> {
     let mut stream = TcpStream::connect(ENGINE_HTTP_ADDR)?;
     let body = br#"{"kind":"shutdown"}"#;
     write!(stream, "POST /engine HTTP/1.1\r\nHost: localhost\r\nX-Yivacy-Client: runtime-control\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;

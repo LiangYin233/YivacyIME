@@ -1,4 +1,10 @@
 //! Local HTTP transport for the engine channel.
+//!
+//! This module is the whole of the server side: it binds the loopback endpoint,
+//! parses bounded HTTP requests, gives every client one stable connection
+//! identity, and routes decoded `EngineRequest` values to the algorithm
+//! library's backend on its own thread. It reads no dictionary, keeps no
+//! session, and knows nothing about ranking.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,12 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use crate::host::{ConnectionId, EngineHost};
+use yivacy_core::{Backend, ConnectionId};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, validate_client_id, EngineRequest,
     EngineResponse, ENGINE_HTTP_ADDR, MAX_ENGINE_FRAME_BYTES,
 };
-use yivacy_runtime::Engine;
 
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_millis(5_000);
 const HTTP_HEADER_LIMIT: usize = 16 * 1024;
@@ -93,7 +98,7 @@ impl Logger {
         Self { path }
     }
     fn log(&self, message: &str) {
-        let line = format!("Yivacy engine {message}");
+        let line = format!("Yivacy server {message}");
         println!("{line}");
         if let Some(path) = &self.path {
             if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -107,13 +112,7 @@ impl Logger {
     }
 }
 
-pub fn serve(
-    engine: Engine,
-    profile_id: String,
-    pack_id: Option<String>,
-    engine_build: String,
-    options: ServerOptions,
-) -> Result<(), ServerError> {
+pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError> {
     let logger = Logger::new(options.log_path);
     let listener = TcpListener::bind(if options.address.is_empty() {
         ENGINE_HTTP_ADDR
@@ -139,16 +138,9 @@ pub fn serve(
     let flag = Arc::clone(&alive);
     let host_logger = logger.clone();
     thread::Builder::new()
-        .name("yivacy-engine-host".to_owned())
+        .name("yivacy-server-host".to_owned())
         .spawn(move || {
-            run_host(
-                engine,
-                profile_id,
-                pack_id,
-                engine_build,
-                host_rx,
-                host_logger,
-            );
+            run_backend(backend, host_rx, host_logger);
             flag.store(false, Ordering::Release);
         })?;
     for incoming in listener.incoming() {
@@ -166,21 +158,13 @@ pub fn serve(
         let log = logger.clone();
         let connection_clients = Arc::clone(&clients);
         thread::Builder::new()
-            .name("yivacy-engine-http".to_owned())
+            .name("yivacy-server-http".to_owned())
             .spawn(move || serve_connection(stream, tx, log, connection_clients))?;
     }
     Err(ServerError::HostStopped)
 }
 
-fn run_host(
-    engine: Engine,
-    profile_id: String,
-    pack_id: Option<String>,
-    engine_build: String,
-    rx: Receiver<HostMessage>,
-    logger: Logger,
-) {
-    let mut host = EngineHost::new(engine, profile_id, pack_id, engine_build);
+fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) {
     while let Ok(message) = rx.recv() {
         let HostMessage::Request {
             connection,
@@ -188,7 +172,7 @@ fn run_host(
             reply,
         } = message;
         let shutdown = matches!(request, EngineRequest::Shutdown);
-        let response = host.handle(connection, request);
+        let response = backend.handle(connection, request);
         let _ = reply.send(response);
         if shutdown {
             logger.log("shutdown requested by a client");

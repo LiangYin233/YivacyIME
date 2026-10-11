@@ -1,18 +1,20 @@
 //! End-to-end engine-channel test against the real backend over local HTTP.
 //!
-//! The test spawns `yivacy-engine.exe` on an OS-assigned HTTP port, drives the
+//! The test spawns `yivacy-server.exe` on an OS-assigned HTTP port, drives the
 //! documented request/response sequence over one keep-alive connection, and
 //! checks the restart path the TSF bridge relies on: a restarted engine has no
 //! sessions, so a stale context must be re-attached before it accepts input
 //! again.
 //!
-//! It runs only on Windows, where the engine binary is built.
+//! It runs only on Windows, where the server binary is built.
 
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
@@ -220,13 +222,28 @@ fn retryable(error: &std::io::Error) -> bool {
     )
 }
 
+/// A private data root per server.
+///
+/// The server would otherwise open the machine's real learning store, which
+/// makes a test depend on what earlier runs committed.
+fn temp_data_root() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    std::env::temp_dir().join(format!(
+        "yivacy-server-http-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 /// Starts one engine on an OS-assigned port and returns it with that address.
 ///
 /// Asking the engine to bind port 0 and report the chosen address removes the
 /// port-probe race that fixed test ports suffer from.
 fn spawn_engine() -> (Child, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_yivacy-engine"))
-        .args(["--address", "127.0.0.1:0"])
+    let data_root = temp_data_root();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yivacy-server"))
+        .args(["--address", "127.0.0.1:0", "--data-dir"])
+        .arg(&data_root)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -367,7 +384,7 @@ fn engine_restart_drops_sessions_and_requires_reattach() {
 #[test]
 fn second_engine_on_the_same_address_reports_a_busy_endpoint() {
     let harness = Harness::start();
-    let status = Command::new(env!("CARGO_BIN_EXE_yivacy-engine"))
+    let status = Command::new(env!("CARGO_BIN_EXE_yivacy-server"))
         .args(["--address", &harness.address])
         .stdout(Stdio::null())
         .stderr(Stdio::null())

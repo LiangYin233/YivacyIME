@@ -1,0 +1,20 @@
+[package]
+name = "yivacy-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+# The product's engine server is a binary and nothing else: it links the
+# algorithm library, so there is no library target here for another crate to
+# depend on. `cargo xtask check-boundaries` enforces both halves of that rule.
+[[bin]]
+name = "yivacy-server"
+path = "src/main.rs"
+
+[dependencies]
+yivacy-ipc.workspace = true
+yivacy-core.workspace = true
+
+[lints]
+workspace = true

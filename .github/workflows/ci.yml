@@ -38,5 +38,5 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Check Windows TSF target
         run: cargo check --target x86_64-pc-windows-msvc -p yivacy-tsf --locked
-      - name: Check backend target
-        run: cargo check --target x86_64-pc-windows-msvc -p yivacy-engine --locked
+      - name: Check engine server target
+        run: cargo check --target x86_64-pc-windows-msvc -p yivacy-server --locked

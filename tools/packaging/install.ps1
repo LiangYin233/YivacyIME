@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $source = $PSScriptRoot
 $installedRoot = Join-Path $env:LOCALAPPDATA "YivacyIME\bin"
 $cliName = "yivacy.exe"
-$engineName = "yivacy-engine.exe"
+$serverName = "yivacy-server.exe"
 $dllName = "yivacy_tsf.dll"
 $windowName = "yivacy-ui.exe"
 $logoIconName = "assets\logo.ico"
@@ -17,7 +17,7 @@ $zhIconName = "assets\yivacy-zh.ico"
 $enIconName = "assets\yivacy-en.ico"
 $uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
-$packageFiles = @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
+$packageFiles = @($serverName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
 $installScriptName = "install.ps1"
 
 function Test-Elevated {
@@ -55,7 +55,7 @@ function Get-RegisteredDll {
 }
 
 function Stop-ProductRuntime {
-    foreach ($name in @("yivacy-engine", "yivacy-ui")) {
+    foreach ($name in @("yivacy-server", "yivacy-ui")) {
         Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 300
@@ -76,19 +76,19 @@ function Test-LocalEndpoint {
 }
 
 function Write-RuntimeDiagnostics {
-    $engineReady = Test-LocalEndpoint "127.0.0.1:27990"
+    $serverReady = Test-LocalEndpoint "127.0.0.1:27990"
     $candidateReady = Test-LocalEndpoint "127.0.0.1:27991"
     $controlReady = Test-LocalEndpoint "127.0.0.1:27992"
-    $engine = Get-Process -Name "yivacy-engine" -ErrorAction SilentlyContinue
+    $server = Get-Process -Name "yivacy-server" -ErrorAction SilentlyContinue
     $window = Get-Process -Name "yivacy-ui" -ErrorAction SilentlyContinue
-    Write-Output ("runtime engine={0} (process={1}), ui={2} (process={3}), control={4}" -f `
-        $(if ($engineReady) { "listening" } else { "closed" }),
-        $(if ($engine) { "running" } else { "missing" }),
+    Write-Output ("runtime server={0} (process={1}), ui={2} (process={3}), control={4}" -f `
+        $(if ($serverReady) { "listening" } else { "closed" }),
+        $(if ($server) { "running" } else { "missing" }),
         $(if ($candidateReady) { "listening" } else { "closed" }),
         $(if ($window) { "running" } else { "missing" }),
         $(if ($controlReady) { "listening" } else { "closed" }))
-    if (-not $engineReady -or -not $candidateReady) {
-        Write-Output "TSF activated, but one or more runtime endpoints did not start; inspect %TEMP%\yivacy-engine.log and %TEMP%\yivacy-ui.log"
+    if (-not $serverReady -or -not $candidateReady) {
+        Write-Output "TSF activated, but one or more runtime endpoints did not start; inspect %TEMP%\yivacy-server.log and %TEMP%\yivacy-ui.log"
     }
 }
 
@@ -258,7 +258,7 @@ if ($runtimeRoot -eq $installedRoot) {
     Remove-LegacyVersionDirectories
 }
 Write-Output "activated Yivacy Pinyin from $runtimeRoot"
-Write-Output "the TSF bridge will start the engine and candidate window from this directory"
+Write-Output "the TSF bridge will start the server and candidate window from this directory"
 Remove-SetupTask
 if (-not $TaskName) {
     Write-Output "press any key to exit"

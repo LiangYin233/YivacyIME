@@ -59,20 +59,20 @@ if (Test-Path $manifestPath) {
     Write-Output "no manifest.json yet - run cargo xtask package to build the full product"
 }
 
-Write-StagedFile "engine" "yivacy-engine.exe" $manifestTime
+Write-StagedFile "server" "yivacy-server.exe" $manifestTime
 Write-StagedFile "bridge" "yivacy_tsf.dll" $manifestTime
 Write-StagedFile "window" "yivacy-ui.exe" $manifestTime
 Write-StagedFile "cli" "yivacy.exe" $manifestTime
 
 Write-Output ""
 Write-Output "== processes =="
-$engine = Get-Process yivacy-engine -ErrorAction SilentlyContinue
-if ($engine) {
-    foreach ($process in $engine) {
-        Write-Output ("engine    pid {0}, started {1}, {2}" -f $process.Id, $process.StartTime, $process.Path)
+$server = Get-Process yivacy-server -ErrorAction SilentlyContinue
+if ($server) {
+    foreach ($process in $server) {
+        Write-Output ("server    pid {0}, started {1}, {2}" -f $process.Id, $process.StartTime, $process.Path)
     }
 } else {
-    Write-Output "engine    not running (the TSF bridge passes keys to the host)"
+    Write-Output "server    not running (the TSF bridge passes keys to the host)"
 }
 
 $ctfmon = Get-Process ctfmon -ErrorAction SilentlyContinue

@@ -13,7 +13,8 @@ members = [
     "src/engine/yivacy-compile",
     "src/engine/yivacy-runtime",
     "src/engine/yivacy-ffi",
-    "src/engine/yivacy-engine",
+    "src/engine/yivacy-core",
+    "src/server",
     "src/tsf",
     "tools/yivacy-harness",
     "tools/yivacy-harness-cli",
@@ -33,7 +34,8 @@ default-members = [
     "src/engine/yivacy-compile",
     "src/engine/yivacy-runtime",
     "src/engine/yivacy-ffi",
-    "src/engine/yivacy-engine",
+    "src/engine/yivacy-core",
+    "src/server",
     "src/tsf",
     "tools/yivacy-harness",
     "tools/yivacy-harness-cli",
@@ -59,7 +61,8 @@ yivacy-runtime = { path = "src/engine/yivacy-runtime", version = "0.1.0" }
 yivacy-user = { path = "src/engine/yivacy-user", version = "0.1.0" }
 yivacy-data = { path = "src/engine/yivacy-data", version = "0.1.0" }
 yivacy-ffi = { path = "src/engine/yivacy-ffi", version = "0.1.0" }
-yivacy-engine = { path = "src/engine/yivacy-engine", version = "0.1.0" }
+yivacy-core = { path = "src/engine/yivacy-core", version = "0.1.0" }
+yivacy-server = { path = "src/server", version = "0.1.0" }
 yivacy-tsf = { path = "src/tsf", version = "0.1.0" }
 yivacy-ipc = { path = "src/shared/ipc", version = "0.1.0" }
 yivacy-harness = { path = "tools/yivacy-harness", version = "0.1.0" }

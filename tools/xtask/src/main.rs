@@ -24,7 +24,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
-            println!("dependency boundaries hold: the TSF bridge and the candidate window compile against yivacy-ipc only");
+            println!("dependency boundaries hold: the bridge and the window compile against yivacy-ipc only, the server links yivacy-ipc plus the algorithm library, and the algorithm library stays platform-neutral");
             Ok(0)
         }
         [command] if command == "test-core" => {
@@ -134,13 +134,17 @@ fn run(args: Vec<String>) -> Result<i32, String> {
 }
 
 /// Folder that holds the built product. It is also the single runtime location:
-/// the registered bridge DLL, the backend process, and the window all run from
+/// the registered bridge DLL, the server process, and the window all run from
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
 /// Frontend root (Tauri project plus Vite sources).
 const FRONTEND_DIR: &str = "src/ui";
 /// Frontend manifest checked by the dependency boundary guard.
 const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
+/// Windows engine server manifest: transport only, algorithm linked as a library.
+const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
+/// Algorithm library manifest: the input method as a platform-neutral library.
+const CORE_MANIFEST: &str = "src/engine/yivacy-core/Cargo.toml";
 /// Versioned register/install/run script copied into the packaged folder.
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 /// Name the install script gets inside the packaged folder.
@@ -184,9 +188,9 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
     if !debug {
         backend_args.push("--release");
     }
-    let mut engine_args = backend_args.clone();
-    engine_args.extend(["-p", "yivacy-engine", "-p", "yivacy-cli"]);
-    let code = run_cargo(root, &engine_args)?;
+    let mut server_args = backend_args.clone();
+    server_args.extend(["-p", "yivacy-server", "-p", "yivacy-cli"]);
+    let code = run_cargo(root, &server_args)?;
     if code != 0 {
         return Ok(code);
     }
@@ -350,9 +354,9 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     vec![
         Artifact {
-            part: "engine",
-            name: "yivacy-engine.exe",
-            source: vec!["target".into(), profile.into(), "yivacy-engine.exe".into()],
+            part: "server",
+            name: "yivacy-server.exe",
+            source: vec!["target".into(), profile.into(), "yivacy-server.exe".into()],
         },
         Artifact {
             part: "tsf",
@@ -623,14 +627,36 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-profile",
     "yivacy-user",
     "yivacy-compile",
-    "yivacy-engine",
+    "yivacy-core",
+    "yivacy-server",
     "yivacy-harness",
 ];
 
-/// Bridge crates that must never enter the backend service.
-const ENGINE_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
+/// Bridge crates that must never enter the engine server.
+const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
-/// Verifies the three-part dependency seam before anything is built.
+/// Crates the engine server links: the wire contract and the algorithm library.
+///
+/// The server is a transport, so anything else — an algorithm crate, a GUI
+/// crate, a platform crate — would move product logic back into the process a
+/// user restarts just to apply an algorithm change.
+const SERVER_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-core"];
+
+/// Crates the algorithm library links: algorithm and data crates only.
+///
+/// It is the input method as a library, so it stays platform-neutral: no
+/// platform binding, no transport, and no dependency on the server process.
+const CORE_ALLOWED: &[&str] = &[
+    "yivacy-data",
+    "yivacy-dict",
+    "yivacy-ipc",
+    "yivacy-pack",
+    "yivacy-runtime",
+    "yivacy-types",
+    "yivacy-user",
+];
+
+/// Verifies the dependency seams before anything is built.
 fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     let bridge = dependency_tree(root, "yivacy-tsf")?;
     for forbidden in BRIDGE_FORBIDDEN {
@@ -647,17 +673,45 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         return Err("the TSF bridge must depend on yivacy-ipc".to_owned());
     }
 
-    let engine = dependency_tree(root, "yivacy-engine")?;
-    for forbidden in ENGINE_FORBIDDEN {
-        if engine
+    let server = dependency_tree(root, "yivacy-server")?;
+    for forbidden in SERVER_FORBIDDEN {
+        if server
             .iter()
             .any(|line| line.starts_with(&format!("{forbidden} v")))
         {
+            return Err(format!("the engine server must not depend on {forbidden}"));
+        }
+    }
+    for dependency in SERVER_ALLOWED {
+        if !server
+            .iter()
+            .any(|line| line.starts_with(&format!("{dependency} v")))
+        {
             return Err(format!(
-                "the backend service must not depend on {forbidden}"
+                "the engine server must link {dependency}: that seam is what keeps the algorithm a library"
             ));
         }
     }
+
+    // The server is a process, not a library: nothing may link it.
+    let server_manifest = read_manifest(root, SERVER_MANIFEST)?;
+    if manifest_sections(&server_manifest).any(|section| section == "lib") {
+        return Err(format!(
+            "the engine server must stay a binary; remove the [lib] target from {SERVER_MANIFEST}"
+        ));
+    }
+    check_manifest_dependencies(&server_manifest, SERVER_ALLOWED, "the engine server")?;
+
+    // The algorithm is the library, so it carries no platform-specific part.
+    let library_manifest = read_manifest(root, CORE_MANIFEST)?;
+    if let Some(section) =
+        manifest_sections(&library_manifest).find(|section| section.starts_with("target."))
+    {
+        return Err(format!(
+            "the algorithm library must stay platform-neutral; remove [{section}] from {CORE_MANIFEST}"
+        ));
+    }
+    check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the algorithm library")?;
 
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
@@ -677,6 +731,75 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Rejects every shipped dependency outside `allowed`.
+///
+/// Test-only sections are skipped: a `[dev-dependencies]` entry never reaches
+/// the packaged artifact.
+fn check_manifest_dependencies(
+    manifest: &str,
+    allowed: &[&str],
+    subject: &str,
+) -> Result<(), String> {
+    for (section, dependency) in manifest_dependencies(manifest) {
+        if section.ends_with("dev-dependencies") {
+            continue;
+        }
+        if !allowed.contains(&dependency.as_str()) {
+            return Err(format!(
+                "{subject} may only link {allowed:?}; {dependency} is declared in [{section}]"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_manifest(root: &Path, manifest: &str) -> Result<String, String> {
+    std::fs::read_to_string(root.join(manifest))
+        .map_err(|error| format!("could not read {manifest}: {error}"))
+}
+
+/// Section headers a manifest declares, in file order.
+fn manifest_sections(manifest: &str) -> impl Iterator<Item = String> + '_ {
+    manifest.lines().filter_map(|line| {
+        line.trim()
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+            .map(|section| section.trim().to_owned())
+    })
+}
+
+/// Every dependency a manifest declares, as `(section, crate)`.
+///
+/// A key may carry an inline table (`yivacy-ipc.workspace = true`), so only the
+/// text before the first dot is the crate name.
+fn manifest_dependencies(manifest: &str) -> Vec<(String, String)> {
+    let mut section = String::new();
+    let mut dependencies = Vec::new();
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(header) = line
+            .strip_prefix('[')
+            .and_then(|line| line.strip_suffix(']'))
+        {
+            section = header.trim().to_owned();
+            continue;
+        }
+        if !section.ends_with("dependencies") {
+            continue;
+        }
+        if let Some((key, _)) = line.split_once('=') {
+            let crate_name = key.trim().split('.').next().unwrap_or_default().trim();
+            if !crate_name.is_empty() {
+                dependencies.push((section.clone(), crate_name.to_owned()));
+            }
+        }
+    }
+    dependencies
 }
 
 fn dependency_tree(root: &Path, package: &str) -> Result<Vec<String>, String> {
@@ -752,10 +875,7 @@ fn workspace_root() -> Result<PathBuf, String> {
     manifest
         .ancestors()
         .find(|candidate| {
-            candidate.join("Cargo.toml").is_file()
-                && candidate
-                    .join(".agents/00-Yivacy-IME-方案续编索引.md")
-                    .is_file()
+            candidate.join("Cargo.toml").is_file() && candidate.join("AGENTS.md").is_file()
         })
         .map(Path::to_path_buf)
         .ok_or_else(|| "could not locate repository root".to_owned())

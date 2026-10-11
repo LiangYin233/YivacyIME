@@ -24,7 +24,7 @@ The bridge is one of three parts and lives in `src/tsf` (the crate root is that 
 .\tools\dev\bridge.ps1                       # rebuild and stage artifacts\yivacy_tsf.dll
 ```
 
-`artifacts/` is the single runtime location, so the registered path is always `artifacts\yivacy_tsf.dll` and never a cargo target directory. `cargo xtask package` writes `artifacts\install.ps1` for exactly that: run it elevated to register this build and start the backend plus the window (`-Stop`, `-Unregister`, `-Install`, `-NoStart` switch the other behaviours). By hand:
+`artifacts/` is the single runtime location, so the registered path is always `artifacts\yivacy_tsf.dll` and never a cargo target directory. `cargo xtask package` writes `artifacts\install.ps1` for exactly that: run it elevated to register this build and start the engine server plus the window (`-Stop`, `-Unregister`, `-Install`, `-NoStart` switch the other behaviours). By hand:
 
 ```powershell
 cargo build -p yivacy-tsf -p yivacy-cli --locked --offline
@@ -35,11 +35,11 @@ cargo run --package yivacy-cli -- tsf register $dll
 
 `yivacy_tsf.dll` is mapped in `ctfmon.exe` and in every host application that loaded the text service, so staging fails while they run; `bridge.ps1` lists those processes. Restart the hosts, or sign out and back in, to load a new build.
 
-Run the backend separately (`src/engine/`); the bridge connects to it and claims no keys while it is absent:
+Run the engine server separately (`src/server/`, which links the algorithm library `src/engine/yivacy-core/`); the bridge connects to it and claims no keys while it is absent:
 
 ```powershell
-.\tools\dev\engine.ps1        # rebuild, stage, and restart the backend process
-.\tools\dev\status.ps1        # artifacts contents and which build of each part is live
+.\tools\dev\server.ps1       # rebuild, stage, and restart the engine server
+.\tools\dev\status.ps1       # artifacts contents and which build of each part is live
 ```
 
 Start the Tauri candidate window (`src/ui/`) separately (`.\tools\dev\ui.ps1`). It is not responsible for registering or activating the TSF profile. `cargo xtask package` builds all three parts plus the CLI into `artifacts/`.

@@ -1,10 +1,11 @@
-//! Session owner of the backend process.
+//! Session owner of the algorithm library.
 //!
 //! One host instance owns the `Engine` and every live `Session`, and is driven
-//! by validated [`EngineRequest`] values. It performs no I/O, so the whole
-//! request/response contract is unit-testable without a transport, and the
-//! `yivacy_runtime` thread-affinity rule holds trivially: sessions are created
-//! and used on the single thread that owns the host.
+//! by validated [`EngineRequest`] values handed over by whichever front end
+//! owns the transport. It performs no I/O, so the whole request/response
+//! contract is unit-testable without a transport, and the `yivacy_runtime`
+//! thread-affinity rule holds trivially: sessions are created and used on the
+//! single thread that owns the host.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};

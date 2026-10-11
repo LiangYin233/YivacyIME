@@ -11,10 +11,10 @@
     Prerequisites:
       - the profile is registered and the bridge DLL is staged
         (.\tools\dev\bridge.ps1 -Register -Activate)
-      - the backend is running (.\tools\dev\engine.ps1)
+      - the engine server is running (.\tools\dev\server.ps1)
       - the candidate window is running (.\tools\dev\ui.ps1)
 
-    With no backend the IME must not swallow keys: the report then shows the keys
+    With no server the IME must not swallow keys: the report then shows the keys
     arriving in the host document as literal text instead of a commit.
 
 .EXAMPLE

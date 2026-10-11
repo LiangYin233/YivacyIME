@@ -1,7 +1,7 @@
 //! Versioned, bounded cross-process wire contracts.
 //!
 //! This is the only crate compiled by all three Yivacy parts: the Windows TSF
-//! bridge (`yivacy-tsf`), the algorithm backend process (`yivacy-engine`), and
+//! bridge (`yivacy-tsf`), the engine server (`yivacy-server`), and
 //! the Tauri candidate window. Each transport lives outside this crate; this
 //! layer owns the wire values, the per-channel protocol versions, and the
 //! validation that rejects malformed or unsafe payloads before any work is

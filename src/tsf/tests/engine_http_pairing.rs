@@ -1,7 +1,7 @@
 //! Bridges the real HTTP engine client and the real backend process.
 //!
 //! This is the production pairing minus the COM layer: the same key policy, the
-//! same `EngineClient`, and the same `yivacy-engine.exe` the TSF host talks to.
+//! same `EngineClient`, and the same `yivacy-server.exe` the TSF host talks to.
 //! It proves the split end to end on a machine where the DLL cannot be reloaded,
 //! because the registered bridge is mapped in long-running host processes.
 
@@ -49,13 +49,13 @@ fn unused_address() -> String {
     format!("127.0.0.1:{port}")
 }
 
-fn engine_binary() -> Option<PathBuf> {
+fn server_binary() -> Option<PathBuf> {
     let mut directory = std::env::current_exe().ok()?;
     directory.pop();
     if directory.ends_with("deps") {
         directory.pop();
     }
-    let candidate = directory.join("yivacy-engine.exe");
+    let candidate = directory.join("yivacy-server.exe");
     candidate.is_file().then_some(candidate)
 }
 
@@ -76,6 +76,20 @@ fn fixture_pack(label: &str) -> PathBuf {
     path
 }
 
+/// A private data root per backend.
+///
+/// Without it the server would open the machine's real learning store, and a
+/// candidate that a previous run committed would outrank the fixture dictionary
+/// on the next run, so the assertions below would depend on machine history.
+fn fixture_data_root(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    std::env::temp_dir().join(format!(
+        "yivacy-tsf-pairing-{label}-data-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 struct Backend {
     child: Child,
     address: String,
@@ -86,10 +100,12 @@ impl Backend {
     ///
     /// Letting the engine pick and report its port removes the probe race that
     /// fixed test ports suffer from.
-    fn start(exe: &PathBuf, pack: &Path) -> Self {
+    fn start(exe: &PathBuf, pack: &Path, data_root: &Path) -> Self {
         let mut child = Command::new(exe)
             .args(["--address", "127.0.0.1:0", "--pack"])
             .arg(pack)
+            .arg("--data-dir")
+            .arg(data_root)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -100,10 +116,12 @@ impl Backend {
     }
 
     /// Starts the backend on a fixed address, as the packaged product does.
-    fn start_at(exe: &PathBuf, address: &str, pack: &Path) -> Self {
+    fn start_at(exe: &PathBuf, address: &str, pack: &Path, data_root: &Path) -> Self {
         let child = Command::new(exe)
             .args(["--address", address, "--pack"])
             .arg(pack)
+            .arg("--data-dir")
+            .arg(data_root)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -114,12 +132,12 @@ impl Backend {
         }
     }
 
-    fn restart_at(&mut self, exe: &PathBuf, address: &str, pack: &Path) {
+    fn restart_at(&mut self, exe: &PathBuf, address: &str, pack: &Path, data_root: &Path) {
         self.stop();
         // A killed process can keep answering for a moment, so wait for the old
         // endpoint to go away before the replacement binds the same address.
         wait_until_closed(address, Duration::from_secs(10));
-        *self = Self::start_at(exe, address, pack);
+        *self = Self::start_at(exe, address, pack, data_root);
     }
 
     fn stop(&mut self) {
@@ -188,12 +206,13 @@ fn update(response: EngineResponse) -> SessionView {
 
 #[test]
 fn bridge_client_drives_the_real_backend_through_a_full_composition() {
-    let Some(exe) = engine_binary() else {
-        eprintln!("skipping: build yivacy-engine first (cargo build --workspace)");
+    let Some(exe) = server_binary() else {
+        eprintln!("skipping: build yivacy-server first (cargo build --workspace)");
         return;
     };
     let pack = fixture_pack("composition");
-    let backend = Backend::start(&exe, &pack);
+    let data_root = fixture_data_root("composition");
+    let backend = Backend::start(&exe, &pack, &data_root);
     let client = EngineClient::start_with_timeout(
         "pairing-test",
         Some(backend.address.clone()),
@@ -335,9 +354,13 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
             .expect("commit should be answered"),
     );
     assert!(committed.end_composition);
+    // A number key commits whichever candidate the view numbers `ordinal`,
+    // which here is the row the previous commit promoted: learning moves a
+    // committed candidate to the front, so this asserts the ordinal -> id ->
+    // text path rather than a fixed dictionary order.
     assert_eq!(
         committed.commit_utf16,
-        Some("书".encode_utf16().collect::<Vec<_>>())
+        Some("数".encode_utf16().collect::<Vec<_>>())
     );
 
     let status = client
@@ -360,15 +383,16 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
 
 #[test]
 fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
-    let Some(exe) = engine_binary() else {
-        eprintln!("skipping: build yivacy-engine first (cargo build --workspace)");
+    let Some(exe) = server_binary() else {
+        eprintln!("skipping: build yivacy-server first (cargo build --workspace)");
         return;
     };
     // The packaged product keeps one fixed engine address across restarts, so the
     // client can reconnect to the replacement without being reconfigured.
     let address = unused_address();
     let pack = fixture_pack("restart");
-    let mut backend = Backend::start_at(&exe, &address, &pack);
+    let data_root = fixture_data_root("restart");
+    let mut backend = Backend::start_at(&exe, &address, &pack, &data_root);
     let client =
         EngineClient::start_with_timeout("pairing-test", Some(address.clone()), TEST_TIMEOUT)
             .expect("client should start");
@@ -394,7 +418,7 @@ fn a_restart_requires_the_bridge_to_reattach_its_contexts() {
     );
     assert_eq!(view.revision, 1);
 
-    backend.restart_at(&exe, &address, &pack);
+    backend.restart_at(&exe, &address, &pack, &data_root);
 
     let deadline = Instant::now() + Duration::from_secs(10);
     while client.health().generation < 2 && Instant::now() < deadline {

@@ -142,7 +142,7 @@ impl EngineClient {
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
-            .name("yivacy-engine-http-client".to_owned())
+            .name("yivacy-server-http-client".to_owned())
             .spawn(move || monitor(worker_shared))?;
         Ok(Self {
             shared,

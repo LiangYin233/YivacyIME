@@ -10,14 +10,14 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use yivacy_engine::{Engine, Session};
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, DetachRequest, EngineRequest, EngineResponse,
     EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest, StatusResponse,
     UpdateResponse, ENGINE_PROTOCOL_VERSION, MAX_ENGINE_CONTEXTS,
 };
-use yivacy_runtime::{Engine, Session};
 
-use crate::view;
+use super::view;
 
 /// Connection identifier assigned by the transport; unique per accepted HTTP
 /// connection for the lifetime of the process.
@@ -37,6 +37,7 @@ pub struct EngineHost {
     engine_build: String,
     started_ms: u64,
     sessions: HashMap<String, Session>,
+    session_owners: HashMap<String, ConnectionId>,
     contexts: HashMap<ConnectionId, ClientRecord>,
 }
 
@@ -55,6 +56,7 @@ impl EngineHost {
             engine_build: engine_build.into(),
             started_ms: now_ms(),
             sessions: HashMap::new(),
+            session_owners: HashMap::new(),
             contexts: HashMap::new(),
         }
     }
@@ -74,7 +76,10 @@ impl EngineHost {
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
-            EngineRequest::Shutdown => EngineResponse::Shutdown,
+            EngineRequest::Shutdown if self.contexts.contains_key(&connection) => {
+                EngineResponse::Shutdown
+            }
+            EngineRequest::Shutdown => error(None, error_code::INVALID_INPUT),
         }
     }
 
@@ -110,6 +115,7 @@ impl EngineHost {
         if let Some(previous) = self.contexts.remove(&connection) {
             for context_id in previous.contexts {
                 self.sessions.remove(&context_id);
+                self.session_owners.remove(&context_id);
             }
         }
         self.contexts.insert(
@@ -131,10 +137,15 @@ impl EngineHost {
         if !self.contexts.contains_key(&connection) {
             return error(Some(attach.context_id), error_code::INVALID_INPUT);
         }
-        if !self.sessions.contains_key(&attach.context_id) {
-            if self.sessions.len() >= MAX_ENGINE_CONTEXTS {
-                return error(Some(attach.context_id), error_code::RESOURCE_LIMIT);
+        if let Some(owner) = self.session_owners.get(&attach.context_id) {
+            if *owner != connection {
+                return error(Some(attach.context_id), error_code::INVALID_INPUT);
             }
+        }
+        if !self.sessions.contains_key(&attach.context_id)
+            && self.sessions.len() >= MAX_ENGINE_CONTEXTS
+        {
+            return error(Some(attach.context_id), error_code::RESOURCE_LIMIT);
         }
         let session = match self.engine.new_session(&attach.profile_id) {
             Ok(session) => session,
@@ -144,6 +155,8 @@ impl EngineHost {
         };
         let view = view::session_view(session.snapshot());
         self.sessions.insert(attach.context_id.clone(), session);
+        self.session_owners
+            .insert(attach.context_id.clone(), connection);
         if let Some(record) = self.contexts.get_mut(&connection) {
             record.contexts.insert(attach.context_id.clone());
         }
@@ -162,6 +175,7 @@ impl EngineHost {
             return error(Some(detach.context_id), error_code::UNKNOWN_CONTEXT);
         }
         self.sessions.remove(&detach.context_id);
+        self.session_owners.remove(&detach.context_id);
         if let Some(record) = self.contexts.get_mut(&connection) {
             record.contexts.remove(&detach.context_id);
         }

@@ -13,8 +13,12 @@ name = "yivacy-server"
 path = "src/main.rs"
 
 [dependencies]
-yivacy-ipc.workspace = true
+yivacy-data.workspace = true
+yivacy-dict.workspace = true
 yivacy-engine.workspace = true
+yivacy-ipc.workspace = true
+yivacy-pack.workspace = true
+yivacy-user.workspace = true
 
 [lints]
 workspace = true

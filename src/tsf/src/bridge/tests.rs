@@ -358,8 +358,8 @@ fn keys_that_type_no_text_stay_outside_the_composition() {
 fn an_ended_view_hides_the_candidate_surface() {
     let view = ended_view(4);
     assert!(view.validate().is_ok());
-    let snapshot = candidate_snapshot(&view, "ctx-1", ScreenRect::default())
-        .expect("an ended view publishes");
+    let snapshot =
+        candidate_snapshot(&view, "ctx-1", ScreenRect::default()).expect("an ended view publishes");
     assert!(!snapshot.visible);
     assert!(snapshot.candidates.is_empty());
     assert_eq!(snapshot.revision, 4);
@@ -383,9 +383,8 @@ fn candidate_snapshot_preserves_revision_ids_anchor_and_visibility() {
     assert_eq!(snapshot.candidates[0].id, 4);
     assert_eq!(snapshot.anchor.bottom, 40);
 
-    let empty_page =
-        candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
-            .expect("empty page should validate");
+    let empty_page = candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
+        .expect("empty page should validate");
     assert!(empty_page.visible, "an empty page still shows the surface");
     assert!(empty_page.candidates.is_empty());
 
@@ -396,9 +395,7 @@ fn candidate_snapshot_preserves_revision_ids_anchor_and_visibility() {
 
 #[test]
 fn candidate_snapshot_rejects_an_invalid_context_id() {
-    assert!(
-        candidate_snapshot(&view(true, Vec::new()), "ctx 1", ScreenRect::default()).is_err()
-    );
+    assert!(candidate_snapshot(&view(true, Vec::new()), "ctx 1", ScreenRect::default()).is_err());
 }
 
 #[test]

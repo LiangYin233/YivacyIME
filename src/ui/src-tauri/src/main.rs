@@ -47,8 +47,7 @@ fn ui_debug(message: &str) {
         let _ = writeln!(file, "Yivacy UI {message}");
     }
 }
-use yivacy_engine::data::DataRoot;
-use yivacy_engine::pack;
+use yivacy_data::DataRoot;
 use yivacy_ipc::{
     read_candidate_frame, write_candidate_frame, CandidateAction, CandidateMessage,
     CandidateSnapshot, CandidateViewport, ScreenRect, CANDIDATE_SOCKET_ADDR,
@@ -163,7 +162,7 @@ fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Ve
         let Ok(contents) = std::fs::read(&pack) else {
             continue;
         };
-        let Ok(dictionary) = pack::decode_for_profile("pinyin", &contents) else {
+        let Ok(dictionary) = yivacy_pack::decode_for_profile("pinyin", &contents) else {
             continue;
         };
         let hash = Sha256::digest(&contents)
@@ -362,7 +361,7 @@ fn settings_import_dictionary(
             code: "dictionary_file_too_large".to_owned(),
         });
     }
-    let dictionary = pack::decode_for_profile("pinyin", &contents).map_err(|_| UiError {
+    let dictionary = yivacy_pack::decode_for_profile("pinyin", &contents).map_err(|_| UiError {
         code: "invalid_dictionary_pack".to_owned(),
     })?;
     let entries = dictionary.candidate_count();
@@ -397,7 +396,7 @@ fn settings_import_dictionary(
             code: "dictionary_write_failed".to_owned(),
         })?;
     }
-    pack::write_atomic_for_profile("pinyin", &target, &dictionary).map_err(|_| UiError {
+    yivacy_pack::write_atomic_for_profile("pinyin", &target, &dictionary).map_err(|_| UiError {
         code: "dictionary_write_failed".to_owned(),
     })?;
     settings.update(|state| {

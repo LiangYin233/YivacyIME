@@ -16,12 +16,11 @@ use std::sync::Arc;
 
 use yivacy_data::DataRoot;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
+use yivacy_engine::{Engine, ErrorCode, YivacyError};
 use yivacy_ipc::engine::{EngineRequest, EngineResponse, EngineStatus};
-use yivacy_runtime::Engine;
-use yivacy_types::{ErrorCode, YivacyError};
 use yivacy_user::{LearningSinkAdapter, LearningStore};
 
-use crate::host::{ConnectionId, EngineHost};
+use super::host::{ConnectionId, EngineHost};
 
 /// Profile the backend serves when the caller does not name one.
 const DEFAULT_PROFILE: &str = "pinyin";

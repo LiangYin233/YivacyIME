@@ -1,6 +1,4 @@
 use super::Engine;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
@@ -31,15 +29,6 @@ fn dictionary_engine() -> Engine {
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("数", "shu", 90),
     ]))
-}
-
-fn temporary_pack_path(label: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    std::env::temp_dir().join(format!(
-        "yivacy-runtime-{label}-{}-{}.yvp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
 }
 
 #[test]
@@ -170,21 +159,6 @@ fn full_candidate_list_is_returned_without_paging() {
             .map(|result| result.candidate_id),
         Some(candidate_id)
     );
-}
-
-#[test]
-fn pack_engine_feeds_the_same_session_and_snapshot_contract() {
-    let path = temporary_pack_path("load");
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("词", "ci", 42)]);
-    yivacy_pack::write_atomic(&path, &dictionary).expect("pack should be written");
-    let engine = Engine::from_pack_file(&path).expect("pack engine should load");
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
-    type_code(&mut session, "ci");
-    assert_eq!(session.snapshot().candidates[0].text, "词");
-    assert!(session.snapshot().candidates[0].score_q16 < i32::MAX);
-    assert!(session.snapshot().candidates[0].score_q16 > 0);
-    assert_eq!(session.snapshot().cursor_utf16, 2);
-    let _ = std::fs::remove_file(path);
 }
 
 #[test]

@@ -5,19 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# The facade sits at the package root; `src/` holds the internal crates this
-# one composes, so the default `src/lib.rs` location cannot be used.
 [lib]
 path = "lib.rs"
 
 [dependencies]
-yivacy-data.workspace = true
-yivacy-dict.workspace = true
-yivacy-ipc.workspace = true
-yivacy-pack.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
-yivacy-user.workspace = true
+
+[dev-dependencies]
+yivacy-dict.workspace = true
 
 [lints]
 workspace = true

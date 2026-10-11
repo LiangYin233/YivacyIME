@@ -2,9 +2,9 @@
 //!
 //! This module is the whole of the server side: it binds the loopback endpoint,
 //! parses bounded HTTP requests, gives every client one stable connection
-//! identity, and routes decoded `EngineRequest` values to the algorithm
-//! library's backend on its own thread. It reads no dictionary, keeps no
-//! session, and knows nothing about ranking.
+//! identity, and routes decoded `EngineRequest` values to the server-owned
+//! engine host on its own thread. The host owns dictionary, learning, and
+//! session state; this module owns transport and process-facing lifecycle.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -17,7 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use yivacy_engine::{Backend, ConnectionId};
+#[path = "engine_host/mod.rs"]
+mod engine_host;
+
+use engine_host::ConnectionId;
+pub use engine_host::{Backend, BackendError, BackendOptions};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, validate_client_id, EngineRequest,
     EngineResponse, ENGINE_HTTP_ADDR, MAX_ENGINE_FRAME_BYTES,
@@ -134,26 +138,35 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     }
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
     let alive = Arc::new(AtomicBool::new(true));
+    let shutdown_requested = Arc::new(AtomicBool::new(false));
     let clients = Arc::new(Mutex::new(ClientRegistry::default()));
     let flag = Arc::clone(&alive);
+    let completed = Arc::clone(&shutdown_requested);
     let host_logger = logger.clone();
     thread::Builder::new()
         .name("yivacy-server-host".to_owned())
         .spawn(move || {
-            run_backend(backend, host_rx, host_logger);
+            let clean = run_backend(backend, host_rx, host_logger);
+            completed.store(clean, Ordering::Release);
             flag.store(false, Ordering::Release);
         })?;
-    for incoming in listener.incoming() {
+    listener.set_nonblocking(true)?;
+    loop {
         if !alive.load(Ordering::Acquire) {
             break;
         }
-        let stream = match incoming {
-            Ok(s) => s,
-            Err(e) => {
-                logger.log(&format!("HTTP accept failed ({e})"));
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => {
+                logger.log(&format!("HTTP accept failed ({error})"));
                 continue;
             }
         };
+        stream.set_nonblocking(false)?;
         let tx = host_tx.clone();
         let log = logger.clone();
         let connection_clients = Arc::clone(&clients);
@@ -161,7 +174,11 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
             .name("yivacy-server-http".to_owned())
             .spawn(move || serve_connection(stream, tx, log, connection_clients))?;
     }
-    Err(ServerError::HostStopped)
+    if shutdown_requested.load(Ordering::Acquire) {
+        Ok(())
+    } else {
+        Err(ServerError::HostStopped)
+    }
 }
 
 /// Drives one backend until a client asks for shutdown or the channel closes.
@@ -169,10 +186,15 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
 /// Teardown is explicit rather than a drop: the state is shut down here, so the
 /// learning queue is drained before the process ends and the release is logged
 /// with the reason it happened.
-fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) {
-    let reason = loop {
+fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) -> bool {
+    loop {
         let Ok(message) = rx.recv() else {
-            break "the request channel closed";
+            let teardown = backend.shutdown();
+            logger.log(&format!(
+                "the request channel closed; released {} session(s); learning {:?}",
+                teardown.sessions_closed, teardown.learning
+            ));
+            return false;
         };
         let HostMessage::Request {
             connection,
@@ -181,16 +203,17 @@ fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) 
         } = message;
         let shutdown = matches!(request, EngineRequest::Shutdown);
         let response = backend.handle(connection, request);
-        let _ = reply.send(response);
         if shutdown {
-            break "shutdown requested by a client";
+            let teardown = backend.shutdown();
+            logger.log(&format!(
+                "shutdown requested by a client; released {} session(s); learning {:?}",
+                teardown.sessions_closed, teardown.learning
+            ));
+            let _ = reply.send(response);
+            return true;
         }
-    };
-    let teardown = backend.shutdown();
-    logger.log(&format!(
-        "{reason}; released {} session(s); learning {:?}",
-        teardown.sessions_closed, teardown.learning
-    ));
+        let _ = reply.send(response);
+    }
 }
 
 fn serve_connection(
@@ -255,10 +278,8 @@ fn serve_connection(
             return;
         }
         if shutdown {
-            // Drain the socket before exiting so the client can read the reply
-            // instead of seeing an abortive close.
-            let _ = stream.shutdown(std::net::Shutdown::Write);
-            std::process::exit(0);
+            // The host sends this only after its learning queue has drained.
+            return;
         }
         if !keep_alive {
             return;
@@ -386,4 +407,5 @@ fn write_http_status(stream: &mut TcpStream, status: u16) -> std::io::Result<()>
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;

@@ -24,7 +24,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
-            println!("dependency boundaries hold: the bridge links yivacy-ipc only, the window adds the engine facade, the server links yivacy-ipc plus the engine facade, every crate below the facade stays internal, and the facade stays platform-neutral");
+            println!("dependency boundaries hold: the bridge links yivacy-ipc only, the window links the wire contract plus data tools, the server owns host assembly and transport, and the engine facade remains a platform-neutral embeddable core");
             Ok(0)
         }
         [command] if command == "test-core" => {
@@ -636,29 +636,18 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 /// Bridge crates that must never enter the engine server.
 const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
-/// Crates the engine server links: the wire contract and the engine facade.
-///
-/// The server is a transport, so anything else — an inner engine crate, a GUI
-/// crate, a platform crate — would move product logic back into the process a
-/// user restarts just to apply an algorithm change. Every crate below
-/// `yivacy-engine` is internal: the server reaches it through the facade.
-const SERVER_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-engine"];
-
-/// Crates the engine facade links: its own inner crates and the wire contract.
-///
-/// It is the input method as a library, so it stays platform-neutral: no
-/// platform binding, no transport, and no dependency on the server process.
-/// These are the crates the facade composes; nothing outside `src/engine` may
-/// depend on them directly.
-const CORE_ALLOWED: &[&str] = &[
+/// Crates the engine server links directly: transport, core, and host assembly.
+const SERVER_ALLOWED: &[&str] = &[
     "yivacy-data",
     "yivacy-dict",
+    "yivacy-engine",
     "yivacy-ipc",
     "yivacy-pack",
-    "yivacy-runtime",
-    "yivacy-types",
     "yivacy-user",
 ];
+
+/// Crates the embeddable engine facade links directly.
+const CORE_ALLOWED: &[&str] = &["yivacy-runtime", "yivacy-types"];
 
 /// Verifies the dependency seams before anything is built.
 fn check_boundaries_inner(root: &Path) -> Result<(), String> {
@@ -723,7 +712,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // entries can be checked against the allowlist here.
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
-    const FRONTEND_ALLOWED: &[&str] = &["yivacy-engine", "yivacy-ipc"];
+    const FRONTEND_ALLOWED: &[&str] = &["yivacy-data", "yivacy-ipc", "yivacy-pack"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {
@@ -733,7 +722,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             let name = name.trim();
             if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name) {
                 return Err(format!(
-                    "the candidate window may only depend on yivacy-ipc and yivacy-engine, found {name}"
+                    "the candidate window may only depend on yivacy-ipc, yivacy-data, and yivacy-pack, found {name}"
                 ));
             }
         }

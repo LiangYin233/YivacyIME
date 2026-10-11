@@ -647,13 +647,9 @@ dependencies = [
 name = "yivacy-engine"
 version = "0.1.0"
 dependencies = [
- "yivacy-data",
  "yivacy-dict",
- "yivacy-ipc",
- "yivacy-pack",
  "yivacy-runtime",
  "yivacy-types",
- "yivacy-user",
 ]
 
 [[package]]
@@ -736,7 +732,6 @@ dependencies = [
  "yivacy-dict",
  "yivacy-input",
  "yivacy-model",
- "yivacy-pack",
  "yivacy-profile",
  "yivacy-types",
 ]
@@ -745,8 +740,12 @@ dependencies = [
 name = "yivacy-server"
 version = "0.1.0"
 dependencies = [
+ "yivacy-data",
+ "yivacy-dict",
  "yivacy-engine",
  "yivacy-ipc",
+ "yivacy-pack",
+ "yivacy-user",
 ]
 
 [[package]]

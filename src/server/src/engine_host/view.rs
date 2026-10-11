@@ -3,10 +3,10 @@
 //! The bridge consumes `SessionView` directly: it never re-derives UTF-16
 //! lengths, candidate ordinals, or visibility from internal structures.
 
-use yivacy_ipc::engine::{EngineAction, KeyStrokeView, SessionView};
-use yivacy_types::{
+use yivacy_engine::{
     Action, Candidate, ErrorCode, KeyStroke, Modifiers, Snapshot, SnapshotStatus, YivacyError,
 };
+use yivacy_ipc::engine::{EngineAction, KeyStrokeView, SessionView};
 
 /// Immutable view of one internal snapshot.
 pub fn session_view(snapshot: &Snapshot) -> SessionView {

@@ -125,7 +125,7 @@ fn the_install_script_template_is_versioned_and_written_with_a_header() {
 /// The manifests the boundary guard reads are the repository's own, so the
 /// guard is tested against the real files rather than a fixture that can drift.
 #[test]
-fn the_server_manifest_links_the_contract_and_the_engine_library_only() {
+fn the_server_manifest_links_the_contract_core_and_host_assembly() {
     let root = workspace_root().expect("repository root is discoverable");
     let manifest = std::fs::read_to_string(root.join(super::SERVER_MANIFEST))
         .expect("the server manifest is tracked");
@@ -134,7 +134,7 @@ fn the_server_manifest_links_the_contract_and_the_engine_library_only() {
         "the engine server must stay a binary"
     );
     super::check_manifest_dependencies(&manifest, super::SERVER_ALLOWED, "the engine server")
-        .expect("the server links yivacy-ipc and yivacy-engine only");
+        .expect("the server links the contract, core, and host assembly crates");
     assert!(
         root.join("src/server/src/main.rs").is_file(),
         "the server keeps its binary entry point"
@@ -155,7 +155,7 @@ fn the_engine_facade_manifest_has_no_platform_section() {
 }
 
 #[test]
-fn the_candidate_window_depends_on_the_facade_and_the_contract_only() {
+fn the_candidate_window_depends_on_data_tools_and_the_contract_only() {
     let root = workspace_root().expect("repository root is discoverable");
     let manifest = std::fs::read_to_string(root.join(super::FRONTEND_MANIFEST))
         .expect("the candidate window manifest is tracked");
@@ -170,8 +170,8 @@ fn the_candidate_window_depends_on_the_facade_and_the_contract_only() {
     declared.sort_unstable();
     assert_eq!(
         declared,
-        ["yivacy-engine", "yivacy-ipc"],
-        "the window must reach every engine crate through the facade"
+        ["yivacy-data", "yivacy-ipc", "yivacy-pack"],
+        "the window uses data tools and the wire contract directly"
     );
 }
 
@@ -204,11 +204,11 @@ yivacy-dict = { path = "../engine/src/yivacy-dict" }
 
 #[test]
 fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
-    let manifest = "[dependencies]\nyivacy-ipc.workspace = true\nyivacy-runtime.workspace = true\n";
+    let manifest = "[dependencies]\nyivacy-ipc.workspace = true\nyivacy-ffi.workspace = true";
     let error =
         super::check_manifest_dependencies(manifest, super::SERVER_ALLOWED, "the engine server")
-            .expect_err("an algorithm crate must not be a server dependency");
-    assert!(error.contains("yivacy-runtime"), "{error}");
+            .expect_err("an unrelated engine crate must not be a server dependency");
+    assert!(error.contains("yivacy-ffi"), "{error}");
 
     let library = "[dependencies]\nyivacy-runtime.workspace = true\n\n[target.'cfg(windows)'.dependencies]\nwindows.workspace = true\n";
     assert!(

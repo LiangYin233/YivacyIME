@@ -14,11 +14,13 @@ On Windows the product runs as three parts with independent build and restart sc
 
 ```text
 src/                     # the product: three parts plus the shared contract
-  server/                # Windows engine server: transport only (yivacy-server.exe)
-  engine/                # the engine facade, plus the inner crates it composes
+  server/                # Windows engine host and HTTP transport (yivacy-server.exe)
+    src/engine_host/      # host assembly, session ownership, and IPC projection
+    src/tests.rs          # transport unit tests
+  engine/                # the embeddable core facade, plus the inner algorithm crates
     Cargo.toml           #   package `yivacy-engine`: the only engine crate a front end links
-    lib.rs backend.rs host.rs view.rs tests.rs
-    src/                 #   the engine crates: internal, never linked from outside src/engine
+    lib.rs tests.rs
+    src/                    #   the engine crates: internal, never linked from outside src/engine
       yivacy-runtime/ yivacy-types/ yivacy-profile/ yivacy-input/ yivacy-dict/
       yivacy-model/ yivacy-pack/ yivacy-compile/ yivacy-user/ yivacy-data/
       yivacy-ffi/
@@ -32,7 +34,7 @@ artifacts/               # built product: the single runtime location (git-ignor
 build/                   # local scratch: packs, logs (git-ignored)
 ```
 
-`src/server` is a Windows process and nothing else: it is a binary-only crate whose only dependencies are `yivacy-ipc` (the wire contract) and `yivacy-engine` (the engine). The engine itself is the library `yivacy-engine`, rooted at `src/engine`: it is platform-neutral — no Windows API, no socket, no thread — so it runs, and is tested, without a transport. Every crate under `src/engine/src/` is internal to it, and a front end reaches them only through the facade. `src/engine`, `src/server` and `src/tsf` are members of the root cargo workspace; `src/ui` is a separate Tauri workspace. Only `src/shared/ipc` (package `yivacy-ipc`) is shared, and `cargo xtask check-boundaries` fails the build if the bridge or the window links an inner engine crate, if the server links anything beyond the contract and the facade, or if the facade gains a platform-specific section.
+`src/server` is a Windows process and host: it is a binary-only crate whose direct dependencies include the wire contract, the embeddable core, and the data/pack/learning assembly crates. The engine itself is the library `yivacy-engine`, rooted at `src/engine`: it is platform-neutral — no Windows API, transport, filesystem, or process lifecycle — so it runs, and is tested, without a host. Every algorithm crate under `src/engine/src/` is internal to the core composition, while server owns deployment and IPC adaptation. `src/engine`, `src/server` and `src/tsf` are members of the root cargo workspace; `src/ui` is a separate Tauri workspace. Only `src/shared/ipc` (package `yivacy-ipc`) is shared across the transport-facing product parts, and `cargo xtask check-boundaries` enforces these dependency roles.
 
 ## Commands
 
@@ -206,18 +208,19 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 ## Dependency seams
 
 - `yivacy-ipc` is the only crate compiled by all three parts. It holds the candidate channel, the settings envelope, and the engine channel with their own protocol versions.
-- `yivacy-engine` is the single public entry point of `src/engine`: the facade crate at `src/engine`, whose `lib.rs`, `backend.rs`, `host.rs`, `view.rs` and flat `tests.rs` sit at the package root, with every other crate under `src/engine/src/` internal to it and never linked from outside `src/engine`. It is a **managed state**, not an instance to register: a front end holds exactly one `Backend` — `Backend::open` builds it, `Backend::handle` is the only mutating entry, `Backend::status` the only read, `Backend::shutdown` the only teardown. There is no registry and no ambient lookup, so ownership, thread affinity, and teardown are checked by the compiler; and because a restart is cheap, reconfiguring the engine means replacing that value rather than mutating it in place. The `host` and `view` modules are private, so a front end cannot bypass the state and drive a session directly.
-- `yivacy-tsf` 编译时只依赖 `yivacy-ipc`；候选渲染通道只通过 `yivacy-ipc` 传输。设置窗口也只链接 `yivacy-ipc` 与 `yivacy-engine`，本地数据与词库管理走门面的受控模块 `yivacy_engine::data` / `yivacy_engine::pack`，不直接依赖任何内部 crate，也不参与 TSF 桥或后端输入热路径。
-- `yivacy-engine` owns the engine, every live session, and the projection onto the engine channel; `yivacy-server` calls it. Internal `Snapshot`/`Action` values become `SessionView`/`EngineAction` mirrors inside the library, so the server only ever moves contract values.
-- `cargo xtask check-boundaries` fails if the bridge or the window links an inner engine crate, if the server links anything other than `yivacy-ipc` and `yivacy-engine`, if the server grows a `[lib]` target, or if the facade gains a target-specific dependency section. `cargo xtask check` runs it first.
+- `yivacy-engine` is the embeddable, platform-neutral input core: its public surface is `Engine`/`Session` plus core actions, snapshots, candidates, and learning traits. It does not depend on IPC, paths, pack files, SQLite, process control, or Windows APIs. The host loads a dictionary and creates one session per input context.
+- `yivacy-server` owns `src/server/src/engine_host`, the service-side composition layer. It loads data and packs, opens the learning store, owns all live sessions and client/context ownership, projects core snapshots onto `yivacy-ipc`, and controls ordered shutdown. The HTTP transport remains in `src/server/src/server.rs`; its tests live in `src/server/src/tests.rs`.
+- `yivacy-tsf` 编译时只依赖 `yivacy-ipc`；候选渲染通道只通过 `yivacy-ipc` 传输。设置窗口只链接 `yivacy-ipc`、`yivacy-data` 与 `yivacy-pack`，本地数据与词库管理不再经过输入法核心。
+- `yivacy-ipc` is an adapter contract: internal `Snapshot`/`Action` values are converted to `SessionView`/`EngineAction` in the server host, so the core does not know the wire format.
+- `cargo xtask check-boundaries` verifies that the core facade only links its runtime/type dependencies, the server links the explicit host-assembly crates, the window links only IPC and data tools, the server stays a binary, and the core remains platform-neutral.
 
 ## Architectural boundaries
 
 - `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-runtime`, and `yivacy-engine` contain no Windows APIs; the only platform branch anywhere in `src/engine` is `yivacy-pack`'s `#[cfg(windows)]` atomic replacement, which uses `MoveFileExW` where the standard library has no equivalent.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
-- `yivacy-engine` is the input method as a library: one `Backend` composes the data root, dictionary, and learning store, owns the engine and every live session on one thread, and answers each validated request with exactly one response. It opens no socket and performs no host work, and its `shutdown` drains the learning queue before the state is released, so a queued commit is never dropped unsaved.
-- `yivacy-server` is only the Windows server in front of that library: it parses its command line, binds the engine channel's loopback endpoint, gives each client a stable identity, and hands decoded requests to the library on the library's thread. It holds no dictionary, no session, and no ranking, so an algorithm change costs one server restart and never touches the TSF host.
+- `yivacy-engine` is the input method as an embeddable library: it accepts an in-memory dictionary, creates thread-affine sessions, processes actions, and emits immutable snapshots and commit results. Pack loading, data roots, learning persistence, IPC projection, and service shutdown live outside the core.
+- `yivacy-server` is the process host in front of that library: its private `engine_host` loads the configured dictionary, owns every live session, adapts IPC values, enforces client/context ownership, and drains learning storage before acknowledging shutdown. The server transport owns sockets and process lifecycle; it does not put algorithm logic into the core.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](src/engine/src/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, module lifetime counters, per-context key sinks, synchronous edit sessions, and the engine client. It does not draw the candidate UI and owns no algorithm state.
 - `yivacy-tsf` exposes a platform-neutral key policy and view adapter; the Windows adapter attaches one backend session per document context, applies immutable UTF-16 composition and commit updates, and returns the key to the host whenever the backend cannot answer. `OnTestKeyDown` answers from cached state without an inter-process round trip.

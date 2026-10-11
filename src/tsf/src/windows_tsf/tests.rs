@@ -1,6 +1,4 @@
-use super::{
-    guid_registry_text, DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE,
-};
+use super::{guid_registry_text, DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE};
 use windows::Win32::Foundation::{S_FALSE, S_OK};
 
 #[test]

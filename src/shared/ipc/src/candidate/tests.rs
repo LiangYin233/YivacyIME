@@ -126,11 +126,7 @@ fn messages_round_trip_through_length_prefixed_frames() {
             snapshot: snapshot(2),
         },
         CandidateMessage::Intent {
-            intent: CandidateIntent::new(
-                "ctx-1".to_owned(),
-                2,
-                CandidateNav::Move { delta: 1 },
-            ),
+            intent: CandidateIntent::new("ctx-1".to_owned(), 2, CandidateNav::Move { delta: 1 }),
         },
         CandidateMessage::SettingsOpen,
         CandidateMessage::Action {

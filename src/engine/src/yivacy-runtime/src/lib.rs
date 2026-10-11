@@ -44,40 +44,6 @@ impl Engine {
         self
     }
 
-    /// Opens one verified `.yvp` pack as an immutable engine snapshot.
-    pub fn from_pack_file(path: &std::path::Path) -> Result<Self, YivacyError> {
-        Ok(Self::with_dictionary(yivacy_pack::load_file(path)?))
-    }
-
-    /// Opens one verified `.yvp` pack and checks its profile tag.
-    pub fn from_pack_file_for_profile(
-        profile_id: &str,
-        path: &std::path::Path,
-    ) -> Result<Self, YivacyError> {
-        InputProfile::builtin(profile_id)?;
-        Ok(Self::with_dictionary(yivacy_pack::load_file_for_profile(
-            profile_id, path,
-        )?))
-    }
-
-    /// Opens the first verified pack in priority order for rollback-safe startup.
-    pub fn from_pack_paths(paths: &[&std::path::Path]) -> Result<Self, YivacyError> {
-        Ok(Self::with_dictionary(yivacy_pack::load_with_fallback(
-            paths,
-        )?))
-    }
-
-    /// Opens the first verified pack for a specific profile in priority order.
-    pub fn from_pack_paths_for_profile(
-        profile_id: &str,
-        paths: &[&std::path::Path],
-    ) -> Result<Self, YivacyError> {
-        InputProfile::builtin(profile_id)?;
-        Ok(Self::with_dictionary(
-            yivacy_pack::load_with_fallback_for_profile(profile_id, paths)?,
-        ))
-    }
-
     /// Opens one session per TSF document context, pinned to the caller thread.
     pub fn new_session(&self, profile_id: &str) -> Result<Session, YivacyError> {
         let profile = InputProfile::builtin(profile_id)?;
@@ -118,7 +84,6 @@ impl Default for Engine {
 }
 
 /// A single-thread-owned, deterministic input state machine.
-#[derive(Clone)]
 pub struct Session {
     dictionary: Arc<MemoryDictionary>,
     learning_sink: Option<Arc<dyn LearningSink>>,

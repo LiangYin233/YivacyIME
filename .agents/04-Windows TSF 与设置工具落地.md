@@ -133,10 +133,10 @@ request edit session
 
 安装器负责：
 
-1. 将 DLL、内置 pack、profile manifest 和设置程序安装到版本目录。
+1. 将 DLL、内置 pack、profile manifest 和设置程序安装到唯一的产品目录 `%LOCALAPPDATA%\YivacyIME\bin`。
 2. 使用 TSF 需要的 COM、语言 profile 和描述信息注册；注册操作可重复，卸载时只删除本产品自己的键。
 3. 在注册前验证 DLL 位数、签名和依赖；失败时回滚已写入的注册项。
-4. 通过 side-by-side 版本目录升级，保留上一版本直到新版本完成启动自检。
+4. 升级就地替换同一目录内的文件：被宿主进程映射的 DLL 先改名为 `<name>.retired` 再落盘新副本，激活并重启 TSF 宿主后清理；磁盘上不保留可再次注册的旧版本。
 5. 用户数据位于 `%LOCALAPPDATA%\YivacyIME`，卸载默认保留，提供单独的清理选项。
 
 注册/卸载命令由 `yivacy-cli` 封装，输出稳定退出码和 rollback id；不要求用户手动修改注册表。

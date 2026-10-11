@@ -30,10 +30,11 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 .candidate-body.preview { background: #f0faf4; }
 .candidate-body.preview .candidate-surface { min-width: 280px; max-width: 1024px; }
 
-/* Settings shell */
-.settings-shell { display: grid; grid-template: 1fr / 252px minmax(0, 1fr); min-height: 100vh; background: #eef8f2; }
+/* Settings shell: the sidebar keeps its own height and the main pane is the
+   only scroll container, so the navigation never scrolls out of view. */
+.settings-shell { display: grid; grid-template: 1fr / 252px minmax(0, 1fr); height: 100vh; overflow: hidden; background: #eef8f2; }
 .profile-mark { width: 28px; height: 28px; font-size: 16px; }
-.settings-sidebar { display: flex; flex-direction: column; min-width: 0; padding: 21px 13px 14px; border-right: 1px solid #e0eee6; color: #2d493e; background: #e9f5ee; }
+.settings-sidebar { display: flex; flex-direction: column; min-width: 0; padding: 21px 13px 14px; overflow-y: auto; border-right: 1px solid #e0eee6; color: #2d493e; background: #e9f5ee; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 9px 20px; }
 .brand-mark { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 9px; color: #fff; background: #158a54; font-weight: 800; font-size: 17px; }
 .brand strong, .brand span { display: block; line-height: 1.2; }
@@ -56,7 +57,8 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 .sidebar-footer { display: flex; align-items: center; gap: 7px; padding: 13px 8px 0; color: #789489; font-size: 10px; }
 .connection-dot, .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #2aa568; }
 .protocol { margin-left: auto; color: #9ab0a4; }
-.settings-main { width: min(100%, 1220px); margin: 0 auto; padding: 28px 34px 58px; }
+.settings-main { min-width: 0; overflow-y: auto; }
+.settings-content { width: min(100%, 1220px); margin: 0 auto; padding: 28px 34px 58px; }
 .settings-header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding: 3px 1px 23px; }
 .eyebrow, .section-kicker { color: #78958a; font-size: 10px; font-weight: 700; letter-spacing: .1em; }
 .settings-header h1 { margin: 7px 0 4px; color: #173b2c; font-size: 28px; line-height: 1.2; letter-spacing: 0; }
@@ -69,6 +71,8 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 .status-stopped, .status-unavailable { background: #d88969; }
 .reset-button { min-height: 32px !important; padding: 0 10px !important; border-color: transparent !important; background: #e7f2eb !important; }
 .page-stack { display: grid; gap: 15px; }
+/* Cards stay inside their grid track no matter how narrow the column gets. */
+.page-stack > *, .content-grid > * { min-width: 0; }
 .section-band, .panel, .callout, .danger-zone, .stats-strip { border: 1px solid #dcece2; border-radius: 13px; background: #fbfefc; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .section-band { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 21px 24px; }
 .compact-band { padding: 20px 24px; }
@@ -178,12 +182,13 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .toast-error { background: #a65e53; }
 
 /* Overview workbench */
-.overview-layout { display: grid; grid-template-columns: minmax(0, 1fr) 312px; gap: 15px; align-items: start; }
+.overview-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(272px, 312px); gap: 15px; align-items: start; }
 .overview-primary { min-width: 0; }
 .overview-rail { display: grid; gap: 15px; min-width: 0; }
+.overview-rail > * { min-width: 0; }
 .mode-panel, .candidate-settings-panel, .feedback-panel { padding: 23px 24px; }
 .setting-surface { display: grid; gap: 12px; margin-top: 18px; }
-.mode-row, .candidate-setting-row { display: grid; grid-template-columns: minmax(145px, 1fr) minmax(300px, 2fr); align-items: center; gap: 20px; min-height: 58px; padding: 12px 13px; border-radius: 11px; background: #f1faf4; }
+.mode-row, .candidate-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); align-items: center; gap: 20px; min-height: 58px; padding: 12px 13px; border-radius: 11px; background: #f1faf4; }
 .mode-row strong, .candidate-setting-row strong, .feedback-row strong { display: block; color: #214936; font-size: 12px; }
 .mode-row small, .candidate-setting-row small, .feedback-row small { display: block; margin-top: 3px; color: #7e998b; font-size: 10px; line-height: 1.45; }
 .segmented { display: inline-flex; justify-self: end; padding: 4px; border-radius: 10px; background: #e1eee6; }
@@ -191,8 +196,8 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .segmented button.selected { color: #0b7643; background: #fff; box-shadow: 0 1px 4px rgba(27, 80, 51, .1); font-weight: 600; }
 .select-like { display: flex; align-items: center; justify-content: space-between; justify-self: end; width: 184px; height: 33px; padding: 0 11px; border: 1px solid #d5e7dc; border-radius: 8px; color: #47685a; background: #fff; font-size: 11px; }
 .select-like span { color: #799589; font-size: 15px; }
-.shortcut-editor { display: flex; justify-self: end; gap: 7px; }
-.shortcut-editor input { width: 155px; height: 33px; padding: 0 10px; font-size: 11px; }
+.shortcut-editor { display: flex; flex-wrap: wrap; justify-self: end; gap: 7px; }
+.shortcut-editor input { width: 155px; max-width: 100%; height: 33px; padding: 0 10px; font-size: 11px; }
 .shortcut-editor button { min-height: 33px; }
 .mode-options, .shortcut-options { display: block; }
 .mode-options > div:first-child, .shortcut-options > div:first-child { margin-bottom: 9px; }
@@ -229,6 +234,9 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .rail-panel { padding: 17px 18px; border: 1px solid #dcece2; border-radius: 13px; background: #fbfefc; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .rail-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #214c36; font-size: 12px; }
 .rail-heading > span { padding: 4px 8px; border-radius: 9px; color: #fff; background: #168b55; font-size: 9px; }
+.rail-copy { margin: 10px 0 12px; color: #6f8a7d; font-size: 11px; line-height: 1.7; }
+.rail-detail { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 9px; color: #7b968a; font-size: 10px; }
+.rail-detail strong { color: #1f543b; font-size: 14px; font-weight: 600; }
 .efficiency-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 13px; }
 .efficiency-metrics > div { padding: 10px 9px; border-radius: 9px; background: #f0f8f3; }
 .efficiency-metrics small, .chart-caption { display: block; color: #779286; font-size: 9px; }
@@ -248,27 +256,31 @@ kbd { padding: 4px 6px; border: 1px solid #e0ece4; border-radius: 5px; color: #4
 .sync-callout small { margin-top: 3px; color: #769687; font-size: 9px; }
 .sync-callout b { margin-left: auto; font-size: 14px; }
 
-@media (max-width: 900px) {
-  .overview-layout { grid-template-columns: 1fr; }
-  .overview-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .sync-callout { grid-column: 1 / -1; }
-  .settings-sidebar { width: auto; }
-  .settings-main { padding: 25px 22px 48px; }
-  .dictionary-details { display: none; }
+/*
+ * Responsive layout.
+ *
+ * `.settings-shell` reserves a fixed 252px sidebar above 900px, so a viewport
+ * breakpoint is not a content width: the panels see `viewport - 252px` minus the
+ * 34px side paddings (and the scrollbar). The thresholds below are derived from
+ * the width the panels need, which is why they sit well above the content sizes
+ * they guard. Two columns need a 145px label column next to the 214px shortcut
+ * editor, so the rail only stays beside the main column once the content area is
+ * roughly 850px (a viewport of about 1200px).
+ */
+@media (max-width: 1200px) {
+  .overview-layout { grid-template-columns: minmax(0, 1fr); }
+  .overview-rail { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+  .overview-rail > .sync-callout { grid-column: 1 / -1; }
 }
-@media (max-width: 680px) {
-  .overview-rail { grid-template-columns: 1fr; }
-  .overview-rail .sync-callout { grid-column: auto; }
-  .mode-row, .candidate-setting-row { grid-template-columns: 1fr; gap: 11px; }
-  .segmented, .select-like { justify-self: stretch; }
-  .option-grid, .key-chips, .toggle-grid { grid-template-columns: 1fr; }
-  .toggle-grid > div { min-height: 61px; }
-  .feedback-controls { grid-template-columns: 1fr; }
-  .settings-shell { display: block; }
+/* The sidebar costs more than a third of the window at this point, so it becomes
+   a top bar and the panels get the full width instead. The shell stays a fixed
+   two-row box: the bar keeps its height, the pane below scrolls on its own. */
+@media (max-width: 900px) {
+  .settings-shell { display: flex; flex-direction: column; }
   .app-topbar { height: 44px; }
   .window-controls { width: auto; }
   .topbar-actions { width: auto; }
-  .settings-sidebar { width: 100%; padding: 14px 12px 10px; border-right: 0; border-bottom: 1px solid #dcece2; }
+  .settings-sidebar { flex: 0 0 auto; width: 100%; padding: 14px 12px 10px; border-right: 0; border-bottom: 1px solid #dcece2; }
   .brand { padding: 0 7px 13px; }
   .sidebar-search { margin-bottom: 10px; }
   .settings-nav { grid-template-columns: repeat(4, 1fr); }
@@ -276,10 +288,22 @@ kbd { padding: 4px 6px; border: 1px solid #e0ece4; border-radius: 5px; color: #4
   .nav-item.active { box-shadow: none; }
   .nav-icon { display: none; }
   .nav-count, .sidebar-footer, .sidebar-account { display: none; }
-  .settings-main { padding: 22px 14px 38px; }
+  .settings-main { flex: 1 1 auto; min-height: 0; }
+  .settings-content { padding: 25px 22px 48px; }
   .settings-header { display: block; padding-bottom: 20px; }
   .header-actions { margin-top: 15px; flex-wrap: wrap; }
-  .two-columns, .status-grid, .install-grid { grid-template-columns: 1fr; }
+  .dictionary-details { display: none; }
+}
+@media (max-width: 680px) {
+  .settings-content { padding: 22px 14px 38px; }
+  .overview-rail { grid-template-columns: minmax(0, 1fr); }
+  .overview-rail .sync-callout { grid-column: auto; }
+  .mode-row, .candidate-setting-row { grid-template-columns: minmax(0, 1fr); gap: 11px; }
+  .segmented, .select-like, .shortcut-editor { justify-self: stretch; }
+  .option-grid, .key-chips, .toggle-grid { grid-template-columns: minmax(0, 1fr); }
+  .toggle-grid > div { min-height: 61px; }
+  .feedback-controls { grid-template-columns: minmax(0, 1fr); }
+  .two-columns, .status-grid, .install-grid { grid-template-columns: minmax(0, 1fr); }
   .section-band { display: block; padding: 18px; }
   .compact-band .primary-button, .compact-band .button-row { margin-top: 15px; }
   .callout { align-items: flex-start; }
@@ -291,5 +315,6 @@ kbd { padding: 4px 6px; border: 1px solid #e0ece4; border-radius: 5px; color: #4
   .dictionary-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .compact-toggle { margin-left: 0; }
   .stats-strip div { padding: 13px 12px; }
+  .toast { right: 14px; bottom: 14px; left: 14px; }
   .candidate-body.preview .candidate-surface { min-width: 280px; max-width: 1024px; }
 }

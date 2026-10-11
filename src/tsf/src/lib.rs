@@ -11,6 +11,8 @@
 mod bridge;
 #[cfg(windows)]
 mod control;
+#[cfg(windows)]
+mod data;
 mod debug;
 
 #[cfg(windows)]
@@ -85,7 +87,6 @@ mod windows_tsf {
         TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
         TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
     };
-    use yivacy_data::DataRoot;
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
         KeyModifiers, SessionView, ENGINE_HTTP_ADDR,
@@ -1589,9 +1590,9 @@ mod windows_tsf {
     /// paths, process ids, endpoint state, and OS errors, never user text.
     fn runtime_log(message: &str) {
         use std::io::Write;
-        let root = DataRoot::default_for_current_user();
-        let _ = root.ensure_layout();
-        let path = root.logs_dir().join("tsf-runtime.log");
+        let root = crate::data::root();
+        let _ = crate::data::ensure_layout(&root);
+        let path = crate::data::logs_dir(&root).join("tsf-runtime.log");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1647,8 +1648,8 @@ mod windows_tsf {
             return;
         }
 
-        let logs_dir = DataRoot::default_for_current_user();
-        let _ = logs_dir.ensure_layout();
+        let logs_dir = crate::data::root();
+        let _ = crate::data::ensure_layout(&logs_dir);
         let engine_ready = runtime_http_ready(ENGINE_HTTP_ADDR);
         let engine_path = directory.join("yivacy-engine.exe");
         runtime_log(&format!(
@@ -1658,7 +1659,7 @@ mod windows_tsf {
             engine_ready
         ));
         if !engine_ready && engine_path.is_file() {
-            let log_path = logs_dir.logs_dir().join("engine.log");
+            let log_path = crate::data::logs_dir(&logs_dir).join("engine.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1669,13 +1670,13 @@ mod windows_tsf {
                 .open(&log_path);
             let result = match (stdout, stderr) {
                 (Ok(stdout), Ok(stderr)) => {
-                    let runtime_config = logs_dir.read_runtime_config().ok().flatten();
+                    let runtime_config = crate::data::read_runtime_config(&logs_dir).ok().flatten();
                     let mut command = Command::new(&engine_path);
                     command
                         .arg("--log")
                         .arg(&log_path)
                         .arg("--data-dir")
-                        .arg(logs_dir.path())
+                        .arg(logs_dir.as_path())
                         .arg("--profile")
                         .arg("pinyin");
                     if let Some(config) = &runtime_config {
@@ -1723,7 +1724,7 @@ mod windows_tsf {
             candidate_ready
         ));
         if !candidate_ui_running() && window_path.is_file() {
-            let log_path = logs_dir.logs_dir().join("ui.log");
+            let log_path = crate::data::logs_dir(&logs_dir).join("ui.log");
             let stdout = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)

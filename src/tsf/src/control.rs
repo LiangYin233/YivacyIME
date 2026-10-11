@@ -1,6 +1,7 @@
 //! Local control endpoint owned by the TSF runtime supervisor.
 #![cfg(windows)]
 
+use crate::data::{self, RuntimeConfig as DataRuntimeConfig};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
@@ -8,7 +9,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
-use yivacy_data::{DataRoot, RuntimeConfig as DataRuntimeConfig};
 use yivacy_ipc::engine::ENGINE_HTTP_ADDR;
 use yivacy_ipc::runtime_control::{
     decode_request, ControlCommand, ControlResponse, ControlStatus, CONTROL_HTTP_ADDR,
@@ -81,19 +81,19 @@ fn apply(
     request_id: String,
     config: yivacy_ipc::runtime_control::RuntimeConfig,
 ) -> ControlResponse {
-    let root = DataRoot::default_for_current_user();
-    if root.ensure_layout().is_err() {
+    let root = data::root();
+    if data::ensure_layout(&root).is_err() {
         return failed(request_id, config.generation);
     }
     let data_config = DataRuntimeConfig {
-        protocol_version: yivacy_data::RUNTIME_CONFIG_VERSION,
+        protocol_version: data::RUNTIME_CONFIG_VERSION,
         generation: config.generation,
-        profile_id: config.profile_id.clone(),
-        dictionary_ids: config.dictionary_ids.clone(),
+        profile_id: &config.profile_id,
+        dictionary_ids: &config.dictionary_ids,
         learning_enabled: config.learning_enabled,
-        log_level: config.log_level.clone(),
+        log_level: &config.log_level,
     };
-    if root.write_runtime_config(&data_config).is_err() {
+    if data::write_runtime_config(&root, &data_config).is_err() {
         return failed(request_id, config.generation);
     }
     let _ = stop_engine();
@@ -102,13 +102,13 @@ fn apply(
     if !engine_path.is_file() {
         return failed(request_id, config.generation);
     }
-    let log_path = root.logs_dir().join("engine.log");
+    let log_path = data::logs_dir(&root).join("engine.log");
     let mut command = Command::new(engine_path);
     command
         .arg("--profile")
         .arg(&config.profile_id)
         .arg("--data-dir")
-        .arg(root.path())
+        .arg(root.as_path())
         .arg("--config-generation")
         .arg(config.generation.to_string())
         .arg("--log")

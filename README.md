@@ -150,7 +150,7 @@ Every package run also writes `install.ps1`, which is the script the folder is m
 .\artifacts\install.ps1 -Unregister  # remove the profile and product-owned registry keys
 ```
 
-`-Install` stores each DLL build under `bin\versions\<sha256>` before registering it. This permits updates while an older DLL is still loaded: product runtime processes are stopped, the new profile path is registered, ctfmon is restarted in the interactive session, and the new profile is activated. Older version directories are retained so already-loaded host processes are not disrupted; restart those applications or sign out and back in to release them.
+`-Install` copies the package into `bin\` and registers that single directory, and an update replaces its files in place, so no earlier build stays installed or registerable. The TSF DLL is mapped into ctfmon and into every host process that uses the input method, and a mapped file can be renamed but not overwritten: the previous copy is moved aside as `<name>.retired`, the new copy takes its place, and the retired files are deleted once the TSF host has been restarted (the next install run retries anything a host still holds). Version folders written by older installers under `bin\versions\` are removed the same way; restart applications that were using the input method to release them.
 
 The script source lives in [`tools/packaging/install.ps1`](tools/packaging/install.ps1); the packaged copy only adds a header naming the build (profile, UTC time, git head) so a folder that was copied elsewhere still says which build it holds.
 
@@ -202,7 +202,7 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 ## Dependency seams
 
 - `yivacy-ipc` is the only crate compiled by all three parts. It holds the candidate channel, the settings envelope, and the engine channel with their own protocol versions.
-- `yivacy-tsf` and the candidate window compile against `yivacy-ipc` only. Cargo rebuilds a crate whenever one of its dependencies changes, so sharing `yivacy-types` with the bridge would force a bridge rebuild - and a TSF host restart - for every algorithm change.
+- `yivacy-tsf` 编译时只依赖 `yivacy-ipc`；候选渲染通道只通过 `yivacy-ipc` 传输。设置窗口额外使用受控的 `yivacy-data` 和 `yivacy-pack` 完成本地数据与词库管理，不参与 TSF 桥或后端输入热路径。
 - `yivacy-types` and the other algorithm crates stay inside the backend; the backend projects internal `Snapshot`/`Action` values onto the engine channel's `SessionView`/`EngineAction` mirrors.
 - `cargo xtask check-boundaries` fails if the bridge or the window grows an algorithm dependency, or if the backend grows a bridge dependency. `cargo xtask check` runs it first.
 

@@ -750,7 +750,6 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
- "yivacy-data",
  "yivacy-dict",
  "yivacy-ipc",
  "yivacy-pack",

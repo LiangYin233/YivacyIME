@@ -126,14 +126,9 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, flag, hosts] if command == "compatibility" && flag == "--hosts" => {
             compatibility(&root, hosts)
         }
-        [command, upgrade, rollback]
-            if command == "install-smoke" && upgrade == "--upgrade" && rollback == "--rollback" =>
-        {
-            install_smoke(&root)
-        }
         [command] if command == "package" => package(&root, false),
         [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
-        [] => Err("expected task name: check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark, compatibility --hosts <list>, install-smoke --upgrade --rollback".to_owned()),
+        [] => Err("expected task name: check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark, compatibility --hosts <list>".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
@@ -227,48 +222,19 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
         return Ok(code);
     }
 
-    let artifacts = [
-        Artifact {
-            part: "engine",
-            name: "yivacy-engine.exe",
-            source: vec!["target".into(), profile.into(), "yivacy-engine.exe".into()],
-        },
-        Artifact {
-            part: "tsf",
-            name: "yivacy_tsf.dll",
-            source: vec!["target".into(), profile.into(), "yivacy_tsf.dll".into()],
-        },
-        Artifact {
-            part: "ui",
-            name: "yivacy-ui.exe",
-            source: vec![
-                FRONTEND_DIR.into(),
-                "src-tauri".into(),
-                "target".into(),
-                profile.into(),
-                "yivacy-ui.exe".into(),
-            ],
-        },
-        Artifact {
-            part: "icon",
-            name: "logo.ico",
-            source: vec!["assets".into(), "logo.ico".into()],
-        },
-        Artifact {
-            part: "icon",
-            name: "yivacy-zh.ico",
-            source: vec!["assets".into(), "yivacy-zh.ico".into()],
-        },
-        Artifact {
-            part: "icon",
-            name: "yivacy-en.ico",
-            source: vec!["assets".into(), "yivacy-en.ico".into()],
-        },
-    ];
+    let artifacts = packaged_artifacts(profile);
 
     let output_dir = root.join(ARTIFACTS_DIR);
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| format!("could not create {ARTIFACTS_DIR}/: {error}"))?;
+    for stale_name in ["logo.ico", "yivacy-zh.ico", "yivacy-en.ico"] {
+        let stale_path = output_dir.join(stale_name);
+        if stale_path.is_file() {
+            std::fs::remove_file(&stale_path).map_err(|error| {
+                format!("could not remove stale packaged asset {}: {error}", stale_path.display())
+            })?;
+        }
+    }
     let mut entries = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
         let source = artifact
@@ -283,7 +249,11 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
                 )
             })?
             .len();
-        let destination = output_dir.join(artifact.name);
+        let destination = output_dir.join(&artifact.name);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+        }
         std::fs::copy(&source, &destination).map_err(|error| {
             format!(
                 "could not write {} ({error}); stop the process that is running it and retry",
@@ -366,6 +336,93 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
     .map_err(|error| format!("could not write {}: {error}", manifest_path.display()))?;
     println!("wrote {}", manifest_path.display());
     Ok(0)
+}
+
+/// The files every package stages into [`ARTIFACTS_DIR`].
+///
+/// `tools/packaging/install.ps1` declares the files it needs and refuses to run
+/// when one is absent, so this list is a contract rather than an implementation
+/// detail: `every_file_the_installer_requires_is_packaged` checks the two sides
+/// against each other.
+fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
+    vec![
+        Artifact {
+            part: "engine",
+            name: "yivacy-engine.exe",
+            source: vec!["target".into(), profile.into(), "yivacy-engine.exe".into()],
+        },
+        Artifact {
+            part: "tsf",
+            name: "yivacy_tsf.dll",
+            source: vec!["target".into(), profile.into(), "yivacy_tsf.dll".into()],
+        },
+        Artifact {
+            part: "ui",
+            name: "yivacy-ui.exe",
+            source: vec![
+                FRONTEND_DIR.into(),
+                "src-tauri".into(),
+                "target".into(),
+                profile.into(),
+                "yivacy-ui.exe".into(),
+            ],
+        },
+        Artifact {
+            part: "tool",
+            name: "yivacy.exe",
+            source: vec!["target".into(), profile.into(), "yivacy.exe".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/logoWithoutBg.svg",
+            source: vec!["assets".into(), "logoWithoutBg.svg".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/logoWithBg.svg",
+            source: vec!["assets".into(), "logoWithBg.svg".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/yivacy-zh.svg",
+            source: vec!["assets".into(), "yivacy-zh.svg".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/yivacy-en.svg",
+            source: vec!["assets".into(), "yivacy-en.svg".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/yivacy-zh.png",
+            source: vec!["assets".into(), "yivacy-zh.png".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/yivacy-en.png",
+            source: vec!["assets".into(), "yivacy-en.png".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/logo.png",
+            source: vec!["assets".into(), "logo.png".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/logo.ico",
+            source: vec!["assets".into(), "logo.ico".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/yivacy-zh.ico",
+            source: vec!["assets".into(), "yivacy-zh.ico".into()],
+        },
+        Artifact {
+            part: "asset",
+            name: "assets/yivacy-en.ico",
+            source: vec!["assets".into(), "yivacy-en.ico".into()],
+        },
+    ]
 }
 
 /// Writes the register/install/run script next to the built files.
@@ -554,6 +611,7 @@ fn now_ms() -> u64 {
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-runtime",
     "yivacy-types",
+    "yivacy-data",
     "yivacy-ffi",
     "yivacy-dict",
     "yivacy-model",
@@ -600,6 +658,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
 
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
+    const FRONTEND_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-data", "yivacy-pack"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {
@@ -607,7 +666,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         }
         if let Some((name, _)) = line.split_once('=') {
             let name = name.trim();
-            if name.starts_with("yivacy-") && name != "yivacy-ipc" {
+            if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name) {
                 return Err(format!(
                     "the candidate window must only depend on yivacy-ipc, found {name}"
                 ));
@@ -667,25 +726,6 @@ fn compatibility(root: &Path, hosts: &str) -> Result<i32, String> {
     )?;
     if code == 0 {
         println!("compatibility smoke passed for {}", requested.join(","));
-    }
-    Ok(code)
-}
-
-fn install_smoke(root: &Path) -> Result<i32, String> {
-    ensure_windows("install smoke")?;
-    let code = run_cargo(
-        root,
-        &[
-            "check",
-            "--target",
-            "x86_64-pc-windows-msvc",
-            "-p",
-            "yivacy-tsf",
-            "--locked",
-        ],
-    )?;
-    if code == 0 {
-        println!("install upgrade/rollback prerequisite check passed");
     }
     Ok(code)
 }
@@ -794,6 +834,42 @@ mod tests {
         let built_utc = manifest["built_utc"].as_str().unwrap_or_default();
         assert!(built_utc.ends_with('Z'), "{built_utc}");
         assert_eq!(built_utc.len(), 20, "{built_utc}");
+    }
+
+    #[test]
+    fn every_file_the_installer_requires_is_packaged() {
+        let root = workspace_root().expect("repository root is discoverable");
+        let template = std::fs::read_to_string(root.join(super::INSTALL_SCRIPT_TEMPLATE))
+            .expect("the install script template is tracked");
+        // The installer names its files in top-level `$<something>Name = "file"`
+        // assignments; the function-local ones are indented, so requiring column
+        // zero keeps only the declared package contents.
+        let required: Vec<String> = template
+            .lines()
+            .filter(|line| line.starts_with('$'))
+            .filter_map(|line| line.split_once(" = \""))
+            .filter(|(name, _)| name.ends_with("Name"))
+            .filter_map(|(_, value)| value.split_once('"').map(|(file, _)| file.to_owned()))
+            .collect();
+        assert!(
+            required.contains(&super::UNINSTALL_SCRIPT_NAME.to_owned()),
+            "the installer declares {UNINSTALL_SCRIPT_NAME}: {required:?}",
+            UNINSTALL_SCRIPT_NAME = super::UNINSTALL_SCRIPT_NAME
+        );
+        let staged: Vec<&str> = super::packaged_artifacts("release")
+            .iter()
+            .map(|artifact| artifact.name)
+            .collect();
+        for file in &required {
+            let file = file.replace('\\', "/");
+            assert!(
+                staged.contains(&file.as_str())
+                    || file == super::UNINSTALL_SCRIPT_NAME
+                    || file == super::INSTALL_SCRIPT_NAME,
+                "{file} is required by {} but cargo xtask package does not stage it",
+                super::INSTALL_SCRIPT_TEMPLATE
+            );
+        }
     }
 
     #[test]

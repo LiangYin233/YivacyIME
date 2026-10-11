@@ -7,15 +7,17 @@
     user session. The TSF bridge owns the runtime lifetime and starts the engine
     and candidate window when the profile is loaded.
 
-    Installations use a content-addressed version directory under
-    %LOCALAPPDATA%\YivacyIME\bin\versions. This allows an update while an older
-    TSF DLL is still loaded by ctfmon or an application. The new profile points
-    at the new directory, ctfmon is restarted, and old runtime processes are
-    stopped before activation.
+    One directory holds the live product: %LOCALAPPDATA%\YivacyIME\bin. An update
+    replaces the files in that directory, so no earlier build stays installed or
+    can be registered again. The TSF DLL is mapped into ctfmon and into every host
+    process that uses the input method, and a mapped file can be renamed but not
+    overwritten, so the previous copy is moved aside as "<name>.retired" and the
+    new copy takes its place. Retired files and the side-by-side version folders
+    written by earlier installers are deleted once the TSF host has been restarted.
 
 .PARAMETER Install
-    Copy this package into %LOCALAPPDATA%\YivacyIME\bin and register the new
-    version. Running the script without -Install registers the package in place.
+    Copy this package into %LOCALAPPDATA%\YivacyIME\bin and register it there.
+    Running the script without -Install registers the package in place.
 
 .PARAMETER Unregister
     Unregister the Yivacy profile and remove Yivacy-owned registry entries.
@@ -28,23 +30,23 @@
 param(
     [switch]$Install,
     [switch]$Unregister,
-    [string]$TaskName,
-    [string]$RuntimePath
+    [string]$TaskName
 )
 
 $ErrorActionPreference = "Stop"
 $source = $PSScriptRoot
 $installedRoot = Join-Path $env:LOCALAPPDATA "YivacyIME\bin"
-$root = if ($Install) { $installedRoot } else { $source }
 $cliName = "yivacy.exe"
 $engineName = "yivacy-engine.exe"
 $dllName = "yivacy_tsf.dll"
 $windowName = "yivacy-ui.exe"
-$logoIconName = "logo.ico"
-$zhIconName = "yivacy-zh.ico"
-$enIconName = "yivacy-en.ico"
+$logoIconName = "assets\logo.ico"
+$zhIconName = "assets\yivacy-zh.ico"
+$enIconName = "assets\yivacy-en.ico"
 $uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
+$packageFiles = @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
+$installScriptName = "install.ps1"
 
 function Test-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -57,13 +59,21 @@ function Relaunch-Elevated {
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath))
     if ($Install) { $arguments += "-Install" }
     if ($Unregister) { $arguments += "-Unregister" }
-    if ($RuntimePath) { $arguments += @("-RuntimePath", ('"{0}"' -f $RuntimePath)) }
-    Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
+    try {
+        Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
+        return $true
+    } catch [System.ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            Write-Output "administrator permission was declined; installation was cancelled"
+            return $false
+        }
+        throw
+    }
 }
 
 if (-not $TaskName -and -not (Test-Elevated)) {
     Write-Output "requesting administrator permission..."
-    Relaunch-Elevated
+    if (-not (Relaunch-Elevated)) { exit 0 }
     exit 0
 }
 
@@ -123,13 +133,55 @@ function Remove-SetupTask {
     }
 }
 
+# Copies the package into its one live directory. A mapped file cannot be
+# overwritten, so an existing copy is renamed aside before the new one lands.
+function Install-PackageFiles {
+    param([string]$Destination, [string]$ScriptPath)
+    New-Item -ItemType Directory -Force $Destination | Out-Null
+    foreach ($name in $packageFiles) {
+        $target = Join-Path $Destination $name
+        $targetParent = Split-Path $target -Parent
+        New-Item -ItemType Directory -Force $targetParent | Out-Null
+        if (Test-Path -LiteralPath $target) {
+            $retired = "$target.retired"
+            Remove-Item -LiteralPath $retired -Force -ErrorAction SilentlyContinue
+            Rename-Item -LiteralPath $target -NewName (Split-Path $retired -Leaf) -ErrorAction SilentlyContinue
+        }
+        Copy-Item -LiteralPath (Join-Path $source $name) -Destination $target -Force
+    }
+    # The installed copy re-runs this script for the interactive activation step.
+    $installedScript = Join-Path $Destination $installScriptName
+    if (-not ($ScriptPath -eq $installedScript)) {
+        Copy-Item -LiteralPath $ScriptPath -Destination $installedScript -Force
+    }
+}
+
+# Retired copies stay locked until every host process that mapped the old DLL
+# exits; deletion is therefore best effort and retried on the next install.
+function Remove-RetiredFiles {
+    Get-ChildItem -LiteralPath $installedRoot -Filter "*.retired" -File -Recurse -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
+# Earlier installers kept one folder per DLL build under `versions\`, which made
+# an older build registerable again. Nothing points at those folders any more.
+function Remove-LegacyVersionDirectories {
+    $legacyRoot = Join-Path $installedRoot "versions"
+    if (-not (Test-Path -LiteralPath $legacyRoot)) { return }
+    Remove-Item -LiteralPath $legacyRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $legacyRoot) {
+        Write-Output "the retired version folders are still held by a running host: $legacyRoot"
+    } else {
+        Write-Output "removed the retired version folders: $legacyRoot"
+    }
+}
+
 function Start-InteractiveSetup {
-    param([string]$VersionPath)
     $taskName = "YivacyIME-Setup-$PID"
-    $taskScript = Join-Path $installedRoot "install.ps1"
+    $taskScript = Join-Path $installedRoot $installScriptName
     if (-not (Test-Path $taskScript)) { $taskScript = $PSCommandPath }
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -RuntimePath `"$VersionPath`" -TaskName `"$taskName`""
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -TaskName `"$taskName`""
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
     $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $installedRoot
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
@@ -151,49 +203,59 @@ function Start-InteractiveSetup {
 $registered = Get-RegisteredDll
 
 if ($Unregister) {
-    $unregisterRoot = if ($registered -and (Test-Path $registered)) { Split-Path $registered -Parent } else { $root }
+    $unregisterRoot = if ($registered -and (Test-Path $registered)) { Split-Path $registered -Parent } else { $source }
     $cli = Join-Path $unregisterRoot $cliName
-    if (-not (Test-Path $cli)) { $cli = Join-Path $root $cliName }
-    & $cli tsf unregister
-    if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf unregister reported a failure (exit $LASTEXITCODE)" }
+    if (-not (Test-Path $cli)) { $cli = Join-Path $source $cliName }
+    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+        Write-Output "$cliName was not found; removing the owned COM registration directly"
+        Remove-Item -LiteralPath $clsidKey -Recurse -Force -ErrorAction SilentlyContinue
+    } else {
+        & $cli tsf unregister
+        if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf unregister reported a failure (exit $LASTEXITCODE)" }
+    }
     Write-Output "Yivacy profile and product-owned registry keys removed; user data was not touched"
     exit 0
 }
 
 if ($Install) {
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)) {
+    foreach ($name in $packageFiles) {
         if (-not (Test-Path (Join-Path $source $name))) {
             Write-Output "$name is missing from $source; run cargo xtask package to build the product"
+            Remove-SetupTask
             exit 2
         }
     }
-    $hash = (Get-FileHash (Join-Path $source $dllName) -Algorithm SHA256).Hash.ToLowerInvariant()
-    $runtimeRoot = Join-Path $installedRoot (Join-Path "versions" $hash)
-    New-Item -ItemType Directory -Force $runtimeRoot | Out-Null
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)) {
-        Copy-Item (Join-Path $source $name) (Join-Path $runtimeRoot $name) -Force
+    $sourcePath = [IO.Path]::GetFullPath($source).TrimEnd('\\')
+    $destinationPath = [IO.Path]::GetFullPath($installedRoot).TrimEnd('\\')
+    if (-not [string]::Equals($sourcePath, $destinationPath, [StringComparison]::OrdinalIgnoreCase)) {
+        Install-PackageFiles -Destination $installedRoot -ScriptPath $PSCommandPath
+    } else {
+        Write-Output "source is already the installed runtime; skipping package copy"
     }
-    New-Item -ItemType Directory -Force $installedRoot | Out-Null
-    Copy-Item $PSCommandPath (Join-Path $installedRoot "install.ps1") -Force
-    Write-Output "installed package version $hash"
-} elseif ($RuntimePath) {
-    $runtimeRoot = $RuntimePath
+    $runtimeRoot = $installedRoot
+    Write-Output "installed the package into $runtimeRoot"
 } else {
-    # A package invoked directly must register the files beside this script. Reusing
-    # the previously registered directory makes upgrades fail when artifact names
-    # or contents change between versions.
+    # A package invoked directly must register the files beside this script. The
+    # installed copy re-enters here for the interactive activation step.
     $runtimeRoot = $source
 }
 
 $cli = Join-Path $runtimeRoot $cliName
 $dll = Join-Path $runtimeRoot $dllName
-foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)) {
+foreach ($name in $packageFiles) {
     if (-not (Test-Path (Join-Path $runtimeRoot $name))) {
         Write-Output "$name is missing from $runtimeRoot"
+        Remove-SetupTask
         exit 2
     }
 }
+if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+    Write-Output "$cliName is missing from $runtimeRoot"
+    Remove-SetupTask
+    exit 2
+}
 
+$registered = Get-RegisteredDll
 if ($registered -ne $dll) {
     Write-Output "the profile currently points at: $registered"
 }
@@ -201,12 +263,17 @@ if ($registered -ne $dll) {
 Stop-ProductRuntime
 & $cli tsf unregister | Out-Null
 & $cli tsf register $dll
-if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"; exit 4 }
+if ($LASTEXITCODE -ne 0) {
+    Remove-SetupTask
+    Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"
+    exit 4
+}
 Write-Output "registered $dll (profile and TSF categories refreshed)"
 
 if ((Test-Elevated) -and -not $TaskName) {
     Stop-ProductRuntime
-    if (-not (Start-InteractiveSetup -VersionPath $runtimeRoot)) {
+    if (-not (Start-InteractiveSetup)) {
+        Remove-SetupTask
         exit 4
     }
     exit 0
@@ -221,7 +288,11 @@ if ($LASTEXITCODE -ne 0) {
     exit 4
 }
 Write-RuntimeDiagnostics
-Write-Output "activated Yivacy Pinyin version $(Split-Path $runtimeRoot -Leaf)"
-Write-Output "the TSF bridge will start the engine and candidate window from this version"
+if ($runtimeRoot -eq $installedRoot) {
+    Remove-RetiredFiles
+    Remove-LegacyVersionDirectories
+}
+Write-Output "activated Yivacy Pinyin from $runtimeRoot"
+Write-Output "the TSF bridge will start the engine and candidate window from this directory"
 Remove-SetupTask
 exit 0

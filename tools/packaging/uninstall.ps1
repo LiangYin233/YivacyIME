@@ -64,7 +64,11 @@ Start-Process (Join-Path $env:WINDIR "System32\ctfmon.exe") -WindowStyle Hidden
 
 if (Test-Path $installedRoot) {
     Remove-Item -LiteralPath $installedRoot -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Output "removed installed runtime: $installedRoot"
+    if (Test-Path -LiteralPath $installedRoot) {
+        Write-Warning "installed runtime could not be removed completely: $installedRoot"
+    } else {
+        Write-Output "removed installed runtime: $installedRoot"
+    }
 }
 if ($PurgeData -and (Test-Path $dataRoot)) {
     Remove-Item -LiteralPath $dataRoot -Recurse -Force

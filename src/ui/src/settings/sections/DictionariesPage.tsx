@@ -37,7 +37,7 @@ export function DictionariesPage() {
   return (
     <div className="page-stack">
       <section className="section-band compact-band">
-        <div className="section-copy"><span className="section-kicker">PACK REGISTRY</span><h2>已安装词库</h2><p>词库替换会经过校验并在下一次会话加载，当前输入不会被中断。</p></div>
+        <div className="section-copy"><h2>已安装词库</h2><p>词库替换会经过校验并在下一次会话加载，当前输入不会被中断。</p></div>
         <label className="primary-button file-picker-button" htmlFor="dictionary-file-input"><span><AddOutlinedIcon fontSize="inherit" /></span> 导入词库</label>
         <input id="dictionary-file-input" className="file-picker-input" type="file" accept=".yvp" onChange={onFileSelected} />
       </section>

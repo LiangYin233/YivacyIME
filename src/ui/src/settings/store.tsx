@@ -59,6 +59,7 @@ export type SettingsContextValue = {
   activeSection: SettingsSection;
   setActiveSection: (section: SettingsSection) => void;
   refresh: () => Promise<void>;
+  applyRuntime: () => Promise<void>;
   update: (
     command: string,
     args: Record<string, unknown>,
@@ -94,6 +95,28 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     const remote = await invokeSettings<SettingsState>("settings_get_state", undefined, (message) => showToast(message, "error"));
     if (remote) setSettings(remote);
   }, [showToast]);
+
+  const applyRuntime = useCallback(async () => {
+    if (!hasTauri) {
+      showToast("浏览器预览模式不执行引擎重启");
+      return;
+    }
+    const result = await invokeSettings<{ accepted: boolean; generation: number; status: string }>(
+      "settings_apply_runtime",
+      {
+        request: {
+          profile_id: settings.profile_id,
+          dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
+          learning_enabled: settings.learning_enabled,
+          log_level: settings.log_level,
+        },
+      },
+      (message) => showToast(message, "error"),
+    );
+    if (!result) return;
+    await refresh();
+    showToast(result.accepted ? "配置已提交，engine 已重启" : "engine 重启未完成", result.accepted ? "success" : "error");
+  }, [settings.profile_id, settings.dictionaries, settings.learning_enabled, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {
@@ -143,8 +166,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [settings.engine_status, settings.tsf_status, settings.profile_id, showToast]);
 
   const value = useMemo<SettingsContextValue>(
-    () => ({ settings, activeSection, setActiveSection, refresh, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast }),
-    [settings, activeSection, refresh, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast],
+    () => ({ settings, activeSection, setActiveSection, refresh, applyRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast }),
+    [settings, activeSection, refresh, applyRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

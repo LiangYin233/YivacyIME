@@ -28,7 +28,7 @@ export function OverviewPage() {
       <div className="page-stack overview-primary">
         <section className="panel settings-card">
           <div className="panel-heading">
-            <div><span className="section-kicker">KEYBOARD</span><h2>快捷键</h2></div>
+            <div><h2>快捷键</h2></div>
             <span className="panel-meta">全局</span>
           </div>
           <div className="setting-surface">
@@ -40,7 +40,7 @@ export function OverviewPage() {
         </section>
         <section className="panel settings-card">
           <div className="panel-heading">
-            <div><span className="section-kicker">LEARNING</span><h2>个性化学习</h2></div>
+            <div><h2>个性化学习</h2></div>
             <Toggle id="learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启" : "个性化学习已关闭")} />
           </div>
           <p className="panel-note">仅记录成功提交的候选，不保存未提交的组合串。</p>
@@ -48,7 +48,7 @@ export function OverviewPage() {
         </section>
         <section className="panel status-panel">
           <div className="panel-heading">
-            <div><span className="section-kicker">RUNTIME STATUS</span><h2>运行状态</h2></div>
+            <div><h2>运行状态</h2></div>
             <button className="text-button" onClick={() => setActiveSection("system")}>查看全部状态 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
           </div>
           <div className="status-grid">

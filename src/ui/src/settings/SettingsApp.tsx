@@ -4,7 +4,6 @@ import HomeOutlinedIcon from "@mui/icons-material/HomeOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
-import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { hasTauri } from "../ipc";
 import type { SettingsSection } from "../types";
 import { sectionDescription, sectionTitle, statusLabel } from "./format";
@@ -58,14 +57,11 @@ export function SettingsApp() {
         <div className="settings-content">
           <header className="settings-header">
             <div>
-              <div className="eyebrow">输入法设置 / {activeSection.toUpperCase()}</div>
               <h1>{sectionTitle(activeSection)}</h1>
               <p>{sectionDescription(activeSection)}</p>
             </div>
             <div className="header-actions">
               <div className="engine-pill"><span className={`status-dot status-${settings.engine_status}`}></span><span>引擎状态：{statusLabel(settings.engine_status)}</span></div>
-              <button className="secondary-button reset-button" title="刷新设置状态" onClick={() => void refresh()}><RefreshOutlinedIcon fontSize="inherit" /> 刷新状态</button>
-              <button className="icon-button" id="refresh-button" title="刷新状态" aria-label="刷新状态" onClick={() => void refresh()}><RefreshOutlinedIcon fontSize="inherit" /></button>
             </div>
           </header>
           {renderSection(activeSection)}

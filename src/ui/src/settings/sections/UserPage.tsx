@@ -9,7 +9,7 @@ export function UserPage() {
   return (
     <div className="page-stack">
       <section className="section-band compact-band">
-        <div className="section-copy"><span className="section-kicker">LOCAL LEARNING</span><h2>用户词条</h2><p>这些数据只来自你主动提交的候选，可随时导出、删除或清空。</p></div>
+        <div className="section-copy"><h2>用户词条</h2><p>这些数据只来自你主动提交的候选，可随时导出、删除或清空。</p></div>
         <div className="button-row">
           <button className="primary-button" id="user-export" onClick={() => void exportUserData()}>导出数据</button>
         </div>

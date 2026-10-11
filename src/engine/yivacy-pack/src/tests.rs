@@ -1,0 +1,140 @@
+use super::{
+    decode, decode_for_profile, decode_for_profile_with_manifest, encode, encode_for_profile,
+    encode_for_profile_with_manifest, load_file, load_with_fallback, HEADER_SIZE,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+use yivacy_types::ErrorCode;
+
+fn test_dictionary() -> MemoryDictionary {
+    MemoryDictionary::new([
+        DictionaryEntry::new("书", "shu", 100),
+        DictionaryEntry::new("数", "shu", 90),
+    ])
+}
+
+fn temporary_path(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    std::env::temp_dir().join(format!(
+        "yivacy-pack-{label}-{}-{}.yvp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[test]
+fn encoded_pack_has_a_64_byte_header_and_36_byte_section_entry() {
+    let bytes = encode(&test_dictionary());
+    assert_eq!(
+        u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as usize,
+        HEADER_SIZE
+    );
+    assert_eq!(u16::from_le_bytes(bytes[52..54].try_into().unwrap()), 1);
+    let section_offset =
+        u64::from_le_bytes(bytes[HEADER_SIZE + 4..HEADER_SIZE + 12].try_into().unwrap())
+            as usize;
+    assert_eq!(section_offset % 8, 0);
+    assert_eq!(&bytes[section_offset..][..4], b"{\"te");
+    assert_eq!(
+        decode(&bytes).expect("pack should decode"),
+        test_dictionary()
+    );
+}
+
+#[test]
+fn encoded_pack_round_trips_and_rejects_corruption() {
+    let bytes = encode(&test_dictionary());
+    let mut corrupt = bytes.clone();
+    corrupt[HEADER_SIZE + 8] ^= 0x40; // section offset
+    assert_eq!(
+        decode(&corrupt).err().map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
+    );
+    let mut checksum_mismatch = bytes.clone();
+    checksum_mismatch[HEADER_SIZE + 28] ^= 0x40;
+    assert_eq!(
+        decode(&checksum_mismatch).err().map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
+    );
+    assert_eq!(
+        decode(&bytes[..bytes.len() - 1])
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
+    );
+}
+
+#[test]
+fn unknown_versions_are_explicitly_rejected() {
+    let mut bytes = encode(&test_dictionary());
+    bytes[4] = 2;
+    assert_eq!(
+        decode(&bytes).err().map(|error| error.code()),
+        Some(ErrorCode::UnsupportedPack)
+    );
+}
+
+#[test]
+fn profile_tag_mismatch_is_rejected_before_dictionary_decode() {
+    let bytes = encode_for_profile("alt", &test_dictionary());
+    assert_eq!(
+        decode_for_profile("pinyin", &bytes)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::UnsupportedPack)
+    );
+    assert_eq!(
+        decode_for_profile("alt", &bytes)
+            .expect("matching profile should decode")
+            .candidate_count(),
+        test_dictionary().candidate_count()
+    );
+}
+
+#[test]
+fn source_manifest_hash_is_embedded_and_checked_when_requested() {
+    let dictionary = test_dictionary();
+    let expected = [7u8; 32];
+    let bytes = encode_for_profile_with_manifest("pinyin", expected, &dictionary);
+    assert_eq!(
+        decode_for_profile_with_manifest("pinyin", Some(expected), &bytes)
+            .expect("matching source manifest should decode"),
+        dictionary
+    );
+    assert_eq!(
+        decode_for_profile_with_manifest("pinyin", Some([8u8; 32]), &bytes)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
+    );
+}
+
+#[test]
+fn mapped_file_loader_validates_and_decodes_pack() {
+    let path = temporary_path("mapped");
+    std::fs::write(&path, encode(&test_dictionary())).expect("fixture pack should write");
+    assert_eq!(
+        load_file(&path).expect("mapped pack should load"),
+        test_dictionary()
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn fallback_loader_skips_corrupt_new_pack_and_keeps_previous_snapshot() {
+    let corrupt_path = temporary_path("corrupt");
+    let good_path = temporary_path("good");
+    let mut corrupt = encode(&test_dictionary());
+    corrupt[HEADER_SIZE + 28] ^= 0x40;
+    std::fs::write(&corrupt_path, corrupt).expect("corrupt fixture should write");
+    std::fs::write(&good_path, encode(&test_dictionary())).expect("good fixture should write");
+
+    let paths = [corrupt_path.as_path(), good_path.as_path()];
+    assert_eq!(
+        load_with_fallback(&paths).expect("old verified pack should load"),
+        test_dictionary()
+    );
+    let _ = std::fs::remove_file(corrupt_path);
+    let _ = std::fs::remove_file(good_path);
+}

@@ -16,7 +16,9 @@
 
 use serde::{Deserialize, Serialize};
 use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
-use yivacy_ipc::{CandidateSnapshot, ProtocolErrorCode, ScreenRect, CANDIDATE_PROTOCOL_VERSION};
+use yivacy_ipc::{
+    CandidateNav, CandidateSnapshot, ProtocolErrorCode, ScreenRect, CANDIDATE_PROTOCOL_VERSION,
+};
 
 /// Virtual-key values used by the bridge. They intentionally match Win32 VK_* values.
 pub mod virtual_key {
@@ -68,21 +70,15 @@ pub enum TsfAction {
     Delete,
     Commit,
     Cancel,
-    Page {
-        delta: i8,
-    },
-    /// Move the candidate highlight to `ordinal` without committing it.
-    ///
-    /// The arrow keys pick a candidate; `1`-`9` and Enter then put the picked
-    /// candidate on screen.
-    SelectCandidate {
-        ordinal: u16,
+    /// Forward one navigation key to the candidate window, which owns the page
+    /// breaks and the highlight.
+    Navigate {
+        nav: CandidateNav,
     },
     /// Commit the candidate the shown page numbers `ordinal`.
     ///
-    /// The adapter resolves the ordinal against the page it sent and commits
-    /// that candidate id, so the session still rejects an id that has left the
-    /// visible page.
+    /// The adapter resolves the ordinal against the viewport the window
+    /// reported, so the session still rejects an id that is gone.
     CommitCandidate {
         ordinal: u16,
     },
@@ -167,13 +163,14 @@ pub fn route_for_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
         virtual_key::BACKSPACE => claim(TsfAction::Backspace, state.composing),
         virtual_key::DELETE => claim(TsfAction::Delete, state.composing),
         virtual_key::ESCAPE => claim(TsfAction::Cancel, state.composing),
-        virtual_key::ENTER => claim(TsfAction::Commit, state.composing),
-        virtual_key::PAGE_UP => claim(TsfAction::Page { delta: -1 }, state.composing),
-        virtual_key::PAGE_DOWN => claim(TsfAction::Page { delta: 1 }, state.composing),
-        // Either arrow pair moves the highlight, which is how a candidate is
-        // picked from the keyboard before Enter or a number key commits it.
-        virtual_key::UP | virtual_key::LEFT => move_selection(state, -1),
-        virtual_key::DOWN | virtual_key::RIGHT => move_selection(state, 1),
+        virtual_key::ENTER => enter_route(state),
+        // PageUp/PageDown and the arrow pairs are navigation, and the window owns
+        // the page breaks; the bridge forwards the raw direction and lets the
+        // window decide whether the highlight moves or the page turns.
+        virtual_key::PAGE_UP => move_selection(state, -1, PageStep::Page),
+        virtual_key::PAGE_DOWN => move_selection(state, 1, PageStep::Page),
+        virtual_key::UP | virtual_key::LEFT => move_selection(state, -1, PageStep::Row),
+        virtual_key::DOWN | virtual_key::RIGHT => move_selection(state, 1, PageStep::Row),
         // The Shift key ends the composition instead of extending it, so the
         // symbol it produces (`!`, `@`, `+`) reaches the host with no candidate
         // number key left to claim it.
@@ -182,6 +179,13 @@ pub fn route_for_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
         }
         _ => route_text_key(event, state),
     }
+}
+
+/// Which navigation unit one key moves by.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PageStep {
+    Row,
+    Page,
 }
 
 /// Editing keys act on the composition, so they are claimed only while it lives.
@@ -202,20 +206,35 @@ const fn end_or_pass(composing: bool) -> KeyRoute {
     }
 }
 
-/// Moves the candidate highlight one row and clamps it to the page.
-fn move_selection(state: CompositionState, delta: i16) -> KeyRoute {
+/// Enter commits the row the window reports as highlighted, or the first row
+/// when nothing is highlighted. The window resolves the ordinal to a candidate
+/// id; a plain commit is the fallback while no page is shown.
+fn enter_route(state: CompositionState) -> KeyRoute {
+    if !state.composing {
+        return KeyRoute::PassThrough;
+    }
+    if state.page_ordinals == 0 {
+        return KeyRoute::Action(TsfAction::Commit);
+    }
+    KeyRoute::Action(TsfAction::CommitCandidate {
+        ordinal: state.selected_ordinal.max(1),
+    })
+}
+
+/// Forwards one navigation key to the window.
+///
+/// The window owns the page breaks, so the bridge never clamps or turns a page:
+/// it only reports the direction while a page is on screen.
+fn move_selection(state: CompositionState, delta: i8, step: PageStep) -> KeyRoute {
     if !state.composing || state.page_ordinals == 0 {
         // Nothing to pick: the arrow keeps its host meaning.
         return KeyRoute::PassThrough;
     }
-    // No row is highlighted yet, so the page's first candidate is the one the
-    // highlight starts from - the same candidate Enter commits while nothing is
-    // highlighted. "Next" therefore moves off it and "previous" lands on it.
-    let current = i32::from(state.selected_ordinal.max(1));
-    let target = (current + i32::from(delta)).clamp(1, i32::from(state.page_ordinals));
-    KeyRoute::Action(TsfAction::SelectCandidate {
-        ordinal: target as u16,
-    })
+    let nav = match step {
+        PageStep::Row => CandidateNav::Move { delta },
+        PageStep::Page => CandidateNav::Page { delta },
+    };
+    KeyRoute::Action(TsfAction::Navigate { nav })
 }
 
 /// Routes one key that may type text.
@@ -370,9 +389,6 @@ pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> Sessio
         commit_utf16: Some(preedit_utf16.clone()),
         preedit_utf16,
         end_composition: true,
-        page_index: 0,
-        page_count: 0,
-        selected_candidate_id: None,
         candidates: Vec::new(),
     }
 }
@@ -391,9 +407,6 @@ pub fn ended_view(revision: u64) -> SessionView {
         cursor_utf16: 0,
         commit_utf16: None,
         end_composition: true,
-        page_index: 0,
-        page_count: 0,
-        selected_candidate_id: None,
         candidates: Vec::new(),
     }
 }
@@ -414,9 +427,6 @@ pub fn candidate_snapshot(
         context_id: context_id.to_owned(),
         revision: view.revision,
         visible: view.composing,
-        page_index: view.page_index,
-        page_count: view.page_count,
-        selected_candidate_id: view.selected_candidate_id,
         anchor,
         candidates: view.candidates.clone(),
     };
@@ -432,7 +442,7 @@ mod tests {
         CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
     };
     use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
-    use yivacy_ipc::{CandidateItem, ScreenRect};
+    use yivacy_ipc::{CandidateItem, CandidateNav, ScreenRect};
 
     const IDLE: CompositionState = CompositionState {
         composing: false,
@@ -501,9 +511,6 @@ mod tests {
             cursor_utf16: if composing { 3 } else { 0 },
             commit_utf16: None,
             end_composition: !composing,
-            page_index: 0,
-            page_count: u16::from(!candidates.is_empty()),
-            selected_candidate_id: None,
             candidates,
         }
     }
@@ -580,14 +587,44 @@ mod tests {
             (virtual_key::BACKSPACE, TsfAction::Backspace),
             (virtual_key::DELETE, TsfAction::Delete),
             (virtual_key::ESCAPE, TsfAction::Cancel),
-            (virtual_key::ENTER, TsfAction::Commit),
-            (virtual_key::PAGE_UP, TsfAction::Page { delta: -1 }),
-            (virtual_key::PAGE_DOWN, TsfAction::Page { delta: 1 }),
         ] {
             assert_eq!(route_for_key(key(code), IDLE), KeyRoute::PassThrough);
             assert_eq!(
                 route_for_key(key(code), composing(9)),
                 KeyRoute::Action(action)
+            );
+        }
+        // Enter and the navigation keys depend on the page the window reports, so
+        // they are covered separately.
+        assert_eq!(
+            route_for_key(key(virtual_key::ENTER), IDLE),
+            KeyRoute::PassThrough
+        );
+        assert_eq!(
+            route_for_key(key(virtual_key::ENTER), composing(9)),
+            KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 1 })
+        );
+    }
+
+    #[test]
+    fn page_keys_and_arrows_forward_navigation_to_the_window() {
+        for (code, nav) in [
+            (virtual_key::PAGE_UP, CandidateNav::Page { delta: -1 }),
+            (virtual_key::PAGE_DOWN, CandidateNav::Page { delta: 1 }),
+            (virtual_key::LEFT, CandidateNav::Move { delta: -1 }),
+            (virtual_key::UP, CandidateNav::Move { delta: -1 }),
+            (virtual_key::RIGHT, CandidateNav::Move { delta: 1 }),
+            (virtual_key::DOWN, CandidateNav::Move { delta: 1 }),
+        ] {
+            // Without a live page the key keeps its host meaning.
+            assert_eq!(route_for_key(key(code), IDLE), KeyRoute::PassThrough);
+            assert_eq!(
+                route_for_key(key(code), composing(0)),
+                KeyRoute::PassThrough
+            );
+            assert_eq!(
+                route_for_key(key(code), composing(9)),
+                KeyRoute::Action(TsfAction::Navigate { nav })
             );
         }
     }
@@ -613,49 +650,20 @@ mod tests {
     }
 
     #[test]
-    fn arrows_move_the_candidate_highlight() {
-        // Nothing highlighted yet: the first candidate is implicitly current.
+    fn enter_commits_the_row_the_window_reports_highlighted() {
         assert_eq!(
-            route_for_key(key(virtual_key::DOWN), composing(9)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 2 })
+            route_for_key(key(virtual_key::ENTER), highlighted(9, 4)),
+            KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 4 })
         );
+        // With no highlight the first row is the implicit commit target.
         assert_eq!(
-            route_for_key(key(virtual_key::RIGHT), composing(9)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 2 })
+            route_for_key(key(virtual_key::ENTER), composing(9)),
+            KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 1 })
         );
+        // Without a page there is nothing to resolve, so the engine picks.
         assert_eq!(
-            route_for_key(key(virtual_key::UP), composing(9)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 1 })
-        );
-        assert_eq!(
-            route_for_key(key(virtual_key::LEFT), composing(9)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 1 })
-        );
-        // A highlighted row moves by one and stays on the page.
-        assert_eq!(
-            route_for_key(key(virtual_key::DOWN), highlighted(9, 3)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 4 })
-        );
-        assert_eq!(
-            route_for_key(key(virtual_key::UP), highlighted(9, 3)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 2 })
-        );
-        assert_eq!(
-            route_for_key(key(virtual_key::DOWN), highlighted(9, 9)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 9 })
-        );
-        assert_eq!(
-            route_for_key(key(virtual_key::UP), highlighted(9, 1)),
-            KeyRoute::Action(TsfAction::SelectCandidate { ordinal: 1 })
-        );
-        // Without a page to pick from the arrow keeps its host meaning.
-        assert_eq!(
-            route_for_key(key(virtual_key::DOWN), IDLE),
-            KeyRoute::PassThrough
-        );
-        assert_eq!(
-            route_for_key(key(virtual_key::DOWN), composing(0)),
-            KeyRoute::PassThrough
+            route_for_key(key(virtual_key::ENTER), composing(0)),
+            KeyRoute::Action(TsfAction::Commit)
         );
     }
 
@@ -791,7 +799,6 @@ mod tests {
         let snapshot = candidate_snapshot(&view, "ctx-1", ScreenRect::default())
             .expect("an ended view publishes");
         assert!(!snapshot.visible);
-        assert_eq!(snapshot.page_count, 0);
         assert!(snapshot.candidates.is_empty());
         assert_eq!(snapshot.revision, 4);
     }
@@ -812,14 +819,13 @@ mod tests {
         assert_eq!(snapshot.revision, 7);
         assert!(snapshot.visible);
         assert_eq!(snapshot.candidates[0].id, 4);
-        assert_eq!(snapshot.page_count, 1);
         assert_eq!(snapshot.anchor.bottom, 40);
 
         let empty_page =
             candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
                 .expect("empty page should validate");
         assert!(empty_page.visible, "an empty page still shows the surface");
-        assert_eq!(empty_page.page_count, 0);
+        assert!(empty_page.candidates.is_empty());
 
         let ended = candidate_snapshot(&view(false, Vec::new()), "ctx-1", ScreenRect::default())
             .expect("ended composition should validate");

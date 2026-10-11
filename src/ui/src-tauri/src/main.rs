@@ -1,6 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+#[cfg(windows)]
+use std::net::{Shutdown, TcpStream};
+#[cfg(windows)]
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,7 +47,11 @@ fn ui_debug(message: &str) {
         let _ = writeln!(file, "Yivacy UI {message}");
     }
 }
-use yivacy_ipc::{CandidateAction, CandidateSnapshot, ScreenRect};
+use yivacy_ipc::{
+    read_candidate_frame, write_candidate_frame, CandidateAction, CandidateMessage,
+    CandidateSnapshot, CandidateViewport, ScreenRect, CANDIDATE_SOCKET_ADDR,
+    CANDIDATE_SURFACE_MAX_WIDTH_PX,
+};
 use yivacy_data::DataRoot;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -260,6 +269,8 @@ async fn settings_apply_runtime(
 #[derive(Clone, Default)]
 struct CandidateState {
     snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
+    /// Sender for the live candidate connection, or `None` while it is down.
+    outbound: Arc<Mutex<Option<mpsc::Sender<CandidateMessage>>>>,
 }
 
 #[derive(Clone, Default)]
@@ -495,7 +506,7 @@ fn candidate_content_size(
     let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
         code: "candidate_window_missing".to_owned(),
     })?;
-    let width = width.clamp(260, 1600);
+    let width = width.clamp(260, u32::from(CANDIDATE_SURFACE_MAX_WIDTH_PX) + 2);
     let requested_height = height.clamp(42, 360);
     let height = *metrics.0.lock().map_err(|_| UiError {
         code: "candidate_metrics_lock".to_owned(),
@@ -513,7 +524,6 @@ fn candidate_content_size(
 
 #[tauri::command]
 fn candidate_action(
-    app: AppHandle,
     state: State<'_, CandidateState>,
     action: CandidateAction,
 ) -> Result<(), UiError> {
@@ -551,187 +561,152 @@ fn candidate_action(
             });
         }
     }
-    post_candidate_action(&action)?;
-    app.emit("candidate-action", action).map_err(|_| UiError {
-        code: "candidate_action_emit_failed".to_owned(),
+    send_candidate_message(&state, CandidateMessage::Action { action })
+}
+
+/// Reports the page and highlight the window currently shows.
+///
+/// The window owns pagination, so the bridge caches this to resolve numbered and
+/// Enter commits without a round trip.
+#[tauri::command]
+fn candidate_viewport(
+    state: State<'_, CandidateState>,
+    viewport: CandidateViewport,
+) -> Result<(), UiError> {
+    viewport.validate().map_err(|error| UiError {
+        code: format!("{error:?}"),
     })?;
-    Ok(())
+    send_candidate_message(&state, CandidateMessage::Viewport { viewport })
 }
 
-/// Local HTTP endpoint served by the TSF bridge for candidate state.
-const CANDIDATE_HTTP_ADDR: &str = "127.0.0.1:27991";
-/// How often the window asks the TSF bridge for its current snapshot.
-const SNAPSHOT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(40);
-/// Budget for one candidate HTTP exchange.
-const CANDIDATE_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(400);
-
-/// One keep-alive connection to the TSF candidate endpoint.
-struct CandidateHttpClient {
-    reader: std::io::BufReader<std::net::TcpStream>,
-    writer: std::net::TcpStream,
-}
-
-impl CandidateHttpClient {
-    fn connect() -> Option<Self> {
-        use std::net::TcpStream;
-        let address = CANDIDATE_HTTP_ADDR.parse().ok()?;
-        let writer = TcpStream::connect_timeout(&address, CANDIDATE_HTTP_TIMEOUT).ok()?;
-        writer.set_nodelay(true).ok()?;
-        writer.set_read_timeout(Some(CANDIDATE_HTTP_TIMEOUT)).ok()?;
-        writer
-            .set_write_timeout(Some(CANDIDATE_HTTP_TIMEOUT))
-            .ok()?;
-        let reader = std::io::BufReader::new(writer.try_clone().ok()?);
-        Some(Self { reader, writer })
-    }
-
-    fn send(&mut self, method: &str, path: &str, body: &[u8]) -> Option<Vec<u8>> {
-        use std::io::{Read, Write};
-        let head = format!(
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        );
-        self.writer
-            .write_all(head.as_bytes())
-            .and_then(|()| self.writer.write_all(body))
-            .and_then(|()| self.writer.flush())
-            .ok()?;
-        let mut headers = Vec::new();
-        loop {
-            let mut byte = [0u8; 1];
-            match self.reader.read(&mut byte) {
-                Ok(1) => headers.push(byte[0]),
-                _ => return None,
-            }
-            if headers.len() > 16 * 1024 {
-                return None;
-            }
-            if headers.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        let text = String::from_utf8_lossy(&headers).into_owned();
-        if !text.starts_with("HTTP/1.1 2") {
-            return None;
-        }
-        let length = text.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            if name.trim().eq_ignore_ascii_case("Content-Length") {
-                value.trim().parse::<usize>().ok()
-            } else {
-                None
-            }
-        })?;
-        let mut body = vec![0u8; length];
-        let mut filled = 0;
-        while filled < length {
-            match self.reader.read(&mut body[filled..]) {
-                Ok(0) | Err(_) => return None,
-                Ok(read) => filled += read,
-            }
-        }
-        Some(body)
+/// Sends one frame to the bridge, reporting whether the channel is up.
+fn send_candidate_message(
+    state: &CandidateState,
+    message: CandidateMessage,
+) -> Result<(), UiError> {
+    let sender = state
+        .outbound
+        .lock()
+        .map_err(|_| UiError {
+            code: "state_lock".to_owned(),
+        })?
+        .clone();
+    match sender {
+        Some(sender) => sender.send(message).map_err(|_| UiError {
+            code: "candidate_channel_closed".to_owned(),
+        }),
+        None => Err(UiError {
+            code: "candidate_channel_unavailable".to_owned(),
+        }),
     }
 }
 
-/// Polls the TSF bridge for the current snapshot and applies it to the window.
+/// Budget for the initial candidate socket connect.
+#[cfg(windows)]
+const CANDIDATE_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+/// Delay between reconnect attempts while the bridge is not up yet.
+#[cfg(windows)]
+const CANDIDATE_RECONNECT_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Connects to the bridge's candidate socket and pumps frames both ways.
 ///
 /// The window is shown, positioned, and hidden here rather than in the page, so
 /// the candidate surface never depends on a WebView timer that may be throttled
-/// while the window is hidden.
+/// while the window is hidden. The bridge pushes snapshots, navigation intents,
+/// and the settings-open signal; commits and viewport reports return on the same
+/// connection.
 #[cfg(windows)]
-fn start_snapshot_poller(app: AppHandle, state: CandidateState) {
+fn start_candidate_client(app: AppHandle, state: CandidateState) {
     std::thread::Builder::new()
-        .name("yivacy-candidate-poll".to_owned())
-        .spawn(move || {
-            let mut client: Option<CandidateHttpClient> = None;
-            // `Ok(None)` is a healthy bridge with nothing to show; only a
-            // transport failure drops the connection.
-            let mut last: Option<Option<CandidateSnapshot>> = None;
-            loop {
-                if client.is_none() {
-                    client = CandidateHttpClient::connect();
-                }
-                let polled = client
-                    .as_mut()
-                    .and_then(|client| client.send("GET", "/candidate", b""))
-                    .and_then(|body| {
-                        serde_json::from_slice::<Option<CandidateSnapshot>>(&body).ok()
-                    });
-                let settings_open = client
-                    .as_mut()
-                    .and_then(|client| client.send("GET", "/settings", b""))
-                    .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
-                    .and_then(|value| value.get("open").and_then(serde_json::Value::as_bool))
-                    .unwrap_or(false);
-                if settings_open {
-                    let target = app.clone();
-                    let window_target = target.clone();
-                    let _ = target.run_on_main_thread(move || {
-                        if let Err(error) = show_settings_window(&window_target) {
-                            ui_debug(&format!("settings HTTP signal failed {}", error.code));
-                        }
-                    });
-                }
-                match polled {
-                    Some(Some(snapshot)) => {
-                        let changed = last.as_ref() != Some(&Some(snapshot.clone()));
-                        let window_visible = app
-                            .get_webview_window("candidate")
-                            .and_then(|window| window.is_visible().ok())
-                            .unwrap_or(false);
-                        let needs_reapply = snapshot.visible && !window_visible;
-                        last = Some(Some(snapshot.clone()));
-                        if changed || needs_reapply {
-                            let target = app.clone();
-                            let current = state.clone();
-                            let _ = app.run_on_main_thread(move || {
-                                if let Err(error) =
-                                    set_candidate_snapshot_inner(&target, &current, snapshot)
-                                {
-                                    ui_debug(&format!("snapshot apply failed {}", error.code));
-                                }
-                            });
-                        }
-                    }
-                    Some(None) => {
-                        if last.as_ref().is_some_and(Option::is_some) {
-                            last = Some(None);
-                            if let Some(window) = app.get_webview_window("candidate") {
-                                let _ = window.hide();
-                            }
-                        }
-                    }
-                    None => client = None,
-                }
-                std::thread::sleep(SNAPSHOT_POLL_INTERVAL);
+        .name("yivacy-candidate-socket".to_owned())
+        .spawn(move || loop {
+            let Some(stream) = connect_candidate_socket() else {
+                std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
+                continue;
+            };
+            let (sender, receiver) = mpsc::channel::<CandidateMessage>();
+            if let Ok(mut slot) = state.outbound.lock() {
+                *slot = Some(sender);
             }
+            let writer = stream.try_clone().ok().map(|mut writer| {
+                std::thread::spawn(move || {
+                    while let Ok(message) = receiver.recv() {
+                        if write_candidate_frame(&mut writer, &message).is_err() {
+                            break;
+                        }
+                    }
+                })
+            });
+
+            let mut reader = stream;
+            loop {
+                match read_candidate_frame(&mut reader) {
+                    Ok(Some(message)) => apply_candidate_message(&app, &state, message),
+                    Ok(None) => break,
+                    Err(error) => {
+                        ui_debug(&format!("candidate frame rejected: {error:?}"));
+                        break;
+                    }
+                }
+            }
+
+            // Dropping the sender lets the writer finish before the socket closes.
+            if let Ok(mut slot) = state.outbound.lock() {
+                *slot = None;
+            }
+            let _ = reader.shutdown(Shutdown::Both);
+            if let Some(handle) = writer {
+                let _ = handle.join();
+            }
+            std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
         })
         .ok();
 }
 
 #[cfg(not(windows))]
-fn start_snapshot_poller(_app: AppHandle, _state: CandidateState) {}
+fn start_candidate_client(_app: AppHandle, _state: CandidateState) {}
 
-fn post_candidate_action(action: &CandidateAction) -> Result<(), UiError> {
-    let body = serde_json::to_vec(action).map_err(|_| UiError {
-        code: "candidate_encode_failed".to_owned(),
-    })?;
-    let mut client = CandidateHttpClient::connect().ok_or_else(|| UiError {
-        code: "transport_unavailable".to_owned(),
-    })?;
-    client
-        .send("POST", "/candidate/action", &body)
-        .map(|_| ())
-        .ok_or_else(|| UiError {
-            code: "candidate_send_failed".to_owned(),
-        })
+/// Opens one candidate connection to the bridge.
+#[cfg(windows)]
+fn connect_candidate_socket() -> Option<TcpStream> {
+    let address = CANDIDATE_SOCKET_ADDR.parse().ok()?;
+    let stream = TcpStream::connect_timeout(&address, CANDIDATE_CONNECT_TIMEOUT).ok()?;
+    stream.set_nodelay(true).ok()?;
+    Some(stream)
+}
+
+/// Applies one pushed frame to the window.
+#[cfg(windows)]
+fn apply_candidate_message(app: &AppHandle, state: &CandidateState, message: CandidateMessage) {
+    match message {
+        CandidateMessage::Snapshot { snapshot } => {
+            let target = app.clone();
+            let current = state.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Err(error) = set_candidate_snapshot_inner(&target, &current, snapshot) {
+                    ui_debug(&format!("snapshot apply failed {}", error.code));
+                }
+            });
+        }
+        CandidateMessage::Intent { intent } => {
+            let _ = app.emit("candidate-intent", intent);
+        }
+        CandidateMessage::SettingsOpen => {
+            let target = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Err(error) = show_settings_window(&target) {
+                    ui_debug(&format!("settings signal failed {}", error.code));
+                }
+            });
+        }
+        // The bridge only pushes snapshots, intents, and the settings signal.
+        CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
+    }
 }
 
 fn action_context(action: &CandidateAction) -> &str {
     match action {
         CandidateAction::Select { context_id, .. }
-        | CandidateAction::Page { context_id, .. }
         | CandidateAction::Cancel { context_id, .. } => context_id,
     }
 }
@@ -739,7 +714,6 @@ fn action_context(action: &CandidateAction) -> &str {
 fn action_revision(action: &CandidateAction) -> u64 {
     match action {
         CandidateAction::Select { revision, .. }
-        | CandidateAction::Page { revision, .. }
         | CandidateAction::Cancel { revision, .. } => *revision,
     }
 }
@@ -818,6 +792,7 @@ fn main() {
             get_candidate_snapshot,
             candidate_content_size,
             candidate_action,
+            candidate_viewport,
             settings_get_state,
             settings_set_shortcut,
             settings_set_learning,
@@ -878,9 +853,6 @@ fn main() {
                             context_id: "preview".to_owned(),
                             revision: 1,
                             visible: true,
-                            page_index: 0,
-                            page_count: 1,
-                            selected_candidate_id: Some(1),
                             anchor: ScreenRect {
                                 left: 240,
                                 top: 180,
@@ -921,7 +893,7 @@ fn main() {
                 window.hide()?;
             }
             if !preview_mode {
-                start_snapshot_poller(app.handle().clone(), state);
+                start_candidate_client(app.handle().clone(), state);
             }
             Ok(())
         })

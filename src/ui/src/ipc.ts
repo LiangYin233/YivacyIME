@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { CandidateSnapshot } from "./types";
+import type { CandidateIntent, CandidateSnapshot, CandidateViewport } from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
 export const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -36,6 +36,33 @@ export function sendCandidate(action: unknown) {
   if (hasTauri) {
     void invoke("candidate_action", { action }).catch((error) => uiDebug(`candidate action failed: ${String(error)}`));
   }
+}
+
+/** Reports the page and highlight the window shows, for the bridge's key path. */
+export function sendViewport(viewport: CandidateViewport) {
+  if (hasTauri) {
+    void invoke("candidate_viewport", { viewport }).catch((error) => uiDebug(`candidate viewport failed: ${String(error)}`));
+  }
+}
+
+/**
+ * Subscribes to navigation intents the bridge forwards. Returns an unsubscribe
+ * function.
+ */
+export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => void): () => void {
+  if (!hasTauri) return () => {};
+  let unlisten: (() => void) | undefined;
+  let disposed = false;
+  void listen<CandidateIntent>("candidate-intent", (event) => handler(event.payload))
+    .then((dispose) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch((error) => uiDebug(`candidate-intent listener failed: ${String(error)}`));
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 export function syncCandidateContentSize(width: number, height: number) {

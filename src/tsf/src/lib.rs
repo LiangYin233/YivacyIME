@@ -29,6 +29,7 @@ pub use bridge::{
     letter_from_virtual_key, route_for_key, route_for_mode, virtual_key, CompositionState,
     InputMode, KeyRoute, TsfAction, TsfKeyEvent,
 };
+pub use yivacy_ipc::CandidateNav;
 
 #[cfg(not(windows))]
 /// Portable placeholder retained so `cargo test --workspace` can run on CI hosts.
@@ -91,7 +92,10 @@ mod windows_tsf {
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
         KeyModifiers, SessionView, ENGINE_HTTP_ADDR,
     };
-    use yivacy_ipc::{CandidateAction, ScreenRect, CANDIDATE_HTTP_ADDR};
+    use yivacy_ipc::{
+        write_candidate_frame, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
+        CandidateViewport, ScreenRect, CANDIDATE_SOCKET_ADDR,
+    };
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -332,6 +336,11 @@ mod windows_tsf {
         attached: bool,
         /// Last view reported by the backend.
         view: Option<SessionView>,
+        /// Last viewport the candidate window reported for the view revision.
+        ///
+        /// The window owns the page and the highlight; this is only the cached
+        /// copy the key path resolves numbered and Enter commits against.
+        viewport: Option<CandidateViewport>,
         composition: Rc<RefCell<CompositionSlot>>,
     }
 
@@ -508,9 +517,7 @@ mod windows_tsf {
                 return;
             };
             if let Some(transport) = self.transport.borrow().as_ref() {
-                let _ = transport.send_snapshot(snapshot.clone());
-            } else {
-                let _ = CandidateTransport::forward_snapshot(&snapshot);
+                let _ = transport.send_snapshot(snapshot);
             }
         }
 
@@ -527,48 +534,69 @@ mod windows_tsf {
         }
 
         /// Cached policy state for one context.
+        ///
+        /// The page and the highlight come from the viewport the window reported.
+        /// While that report is still arriving for a new revision, the engine's
+        /// full candidate list is the fallback, so navigation keys stay claimed
+        /// and a numbered key still resolves.
         fn key_state(&self, key: usize) -> CompositionState {
             self.contexts
                 .borrow()
                 .get(&key)
                 .map_or(CompositionState::default(), |state| {
+                    let composing = state.composing();
                     let view = state.view.as_ref();
-                    CompositionState {
-                        composing: state.composing(),
-                        page_ordinals: view
-                            .and_then(|view| view.candidates.iter().map(|item| item.ordinal).max())
-                            .unwrap_or(0),
-                        selected_ordinal: view
-                            .and_then(|view| {
-                                let selected = view.selected_candidate_id?;
-                                view.candidates
-                                    .iter()
-                                    .find(|item| item.id == selected)
-                                    .map(|item| item.ordinal)
-                            })
-                            .unwrap_or(0),
+                    let viewport = state.viewport.as_ref().filter(|viewport| {
+                        view.is_some_and(|view| view.revision == viewport.revision)
+                    });
+                    match viewport {
+                        Some(viewport) => CompositionState {
+                            composing,
+                            page_ordinals: u16::try_from(viewport.visible_ids.len())
+                                .unwrap_or(u16::MAX),
+                            selected_ordinal: viewport
+                                .selected_id
+                                .and_then(|selected| {
+                                    viewport.visible_ids.iter().position(|id| *id == selected)
+                                })
+                                .map_or(0, |index| u16::try_from(index + 1).unwrap_or(u16::MAX)),
+                        },
+                        None => CompositionState {
+                            composing,
+                            page_ordinals: view.map_or(0, |view| {
+                                u16::try_from(view.candidates.len()).unwrap_or(u16::MAX)
+                            }),
+                            selected_ordinal: 0,
+                        },
                     }
                 })
         }
 
         /// Resolves one numbered candidate against the page the window shows.
         fn candidate_id_at_ordinal(&self, key: usize, ordinal: u16) -> Option<u32> {
-            self.contexts
-                .borrow()
-                .get(&key)
-                .and_then(|state| state.view.as_ref())
-                .and_then(|view| {
-                    view.candidates
-                        .iter()
-                        .find(|candidate| candidate.ordinal == ordinal)
-                })
-                .map(|candidate| candidate.id)
+            self.contexts.borrow().get(&key).and_then(|state| {
+                let index = usize::from(ordinal).checked_sub(1)?;
+                let view = state.view.as_ref()?;
+                let viewport = state
+                    .viewport
+                    .as_ref()
+                    .filter(|viewport| view.revision == viewport.revision);
+                match viewport {
+                    Some(viewport) => viewport.visible_ids.get(index).copied(),
+                    None => view.candidates.get(index).map(|candidate| candidate.id),
+                }
+            })
         }
 
         /// Applies one claimed host key.
         fn apply_host_action(&self, context: &ITfContext, key: usize, action: TsfAction) -> bool {
             let engine_action = match action {
-                TsfAction::SelectCandidate { ordinal } => EngineAction::SelectCandidate { ordinal },
+                // Navigation belongs to the window, which owns the page breaks and
+                // the highlight; the bridge only forwards the direction.
+                TsfAction::Navigate { nav } => {
+                    self.forward_intent(key, nav);
+                    return true;
+                }
                 TsfAction::CommitCandidate { ordinal } => {
                     let Some(candidate_id) = self.candidate_id_at_ordinal(key, ordinal) else {
                         // The page no longer numbers that candidate, so the key
@@ -583,9 +611,27 @@ mod windows_tsf {
                 TsfAction::Delete => EngineAction::Delete,
                 TsfAction::Commit => EngineAction::Commit,
                 TsfAction::Cancel => EngineAction::Cancel,
-                TsfAction::Page { delta } => EngineAction::Page { delta },
             };
             self.handle_action(context, key, engine_action)
+        }
+
+        /// Pushes one navigation intent to the candidate window.
+        fn forward_intent(&self, key: usize, nav: CandidateNav) {
+            let target = self.contexts.borrow().get(&key).map(|state| {
+                (
+                    state.context_id.clone(),
+                    state.view.as_ref().map_or(0, |view| view.revision),
+                )
+            });
+            let Some((context_id, revision)) = target else {
+                return;
+            };
+            if revision == 0 {
+                return;
+            }
+            if let Some(transport) = self.transport.borrow().as_ref() {
+                let _ = transport.send_intent(CandidateIntent::new(context_id, revision, nav));
+            }
         }
 
         /// Drops one backend session and clears the cached view.
@@ -659,6 +705,7 @@ mod windows_tsf {
                 context_id: format!("{}-{:08x}", self.client_id, serial),
                 attached: false,
                 view: None,
+                viewport: None,
                 composition: Rc::new(RefCell::new(CompositionSlot::default())),
             };
             let context_id = state.context_id.clone();
@@ -756,9 +803,7 @@ mod windows_tsf {
             self.store_view(key, view);
             if let Some(snapshot) = snapshot {
                 if let Some(transport) = self.transport.borrow().as_ref() {
-                    let _ = transport.send_snapshot(snapshot.clone());
-                } else {
-                    let _ = CandidateTransport::forward_snapshot(&snapshot);
+                    let _ = transport.send_snapshot(snapshot);
                 }
             }
             true
@@ -770,14 +815,39 @@ mod windows_tsf {
         /// Runs both from the key callbacks and from the wake window, so a click
         /// lands immediately instead of waiting for the next key press.
         fn apply_pending_candidate_actions(&self) {
-            let actions = self
-                .transport
-                .borrow()
-                .as_ref()
-                .map(CandidateTransport::drain_actions)
-                .unwrap_or_default();
+            let (actions, viewports) = {
+                let transport = self.transport.borrow();
+                match transport.as_ref() {
+                    Some(transport) => (transport.drain_actions(), transport.drain_viewports()),
+                    None => (Vec::new(), Vec::new()),
+                }
+            };
             for action in actions {
                 self.apply_candidate_action(action);
+            }
+            for viewport in viewports {
+                self.apply_viewport(viewport);
+            }
+        }
+
+        /// Caches the viewport the window reported for the revision on screen.
+        ///
+        /// A viewport for an older revision is dropped: the window reports the
+        /// page it shows, and only that page can resolve a key.
+        fn apply_viewport(&self, viewport: CandidateViewport) {
+            let mut contexts = self.contexts.borrow_mut();
+            let Some(state) = contexts
+                .values_mut()
+                .find(|state| state.context_id == viewport.context_id)
+            else {
+                return;
+            };
+            if state
+                .view
+                .as_ref()
+                .is_some_and(|view| view.revision == viewport.revision)
+            {
+                state.viewport = Some(viewport);
             }
         }
 
@@ -811,11 +881,6 @@ mod windows_tsf {
                     revision,
                     EngineAction::CommitCandidateId { candidate_id },
                 ),
-                CandidateAction::Page {
-                    context_id,
-                    revision,
-                    delta,
-                } => (context_id, revision, EngineAction::Page { delta }),
                 CandidateAction::Cancel {
                     context_id,
                     revision,
@@ -1496,10 +1561,10 @@ mod windows_tsf {
     }
 
     fn request_settings_window() {
-        use std::io::Write;
         use std::net::TcpStream;
-        let request = b"POST /settings/open HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let sent = CANDIDATE_HTTP_ADDR
+        // Ask the running window to show the settings surface over the candidate
+        // channel; a window that is not up yet is launched below.
+        let sent = CANDIDATE_SOCKET_ADDR
             .parse()
             .ok()
             .and_then(|address| {
@@ -1509,7 +1574,7 @@ mod windows_tsf {
                 stream
                     .set_write_timeout(Some(Duration::from_millis(120)))
                     .ok()?;
-                stream.write_all(request).ok()
+                write_candidate_frame(&mut stream, &CandidateMessage::SettingsOpen).ok()
             })
             .is_some();
         if sent {
@@ -1715,7 +1780,7 @@ mod windows_tsf {
             runtime_log("engine start skipped: executable missing");
         }
 
-        let candidate_ready = runtime_http_ready(CANDIDATE_HTTP_ADDR);
+        let candidate_ready = runtime_http_ready(CANDIDATE_SOCKET_ADDR);
         let window_path = directory.join("yivacy-ui.exe");
         runtime_log(&format!(
             "ui path={} exists={} endpoint_ready={}",

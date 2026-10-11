@@ -39,11 +39,10 @@ pub mod action_kind {
     pub const DELETE: u32 = 3;
     /// Move the cursor by signed scalar positions (`delta`).
     pub const MOVE_CURSOR: u32 = 4;
-    /// Select a one-based visible candidate ordinal (`ordinal`).
-    pub const SELECT_CANDIDATE: u32 = 5;
-    /// Move to a relative candidate page (`page_delta`).
-    pub const PAGE: u32 = 6;
-    /// Commit the selected or first visible candidate.
+    /// Commit the top-ranked candidate for the code.
+    ///
+    /// Tags 5 and 6 (select-candidate, page) are retired: the candidate window
+    /// now owns pagination and the highlight.
     pub const COMMIT: u32 = 7;
     /// Cancel the current composition.
     pub const CANCEL: u32 = 8;
@@ -55,9 +54,9 @@ pub mod action_kind {
 pub mod snapshot_field {
     /// Snapshot preedit; index must be zero.
     pub const PREEDIT: u32 = 1;
-    /// Visible candidate text; index is zero-based on the current page.
+    /// Candidate text; index is zero-based in the full candidate list.
     pub const CANDIDATE_TEXT: u32 = 2;
-    /// Visible candidate input code; index is zero-based on the current page.
+    /// Candidate input code; index is zero-based in the full candidate list.
     pub const CANDIDATE_CODE: u32 = 3;
     /// Segment code; index is zero-based in the snapshot.
     pub const SEGMENT_CODE: u32 = 4;
@@ -79,10 +78,6 @@ pub struct YivacyAction {
     pub timestamp_ms: u64,
     /// Signed cursor delta for `MOVE_CURSOR`.
     pub delta: i32,
-    /// One-based visible candidate ordinal for `SELECT_CANDIDATE`.
-    pub ordinal: u16,
-    /// Signed relative page offset for `PAGE`.
-    pub page_delta: i8,
     /// Reserved for future compatible extension; must be zero.
     pub reserved: u8,
 }
@@ -110,12 +105,6 @@ impl YivacyAction {
             action_kind::BACKSPACE => Ok(Action::Backspace),
             action_kind::DELETE => Ok(Action::Delete),
             action_kind::MOVE_CURSOR => Ok(Action::MoveCursor { delta: self.delta }),
-            action_kind::SELECT_CANDIDATE => Ok(Action::SelectCandidate {
-                ordinal: self.ordinal,
-            }),
-            action_kind::PAGE => Ok(Action::Page {
-                delta: self.page_delta,
-            }),
             action_kind::COMMIT => Ok(Action::Commit),
             action_kind::CANCEL => Ok(Action::Cancel),
             action_kind::RESET => Ok(Action::Reset),
@@ -155,14 +144,8 @@ pub struct YivacySnapshot {
     pub segments: *const YivacySegmentView,
     /// Number of segments in this snapshot.
     pub segment_count: u32,
-    /// Current zero-based candidate page.
-    pub page_index: u16,
-    /// Total candidate pages.
-    pub page_count: u16,
-    /// Current state-machine status: 0 idle, 1 composing, 2 candidate-visible, 3 selecting.
+    /// Current state-machine status: 0 idle, 1 composing, 2 candidate-visible.
     pub status: u32,
-    /// Selected snapshot-local candidate id; zero means no candidate selected.
-    pub selected_candidate_id: u32,
 }
 
 /// ABI-safe candidate view with borrowed UTF-16 text/code.
@@ -293,15 +276,11 @@ impl OwnedSnapshot {
             candidate_count: checked_u32(self.candidates.len())?,
             segments: self.segments.as_ptr(),
             segment_count: checked_u32(self.segments.len())?,
-            page_index: snapshot.page_index,
-            page_count: snapshot.page_count,
             status: match snapshot.status {
                 SnapshotStatus::Idle => 0,
                 SnapshotStatus::Composing => 1,
                 SnapshotStatus::CandidateVisible => 2,
-                SnapshotStatus::Selecting => 3,
             },
-            selected_candidate_id: snapshot.selected_candidate_id.unwrap_or(0),
         })
     }
 

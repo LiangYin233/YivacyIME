@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn candidate_id_commit_uses_the_visible_page() {
+    fn candidate_id_commit_targets_a_candidate_in_the_list() {
         let mut host = host();
         host.handle(1, hello());
         host.handle(1, attach("ctx-1"));
@@ -394,31 +394,27 @@ mod tests {
         assert!(!cancelled.composing);
 
         revision = cancelled.revision;
+        let mut candidates = Vec::new();
         for ch in ['s', 'h', 'u'] {
-            revision = view_of(host.handle(
+            let view = view_of(host.handle(
                 1,
                 input(
                     "ctx-1",
                     revision,
                     EngineAction::Key(KeyStrokeView::text(ch)),
                 ),
-            ))
-            .revision;
+            ));
+            revision = view.revision;
+            candidates = view.candidates;
         }
-        let selected = view_of(host.handle(
-            1,
-            input(
-                "ctx-1",
-                revision,
-                EngineAction::SelectCandidate { ordinal: 1 },
-            ),
-        ));
-        let candidate_id = selected.selected_candidate_id.expect("selection");
+        // The window resolves the highlighted row to a candidate id, and the
+        // bridge forwards that id; the engine accepts any candidate in the list.
+        let candidate_id = candidates.first().expect("candidate list").id;
         let committed = view_of(host.handle(
             1,
             input(
                 "ctx-1",
-                selected.revision,
+                revision,
                 EngineAction::CommitCandidateId { candidate_id },
             ),
         ));

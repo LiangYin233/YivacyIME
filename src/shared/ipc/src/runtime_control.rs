@@ -117,7 +117,7 @@ mod tests {
     use super::*;
     #[test]
     fn runtime_control_endpoint_is_separate_from_candidate_channel() {
-        assert_ne!(CONTROL_HTTP_ADDR, crate::CANDIDATE_HTTP_ADDR);
+        assert_ne!(CONTROL_HTTP_ADDR, crate::CANDIDATE_SOCKET_ADDR);
     }
     #[test]
     fn apply_round_trip_is_bounded() {

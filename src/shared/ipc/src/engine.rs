@@ -124,8 +124,6 @@ pub enum EngineAction {
     Delete,
     Cancel,
     Commit,
-    Page { delta: i8 },
-    SelectCandidate { ordinal: u16 },
     CommitCandidateId { candidate_id: u32 },
 }
 
@@ -226,10 +224,7 @@ pub struct SessionView {
     pub commit_utf16: Option<Vec<u16>>,
     /// True when the host composition must be ended by this update.
     pub end_composition: bool,
-    pub page_index: u16,
-    pub page_count: u16,
-    #[serde(default)]
-    pub selected_candidate_id: Option<u32>,
+    /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<CandidateItem>,
 }
 
@@ -265,14 +260,12 @@ impl KeyModifiers {
 impl SessionView {
     /// Validates bounds, ordinals, and UTF-16 lengths before a bridge uses it.
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        // `page_count` is zero exactly when the candidate list is empty.
         if self.preedit_utf16.len() > MAX_PREEDIT_UTF16
             || self
                 .commit_utf16
                 .as_ref()
                 .is_some_and(|commit| commit.len() > MAX_COMMIT_UTF16)
             || usize::try_from(self.cursor_utf16).unwrap_or(usize::MAX) > self.preedit_utf16.len()
-            || (self.page_count == 0) != self.candidates.is_empty()
         {
             return Err(ProtocolErrorCode::InvalidEngineMessage);
         }
@@ -313,12 +306,6 @@ impl EngineRequest {
                         if !stroke.modifiers.is_valid() {
                             return Err(ProtocolErrorCode::InvalidEngineMessage);
                         }
-                    }
-                    EngineAction::Page { delta } if delta == 0 => {
-                        return Err(ProtocolErrorCode::InvalidEngineMessage);
-                    }
-                    EngineAction::SelectCandidate { ordinal } if ordinal == 0 => {
-                        return Err(ProtocolErrorCode::InvalidEngineMessage);
                     }
                     _ => {}
                 }
@@ -400,9 +387,6 @@ mod tests {
             cursor_utf16: 3,
             commit_utf16: None,
             end_composition: false,
-            page_index: 0,
-            page_count: 1,
-            selected_candidate_id: None,
             candidates: vec![CandidateItem {
                 id: 4,
                 ordinal: 1,
@@ -497,7 +481,10 @@ mod tests {
         let request = EngineRequest::Input(InputRequest {
             context_id: "ctx-1".to_owned(),
             revision: 1,
-            action: EngineAction::Page { delta: 0 },
+            action: EngineAction::Key(KeyStrokeView {
+                modifiers: KeyModifiers(1 << 15),
+                ..KeyStrokeView::text('s')
+            }),
         });
         assert_eq!(
             request.validate(),
@@ -512,10 +499,10 @@ mod tests {
         );
 
         let mut invalid = view();
-        invalid.page_count = 0;
+        invalid.candidates[0].ordinal = 2;
         assert_eq!(
             invalid.validate(),
-            Err(ProtocolErrorCode::InvalidEngineMessage)
+            Err(ProtocolErrorCode::InvalidCandidateSnapshot)
         );
     }
 

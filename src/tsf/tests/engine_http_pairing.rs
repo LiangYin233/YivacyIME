@@ -17,6 +17,7 @@ use yivacy_ipc::engine::{
     AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, HelloRequest,
     InputRequest, KeyStrokeView, SessionView, ENGINE_PROTOCOL_VERSION,
 };
+use yivacy_ipc::CandidateNav;
 use yivacy_tsf::engine_client::{EngineClient, EngineClientError};
 use yivacy_tsf::{route_for_key, virtual_key, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
 
@@ -241,8 +242,8 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
     assert!(last.composing);
     assert!(!last.candidates.is_empty());
 
-    // An arrow picks a candidate without committing it: the highlight is what
-    // the candidate window renders as selected.
+    // An arrow forwards a navigation intent to the window, which owns the
+    // highlight and reports the viewport back.
     let route = route_for_key(
         TsfKeyEvent {
             virtual_key: virtual_key::DOWN,
@@ -250,40 +251,32 @@ fn bridge_client_drives_the_real_backend_through_a_full_composition() {
         },
         composing(&last, 0),
     );
-    let KeyRoute::Action(TsfAction::SelectCandidate { ordinal }) = route else {
-        panic!("an arrow picks a candidate");
-    };
     assert_eq!(
-        ordinal, 2,
-        "one arrow step moves off the implicit first row"
+        route,
+        KeyRoute::Action(TsfAction::Navigate {
+            nav: CandidateNav::Move { delta: 1 }
+        })
     );
-    let selected = update(
-        client
-            .request(&EngineRequest::Input(InputRequest {
-                context_id: context_id.clone(),
-                revision,
-                action: EngineAction::SelectCandidate { ordinal },
-            }))
-            .expect("selection should be answered"),
-    );
-    assert!(selected.selected_candidate_id.is_some());
-    assert!(selected.composing);
 
-    // Enter commits the picked candidate.
+    // Enter resolves the highlighted row against the view and commits it by id.
     let route = route_for_key(
         TsfKeyEvent {
             virtual_key: virtual_key::ENTER,
             ..TsfKeyEvent::default()
         },
-        composing(&selected, 2),
+        composing(&last, 2),
     );
-    assert_eq!(route, KeyRoute::Action(TsfAction::Commit));
+    let KeyRoute::Action(TsfAction::CommitCandidate { ordinal }) = route else {
+        panic!("enter commits the highlighted row");
+    };
+    assert_eq!(ordinal, 2);
+    let candidate_id = last.candidates[usize::from(ordinal - 1)].id;
     let committed = update(
         client
             .request(&EngineRequest::Input(InputRequest {
                 context_id: context_id.clone(),
-                revision: selected.revision,
-                action: EngineAction::Commit,
+                revision,
+                action: EngineAction::CommitCandidateId { candidate_id },
             }))
             .expect("commit should be answered"),
     );

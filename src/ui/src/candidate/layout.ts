@@ -1,0 +1,70 @@
+/**
+ * Candidate row measurement and greedy page breaking.
+ *
+ * The window owns pagination: it measures each rendered row and breaks the row
+ * into pages that never exceed the surface's maximum width.
+ */
+
+/**
+ * Maximum width of the rendered candidate surface, in CSS pixels.
+ *
+ * Mirrors `CANDIDATE_SURFACE_MAX_WIDTH_PX` in
+ * `src/shared/ipc/src/candidate.rs` and the `.candidate-surface { max-width }`
+ * rule in `style.css`; keep the three in step.
+ */
+export const SURFACE_MAX_WIDTH = 1024;
+/** `.candidate-surface { padding: 5px 8px 6px }` horizontal padding. */
+const SURFACE_PADDING_X = 16;
+/** `.candidate-surface { border: 1px }` on both sides. */
+const SURFACE_BORDER_X = 2;
+/** `.candidate-toolbar { gap: 7px }` between the list and the page indicator. */
+const TOOLBAR_GAP = 7;
+/** Reserved width for the page indicator, which depends on the page count. */
+const INDICATOR_RESERVE = 48;
+/** `.candidate-row + .candidate-row { margin-left: 2px }`. */
+export const ROW_GAP = 2;
+
+/** Widest candidate list the surface can hold without overflowing. */
+export const LIST_BUDGET =
+  SURFACE_MAX_WIDTH - SURFACE_PADDING_X - SURFACE_BORDER_X - TOOLBAR_GAP - INDICATOR_RESERVE;
+
+/**
+ * Greedy page breaks over measured row widths.
+ *
+ * Returns the start index of every page plus a final sentinel equal to the row
+ * count, so `starts[i]..starts[i + 1]` is page `i` and the page count is
+ * `starts.length - 1`. A page always holds at least one row. Returns `[]` for an
+ * empty list.
+ */
+export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET): number[] {
+  if (rowWidths.length === 0) return [];
+  const starts = [0];
+  let width = 0;
+  for (let index = 0; index < rowWidths.length; index += 1) {
+    const rowWidth = rowWidths[index];
+    const withGap = width === 0 ? rowWidth : width + ROW_GAP + rowWidth;
+    if (width > 0 && withGap > budget) {
+      starts.push(index);
+      width = rowWidth;
+    } else {
+      width = withGap;
+    }
+  }
+  starts.push(rowWidths.length);
+  return starts;
+}
+
+/** Reads the widths of the hidden measurement rows, in order. */
+export function measureRowWidths(container: HTMLElement | null): number[] {
+  if (!container) return [];
+  return Array.from(container.children, (child) =>
+    Math.ceil(child.getBoundingClientRect().width),
+  );
+}
+
+/** Returns the inclusive-exclusive index range of `pageIndex`. */
+export function pageRange(pageStarts: number[], pageIndex: number): [number, number] {
+  if (pageStarts.length < 2) return [0, 0];
+  const page = Math.min(Math.max(pageIndex, 0), pageStarts.length - 2);
+  return [pageStarts[page], pageStarts[page + 1]];
+}

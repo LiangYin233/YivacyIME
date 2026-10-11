@@ -16,14 +16,12 @@ typedef struct YivacyStatus {
 } YivacyStatus;
 
 typedef struct YivacyAction {
-    uint32_t kind;               /* key=1, backspace=2, delete=3, move=4, select=5, page=6, commit=7, cancel=8, reset=9 */
+    uint32_t kind;               /* key=1, backspace=2, delete=3, move=4, commit=7, cancel=8, reset=9 */
     uint16_t virtual_key;
     uint16_t modifiers;          /* shift=1, control=2, alt=4, super=8 */
     uint32_t unicode_scalar;     /* zero means no text scalar */
     uint64_t timestamp_ms;
     int32_t delta;
-    uint16_t ordinal;
-    int8_t page_delta;
     uint8_t reserved;
 } YivacyAction;
 
@@ -54,10 +52,7 @@ typedef struct YivacySnapshot {
     uint32_t candidate_count;
     const YivacySegmentView *segments;
     uint32_t segment_count;
-    uint16_t page_index;
-    uint16_t page_count;
-    uint32_t status;              /* 0 idle, 1 composing, 2 candidate-visible, 3 selecting */
-    uint32_t selected_candidate_id; /* 0 when no candidate is selected */
+    uint32_t status;              /* 0 idle, 1 composing, 2 candidate-visible */
 } YivacySnapshot;
 
 enum {
@@ -65,8 +60,7 @@ enum {
     YIVACY_ACTION_BACKSPACE = 2,
     YIVACY_ACTION_DELETE = 3,
     YIVACY_ACTION_MOVE_CURSOR = 4,
-    YIVACY_ACTION_SELECT_CANDIDATE = 5,
-    YIVACY_ACTION_PAGE = 6,
+    /* 5 and 6 (select-candidate, page) are retired: the window owns pagination. */
     YIVACY_ACTION_COMMIT = 7,
     YIVACY_ACTION_CANCEL = 8,
     YIVACY_ACTION_RESET = 9

@@ -178,10 +178,6 @@ pub enum Action {
     Delete,
     /// Move the code cursor by signed Unicode-scalar positions.
     MoveCursor { delta: i32 },
-    /// Select a one-based ordinal on the visible page.
-    SelectCandidate { ordinal: u16 },
-    /// Move by signed pages (page indices are zero-based in snapshots).
-    Page { delta: i8 },
     /// Commit the selected candidate, or the first visible candidate.
     Commit,
     /// Clear the active composition.
@@ -253,8 +249,6 @@ pub enum SnapshotStatus {
     Composing = 1,
     /// A candidate page is available.
     CandidateVisible = 2,
-    /// A candidate has been selected but not yet committed.
-    Selecting = 3,
 }
 
 /// Successfully committed candidate information.
@@ -306,16 +300,10 @@ pub struct Snapshot {
     pub cursor_utf16: u32,
     /// Segments covering the current code buffer.
     pub segments: Vec<Segment>,
-    /// Candidates, capped by the engine's hard result limit.
+    /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<Candidate>,
-    /// Current page index (zero-based).
-    pub page_index: u16,
-    /// Total number of pages, zero only for an empty candidate list.
-    pub page_count: u16,
-    /// State-machine state derived from the buffer and current selection.
+    /// State-machine state derived from the buffer.
     pub status: SnapshotStatus,
-    /// Id selected in this snapshot, if any.
-    pub selected_candidate_id: Option<u32>,
     /// Commit produced by this revision, if this action committed a candidate.
     pub committed: Option<CommitResult>,
 }

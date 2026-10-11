@@ -12,8 +12,6 @@ pub struct InputProfile {
     pub alphabet: String,
     /// Input-code length cap in Unicode scalars.
     pub max_code_length: u16,
-    /// Maximum candidates displayed on one page.
-    pub candidate_page_size: u16,
 }
 
 impl InputProfile {
@@ -23,7 +21,6 @@ impl InputProfile {
             id: "pinyin".to_owned(),
             alphabet: "abcdefghijklmnopqrstuvwxyz'".to_owned(),
             max_code_length: 32,
-            candidate_page_size: 9,
         }
     }
 
@@ -60,8 +57,6 @@ impl InputProfile {
             || !valid_alphabet
             || self.max_code_length == 0
             || self.max_code_length > 64
-            || self.candidate_page_size == 0
-            || self.candidate_page_size > 16
         {
             return Err(YivacyError::new(ErrorCode::InvalidProfile));
         }

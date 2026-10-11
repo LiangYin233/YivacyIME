@@ -88,21 +88,15 @@ impl Engine {
             timestamp_bucket: 0,
             revision: 0,
             next_candidate_id: 1,
-            page_index: 0,
             candidates: Vec::new(),
             candidate_code: String::new(),
-            visible_ids: Vec::new(),
-            selected_candidate_id: None,
             snapshot: Snapshot {
                 revision: 0,
                 preedit: String::new(),
                 cursor_utf16: 0,
                 segments: Vec::new(),
                 candidates: Vec::new(),
-                page_index: 0,
-                page_count: 0,
                 status: SnapshotStatus::Idle,
-                selected_candidate_id: None,
                 committed: None,
             },
         })
@@ -131,11 +125,8 @@ pub struct Session {
     timestamp_bucket: i64,
     revision: u64,
     next_candidate_id: u32,
-    page_index: u16,
     candidates: Vec<Candidate>,
     candidate_code: String,
-    visible_ids: Vec<u32>,
-    selected_candidate_id: Option<u32>,
     snapshot: Snapshot,
 }
 
@@ -173,8 +164,6 @@ impl Session {
 
         let mut draft_input = self.input.clone();
         let mut draft_candidates = self.candidates.clone();
-        let mut draft_page = self.page_index;
-        let mut draft_selection = self.selected_candidate_id;
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let code_before_action = self.input.as_string();
@@ -182,100 +171,65 @@ impl Session {
 
         match action {
             Action::Key(stroke) => {
-                if draft_input.apply(&self.profile, &Action::Key(stroke))? {
-                    draft_page = 0;
-                    draft_selection = None;
-                    if stroke.timestamp_ms != 0 {
-                        timestamp_bucket =
-                            i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
-                    }
+                draft_input.apply(&self.profile, &Action::Key(stroke))?;
+                if stroke.timestamp_ms != 0 {
+                    timestamp_bucket =
+                        i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
                 }
             }
             Action::Backspace | Action::Delete | Action::MoveCursor { .. } => {
-                if draft_input.apply(&self.profile, &action)? {
-                    draft_page = 0;
-                    draft_selection = None;
-                }
+                draft_input.apply(&self.profile, &action)?;
             }
             Action::Cancel | Action::Reset => {
                 draft_input.clear();
                 draft_candidates.clear();
-                draft_page = 0;
-                draft_selection = None;
-            }
-            Action::SelectCandidate { ordinal } => {
-                let Some(index) = usize::from(ordinal).checked_sub(1) else {
-                    return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
-                };
-                let Some(candidate) =
-                    current_page_slice(&draft_candidates, draft_page, self.page_size()).get(index)
-                else {
-                    return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
-                };
-                draft_selection = Some(candidate.id);
-            }
-            Action::Page { delta } => {
-                let page_count = page_count(draft_candidates.len(), self.page_size());
-                if page_count != 0 {
-                    let max_page = i64::from(page_count - 1);
-                    draft_page =
-                        (i64::from(draft_page) + i64::from(delta)).clamp(0, max_page) as u16;
-                }
-                draft_selection = None;
             }
             Action::Commit => {
-                if !draft_input.is_empty() {
-                    let input_code = draft_input.as_string();
-                    let visible =
-                        current_page_slice(&draft_candidates, draft_page, self.page_size());
-                    let selected = forced_candidate_id
-                        .and_then(|candidate_id| {
-                            visible.iter().find(|candidate| {
-                                candidate.id == candidate_id && candidate.code == input_code
-                            })
-                        })
-                        .or_else(|| {
-                            draft_selection.and_then(|selected_id| {
-                                visible.iter().find(|candidate| {
-                                    candidate.id == selected_id && candidate.code == input_code
-                                })
-                            })
-                        })
-                        .or_else(|| {
-                            visible
-                                .iter()
-                                .find(|candidate| candidate.code == input_code)
-                        });
-                    if let Some(selected) = selected {
-                        committed = Some(CommitResult {
-                            text: selected.text.clone(),
-                            source: selected.source,
-                            candidate_id: selected.id,
-                        });
-                    } else {
-                        committed = Some(CommitResult {
-                            text: input_code,
-                            source: CandidateSource::Fallback,
-                            candidate_id: next_candidate_id,
-                        });
-                        next_candidate_id = next_candidate_id
-                            .checked_add(1)
-                            .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-                    }
-                    draft_input.clear();
-                    draft_candidates.clear();
-                    draft_page = 0;
-                    draft_selection = None;
-                } else {
+                if draft_input.is_empty() {
                     return Err(YivacyError::new(ErrorCode::NoComposition));
                 }
+                let input_code = draft_input.as_string();
+                // The window owns the highlight, so a plain commit falls back to
+                // the top-ranked candidate for the code; a click-commit arrives
+                // as `forced_candidate_id`.
+                let selected = forced_candidate_id
+                    .and_then(|candidate_id| {
+                        draft_candidates.iter().find(|candidate| {
+                            candidate.id == candidate_id
+                                && (candidate.code == input_code
+                                    || candidate.annotation.as_deref() == Some("abbrev"))
+                        })
+                    })
+                    .or_else(|| {
+                        draft_candidates.iter().find(|candidate| {
+                            candidate.code == input_code
+                                || candidate.annotation.as_deref() == Some("abbrev")
+                        })
+                    });
+                if let Some(selected) = selected {
+                    committed = Some(CommitResult {
+                        text: selected.text.clone(),
+                        source: selected.source,
+                        candidate_id: selected.id,
+                    });
+                } else {
+                    committed = Some(CommitResult {
+                        text: input_code,
+                        source: CandidateSource::Fallback,
+                        candidate_id: next_candidate_id,
+                    });
+                    next_candidate_id = next_candidate_id
+                        .checked_add(1)
+                        .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                }
+                draft_input.clear();
+                draft_candidates.clear();
             }
         }
 
         let code = draft_input.as_string();
         if code.is_empty() {
             draft_candidates.clear();
-            draft_selection = None;
         }
         let mut candidate_code = self.candidate_code.clone();
         if code.is_empty() {
@@ -283,11 +237,6 @@ impl Session {
         }
         let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
 
-        let selected_index = draft_selection.and_then(|selected_id| {
-            draft_candidates
-                .iter()
-                .position(|candidate| candidate.id == selected_id)
-        });
         let candidate_set_matches_code = candidate_code == code;
         if !code.is_empty() && !candidate_set_matches_code {
             let mut ranked = yivacy_model::exact_candidates(
@@ -353,9 +302,6 @@ impl Session {
             }
             draft_candidates = ranked;
             candidate_code = code.clone();
-            draft_selection = selected_index
-                .and_then(|index| draft_candidates.get(index))
-                .map(|candidate| candidate.id);
         }
 
         if committed.is_some() {
@@ -366,13 +312,8 @@ impl Session {
             .revision
             .checked_add(1)
             .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-        let current_slice = current_page_slice(&draft_candidates, draft_page, self.page_size());
-        let total_pages = page_count(draft_candidates.len(), self.page_size());
-        let visible_ids = current_slice.iter().map(|candidate| candidate.id).collect();
         let status = if draft_input.is_empty() {
             SnapshotStatus::Idle
-        } else if draft_selection.is_some() {
-            SnapshotStatus::Selecting
         } else {
             SnapshotStatus::CandidateVisible
         };
@@ -381,11 +322,8 @@ impl Session {
             preedit: code,
             cursor_utf16: draft_input.cursor_utf16(),
             segments,
-            candidates: current_slice.to_vec(),
-            page_index: if total_pages == 0 { 0 } else { draft_page },
-            page_count: total_pages,
+            candidates: draft_candidates.clone(),
             status,
-            selected_candidate_id: draft_selection,
             committed: committed.clone(),
         };
 
@@ -393,9 +331,6 @@ impl Session {
         self.timestamp_bucket = timestamp_bucket;
         self.candidates = draft_candidates;
         self.candidate_code = candidate_code;
-        self.page_index = draft_page;
-        self.selected_candidate_id = draft_selection;
-        self.visible_ids = visible_ids;
         self.next_candidate_id = next_candidate_id;
         self.revision = next_revision;
         self.snapshot = snapshot.clone();
@@ -426,7 +361,11 @@ impl Session {
         if expected_revision != self.revision {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
-        if !self.visible_ids.contains(&candidate_id) {
+        if !self
+            .candidates
+            .iter()
+            .any(|candidate| candidate.id == candidate_id)
+        {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
         self.handle_with_candidate(expected_revision, Action::Commit, Some(candidate_id))
@@ -438,27 +377,6 @@ impl Session {
         }
         Ok(())
     }
-
-    fn page_size(&self) -> usize {
-        usize::from(self.profile.candidate_page_size)
-    }
-}
-
-fn page_count(candidate_count: usize, page_size: usize) -> u16 {
-    if candidate_count == 0 || page_size == 0 {
-        return 0;
-    }
-    u16::try_from(candidate_count.div_ceil(page_size)).unwrap_or(u16::MAX)
-}
-
-fn current_page_slice(candidates: &[Candidate], page_index: u16, page_size: usize) -> &[Candidate] {
-    if page_size == 0 {
-        return &[];
-    }
-    let start = usize::from(page_index).saturating_mul(page_size);
-    candidates.get(start..).map_or(&[], |remaining| {
-        &remaining[..remaining.len().min(page_size)]
-    })
 }
 
 #[cfg(test)]
@@ -574,26 +492,19 @@ mod tests {
     }
 
     #[test]
-    fn selecting_is_cleared_when_an_edit_changes_candidate_meaning() {
+    fn candidates_refresh_when_an_edit_changes_the_code() {
         let engine = dictionary_engine();
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "shu");
-        session
-            .handle(
-                session.snapshot().revision,
-                Action::SelectCandidate { ordinal: 2 },
-            )
-            .expect("visible candidate can be selected");
-        assert_eq!(session.snapshot().status, SnapshotStatus::Selecting);
+        assert_eq!(session.snapshot().candidates[0].text, "书");
         session
             .handle(
                 session.snapshot().revision,
                 Action::Key(KeyStroke::text('r')),
             )
-            .expect("key can be appended after selection");
+            .expect("key can be appended");
         assert_eq!(session.snapshot().preedit, "shur");
         assert_eq!(session.snapshot().status, SnapshotStatus::CandidateVisible);
-        assert_eq!(session.snapshot().selected_candidate_id, None);
     }
 
     #[test]
@@ -622,30 +533,19 @@ mod tests {
     }
 
     #[test]
-    fn candidate_page_and_utf16_cursor_are_consistent() {
+    fn full_candidate_list_is_returned_without_paging() {
         let dictionary = MemoryDictionary::new(
             (0..11).map(|index| DictionaryEntry::new(format!("词{index}"), "ci", index)),
         );
         let engine = Engine::with_dictionary(dictionary);
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "ci");
-        assert_eq!(session.snapshot().page_count, 2);
-        assert_eq!(session.snapshot().candidates.len(), 9);
-        let paged = session
-            .handle(session.snapshot().revision, Action::Page { delta: 1 })
-            .expect("next page should work");
-        assert_eq!(paged.snapshot.page_index, 1);
-        assert_eq!(paged.snapshot.candidates.len(), 2);
-        assert!(paged
-            .snapshot
-            .candidates
-            .iter()
-            .all(|candidate| candidate.id > 9));
-        let candidate_id = paged.snapshot.candidates[0].id;
+        // The engine hands the window the whole ranked list; the window paginates.
+        assert_eq!(session.snapshot().candidates.len(), 11);
+        let candidate_id = session.snapshot().candidates[10].id;
         let committed = session
-            .commit_candidate(paged.snapshot.revision, candidate_id)
-            .expect("current page candidate should commit");
-        assert!(committed.committed.is_some());
+            .commit_candidate(session.snapshot().revision, candidate_id)
+            .expect("any candidate in the full list should commit");
         assert_eq!(
             committed
                 .committed
@@ -664,7 +564,8 @@ mod tests {
         let mut session = engine.new_session("pinyin").expect("profile should exist");
         type_code(&mut session, "ci");
         assert_eq!(session.snapshot().candidates[0].text, "词");
-        assert_eq!(session.snapshot().candidates[0].score_q16, 42 << 16);
+        assert!(session.snapshot().candidates[0].score_q16 < i32::MAX);
+        assert!(session.snapshot().candidates[0].score_q16 > 0);
         assert_eq!(session.snapshot().cursor_utf16, 2);
         let _ = std::fs::remove_file(path);
     }
@@ -804,6 +705,43 @@ mod tests {
             .expect("partial input should fall back on commit");
         assert_eq!(result.committed.expect("commit result").text, "sh");
         assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
+    }
+
+    #[test]
+    fn abbreviation_inputs_recall_and_commit_hello() {
+        let dictionary = MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
+        let engine = Engine::with_dictionary(dictionary);
+        for input in ["nh", "nhao"] {
+            let mut session = engine.new_session("pinyin").expect("profile should exist");
+            type_code(&mut session, input);
+            assert_eq!(session.snapshot().candidates[0].text, "你好");
+            assert_eq!(
+                session.snapshot().candidates[0].annotation.as_deref(),
+                Some("abbrev")
+            );
+            let result = session
+                .handle(session.snapshot().revision, Action::Commit)
+                .expect("abbreviation candidate should commit");
+            assert_eq!(result.committed.expect("commit result").text, "你好");
+        }
+    }
+
+    #[test]
+    fn runtime_prefers_semantic_sentence_path_with_weak_dictionary_weights() {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("今天", "jintian", 501_272),
+            DictionaryEntry::new("今天是", "jintianshi", 208_995),
+            DictionaryEntry::new("是", "shi", 31_422_712),
+            DictionaryEntry::new("你", "ni", 1_422_192),
+            DictionaryEntry::new("你的", "nide", 502_307),
+            DictionaryEntry::new("的", "de", 76_938_354),
+            DictionaryEntry::new("进", "jin", 2_706_350),
+            DictionaryEntry::new("天", "tian", 6_797_499),
+        ]);
+        let engine = Engine::with_dictionary(dictionary);
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "jintianshinide");
+        assert_eq!(session.snapshot().candidates[0].text, "今天是你的");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use yivacy_runtime::{Engine, Session};
-use yivacy_tsf::{route_for_key, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
+use yivacy_tsf::{route_for_key, CandidateNav, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
 use yivacy_types::{Action, ErrorCode, HandleResult, Snapshot, YivacyError};
 
 /// Versioned fixture script. Each action may include the revision it observed.
@@ -125,25 +125,26 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
     let mut session = engine.new_session(&script.profile)?;
     let profile = script.profile;
     let mut events = Vec::with_capacity(script.actions.len());
+    // The window owns the highlight; the model keeps the same single-page
+    // selection state so an arrow that the window would apply is mirrored here.
+    let mut selected_ordinal: u16 = 0;
+    let mut last_preedit = String::new();
     for scripted_action in script.actions {
         let current = session.snapshot().clone();
+        if current.preedit != last_preedit {
+            selected_ordinal = 0;
+            last_preedit = current.preedit.clone();
+        }
         let expected_revision = scripted_action
             .expected_revision
             .unwrap_or(current.revision);
+        let page_ordinals = page_ordinals(&current);
         let route = route_for_key(
             scripted_action.key,
             CompositionState {
                 composing: !current.preedit.is_empty(),
-                page_ordinals: page_ordinals(&current),
-                selected_ordinal: current
-                    .selected_candidate_id
-                    .and_then(|selected| {
-                        current
-                            .candidates
-                            .iter()
-                            .position(|candidate| candidate.id == selected)
-                    })
-                    .map_or(0, ordinal_of),
+                page_ordinals,
+                selected_ordinal,
             },
         );
         let (consumed, snapshot, committed) = match route {
@@ -158,9 +159,15 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
                 let result = session.handle(expected_revision, Action::Cancel)?;
                 (false, result.snapshot, result.committed)
             }
+            KeyRoute::Action(TsfAction::Navigate { nav }) => {
+                selected_ordinal = next_selection(selected_ordinal, page_ordinals, nav);
+                (true, current, None)
+            }
             KeyRoute::Action(action) => {
-                let result = apply_host_action(&mut session, expected_revision, action, &current)?;
-                (true, result.snapshot, result.committed)
+                match apply_host_action(&mut session, expected_revision, action, &current)? {
+                    Some(result) => (true, result.snapshot, result.committed),
+                    None => (true, current, None),
+                }
             }
         };
         events.push(TsfHarnessEvent {
@@ -194,16 +201,34 @@ fn page_ordinals(snapshot: &Snapshot) -> u16 {
     }
 }
 
+/// Mirrors the window's highlight move over the single-page model this runner
+/// uses: a row step moves and clamps, and a page step stays put because the
+/// model never paginates.
+fn next_selection(selected: u16, page_ordinals: u16, nav: CandidateNav) -> u16 {
+    match nav {
+        CandidateNav::Move { delta } => {
+            if page_ordinals == 0 {
+                return 0;
+            }
+            let current = i32::from(selected.max(1));
+            (current + i32::from(delta)).clamp(1, i32::from(page_ordinals)) as u16
+        }
+        CandidateNav::Page { .. } => selected,
+    }
+}
+
 /// Applies one claimed host action, mirroring the Windows sink: a numbered
-/// candidate is committed by id against the page the window is showing, and the
-/// session still checks that the id is visible.
+/// candidate is committed by id against the list the window is showing, and the
+/// session still checks that the id is current. Navigation is handled by the
+/// window, so it yields no session change.
 fn apply_host_action(
     session: &mut Session,
     expected_revision: u64,
     action: TsfAction,
     page: &Snapshot,
-) -> Result<HandleResult, YivacyError> {
+) -> Result<Option<HandleResult>, YivacyError> {
     let runtime_action = match action {
+        TsfAction::Navigate { .. } => return Ok(None),
         TsfAction::CommitCandidate { ordinal } => {
             let candidate_id = page
                 .candidates
@@ -212,7 +237,9 @@ fn apply_host_action(
                 .find(|(index, _)| ordinal_of(*index) == ordinal)
                 .map(|(_, candidate)| candidate.id)
                 .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-            return session.commit_candidate(expected_revision, candidate_id);
+            return session
+                .commit_candidate(expected_revision, candidate_id)
+                .map(Some);
         }
         TsfAction::Key(stroke) => Action::Key(yivacy_types::KeyStroke {
             virtual_key: stroke.virtual_key,
@@ -224,10 +251,8 @@ fn apply_host_action(
         TsfAction::Delete => Action::Delete,
         TsfAction::Commit => Action::Commit,
         TsfAction::Cancel => Action::Cancel,
-        TsfAction::Page { delta } => Action::Page { delta },
-        TsfAction::SelectCandidate { ordinal } => Action::SelectCandidate { ordinal },
     };
-    session.handle(expected_revision, runtime_action)
+    session.handle(expected_revision, runtime_action).map(Some)
 }
 
 pub fn run_tsf_file(path: &Path) -> Result<TsfHarnessReport, Box<dyn std::error::Error>> {
@@ -375,9 +400,10 @@ mod tests {
         .expect("TSF script should run");
         assert!(report.events.iter().all(|event| event.consumed));
         assert!(
-            report.events[3].snapshot.selected_candidate_id.is_some(),
-            "an arrow highlights a candidate"
+            report.events[3].consumed,
+            "the arrow is claimed as navigation"
         );
+        assert_eq!(report.events[3].snapshot.preedit, "shu");
         assert_eq!(
             report
                 .events
@@ -467,8 +493,6 @@ mod tests {
             cursor_utf16: u32,
             segments: Vec<yivacy_types::Segment>,
             candidates: Vec<yivacy_types::Candidate>,
-            page_index: u16,
-            page_count: u16,
             status: yivacy_types::SnapshotStatus,
             committed: Option<yivacy_types::CommitResult>,
         }
@@ -487,8 +511,6 @@ mod tests {
         assert_eq!(snapshot.cursor_utf16, expected.cursor_utf16);
         assert_eq!(snapshot.segments, expected.segments);
         assert_eq!(snapshot.candidates, expected.candidates);
-        assert_eq!(snapshot.page_index, expected.page_index);
-        assert_eq!(snapshot.page_count, expected.page_count);
         assert_eq!(snapshot.status, expected.status);
         assert_eq!(snapshot.committed, expected.committed);
     }

@@ -30,10 +30,13 @@ pub mod runtime_control;
 pub mod settings;
 
 pub use candidate::{
-    decode_candidate_action, decode_candidate_snapshot, encode_candidate_action,
-    encode_candidate_snapshot, validate_candidates, validate_context_id, CandidateAction,
-    CandidateItem, CandidateSnapshot, ScreenRect, CANDIDATE_HTTP_ADDR, CANDIDATE_HTTP_BASE_URL,
-    CANDIDATE_PROTOCOL_VERSION, MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, MAX_CONTEXT_ID_BYTES,
+    decode_candidate_action, decode_candidate_message, decode_candidate_snapshot,
+    encode_candidate_action, encode_candidate_message, encode_candidate_snapshot,
+    read_candidate_frame, validate_candidates, validate_context_id, write_candidate_frame,
+    CandidateAction, CandidateIntent, CandidateItem, CandidateMessage, CandidateNav,
+    CandidateSnapshot, CandidateViewport, ScreenRect, CANDIDATE_FRAME_HEADER_BYTES,
+    CANDIDATE_PROTOCOL_VERSION, CANDIDATE_SOCKET_ADDR, CANDIDATE_SURFACE_MAX_WIDTH_PX,
+    MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, MAX_CONTEXT_ID_BYTES,
 };
 pub use settings::{
     decode_request, encode_request, ExportFormat, OperationResult, SettingsCommand,
@@ -63,6 +66,8 @@ pub enum ProtocolErrorCode {
     CandidatePayloadTooLarge = 4108,
     InvalidCandidateAction = 4109,
     InvalidEngineMessage = 4110,
+    InvalidCandidateViewport = 4111,
+    InvalidCandidateMessage = 4112,
 }
 
 impl ProtocolErrorCode {

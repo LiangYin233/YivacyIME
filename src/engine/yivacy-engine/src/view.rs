@@ -20,9 +20,6 @@ pub fn session_view(snapshot: &Snapshot) -> SessionView {
             .as_ref()
             .map(|commit| commit.text.encode_utf16().collect()),
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
-        page_index: snapshot.page_index,
-        page_count: snapshot.page_count,
-        selected_candidate_id: snapshot.selected_candidate_id,
         candidates: snapshot
             .candidates
             .iter()
@@ -50,9 +47,6 @@ pub fn idle_view() -> SessionView {
         cursor_utf16: 0,
         commit_utf16: None,
         end_composition: true,
-        page_index: 0,
-        page_count: 0,
-        selected_candidate_id: None,
         candidates: Vec::new(),
     }
 }
@@ -65,10 +59,8 @@ pub fn action(action: EngineAction) -> Result<Action, YivacyError> {
         EngineAction::Delete => Action::Delete,
         EngineAction::Cancel => Action::Cancel,
         EngineAction::Commit => Action::Commit,
-        EngineAction::Page { delta } => Action::Page { delta },
-        EngineAction::SelectCandidate { ordinal } => Action::SelectCandidate { ordinal },
         // Candidate-id commits go through `Session::commit_candidate` so the
-        // visible-page check stays in one place.
+        // candidate-list check stays in one place.
         EngineAction::CommitCandidateId { .. } => {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
@@ -167,7 +159,6 @@ mod tests {
         assert_eq!(view.cursor_utf16, 3);
         assert_eq!(view.revision, 3);
         assert!(!view.end_composition);
-        assert_eq!(view.page_count, 1);
         assert!(!view.candidates.is_empty());
         assert_eq!(view.candidates[0].ordinal, 1);
     }
@@ -221,12 +212,8 @@ mod tests {
     #[test]
     fn wire_actions_map_onto_internal_actions() {
         assert_eq!(
-            action(EngineAction::Page { delta: -1 }).expect("page maps"),
-            Action::Page { delta: -1 }
-        );
-        assert_eq!(
-            action(EngineAction::SelectCandidate { ordinal: 2 }).expect("selection maps"),
-            Action::SelectCandidate { ordinal: 2 }
+            action(EngineAction::Cancel).expect("cancel maps"),
+            Action::Cancel
         );
         let stroke = KeyStrokeView::text('a');
         match action(EngineAction::Key(stroke)).expect("key maps") {

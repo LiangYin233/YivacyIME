@@ -52,7 +52,7 @@ impl InputBuffer {
             Action::Delete => Ok(self.delete()),
             Action::MoveCursor { delta } => Ok(self.move_cursor(*delta)),
             Action::Reset | Action::Cancel => Ok(self.clear()),
-            Action::SelectCandidate { .. } | Action::Page { .. } | Action::Commit => Ok(false),
+            Action::Commit => Ok(false),
         }
     }
 

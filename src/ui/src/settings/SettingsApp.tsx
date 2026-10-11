@@ -1,4 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, type ComponentType } from "react";
+import type { SvgIconProps } from "@mui/material/SvgIcon";
+import HomeOutlinedIcon from "@mui/icons-material/HomeOutlined";
+import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
+import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
+import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { hasTauri } from "../ipc";
 import type { SettingsSection } from "../types";
 import { sectionDescription, sectionTitle, statusLabel } from "./format";
@@ -9,11 +15,11 @@ import { DictionariesPage } from "./sections/DictionariesPage";
 import { UserPage } from "./sections/UserPage";
 import { SystemPage } from "./sections/SystemPage";
 
-const NAV: { section: SettingsSection; icon: string; label: string }[] = [
-  { section: "overview", icon: "⌂", label: "输入配置" },
-  { section: "dictionaries", icon: "▤", label: "词典管理" },
-  { section: "user", icon: "⌁", label: "用户词典" },
-  { section: "system", icon: "⚙", label: "数据与诊断" },
+const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label: string }[] = [
+  { section: "overview", Icon: HomeOutlinedIcon, label: "输入配置" },
+  { section: "dictionaries", Icon: LibraryBooksOutlinedIcon, label: "词典管理" },
+  { section: "user", Icon: PersonOutlinedIcon, label: "用户词典" },
+  { section: "system", Icon: SettingsOutlinedIcon, label: "数据与诊断" },
 ];
 
 export function SettingsApp() {
@@ -32,9 +38,9 @@ export function SettingsApp() {
       <aside className="settings-sidebar">
         <div className="brand"><div className="brand-mark">Y</div><div><strong>Yivacy IME</strong><span>输入法设置</span></div></div>
         <nav className="settings-nav" aria-label="设置导航">
-          {NAV.map(({ section, icon, label }) => (
+          {NAV.map(({ section, Icon, label }) => (
             <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} onClick={() => setActiveSection(section)}>
-              <span className="nav-icon">{icon}</span>
+              <span className="nav-icon"><Icon fontSize="inherit" /></span>
               <span>{label}</span>
               {section === "user" && settings.user_entries.length ? <span className="nav-count">{settings.user_entries.length}</span> : null}
             </button>
@@ -58,8 +64,8 @@ export function SettingsApp() {
             </div>
             <div className="header-actions">
               <div className="engine-pill"><span className={`status-dot status-${settings.engine_status}`}></span><span>引擎状态：{statusLabel(settings.engine_status)}</span></div>
-              <button className="secondary-button reset-button" title="刷新设置状态" onClick={() => void refresh()}>↻ 刷新状态</button>
-              <button className="icon-button" id="refresh-button" title="刷新状态" aria-label="刷新状态" onClick={() => void refresh()}>↻</button>
+              <button className="secondary-button reset-button" title="刷新设置状态" onClick={() => void refresh()}><RefreshOutlinedIcon fontSize="inherit" /> 刷新状态</button>
+              <button className="icon-button" id="refresh-button" title="刷新状态" aria-label="刷新状态" onClick={() => void refresh()}><RefreshOutlinedIcon fontSize="inherit" /></button>
             </div>
           </header>
           {renderSection(activeSection)}

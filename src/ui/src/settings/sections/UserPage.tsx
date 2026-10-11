@@ -1,3 +1,5 @@
+import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
+import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { useSettings } from "../store";
 
 export function UserPage() {
@@ -39,7 +41,7 @@ export function UserPage() {
                           draft.user_entries = draft.user_entries.filter((item) => item.id !== entry.id);
                         }, "词条已删除")}
                       >
-                        ×
+                        <CloseOutlinedIcon fontSize="inherit" />
                       </button>
                     </td>
                   </tr>
@@ -49,7 +51,7 @@ export function UserPage() {
           </table>
         </div>
       </section>
-      <div className="privacy-note"><span className="lock-icon">⌑</span><span>未提交的预编辑文本不会进入用户词典、日志或诊断报告。</span></div>
+      <div className="privacy-note"><span className="lock-icon"><LockOutlinedIcon fontSize="inherit" /></span><span>未提交的预编辑文本不会进入用户词典、日志或诊断报告。</span></div>
     </div>
   );
 }

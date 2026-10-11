@@ -257,6 +257,17 @@ kbd { padding: 4px 6px; border: 1px solid #e0ece4; border-radius: 5px; color: #4
 .sync-callout b { margin-left: auto; font-size: 14px; }
 
 /*
+ * MUI icon alignment.
+ *
+ * Icon components render as 1em SVGs (`fontSize="inherit"`), so the existing
+ * font-size based containers keep sizing them. Only inline-text positions need
+ * explicit vertical alignment; grid/flex containers center the SVG on their own.
+ */
+.nav-icon > svg, .search-wrap > span > svg, .sync-callout > span > svg, .lock-icon > svg { display: block; }
+.search-wrap > span > svg { font-size: 14px; }
+.text-button svg, .primary-button svg, .secondary-button svg { vertical-align: -0.125em; }
+
+/*
  * Responsive layout.
  *
  * `.settings-shell` reserves a fixed 252px sidebar above 900px, so a viewport

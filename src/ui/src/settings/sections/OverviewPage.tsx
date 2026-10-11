@@ -1,4 +1,9 @@
 import { useEffect, useState } from "react";
+import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
+import CheckCircleOutlinedIcon from "@mui/icons-material/CheckCircleOutlined";
+import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
+import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
+import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { statusLabel } from "../format";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
@@ -44,19 +49,19 @@ export function OverviewPage() {
         <section className="panel status-panel">
           <div className="panel-heading">
             <div><span className="section-kicker">RUNTIME STATUS</span><h2>运行状态</h2></div>
-            <button className="text-button" onClick={() => setActiveSection("system")}>查看全部状态 <span>→</span></button>
+            <button className="text-button" onClick={() => setActiveSection("system")}>查看全部状态 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
           </div>
           <div className="status-grid">
-            <div className="status-item"><span className="status-icon blue">◎</span><div><span>算法引擎</span><strong>{statusLabel(settings.engine_status)}</strong></div></div>
-            <div className="status-item"><span className="status-icon green">✓</span><div><span>TSF 注册</span><strong>{statusLabel(settings.tsf_status)}</strong></div></div>
-            <div className="status-item"><span className="status-icon amber">▤</span><div><span>当前词库</span><strong>{settings.active_pack}</strong></div></div>
+            <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>算法引擎</span><strong>{statusLabel(settings.engine_status)}</strong></div></div>
+            <div className="status-item"><span className="status-icon green"><CheckCircleOutlinedIcon fontSize="inherit" /></span><div><span>TSF 注册</span><strong>{statusLabel(settings.tsf_status)}</strong></div></div>
+            <div className="status-item"><span className="status-icon amber"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>当前词库</span><strong>{settings.active_pack}</strong></div></div>
           </div>
         </section>
       </div>
       <aside className="overview-rail">
-        <section className="rail-panel"><div className="rail-heading"><strong>隐私边界</strong><span>本机处理</span></div><p className="rail-copy">Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p><button className="text-button" onClick={() => setActiveSection("system")}>管理数据 →</button></section>
+        <section className="rail-panel"><div className="rail-heading"><strong>隐私边界</strong><span>本机处理</span></div><p className="rail-copy">Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p><button className="text-button" onClick={() => setActiveSection("system")}>管理数据 <ArrowForwardOutlinedIcon fontSize="inherit" /></button></section>
         <section className="rail-panel"><div className="rail-heading"><strong>当前方案</strong><span>{settings.profile_id}</span></div><div className="rail-detail"><span>已安装词库</span><strong>{settings.dictionaries.length}</strong></div><div className="rail-detail"><span>用户词条</span><strong>{settings.user_entries.length}</strong></div></section>
-        <button className="sync-callout" onClick={() => void refresh()}><span>↻</span><div><strong>刷新设置状态</strong><small>从本地设置服务重新读取当前状态</small></div><b>→</b></button>
+        <button className="sync-callout" onClick={() => void refresh()}><span><RefreshOutlinedIcon fontSize="inherit" /></span><div><strong>刷新设置状态</strong><small>从本地设置服务重新读取当前状态</small></div><b><ArrowForwardOutlinedIcon fontSize="inherit" /></b></button>
       </aside>
     </div>
   );

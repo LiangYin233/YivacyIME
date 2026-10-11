@@ -507,7 +507,9 @@ mod windows_tsf {
                 return;
             };
             if let Some(transport) = self.transport.borrow().as_ref() {
-                let _ = transport.send_snapshot(snapshot);
+                let _ = transport.send_snapshot(snapshot.clone());
+            } else {
+                let _ = CandidateTransport::forward_snapshot(&snapshot);
             }
         }
 
@@ -753,7 +755,9 @@ mod windows_tsf {
             self.store_view(key, view);
             if let Some(snapshot) = snapshot {
                 if let Some(transport) = self.transport.borrow().as_ref() {
-                    let _ = transport.send_snapshot(snapshot);
+                    let _ = transport.send_snapshot(snapshot.clone());
+                } else {
+                    let _ = CandidateTransport::forward_snapshot(&snapshot);
                 }
             }
             true
@@ -1664,15 +1668,32 @@ mod windows_tsf {
                 .append(true)
                 .open(&log_path);
             let result = match (stdout, stderr) {
-                (Ok(stdout), Ok(stderr)) => Command::new(&engine_path)
-                    .arg("--log")
-                    .arg(&log_path)
-                    .current_dir(directory)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(stdout))
-                    .stderr(Stdio::from(stderr))
-                    .creation_flags(0x0800_0000)
-                    .spawn(),
+                (Ok(stdout), Ok(stderr)) => {
+                    let runtime_config = logs_dir.read_runtime_config().ok().flatten();
+                    let mut command = Command::new(&engine_path);
+                    command
+                        .arg("--log")
+                        .arg(&log_path)
+                        .arg("--data-dir")
+                        .arg(logs_dir.path())
+                        .arg("--profile")
+                        .arg("pinyin");
+                    if let Some(config) = &runtime_config {
+                        command
+                            .arg("--config-generation")
+                            .arg(config.generation.to_string());
+                        for dictionary_id in &config.dictionary_ids {
+                            command.arg("--dictionary-id").arg(dictionary_id);
+                        }
+                    }
+                    command
+                        .current_dir(directory)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::from(stdout))
+                        .stderr(Stdio::from(stderr))
+                        .creation_flags(0x0800_0000)
+                        .spawn()
+                }
                 (Err(error), _) | (_, Err(error)) => Err(error),
             };
             match result {

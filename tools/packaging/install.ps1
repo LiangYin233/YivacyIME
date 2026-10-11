@@ -43,6 +43,7 @@ $windowName = "yivacy-ui.exe"
 $logoIconName = "logo.ico"
 $zhIconName = "yivacy-zh.ico"
 $enIconName = "yivacy-en.ico"
+$uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
 
 function Test-Elevated {
@@ -160,7 +161,7 @@ if ($Unregister) {
 }
 
 if ($Install) {
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName)) {
+    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)) {
         if (-not (Test-Path (Join-Path $source $name))) {
             Write-Output "$name is missing from $source; run cargo xtask package to build the product"
             exit 2
@@ -169,7 +170,7 @@ if ($Install) {
     $hash = (Get-FileHash (Join-Path $source $dllName) -Algorithm SHA256).Hash.ToLowerInvariant()
     $runtimeRoot = Join-Path $installedRoot (Join-Path "versions" $hash)
     New-Item -ItemType Directory -Force $runtimeRoot | Out-Null
-    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName)) {
+    foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)) {
         Copy-Item (Join-Path $source $name) (Join-Path $runtimeRoot $name) -Force
     }
     New-Item -ItemType Directory -Force $installedRoot | Out-Null
@@ -186,7 +187,7 @@ if ($Install) {
 
 $cli = Join-Path $runtimeRoot $cliName
 $dll = Join-Path $runtimeRoot $dllName
-foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName)) {
+foreach ($name in @($engineName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)) {
     if (-not (Test-Path (Join-Path $runtimeRoot $name))) {
         Write-Output "$name is missing from $runtimeRoot"
         exit 2

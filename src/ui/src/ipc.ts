@@ -53,16 +53,30 @@ export function syncCandidateContentSize(width: number, height: number) {
 export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => void): () => void {
   let unlisten: (() => void) | undefined;
   let disposed = false;
+  let receivedSnapshotEvent = false;
+  let latestSnapshot: CandidateSnapshot | undefined;
+  const publish = (snapshot: CandidateSnapshot) => {
+    if (latestSnapshot
+      && latestSnapshot.context_id === snapshot.context_id
+      && snapshot.revision < latestSnapshot.revision) {
+      return;
+    }
+    latestSnapshot = snapshot;
+    handler(snapshot);
+  };
 
   const onMessage = (event: MessageEvent) => {
     if (event.data?.channel === "yivacy-candidate" && event.data.type === "snapshot") {
-      handler(event.data.snapshot as CandidateSnapshot);
+      publish(event.data.snapshot as CandidateSnapshot);
     }
   };
   window.addEventListener("message", onMessage);
 
   if (hasTauri) {
-    void listen<CandidateSnapshot>("candidate-snapshot", (event) => handler(event.payload))
+    void listen<CandidateSnapshot>("candidate-snapshot", (event) => {
+      receivedSnapshotEvent = true;
+      publish(event.payload);
+    })
       .then((dispose) => {
         if (disposed) dispose();
         else unlisten = dispose;
@@ -71,7 +85,7 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
       .catch((error) => uiDebug(`candidate-snapshot listener failed: ${String(error)}`));
     void invoke<CandidateSnapshot | null>("get_candidate_snapshot")
       .then((snapshot) => {
-        if (snapshot) handler(snapshot);
+        if (snapshot && !receivedSnapshotEvent) publish(snapshot);
       })
       .catch((error) => uiDebug(`initial snapshot failed: ${String(error)}`));
   }

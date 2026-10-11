@@ -24,11 +24,13 @@ export function CandidateApp() {
 
   useEffect(() => {
     uiDebug(`snapshot revision=${snapshot.revision} visible=${snapshot.visible} candidates=${snapshot.candidates.length}`);
-    document.body.className = snapshot.context_id === "preview" ? "candidate-body preview" : "candidate-body";
+    const preview = snapshot.context_id === "preview";
+    document.documentElement.className = preview ? "candidate-document preview-document" : "candidate-document";
+    document.body.className = preview ? "candidate-body preview" : "candidate-body";
   }, [snapshot]);
 
   useLayoutEffect(() => {
-    if (!hasTauri || snapshot.candidates.length === 0) return;
+    if (!hasTauri || !snapshot.visible) return;
     const surface = surfaceRef.current;
     if (!surface) return;
     const sync = () => {
@@ -40,9 +42,9 @@ export function CandidateApp() {
     observer.observe(surface);
     sync();
     return () => observer.disconnect();
-  }, [snapshot.candidates.length, snapshot.revision]);
+  }, [snapshot.visible, snapshot.revision]);
 
-  if (snapshot.candidates.length === 0) return null;
+  if (!snapshot.visible) return null;
 
   return (
     <section ref={surfaceRef} className="candidate-surface" aria-label="候选窗口">

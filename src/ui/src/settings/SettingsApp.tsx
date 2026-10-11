@@ -29,11 +29,6 @@ export function SettingsApp() {
 
   return (
     <div className="settings-shell">
-      <header className="app-topbar">
-        <div className="window-controls" aria-hidden="true"><span></span><span></span><span></span></div>
-        <div className="topbar-title"><span className="topbar-mark">Y</span><strong>Yivacy IME · 偏好设置</strong></div>
-        <div className="topbar-actions"><span className="sync-pill"><span className="sync-dot"></span>{hasTauri ? "服务在线" : "浏览器预览"}</span></div>
-      </header>
       <aside className="settings-sidebar">
         <div className="brand"><div className="brand-mark">Y</div><div><strong>Yivacy IME</strong><span>输入法设置</span></div></div>
         <nav className="settings-nav" aria-label="设置导航">

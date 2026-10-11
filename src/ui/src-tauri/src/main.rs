@@ -495,8 +495,8 @@ fn candidate_content_size(
     let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
         code: "candidate_window_missing".to_owned(),
     })?;
-    let width = width.clamp(320, 1600);
-    let requested_height = height.clamp(56, 360);
+    let width = width.clamp(260, 1600);
+    let requested_height = height.clamp(42, 360);
     let height = *metrics.0.lock().map_err(|_| UiError {
         code: "candidate_metrics_lock".to_owned(),
     })?.get_or_insert(requested_height);
@@ -749,8 +749,14 @@ fn position_window(
     anchor: ScreenRect,
     _count: usize,
 ) -> Result<(), UiError> {
-    let x = anchor.left;
-    let y = anchor.bottom;
+    let (x, y) = if anchor.right > anchor.left || anchor.bottom > anchor.top {
+        (anchor.left, anchor.bottom)
+    } else {
+        window
+            .cursor_position()
+            .map(|position| (position.x.round() as i32, position.y.round() as i32 + 20))
+            .unwrap_or((anchor.left, anchor.bottom))
+    };
     window
         .set_position(Position::Physical(PhysicalPosition::new(x, y)))
         .map_err(|_| UiError {

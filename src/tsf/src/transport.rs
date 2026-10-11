@@ -8,8 +8,8 @@ use std::sync::{atomic::AtomicBool, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use yivacy_ipc::{
-    decode_candidate_action, encode_candidate_snapshot, CandidateAction, CandidateSnapshot,
-    CANDIDATE_HTTP_ADDR, MAX_REQUEST_BYTES,
+    decode_candidate_action, decode_candidate_snapshot, encode_candidate_snapshot, CandidateAction,
+    CandidateSnapshot, CANDIDATE_HTTP_ADDR, MAX_REQUEST_BYTES,
 };
 
 const ACTION_QUEUE_CAPACITY: usize = 32;
@@ -109,6 +109,28 @@ impl CandidateTransport {
         }
     }
 
+    pub fn forward_snapshot(snapshot: &CandidateSnapshot) -> bool {
+        let Ok(mut stream) = TcpStream::connect_timeout(
+            &CANDIDATE_HTTP_ADDR
+                .parse()
+                .unwrap_or_else(|_| "127.0.0.1:27991".parse().unwrap()),
+            Duration::from_millis(120),
+        ) else {
+            return false;
+        };
+        let Ok(body) = encode_candidate_snapshot(snapshot) else {
+            return false;
+        };
+        let head = format!(
+            "POST /candidate/snapshot HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream
+            .write_all(head.as_bytes())
+            .and_then(|_| stream.write_all(&body))
+            .is_ok()
+    }
+
     pub fn send_snapshot(&self, snapshot: CandidateSnapshot) -> bool {
         if let Ok(mut current) = self.snapshot.lock() {
             *current = Some(snapshot);
@@ -181,6 +203,21 @@ fn handle_request(
         } else if method == "POST" && path == "/settings/open" {
             settings_open.store(true, std::sync::atomic::Ordering::Release);
             write_response(stream, 202, b"{}")
+        } else if method == "POST" && path == "/candidate/snapshot" {
+            let accepted = decode_candidate_snapshot(&body)
+                .ok()
+                .and_then(|value| {
+                    snapshot.lock().ok().map(|mut slot| {
+                        *slot = Some(value);
+                        true
+                    })
+                })
+                .unwrap_or(false);
+            if accepted {
+                write_response(stream, 202, b"{}")
+            } else {
+                write_response(stream, 400, b"{}")
+            }
         } else if method == "POST" && path == "/candidate/action" {
             if let Ok(action) = decode_candidate_action(&body) {
                 let queued = if let Ok(mut queue) = actions.lock() {
@@ -193,8 +230,6 @@ fn handle_request(
                     false
                 };
                 if queued {
-                    // Hand the action to the owning thread without waiting for
-                    // the next key event.
                     wake_listener(wake);
                 }
                 write_response(stream, 202, b"{}")

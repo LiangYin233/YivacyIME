@@ -150,6 +150,8 @@ const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 /// Name the install script gets inside the packaged folder.
 const INSTALL_SCRIPT_NAME: &str = "install.ps1";
+const UNINSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/uninstall.ps1";
+const UNINSTALL_SCRIPT_NAME: &str = "uninstall.ps1";
 /// Contract sources that declare one protocol version per channel.
 const IPC_CHANNEL_SOURCES: &[(&str, &str)] = &[
     ("candidate", "src/shared/ipc/src/candidate.rs"),
@@ -321,6 +323,20 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
         path: INSTALL_SCRIPT_NAME.to_owned(),
         bytes: install_bytes,
         sha256: sha256_file(&install_path)?,
+    });
+
+    let uninstall_path = output_dir.join(UNINSTALL_SCRIPT_NAME);
+    let uninstall_source = root.join(UNINSTALL_SCRIPT_TEMPLATE);
+    std::fs::copy(&uninstall_source, &uninstall_path)
+        .map_err(|error| format!("could not stage {}: {error}", uninstall_path.display()))?;
+    let uninstall_bytes = std::fs::metadata(&uninstall_path)
+        .map_err(|error| format!("could not inspect {}: {error}", uninstall_path.display()))?
+        .len();
+    entries.push(ArtifactEntry {
+        part: "uninstaller".to_owned(),
+        path: UNINSTALL_SCRIPT_NAME.to_owned(),
+        bytes: uninstall_bytes,
+        sha256: sha256_file(&uninstall_path)?,
     });
 
     let protocols = IPC_CHANNEL_SOURCES

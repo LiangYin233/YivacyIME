@@ -193,7 +193,7 @@ pub struct YivacySegmentView {
     pub start: u16,
     /// Exclusive end in Unicode-scalar positions.
     pub end: u16,
-    /// Segment kind: 1 = exact, 2 = raw.
+    /// Segment kind: 1 = exact, 2 = raw, 3 = partial prefix.
     pub kind: u32,
     /// Borrowed segment code in UTF-16.
     pub code_utf16: *const u16,
@@ -265,6 +265,7 @@ impl OwnedSnapshot {
                     kind: match segment.kind {
                         SegmentKind::Exact => 1,
                         SegmentKind::Raw => 2,
+                        SegmentKind::Partial => 3,
                     },
                     code_utf16: code.as_ptr(),
                     code_len: checked_u32(code.len().saturating_sub(1))?,

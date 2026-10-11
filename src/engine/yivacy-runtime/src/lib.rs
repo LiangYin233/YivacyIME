@@ -7,7 +7,7 @@ use yivacy_input::InputBuffer;
 use yivacy_profile::InputProfile;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningSink, Segment, SegmentKind, Snapshot, SnapshotStatus, YivacyError,
+    LearningSink, Snapshot, SnapshotStatus, YivacyError,
 };
 
 const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
@@ -90,6 +90,7 @@ impl Engine {
             next_candidate_id: 1,
             page_index: 0,
             candidates: Vec::new(),
+            candidate_code: String::new(),
             visible_ids: Vec::new(),
             selected_candidate_id: None,
             snapshot: Snapshot {
@@ -132,6 +133,7 @@ pub struct Session {
     next_candidate_id: u32,
     page_index: u16,
     candidates: Vec<Candidate>,
+    candidate_code: String,
     visible_ids: Vec<u32>,
     selected_candidate_id: Option<u32>,
     snapshot: Snapshot,
@@ -223,26 +225,43 @@ impl Session {
             }
             Action::Commit => {
                 if !draft_input.is_empty() {
+                    let input_code = draft_input.as_string();
                     let visible =
                         current_page_slice(&draft_candidates, draft_page, self.page_size());
                     let selected = forced_candidate_id
                         .and_then(|candidate_id| {
-                            visible
-                                .iter()
-                                .find(|candidate| candidate.id == candidate_id)
+                            visible.iter().find(|candidate| {
+                                candidate.id == candidate_id && candidate.code == input_code
+                            })
                         })
                         .or_else(|| {
                             draft_selection.and_then(|selected_id| {
-                                visible.iter().find(|candidate| candidate.id == selected_id)
+                                visible.iter().find(|candidate| {
+                                    candidate.id == selected_id && candidate.code == input_code
+                                })
                             })
                         })
-                        .or_else(|| visible.first())
-                        .ok_or_else(|| YivacyError::new(ErrorCode::NoComposition))?;
-                    committed = Some(CommitResult {
-                        text: selected.text.clone(),
-                        source: selected.source,
-                        candidate_id: selected.id,
-                    });
+                        .or_else(|| {
+                            visible
+                                .iter()
+                                .find(|candidate| candidate.code == input_code)
+                        });
+                    if let Some(selected) = selected {
+                        committed = Some(CommitResult {
+                            text: selected.text.clone(),
+                            source: selected.source,
+                            candidate_id: selected.id,
+                        });
+                    } else {
+                        committed = Some(CommitResult {
+                            text: input_code,
+                            source: CandidateSource::Fallback,
+                            candidate_id: next_candidate_id,
+                        });
+                        next_candidate_id = next_candidate_id
+                            .checked_add(1)
+                            .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                    }
                     draft_input.clear();
                     draft_candidates.clear();
                     draft_page = 0;
@@ -254,16 +273,22 @@ impl Session {
         }
 
         let code = draft_input.as_string();
-        let segments = exact_segments(&self.dictionary, &code)?;
+        if code.is_empty() {
+            draft_candidates.clear();
+            draft_selection = None;
+        }
+        let mut candidate_code = self.candidate_code.clone();
+        if code.is_empty() {
+            candidate_code.clear();
+        }
+        let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
 
         let selected_index = draft_selection.and_then(|selected_id| {
             draft_candidates
                 .iter()
                 .position(|candidate| candidate.id == selected_id)
         });
-        let candidate_set_matches_code = draft_candidates
-            .first()
-            .is_some_and(|candidate| candidate.code == code);
+        let candidate_set_matches_code = candidate_code == code;
         if !code.is_empty() && !candidate_set_matches_code {
             let mut ranked = yivacy_model::exact_candidates(
                 &self.dictionary,
@@ -276,6 +301,13 @@ impl Session {
                     &code,
                     64,
                     MAX_CANDIDATES_PER_SNAPSHOT,
+                );
+            }
+            if ranked.is_empty() {
+                ranked = yivacy_model::prefix_candidates(
+                    &self.dictionary,
+                    &code,
+                    yivacy_model::MAX_PREFIX_ENTRIES,
                 );
             }
             for candidate in &mut ranked {
@@ -296,6 +328,7 @@ impl Session {
                 right
                     .score_q16
                     .cmp(&left.score_q16)
+                    .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
                     .then_with(|| left.text.cmp(&right.text))
                     .then_with(|| left.code.cmp(&right.code))
             });
@@ -319,6 +352,7 @@ impl Session {
                     .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
             }
             draft_candidates = ranked;
+            candidate_code = code.clone();
             draft_selection = selected_index
                 .and_then(|index| draft_candidates.get(index))
                 .map(|candidate| candidate.id);
@@ -326,6 +360,7 @@ impl Session {
 
         if committed.is_some() {
             draft_candidates.clear();
+            candidate_code.clear();
         }
         let next_revision = self
             .revision
@@ -357,6 +392,7 @@ impl Session {
         self.input = draft_input;
         self.timestamp_bucket = timestamp_bucket;
         self.candidates = draft_candidates;
+        self.candidate_code = candidate_code;
         self.page_index = draft_page;
         self.selected_candidate_id = draft_selection;
         self.visible_ids = visible_ids;
@@ -423,42 +459,6 @@ fn current_page_slice(candidates: &[Candidate], page_index: u16, page_size: usiz
     candidates.get(start..).map_or(&[], |remaining| {
         &remaining[..remaining.len().min(page_size)]
     })
-}
-
-/// Produces a deterministic full-coverage segmentation for one code buffer.
-/// At each position the longest exact dictionary code wins; unmatched input is
-/// retained as a raw scalar so composition text is never silently discarded.
-fn exact_segments(dictionary: &MemoryDictionary, code: &str) -> Result<Vec<Segment>, YivacyError> {
-    if code.is_empty() {
-        return Ok(Vec::new());
-    }
-    let chars: Vec<char> = code.chars().collect();
-    let mut segments = Vec::new();
-    let mut start = 0usize;
-    while start < chars.len() {
-        let mut exact_end = None;
-        for end in (start + 1..=chars.len()).rev() {
-            let slice: String = chars[start..end].iter().collect();
-            if !dictionary.lookup(&slice, 1).is_empty() {
-                exact_end = Some(end);
-                break;
-            }
-        }
-        let end = exact_end.unwrap_or(start + 1);
-        let segment_code: String = chars[start..end].iter().collect();
-        segments.push(Segment {
-            start: u16::try_from(start).map_err(|_| YivacyError::new(ErrorCode::InputTooLong))?,
-            end: u16::try_from(end).map_err(|_| YivacyError::new(ErrorCode::InputTooLong))?,
-            code: segment_code,
-            kind: if exact_end.is_some() {
-                SegmentKind::Exact
-            } else {
-                SegmentKind::Raw
-            },
-        });
-        start = end;
-    }
-    Ok(segments)
 }
 
 #[cfg(test)]
@@ -783,6 +783,27 @@ mod tests {
                 ("x", yivacy_types::SegmentKind::Raw),
             ]
         );
+    }
+
+    #[test]
+    fn partial_prefix_candidates_are_displayed_but_commit_keeps_raw_code() {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("书", "shu", 10),
+            DictionaryEntry::new("数", "shua", 20),
+        ]);
+        let engine = Engine::with_dictionary(dictionary);
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, "sh");
+        assert_eq!(session.snapshot().candidates[0].text, "数");
+        assert_eq!(
+            session.snapshot().segments[0].kind,
+            yivacy_types::SegmentKind::Partial
+        );
+        let result = session
+            .handle(session.snapshot().revision, Action::Commit)
+            .expect("partial input should fall back on commit");
+        assert_eq!(result.committed.expect("commit result").text, "sh");
+        assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
     }
 
     #[test]

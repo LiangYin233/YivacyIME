@@ -219,7 +219,7 @@ if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
 }
 
 $registered = Get-RegisteredDll
-if ($registered -ne $dll) {
+if ($registered -and ($registered -ne $dll)) {
     Write-Output "the profile currently points at: $registered"
 }
 

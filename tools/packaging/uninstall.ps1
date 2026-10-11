@@ -1,10 +1,3 @@
-<#
-.SYNOPSIS
-    Uninstalls Yivacy IME while preserving user data by default.
-
-.PARAMETER PurgeData
-    Also remove %LOCALAPPDATA%\YivacyIME, including dictionaries and learning data.
-#>
 [CmdletBinding()]
 param(
     [switch]$PurgeData,
@@ -27,7 +20,11 @@ if (-not (Test-Elevated) -and -not $TaskName) {
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath), "-TaskName")
     if ($PurgeData) { $arguments += "-PurgeData" }
     Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -Wait
-    exit $LASTEXITCODE
+    $exitCode = $LASTEXITCODE
+    if ($exitCode) { exit $exitCode }
+    Write-Output "press any key to exit"
+    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+    exit 0
 }
 
 foreach ($name in @("yivacy-engine", "yivacy-ui")) {
@@ -77,3 +74,7 @@ if ($PurgeData -and (Test-Path $dataRoot)) {
     Write-Output "user data preserved: $dataRoot"
 }
 Write-Output "Yivacy IME uninstalled; restart any host applications that were using the input method."
+if (-not $TaskName) {
+    Write-Output "press any key to exit"
+    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+}

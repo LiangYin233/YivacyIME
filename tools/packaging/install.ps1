@@ -1,31 +1,3 @@
-<#
-.SYNOPSIS
-    Installs or updates the packaged Yivacy IME.
-
-.DESCRIPTION
-    The installer registers the TSF bridge and activates it in the interactive
-    user session. The TSF bridge owns the runtime lifetime and starts the engine
-    and candidate window when the profile is loaded.
-
-    One directory holds the live product: %LOCALAPPDATA%\YivacyIME\bin. An update
-    replaces the files in that directory, so no earlier build stays installed or
-    can be registered again. The TSF DLL is mapped into ctfmon and into every host
-    process that uses the input method, and a mapped file can be renamed but not
-    overwritten, so the previous copy is moved aside as "<name>.retired" and the
-    new copy takes its place. Retired files and the side-by-side version folders
-    written by earlier installers are deleted once the TSF host has been restarted.
-
-.PARAMETER Install
-    Copy this package into %LOCALAPPDATA%\YivacyIME\bin and register it there.
-    Running the script without -Install registers the package in place.
-
-.PARAMETER Unregister
-    Unregister the Yivacy profile and remove Yivacy-owned registry entries.
-
-.EXAMPLE
-    .\install.ps1 -Install
-    .\install.ps1 -Unregister
-#>
 [CmdletBinding()]
 param(
     [switch]$Install,
@@ -133,8 +105,6 @@ function Remove-SetupTask {
     }
 }
 
-# Copies the package into its one live directory. A mapped file cannot be
-# overwritten, so an existing copy is renamed aside before the new one lands.
 function Install-PackageFiles {
     param([string]$Destination, [string]$ScriptPath)
     New-Item -ItemType Directory -Force $Destination | Out-Null
@@ -149,22 +119,17 @@ function Install-PackageFiles {
         }
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $target -Force
     }
-    # The installed copy re-runs this script for the interactive activation step.
     $installedScript = Join-Path $Destination $installScriptName
     if (-not ($ScriptPath -eq $installedScript)) {
         Copy-Item -LiteralPath $ScriptPath -Destination $installedScript -Force
     }
 }
 
-# Retired copies stay locked until every host process that mapped the old DLL
-# exits; deletion is therefore best effort and retried on the next install.
 function Remove-RetiredFiles {
     Get-ChildItem -LiteralPath $installedRoot -Filter "*.retired" -File -Recurse -ErrorAction SilentlyContinue |
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
-# Earlier installers kept one folder per DLL build under `versions\`, which made
-# an older build registerable again. Nothing points at those folders any more.
 function Remove-LegacyVersionDirectories {
     $legacyRoot = Join-Path $installedRoot "versions"
     if (-not (Test-Path -LiteralPath $legacyRoot)) { return }
@@ -235,8 +200,6 @@ if ($Install) {
     $runtimeRoot = $installedRoot
     Write-Output "installed the package into $runtimeRoot"
 } else {
-    # A package invoked directly must register the files beside this script. The
-    # installed copy re-enters here for the interactive activation step.
     $runtimeRoot = $source
 }
 
@@ -276,6 +239,8 @@ if ((Test-Elevated) -and -not $TaskName) {
         Remove-SetupTask
         exit 4
     }
+    Write-Output "press any key to exit"
+    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
     exit 0
 }
 
@@ -295,4 +260,8 @@ if ($runtimeRoot -eq $installedRoot) {
 Write-Output "activated Yivacy Pinyin from $runtimeRoot"
 Write-Output "the TSF bridge will start the engine and candidate window from this directory"
 Remove-SetupTask
+if (-not $TaskName) {
+    Write-Output "press any key to exit"
+    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+}
 exit 0

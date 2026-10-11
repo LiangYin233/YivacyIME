@@ -16,9 +16,9 @@ use yivacy_ipc::engine::{
 use yivacy_runtime::Engine;
 use yivacy_types::{Action, ErrorCode, KeyStroke, Modifiers};
 
-use crate::backend::{Backend, BackendError, BackendOptions};
+use crate::backend::{Backend, BackendError, BackendOptions, LearningDrain};
 use crate::host::EngineHost;
-use crate::view::{action, candidate_id, idle_view, session_view};
+use crate::view::{action, candidate_id, session_view};
 
 // ---------------------------------------------------------------------------
 // Backend composition
@@ -65,22 +65,16 @@ fn default_options_open_the_builtin_dictionary() {
     })
     .expect("the built-in dictionary always loads with a fresh data root");
 
-    assert_eq!(backend.profile_id(), "pinyin");
-    assert_eq!(backend.pack_id(), None);
     assert_eq!(backend.config_generation(), 0);
-    assert_eq!(
-        backend.dictionary_size(),
-        built_in_entries().entries().count()
-    );
-    assert_eq!(backend.session_count(), 0);
 
     let status = backend.status();
     assert_eq!(status.profile_id, "pinyin");
     assert_eq!(status.pack_id, None);
     assert_eq!(status.engine_build, env!("CARGO_PKG_VERSION"));
     assert_eq!(status.protocol_version, ENGINE_PROTOCOL_VERSION);
-    assert_eq!(status.dictionary_size, backend.dictionary_size());
+    assert_eq!(status.dictionary_size, built_in_entries().entries().count());
     assert_eq!(status.session_count, 0);
+    assert!(status.clients.is_empty());
     let reported = match backend.handle(1, EngineRequest::Status) {
         EngineResponse::Status(response) => response.status,
         other => panic!("expected status, got {other:?}"),
@@ -103,9 +97,10 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
     })
     .expect("a verified pack loads");
 
-    assert_eq!(backend.pack_id(), Some("named"));
     assert_eq!(backend.config_generation(), 7);
-    assert_eq!(backend.dictionary_size(), 2);
+    let status = backend.status();
+    assert_eq!(status.pack_id.as_deref(), Some("named"));
+    assert_eq!(status.dictionary_size, 2);
 
     assert!(matches!(
         backend.handle(
@@ -144,7 +139,7 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
             .is_some_and(|candidate| candidate.text == "书"),
         "the pack entry ranks first: {view:?}"
     );
-    assert_eq!(backend.session_count(), 1);
+    assert_eq!(backend.status().session_count, 1);
 }
 
 #[test]
@@ -176,6 +171,44 @@ fn an_unknown_dictionary_id_reports_the_dictionary_error() {
         ),
         Ok(_) => panic!("an uninstalled dictionary id cannot load"),
     }
+}
+
+#[test]
+fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
+    let root = temp_root("shutdown");
+    let pack_path = root.join("named.yvp");
+    write_pack(&pack_path);
+    let mut backend = Backend::open(BackendOptions {
+        pack: Some(pack_path),
+        data_dir: Some(root),
+        ..BackendOptions::default()
+    })
+    .expect("a verified pack loads");
+    backend.handle(1, hello());
+    update(backend.handle(1, attach("ctx-1")));
+    assert_eq!(backend.status().session_count, 1);
+
+    let teardown = backend.shutdown();
+    assert_eq!(teardown.sessions_closed, 1);
+    assert!(
+        !matches!(teardown.learning, LearningDrain::Failed(_)),
+        "a healthy store must drain cleanly: {:?}",
+        teardown.learning
+    );
+}
+
+#[test]
+fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
+    let root_path = temp_root("facade");
+    let root = crate::data::DataRoot::from_path(&root_path).expect("a path is a data root");
+    root.ensure_layout().expect("a fresh data root lays out");
+
+    let path = root_path.join("facade.yvp");
+    crate::pack::write_atomic_for_profile("pinyin", &path, &fixture_dictionary())
+        .expect("the curated pack surface writes");
+    let contents = std::fs::read(&path).expect("the pack is readable");
+    let decoded = crate::pack::decode_for_profile("pinyin", &contents).expect("the pack decodes");
+    assert_eq!(decoded.candidate_count(), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -396,14 +429,17 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
 }
 
 #[test]
-fn disconnect_releases_the_sessions_of_that_connection() {
+fn a_repeated_hello_releases_only_the_sessions_of_that_client() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(2, hello());
     host.handle(1, attach("ctx-1"));
     host.handle(2, attach("ctx-2"));
     assert_eq!(host.session_count(), 2);
-    host.disconnect(1);
+
+    // A client that restarts reuses its identity, so the new registration
+    // releases the sessions it left behind; the other client keeps its own.
+    host.handle(1, hello());
     assert_eq!(host.session_count(), 1);
     assert_eq!(
         code_of(host.handle(1, input("ctx-1", 0, EngineAction::Commit))),
@@ -415,7 +451,7 @@ fn disconnect_releases_the_sessions_of_that_connection() {
     ))
     .revision;
     assert_eq!(revision, 1);
-    assert_eq!(host.status().clients.len(), 1);
+    assert_eq!(host.status().clients.len(), 2);
 }
 
 #[test]
@@ -565,14 +601,6 @@ fn emoji_preedit_uses_utf16_code_units() {
     assert_eq!(view.preedit_utf16, vec![0xd83d, 0xde00]);
     assert_eq!(view.cursor_utf16, 2);
     assert!(view.validate().is_ok());
-}
-
-#[test]
-fn idle_view_is_valid_and_closes_compositions() {
-    let view = idle_view();
-    assert!(view.validate().is_ok());
-    assert!(view.end_composition);
-    assert!(!view.composing);
 }
 
 #[test]

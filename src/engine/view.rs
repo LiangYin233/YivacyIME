@@ -38,19 +38,6 @@ fn candidate_item(candidate: &Candidate, index: usize) -> yivacy_ipc::CandidateI
     }
 }
 
-/// View returned when a context has no session (freshly attached or detached).
-pub fn idle_view() -> SessionView {
-    SessionView {
-        revision: 0,
-        composing: false,
-        preedit_utf16: Vec::new(),
-        cursor_utf16: 0,
-        commit_utf16: None,
-        end_composition: true,
-        candidates: Vec::new(),
-    }
-}
-
 /// Maps one wire action onto the internal action model.
 pub fn action(action: EngineAction) -> Result<Action, YivacyError> {
     let mapped = match action {

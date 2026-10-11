@@ -141,10 +141,10 @@ fn run(options: Options) -> ExitCode {
     println!(
         "yivacy-server {} profile {} generation {} dictionary {} pack {}",
         status.engine_build,
-        backend.profile_id(),
+        status.profile_id,
         backend.config_generation(),
         status.dictionary_size,
-        backend.pack_id().unwrap_or("builtin")
+        status.pack_id.as_deref().unwrap_or("builtin")
     );
     match server::serve(backend, server_options) {
         Ok(()) => ExitCode::SUCCESS,

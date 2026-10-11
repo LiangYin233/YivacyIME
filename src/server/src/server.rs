@@ -164,8 +164,16 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     Err(ServerError::HostStopped)
 }
 
+/// Drives one backend until a client asks for shutdown or the channel closes.
+///
+/// Teardown is explicit rather than a drop: the state is shut down here, so the
+/// learning queue is drained before the process ends and the release is logged
+/// with the reason it happened.
 fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) {
-    while let Ok(message) = rx.recv() {
+    let reason = loop {
+        let Ok(message) = rx.recv() else {
+            break "the request channel closed";
+        };
         let HostMessage::Request {
             connection,
             request,
@@ -175,10 +183,14 @@ fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) 
         let response = backend.handle(connection, request);
         let _ = reply.send(response);
         if shutdown {
-            logger.log("shutdown requested by a client");
-            return;
+            break "shutdown requested by a client";
         }
-    }
+    };
+    let teardown = backend.shutdown();
+    logger.log(&format!(
+        "{reason}; released {} session(s); learning {:?}",
+        teardown.sessions_closed, teardown.learning
+    ));
 }
 
 fn serve_connection(

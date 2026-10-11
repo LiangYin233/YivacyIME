@@ -78,15 +78,6 @@ impl EngineHost {
         }
     }
 
-    /// Drops every session owned by a closed connection.
-    pub fn disconnect(&mut self, connection: ConnectionId) {
-        if let Some(record) = self.contexts.remove(&connection) {
-            for context_id in record.contexts {
-                self.sessions.remove(&context_id);
-            }
-        }
-    }
-
     /// Reports backend identity and health without exposing user text.
     pub fn status(&self) -> EngineStatus {
         EngineStatus {

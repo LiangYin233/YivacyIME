@@ -1,9 +1,11 @@
-//! Composition of one live backend: the state a front end serves.
+//! One live engine, as the managed state a front end owns.
 //!
-//! [`Backend`] turns validated options into the algorithm state a host needs:
-//! it resolves the data root, loads the dictionary (a verified `.yvp` pack, the
-//! built-in entries, or both), opens the asynchronous learning store, and hands
-//! the resulting engine to the single-threaded [`EngineHost`].
+//! [`Backend`] is the engine as a stateful value: [`Backend::open`] builds it,
+//! [`Backend::handle`] is the only mutating entry, [`Backend::status`] is the
+//! only read, and [`Backend::shutdown`] is the only teardown. There is no
+//! registry and no ambient lookup: exactly one front end owns exactly one value
+//! on exactly one thread, and reconfiguring the engine means replacing that
+//! value — a restart — rather than mutating it in place.
 //!
 //! Nothing here opens a socket, spawns a thread, or calls a platform API, so
 //! the whole composition is testable without a transport.
@@ -77,20 +79,21 @@ impl fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
-/// One live backend: the session host plus the identity it reports.
+/// One live engine: the state a front end owns for the life of its process.
 ///
 /// A `Backend` is single-threaded state. A front end owns it wherever it runs
-/// the request loop, exactly as [`EngineHost`] requires.
+/// the request loop, exactly as the internal host requires.
 pub struct Backend {
     host: EngineHost,
-    profile_id: String,
-    pack_id: Option<String>,
+    learning: Option<Arc<LearningSinkAdapter>>,
     config_generation: u64,
-    dictionary_size: usize,
 }
 
 impl Backend {
-    /// Loads the dictionary and returns a backend ready to answer requests.
+    /// Builds the state from validated options.
+    ///
+    /// The dictionary (a verified `.yvp` pack, the built-in entries, or both)
+    /// and the learning store are resolved here and never change afterwards.
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
         let root = match options.data_dir.as_ref() {
             Some(path) => DataRoot::from_path(path).map_err(|_| BackendError::DataRoot)?,
@@ -99,63 +102,88 @@ impl Backend {
         root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
         let dictionary = load_dictionary(&options, &root)?;
         let mut engine = Engine::with_dictionary(dictionary);
-        let dictionary_size = engine.dictionary_size();
-        if let Some(sink) = open_learning(&root, &options.profile_id) {
-            engine = engine.with_learning_sink(sink);
+        // The state keeps its own handle on the sink, so teardown can drain it.
+        let learning = open_learning(&root, &options.profile_id);
+        if let Some(sink) = &learning {
+            engine = engine.with_learning_sink(Arc::clone(sink));
         }
         let pack_id = options.pack.as_ref().and_then(|path| {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
         });
-        let host = EngineHost::new(
-            engine,
-            options.profile_id.clone(),
-            pack_id.clone(),
-            options.engine_build,
-        );
+        let host = EngineHost::new(engine, options.profile_id, pack_id, options.engine_build);
         Ok(Self {
             host,
-            profile_id: options.profile_id,
-            pack_id,
+            learning,
             config_generation: options.config_generation,
-            dictionary_size,
         })
     }
 
     /// Applies one validated request and produces exactly one response.
+    ///
+    /// This is the only way to change the state.
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
         self.host.handle(connection, request)
     }
 
-    /// Reports backend identity and health without exposing user text.
+    /// Reports engine identity and health without exposing user text.
+    ///
+    /// This is the only way to read the state: it already carries the profile,
+    /// pack, dictionary size, session count and clients, so a front end never
+    /// needs a second set of accessors that could drift from it.
     pub fn status(&self) -> EngineStatus {
         self.host.status()
     }
 
-    /// Profile this backend serves.
-    pub fn profile_id(&self) -> &str {
-        &self.profile_id
-    }
-
-    /// Stem of the pack the dictionary came from, if it came from one.
-    pub fn pack_id(&self) -> Option<&str> {
-        self.pack_id.as_deref()
-    }
-
-    /// Settings generation this backend was started for.
+    /// Settings generation this state was created for.
+    ///
+    /// Reconfiguration is a restart, so the generation is fixed at [`Self::open`]
+    /// and is how a front end tells which configuration is actually live. It is
+    /// deliberately not part of `EngineStatus`: that contract describes the
+    /// running engine, not the settings that produced it.
     pub fn config_generation(&self) -> u64 {
         self.config_generation
     }
 
-    /// Number of loaded dictionary entries.
-    pub fn dictionary_size(&self) -> usize {
-        self.dictionary_size
+    /// Releases the state, drains the learning queue, and reports what closed.
+    ///
+    /// Teardown consumes the value, so "handled a request after shutdown" cannot
+    /// be expressed at all: the compiler rejects it, instead of the engine
+    /// answering with an error about state it no longer owns.
+    pub fn shutdown(self) -> EngineShutdown {
+        let sessions_closed = self.host.session_count();
+        let learning = match &self.learning {
+            None => LearningDrain::NotAttached,
+            Some(sink) => match sink.flush() {
+                Ok(()) => LearningDrain::Drained,
+                Err(failure) => LearningDrain::Failed(failure.code().as_u32()),
+            },
+        };
+        EngineShutdown {
+            sessions_closed,
+            learning,
+        }
     }
+}
 
-    /// Number of live sessions, reported by [`EngineRequest::Status`].
-    pub fn session_count(&self) -> usize {
-        self.host.session_count()
-    }
+/// How the learning queue was left by [`Backend::shutdown`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LearningDrain {
+    /// No learning store was attached, so there was nothing to drain.
+    NotAttached,
+    /// The queue drained into the store.
+    Drained,
+    /// The queue could not be drained; carries the stable error code.
+    Failed(u32),
+}
+
+/// What one [`Backend::shutdown`] released.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EngineShutdown {
+    /// Live sessions that were dropped with the state.
+    pub sessions_closed: usize,
+    /// How the learning queue was left.
+    pub learning: LearningDrain,
 }
 
 /// Loads the built-in entries plus every requested installed dictionary.

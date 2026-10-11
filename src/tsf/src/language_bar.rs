@@ -104,7 +104,7 @@ fn load_mode_icon(
 ) -> windows::core::Result<windows::Win32::UI::WindowsAndMessaging::HICON> {
     let module = super::current_module_path()
         .ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
-    let file = module.with_file_name(match mode {
+    let file = module.with_file_name("assets").join(match mode {
         InputMode::Chinese => "yivacy-zh.ico",
         InputMode::English => "yivacy-en.ico",
     });

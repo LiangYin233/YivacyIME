@@ -43,4 +43,4 @@ After refreshing artifacts:
 
 Use the Windows TSF registration workflow for changes to the DLL, profile, categories, or registered icon. Register the exact absolute path to `artifacts/yivacy_tsf.dll`; do not register a relative path or a DLL from `target/`.
 
-Keep the packaged UI and icon resources beside the staged runtime files. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.
+Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.

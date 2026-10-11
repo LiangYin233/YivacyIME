@@ -1859,7 +1859,9 @@ mod windows_tsf {
                 CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
             })?;
         let description: Vec<u16> = "Yivacy Pinyin".encode_utf16().collect();
-        let icon_file = std::path::Path::new(&dll_path).with_file_name("logo.ico");
+        let icon_file = std::path::Path::new(&dll_path)
+            .with_file_name("assets")
+            .join("logo.ico");
         let icon_path = if icon_file.is_file() {
             icon_file.to_string_lossy().into_owned()
         } else {

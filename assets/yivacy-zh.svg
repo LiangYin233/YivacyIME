@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <circle cx="64" cy="64" r="60" fill="#99cc00"/>
-  <text x="64" y="84" text-anchor="middle" font-family="Microsoft YaHei, SimSun, sans-serif" font-size="58" font-weight="700" fill="#000000">中</text>
+<svg viewBox="0 0 350 350" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="350.000000" height="350.000000" fill="none" customFrame="#000000">
+	<g id="组合 4">
+		<rect id="矩形 2" width="350.000000" height="350.000000" x="0.000000" y="0.000000" rx="90.000000" fill="rgb(16,185,129)" />
+		<path id="矢量 8" d="M191.269 180.111L191.269 139.754L232.985 139.754L232.985 180.111L191.269 180.111ZM116.538 180.111L116.538 139.754L157.991 139.754L157.991 180.111L116.538 180.111ZM191.269 108.88L191.269 72L157.991 72L157.991 108.88L85 108.88L85 210.985L116.538 210.985L157.991 210.985L157.991 277L191.269 277L191.269 210.985L232.985 210.985L266 210.985L266 108.88L191.269 108.88Z" fill="rgb(255,255,255)" fill-rule="nonzero" />
+	</g>
 </svg>

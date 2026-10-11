@@ -76,25 +76,21 @@ export function syncCandidateContentSize(width: number, height: number) {
  * Subscribes to candidate snapshots: the Tauri event plus the initial fetch
  * inside the window, or the `window.message` channel used by the browser
  * preview. Returns an unsubscribe function.
+ *
+ * Every snapshot is delivered as it arrives. The channel is one ordered
+ * connection with a single writer, so a late snapshot cannot overtake a newer
+ * one, and the revision is only an ordering within one composition: a new
+ * session restarts it at zero. Reporting every snapshot is what keeps a fresh
+ * session's page visible.
  */
 export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => void): () => void {
   let unlisten: (() => void) | undefined;
   let disposed = false;
   let receivedSnapshotEvent = false;
-  let latestSnapshot: CandidateSnapshot | undefined;
-  const publish = (snapshot: CandidateSnapshot) => {
-    if (latestSnapshot
-      && latestSnapshot.context_id === snapshot.context_id
-      && snapshot.revision < latestSnapshot.revision) {
-      return;
-    }
-    latestSnapshot = snapshot;
-    handler(snapshot);
-  };
 
   const onMessage = (event: MessageEvent) => {
     if (event.data?.channel === "yivacy-candidate" && event.data.type === "snapshot") {
-      publish(event.data.snapshot as CandidateSnapshot);
+      handler(event.data.snapshot as CandidateSnapshot);
     }
   };
   window.addEventListener("message", onMessage);
@@ -102,7 +98,7 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
   if (hasTauri) {
     void listen<CandidateSnapshot>("candidate-snapshot", (event) => {
       receivedSnapshotEvent = true;
-      publish(event.payload);
+      handler(event.payload);
     })
       .then((dispose) => {
         if (disposed) dispose();
@@ -112,7 +108,7 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
       .catch((error) => uiDebug(`candidate-snapshot listener failed: ${String(error)}`));
     void invoke<CandidateSnapshot | null>("get_candidate_snapshot")
       .then((snapshot) => {
-        if (snapshot && !receivedSnapshotEvent) publish(snapshot);
+        if (snapshot && !receivedSnapshotEvent) handler(snapshot);
       })
       .catch((error) => uiDebug(`initial snapshot failed: ${String(error)}`));
   }

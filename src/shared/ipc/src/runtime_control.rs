@@ -3,8 +3,8 @@ use crate::{validate_identifier, ProtocolErrorCode, MAX_REQUEST_BYTES, MAX_REQUE
 use serde::{Deserialize, Serialize};
 
 pub const CONTROL_PROTOCOL_VERSION: u16 = 1;
-/// Local HTTP endpoint owned by the TSF runtime supervisor.
-pub const CONTROL_HTTP_ADDR: &str = "127.0.0.1:27992";
+/// UI multiplex pipe carrying runtime-control messages.
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RuntimeConfig {

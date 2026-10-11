@@ -1,19 +1,10 @@
-//! HTTP client owned by the TSF bridge for the local engine service.
+//! Named Pipe client owned by the TSF bridge for the local engine service.
 //!
-//! One client owns one keep-alive connection to the backend and is used from the
-//! TSF thread that created the text service: each key event performs exactly one
-//! request/response round trip. A monitor thread owns reconnection, so an engine
-//! restart never blocks or fails a caller: the connection generation changes and
-//! the bridge re-attaches its contexts on the next key.
-//!
-//! Reusing the connection matters on the input hot path: a fresh TCP connection
-//! per keystroke would add a handshake to every key and leave the endpoint
-//! churning through ports. Requests are bounded by [`DEFAULT_REQUEST_TIMEOUT`];
-//! a timeout marks the connection broken instead of reusing a stream whose
-//! response could still arrive later and desynchronize the pairing.
+//! One client owns one long-lived pipe connection to the backend and is used from
+//! the TSF thread that created the text service: each key event performs exactly
+//! one request/response round trip. A monitor thread owns reconnection, so an
+//! engine restart never blocks or fails a caller.
 
-use std::io::{BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -21,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-    ENGINE_HTTP_ADDR, ENGINE_PROTOCOL_VERSION, MAX_ENGINE_FRAME_BYTES,
+    ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
 };
+use yivacy_winpipe::{read_frame, write_frame, PipeStream};
 
 use crate::debug;
 
@@ -38,8 +30,6 @@ pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Poll step used to bound a response wait.
 const POLL_STEP: Duration = Duration::from_millis(5);
-/// Upper bound on one response header block.
-const HTTP_HEADER_LIMIT: usize = 16 * 1024;
 /// Budget for the idle liveness probe, kept short so a key press that lands
 /// during one is never delayed by more than this.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -82,7 +72,7 @@ impl std::fmt::Display for EngineClientError {
                 "engine protocol mismatch (bridge {bridge}, engine {engine})"
             ),
             Self::Backend(code) => write!(formatter, "engine error {code}"),
-            Self::Io(error) => write!(formatter, "engine HTTP transport failed: {error}"),
+            Self::Io(error) => write!(formatter, "engine pipe transport failed: {error}"),
             Self::Contract(code) => write!(formatter, "engine response rejected ({code})"),
         }
     }
@@ -90,14 +80,13 @@ impl std::fmt::Display for EngineClientError {
 
 impl std::error::Error for EngineClientError {}
 
-/// One keep-alive HTTP connection to the backend.
+/// One long-lived Named Pipe connection to the backend.
 struct Connection {
-    reader: BufReader<TcpStream>,
-    writer: TcpStream,
+    stream: PipeStream,
 }
 
 struct Shared {
-    address: String,
+    pipe_name: String,
     client_id: String,
     client_build: String,
     connection: Mutex<Option<Connection>>,
@@ -106,7 +95,7 @@ struct Shared {
     handshake_lock: Mutex<()>,
 }
 
-/// Blocking client for the engine HTTP channel.
+/// Blocking client for the engine Named Pipe channel.
 pub struct EngineClient {
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
@@ -116,8 +105,8 @@ pub struct EngineClient {
 impl EngineClient {
     /// Starts the monitor thread. Connection failures are not fatal: the bridge
     /// keeps passing keys to the host until the backend is available again.
-    pub fn start(client_id: impl Into<String>, address: Option<String>) -> std::io::Result<Self> {
-        Self::start_with_timeout(client_id, address, request_timeout())
+    pub fn start(client_id: impl Into<String>) -> std::io::Result<Self> {
+        Self::start_with_timeout(client_id, request_timeout())
     }
 
     /// Starts the monitor thread with an explicit request budget.
@@ -128,11 +117,10 @@ impl EngineClient {
     /// machine.
     pub fn start_with_timeout(
         client_id: impl Into<String>,
-        address: Option<String>,
         request_timeout: Duration,
     ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
-            address: address.unwrap_or_else(|| ENGINE_HTTP_ADDR.to_owned()),
+            pipe_name: ENGINE_PIPE_NAME.to_owned(),
             client_id: client_id.into(),
             client_build: env!("CARGO_PKG_VERSION").to_owned(),
             connection: Mutex::new(None),
@@ -163,22 +151,10 @@ impl EngineClient {
     /// died while a composition was open must be detected before the next key is
     /// claimed, not after the request for it fails.
     pub fn health(&self) -> EngineHealth {
-        let mut guard = match self.shared.connection.lock() {
+        let guard = match self.shared.connection.lock() {
             Ok(guard) => guard,
             Err(_) => return self.generation_health(false),
         };
-        if let Some(connection) = guard.as_ref() {
-            let broken = connection
-                .writer
-                .take_error()
-                .ok()
-                .flatten()
-                .is_some_and(|error| error.kind() != std::io::ErrorKind::WouldBlock);
-            if broken {
-                *guard = None;
-                debug::log("engine", "connection lost");
-            }
-        }
         self.generation_health(guard.is_some())
     }
 
@@ -229,105 +205,20 @@ impl EngineClient {
 
 impl Connection {
     fn open(shared: &Shared, timeout: Duration) -> Result<Self, EngineClientError> {
-        let mut addresses = shared
-            .address
-            .to_socket_addrs()
-            .map_err(EngineClientError::Io)?;
-        let socket: SocketAddr = addresses.next().ok_or(EngineClientError::NotConnected)?;
-        let writer = TcpStream::connect_timeout(&socket, timeout).map_err(EngineClientError::Io)?;
-        writer.set_nodelay(true).map_err(EngineClientError::Io)?;
-        writer
-            .set_read_timeout(Some(timeout))
-            .map_err(EngineClientError::Io)?;
-        writer
-            .set_write_timeout(Some(timeout))
-            .map_err(EngineClientError::Io)?;
-        let reader = BufReader::new(writer.try_clone().map_err(EngineClientError::Io)?);
-        Ok(Self { reader, writer })
+        let stream = PipeStream::connect(&shared.pipe_name, timeout)
+            .map_err(|error| EngineClientError::Io(std::io::Error::other(error.to_string())))?;
+        Ok(Self { stream })
     }
 
-    fn write_request(&mut self, client_id: &str, body: &[u8]) -> Result<(), EngineClientError> {
-        // The engine routes one request to one client by this header, so it must
-        // travel with every request on the reused connection.
-        let head = format!(
-            "POST /engine HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nX-Yivacy-Client: {client_id}\r\nContent-Length: {}\r\n\r\n",
-            body.len()
-        );
-        self.writer
-            .write_all(head.as_bytes())
-            .and_then(|()| self.writer.write_all(body))
-            .and_then(|()| self.writer.flush())
-            .map_err(EngineClientError::Io)
+    fn write_request(&mut self, _client_id: &str, body: &[u8]) -> Result<(), EngineClientError> {
+        write_frame(&mut self.stream, body)
+            .map_err(|error| EngineClientError::Io(std::io::Error::other(error.to_string())))
     }
 
-    /// Reads exactly one response using its `Content-Length`, so the connection
-    /// stays usable for the next request.
-    fn read_response(&mut self, timeout: Duration) -> Result<Vec<u8>, EngineClientError> {
-        let deadline = Instant::now() + timeout;
-        let mut headers = Vec::new();
-        loop {
-            let mut byte = [0u8; 1];
-            match self.reader.read(&mut byte) {
-                Ok(1) => headers.push(byte[0]),
-                Ok(_) => return Err(closed()),
-                Err(error) if is_retryable(&error) => {
-                    if Instant::now() >= deadline {
-                        return Err(EngineClientError::Timeout);
-                    }
-                    thread::sleep(POLL_STEP);
-                    continue;
-                }
-                Err(error) => return Err(EngineClientError::Io(error)),
-            }
-            if headers.len() > HTTP_HEADER_LIMIT {
-                return Err(EngineClientError::Contract(
-                    yivacy_ipc::ProtocolErrorCode::RequestTooLarge.as_u32(),
-                ));
-            }
-            if headers.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        let text = String::from_utf8_lossy(&headers).into_owned();
-        if !text.starts_with("HTTP/1.1 200") {
-            return Err(EngineClientError::Io(std::io::Error::other(
-                "engine HTTP status was not 200",
-            )));
-        }
-        let length = text
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                if name.trim().eq_ignore_ascii_case("Content-Length") {
-                    value.trim().parse::<usize>().ok()
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| {
-                EngineClientError::Io(std::io::Error::other("missing HTTP content length"))
-            })?;
-        if length > MAX_ENGINE_FRAME_BYTES {
-            return Err(EngineClientError::Contract(
-                yivacy_ipc::ProtocolErrorCode::RequestTooLarge.as_u32(),
-            ));
-        }
-        let mut body = vec![0u8; length];
-        let mut filled = 0;
-        while filled < length {
-            match self.reader.read(&mut body[filled..]) {
-                Ok(0) => return Err(closed()),
-                Ok(read) => filled += read,
-                Err(error) if is_retryable(&error) => {
-                    if Instant::now() >= deadline {
-                        return Err(EngineClientError::Timeout);
-                    }
-                    thread::sleep(POLL_STEP);
-                }
-                Err(error) => return Err(EngineClientError::Io(error)),
-            }
-        }
-        Ok(body)
+    fn read_response(&mut self, _timeout: Duration) -> Result<Vec<u8>, EngineClientError> {
+        read_frame(&mut self.stream)
+            .map_err(|error| EngineClientError::Io(std::io::Error::other(error.to_string())))?
+            .ok_or_else(closed)
     }
 }
 
@@ -336,14 +227,6 @@ fn closed() -> EngineClientError {
         std::io::ErrorKind::UnexpectedEof,
         "engine closed the connection",
     ))
-}
-
-/// Returns true while a socket wait should keep polling until the deadline.
-fn is_retryable(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-    )
 }
 
 impl Drop for EngineClient {
@@ -390,14 +273,9 @@ fn monitor(shared: Arc<Shared>) {
 
 /// Validates the published connection with a read-only request.
 ///
-/// A TCP connection that was left behind by a restarted backend looks healthy
-/// until something uses it, so an idle bridge would keep claiming keys for an
-/// engine that is gone. A bounded [`EngineRequest::Status`] probe detects that
-/// and drops the stream, which makes the next monitor pass publish a greeted
-/// connection with a new generation.
-///
-/// Only a definitively broken stream is dropped: a backend that merely answers
-/// slowly must not cost an open composition.
+/// A pipe connection left behind by a restarted backend looks healthy until
+/// something uses it, so an idle bridge would keep claiming keys for an engine
+/// that is gone. A bounded status probe detects that and drops the stream.
 fn probe(shared: &Shared) {
     let Ok(mut guard) = shared.connection.lock() else {
         return;
@@ -440,7 +318,7 @@ fn greet(shared: &Shared) {
     let mut connection = match Connection::open(shared, HANDSHAKE_TIMEOUT) {
         Ok(connection) => connection,
         Err(error) => {
-            debug::log("engine", &format!("HTTP not connected: {error}"));
+            debug::log("engine", &format!("pipe not connected: {error}"));
             return;
         }
     };
@@ -470,7 +348,7 @@ fn greet(shared: &Shared) {
                 debug::log(
                     "engine",
                     &format!(
-                        "HTTP connected (generation {generation}, build {})",
+                        "pipe connected (generation {generation}, build {})",
                         hello.engine_build
                     ),
                 );

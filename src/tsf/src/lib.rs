@@ -90,12 +90,13 @@ mod windows_tsf {
     };
     use yivacy_ipc::engine::{
         AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
-        KeyModifiers, SessionView, ENGINE_HTTP_ADDR,
+        KeyModifiers, SessionView, ENGINE_PIPE_NAME,
     };
     use yivacy_ipc::{
-        write_candidate_frame, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
-        CandidateViewport, ScreenRect, CANDIDATE_SOCKET_ADDR,
+        encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
+        CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION,
     };
+    use yivacy_winpipe::{write_frame, PipeStream, UI_PIPE_NAME};
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -1040,7 +1041,7 @@ mod windows_tsf {
                 }
             }
             // The wake window is what makes a candidate click apply at once: the
-            // HTTP worker posts it, and the host's message pump dispatches the
+            // UI pipe worker posts it, and the host's message pump dispatches the
             // callback on this thread, the only thread allowed to edit the
             // contexts this service owns. Without it a click still applies, but
             // only when the next key event drains the queue.
@@ -1060,7 +1061,7 @@ mod windows_tsf {
                 }
                 None => tsf_debug("candidate wake window unavailable; clicks wait for a key"),
             }
-            match EngineClient::start(self.client_id.clone(), None) {
+            match EngineClient::start(self.client_id.clone()) {
                 Ok(client) => {
                     tsf_debug(&format!(
                         "engine client started for client {}",
@@ -1561,20 +1562,20 @@ mod windows_tsf {
     }
 
     fn request_settings_window() {
-        use std::net::TcpStream;
-        // Ask the running window to show the settings surface over the candidate
-        // channel; a window that is not up yet is launched below.
-        let sent = CANDIDATE_SOCKET_ADDR
-            .parse()
+        let sent = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(120))
             .ok()
-            .and_then(|address| {
-                TcpStream::connect_timeout(&address, Duration::from_millis(120)).ok()
-            })
             .and_then(|mut stream| {
-                stream
-                    .set_write_timeout(Some(Duration::from_millis(120)))
-                    .ok()?;
-                write_candidate_frame(&mut stream, &CandidateMessage::SettingsOpen).ok()
+                let hello = UiMessage::Hello {
+                    protocol_version: UI_PROTOCOL_VERSION,
+                    client_id: "tsf-control".to_owned(),
+                };
+                let payload = encode_ui_message(&hello).ok()?;
+                write_frame(&mut stream, &payload).ok()?;
+                let message =
+                    encode_ui_message(&UiMessage::Candidate(CandidateMessage::SettingsOpen))
+                        .ok()?;
+                write_frame(&mut stream, &message).ok()?;
+                Some(())
             })
             .is_some();
         if sent {
@@ -1639,14 +1640,8 @@ mod windows_tsf {
         )))
     }
 
-    fn runtime_http_ready(address: &str) -> bool {
-        std::net::TcpStream::connect_timeout(
-            &address
-                .parse()
-                .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 0))),
-            Duration::from_millis(50),
-        )
-        .is_ok()
+    fn runtime_pipe_ready(name: &str) -> bool {
+        PipeStream::connect(name, Duration::from_millis(50)).is_ok()
     }
 
     /// Writes startup diagnostics even when opt-in TSF tracing is disabled.
@@ -1715,7 +1710,7 @@ mod windows_tsf {
 
         let logs_dir = crate::data::root();
         let _ = crate::data::ensure_layout(&logs_dir);
-        let engine_ready = runtime_http_ready(ENGINE_HTTP_ADDR);
+        let engine_ready = runtime_pipe_ready(ENGINE_PIPE_NAME);
         let server_path = directory.join("yivacy-server.exe");
         runtime_log(&format!(
             "server path={} exists={} endpoint_ready={}",
@@ -1780,7 +1775,7 @@ mod windows_tsf {
             runtime_log("engine start skipped: executable missing");
         }
 
-        let candidate_ready = runtime_http_ready(CANDIDATE_SOCKET_ADDR);
+        let candidate_ready = runtime_pipe_ready(UI_PIPE_NAME);
         let window_path = directory.join("yivacy-ui.exe");
         runtime_log(&format!(
             "ui path={} exists={} endpoint_ready={}",

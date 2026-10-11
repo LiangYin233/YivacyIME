@@ -14,7 +14,7 @@ On Windows the product runs as three parts with independent build and restart sc
 
 ```text
 src/                     # the product: three parts plus the shared contract
-  server/                # Windows engine host and HTTP transport (yivacy-server.exe)
+  server/                # Windows engine host and Named Pipe transport (yivacy-server.exe)
     src/engine_host/      # host assembly, session ownership, and IPC projection
     src/tests.rs          # transport unit tests
   engine/                # the embeddable core facade, plus the inner algorithm crates
@@ -64,8 +64,8 @@ Run the engine server on its own and check that it answers the documented reques
 
 ```powershell
 cargo run --package yivacy-server -- --pack build\base.yvp --log build\server.log
-cargo test --package yivacy-server --test engine_http --locked --offline
-cargo test --package yivacy-tsf --test engine_http_pairing --locked --offline
+cargo test --package yivacy-server --bin yivacy-server --locked --offline
+cargo test --package yivacy-tsf --lib transport::tests --locked --offline
 ```
 
 The candidate popup is rendered by Tauri/WebView2 rather than Rust drawing APIs. Build the frontend and check its Windows wrapper with:
@@ -183,10 +183,10 @@ The Windows product is three processes and libraries that compile and restart in
 - `.\tools\dev\server.ps1` rebuilds, stages, and restarts the server and the engine library it links. Engine crates (`yivacy-engine` and the inner crates it composes: `yivacy-runtime`, `yivacy-dict`, `yivacy-model`, ...) only ever load into this process, so ranking, segmentation, packs, and profiles change without touching the TSF host.
 - `.\tools\dev\bridge.ps1` rebuilds the bridge and stages it as `artifacts\yivacy_tsf.dll`. The bridge is the only part that needs a TSF host restart, because Windows keeps the DLL mapped in `ctfmon.exe` and in every host application; the script lists the processes that still hold it when staging fails.
 - `.\tools\dev\ui.ps1` rebuilds, stages, and restarts only the candidate window. TypeScript, CSS, and HTML changes apply through Vite HMR without any restart.
-- `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, server pid and start time, the registered bridge DLL, the window process, the local HTTP endpoints, and the backend's own status response.
-- `cargo run --package yivacy-cli -- engine status|stop` queries or stops the server over the engine HTTP channel.
+- `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, server pid and start time, the registered bridge DLL, the window process, the Named Pipe endpoints, and the backend's own status response.
+- `cargo run --package yivacy-cli -- engine status|stop` queries or stops the server over the engine Named Pipe.
 
-The TSF bridge starts the packaged engine server and candidate window from the registered DLL directory when the profile is activated. The engine link uses local HTTP at `127.0.0.1:27990`; the bridge serves the candidate surface at `127.0.0.1:27991`, where the window's Rust side polls `GET /candidate` and posts clicks to `POST /candidate/action`; the separate runtime-settings control endpoint is `127.0.0.1:27992`. Both the engine and candidate links reuse one keep-alive connection, so one key event costs one request rather than a new socket. If a host process still holds a bridge instance from a previous build while the registered DLL path changes, restart that host (or sign out and back in) so the old instance releases the endpoint; the window stays hidden until it receives a visible snapshot.
+The TSF bridge starts the packaged engine server and candidate window from the registered DLL directory when the profile is activated. The TSF bridge and server use `\\.\pipe\YivacyIme.Engine.v1` for engine requests; the bridge and UI use `\\.\pipe\YivacyIme.Ui.v1` for candidate messages and runtime control. Both pipes use bounded length-prefixed JSON frames. The candidate window stays hidden until it receives a visible snapshot.
 
 When the server is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim.
 
@@ -209,7 +209,7 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 
 - `yivacy-ipc` is the only crate compiled by all three parts. It holds the candidate channel, the settings envelope, and the engine channel with their own protocol versions.
 - `yivacy-engine` is the embeddable, platform-neutral input core: its public surface is `Engine`/`Session` plus core actions, snapshots, candidates, and learning traits. It does not depend on IPC, paths, pack files, SQLite, process control, or Windows APIs. The host loads a dictionary and creates one session per input context.
-- `yivacy-server` owns `src/server/src/engine_host`, the service-side composition layer. It loads data and packs, opens the learning store, owns all live sessions and client/context ownership, projects core snapshots onto `yivacy-ipc`, and controls ordered shutdown. The HTTP transport remains in `src/server/src/server.rs`; its tests live in `src/server/src/tests.rs`.
+- `yivacy-server` owns `src/server/src/engine_host`, the service-side composition layer. It loads data and packs, opens the learning store, owns all live sessions and client/context ownership, projects core snapshots onto `yivacy-ipc`, and controls ordered shutdown. Its Named Pipe transport is in `src/server/src/server.rs`; its tests live in `src/server/src/tests.rs`.
 - `yivacy-tsf` 编译时只依赖 `yivacy-ipc`；候选渲染通道只通过 `yivacy-ipc` 传输。设置窗口只链接 `yivacy-ipc`、`yivacy-data` 与 `yivacy-pack`，本地数据与词库管理不再经过输入法核心。
 - `yivacy-ipc` is an adapter contract: internal `Snapshot`/`Action` values are converted to `SessionView`/`EngineAction` in the server host, so the core does not know the wire format.
 - `cargo xtask check-boundaries` verifies that the core facade only links its runtime/type dependencies, the server links the explicit host-assembly crates, the window links only IPC and data tools, the server stays a binary, and the core remains platform-neutral.
@@ -220,7 +220,7 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
 - `yivacy-engine` is the input method as an embeddable library: it accepts an in-memory dictionary, creates thread-affine sessions, processes actions, and emits immutable snapshots and commit results. Pack loading, data roots, learning persistence, IPC projection, and service shutdown live outside the core.
-- `yivacy-server` is the process host in front of that library: its private `engine_host` loads the configured dictionary, owns every live session, adapts IPC values, enforces client/context ownership, and drains learning storage before acknowledging shutdown. The server transport owns sockets and process lifecycle; it does not put algorithm logic into the core.
+- `yivacy-server` is the process host in front of that library: its private `engine_host` loads the configured dictionary, owns every live session, adapts IPC values, enforces client/context ownership, and drains learning storage before acknowledging shutdown. The server owns Named Pipe lifecycle and process control; it does not put algorithm logic into the core.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](src/engine/src/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, module lifetime counters, per-context key sinks, synchronous edit sessions, and the engine client. It does not draw the candidate UI and owns no algorithm state.
 - `yivacy-tsf` exposes a platform-neutral key policy and view adapter; the Windows adapter attaches one backend session per document context, applies immutable UTF-16 composition and commit updates, and returns the key to the host whenever the backend cannot answer. `OnTestKeyDown` answers from cached state without an inter-process round trip.

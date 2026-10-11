@@ -170,7 +170,7 @@ fn the_candidate_window_depends_on_data_tools_and_the_contract_only() {
     declared.sort_unstable();
     assert_eq!(
         declared,
-        ["yivacy-data", "yivacy-ipc", "yivacy-pack"],
+        ["yivacy-data", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"],
         "the window uses data tools and the wire contract directly"
     );
 }

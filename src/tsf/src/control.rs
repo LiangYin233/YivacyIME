@@ -1,79 +1,43 @@
-//! Local control endpoint owned by the TSF runtime supervisor.
+//! Runtime supervisor commands routed through the multiplexed UI pipe.
 #![cfg(windows)]
 
 use crate::data::{self, RuntimeConfig as DataRuntimeConfig};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
-use yivacy_ipc::engine::ENGINE_HTTP_ADDR;
-use yivacy_ipc::runtime_control::{
-    decode_request, ControlCommand, ControlResponse, ControlStatus, CONTROL_HTTP_ADDR,
-    CONTROL_PROTOCOL_VERSION,
+use yivacy_ipc::engine::{
+    decode_engine_response, encode_engine_request, EngineRequest, HelloRequest, ENGINE_PIPE_NAME,
+    ENGINE_PROTOCOL_VERSION,
 };
+use yivacy_ipc::runtime_control::{
+    ControlCommand, ControlRequest, ControlResponse, ControlStatus, CONTROL_PROTOCOL_VERSION,
+};
+use yivacy_winpipe::{read_frame, write_frame, PipeStream};
 
-pub const CONTROL_ADDR: &str = CONTROL_HTTP_ADDR;
+static MODULE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn start(module_directory: &Path) {
-    let directory = module_directory.to_path_buf();
-    let _ = thread::Builder::new()
-        .name("yivacy-runtime-control".into())
-        .spawn(move || {
-            let Ok(listener) = TcpListener::bind(CONTROL_ADDR) else {
-                return;
-            };
-            for stream in listener.incoming().flatten() {
-                let directory = directory.clone();
-                let _ = thread::Builder::new()
-                    .name("yivacy-runtime-control-request".into())
-                    .spawn(move || serve(stream, &directory));
-            }
-        });
+    let _ = MODULE_DIRECTORY.set(module_directory.to_path_buf());
 }
 
-fn serve(mut stream: TcpStream, directory: &Path) {
-    let mut bytes = Vec::new();
-    if stream.read_to_end(&mut bytes).is_err() {
-        return;
-    }
-    let Some(body) = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|index| &bytes[index + 4..])
-    else {
-        return;
-    };
-    let response = match decode_request(body) {
-        Ok(request) => match request.command {
-            ControlCommand::Apply { request_id, config } => apply(directory, request_id, config),
-            ControlCommand::Status { request_id } => ControlResponse {
-                protocol_version: CONTROL_PROTOCOL_VERSION,
-                request_id,
-                status: ControlStatus::Ready,
-                operation_id: None,
-                generation: 0,
-                error: None,
-            },
-        },
-        Err(error) => ControlResponse {
+pub fn handle_ui_request(request: &ControlRequest, _client_id: &str) -> Option<ControlResponse> {
+    let directory = MODULE_DIRECTORY.get()?.clone();
+    Some(match &request.command {
+        ControlCommand::Apply { request_id, config } => {
+            apply(&directory, request_id.clone(), config.clone())
+        }
+        ControlCommand::Status { request_id } => ControlResponse {
             protocol_version: CONTROL_PROTOCOL_VERSION,
-            request_id: "invalid".into(),
-            status: ControlStatus::Failed,
+            request_id: request_id.clone(),
+            status: ControlStatus::Ready,
             operation_id: None,
             generation: 0,
-            error: Some(error),
+            error: None,
         },
-    };
-    let payload = serde_json::to_vec(&response).unwrap_or_else(|_| b"{}".to_vec());
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        payload.len()
-    );
-    let _ = stream.write_all(&payload);
+    })
 }
 
 fn apply(
@@ -116,14 +80,15 @@ fn apply(
     for dictionary_id in &config.dictionary_ids {
         command.arg("--dictionary-id").arg(dictionary_id);
     }
-    let spawned = command
+    if command
         .current_dir(directory)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(0x0800_0000)
-        .spawn();
-    if spawned.is_err() {
+        .spawn()
+        .is_err()
+    {
         return failed(request_id, config.generation);
     }
     if !wait_server(true, Duration::from_secs(3)) {
@@ -153,11 +118,7 @@ fn failed(request_id: String, generation: u64) -> ControlResponse {
 fn wait_server(ready: bool, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        let connected = TcpStream::connect_timeout(
-            &ENGINE_HTTP_ADDR.parse().expect("engine address is valid"),
-            Duration::from_millis(80),
-        )
-        .is_ok();
+        let connected = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(80)).is_ok();
         if connected == ready {
             return true;
         }
@@ -167,9 +128,31 @@ fn wait_server(ready: bool, timeout: Duration) -> bool {
         thread::sleep(Duration::from_millis(40));
     }
 }
+
 fn stop_server() -> std::io::Result<()> {
-    let mut stream = TcpStream::connect(ENGINE_HTTP_ADDR)?;
-    let body = br#"{"kind":"shutdown"}"#;
-    write!(stream, "POST /engine HTTP/1.1\r\nHost: localhost\r\nX-Yivacy-Client: runtime-control\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
-    stream.write_all(body)
+    let mut stream = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500))
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let hello = EngineRequest::Hello(HelloRequest {
+        protocol_version: ENGINE_PROTOCOL_VERSION,
+        client_id: "runtime-control".to_owned(),
+        client_build: env!("CARGO_PKG_VERSION").to_owned(),
+    });
+    let hello = encode_engine_request(&hello)
+        .map_err(|error| std::io::Error::other(error.as_u32().to_string()))?;
+    write_frame(&mut stream, &hello).map_err(|error| std::io::Error::other(error.to_string()))?;
+    let _ = read_frame(&mut stream);
+    let shutdown = encode_engine_request(&EngineRequest::Shutdown)
+        .map_err(|error| std::io::Error::other(error.as_u32().to_string()))?;
+    write_frame(&mut stream, &shutdown)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let _ = read_frame(&mut stream).and_then(|frame| {
+        frame
+            .ok_or(yivacy_winpipe::PipeError::InvalidFrame)
+            .and_then(|frame| {
+                decode_engine_response(&frame)
+                    .map(|_| ())
+                    .map_err(|_| yivacy_winpipe::PipeError::InvalidFrame)
+            })
+    });
+    Ok(())
 }

@@ -3,8 +3,6 @@
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 #[cfg(windows)]
-use std::net::{Shutdown, TcpStream};
-#[cfg(windows)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -49,10 +47,10 @@ fn ui_debug(message: &str) {
 }
 use yivacy_data::DataRoot;
 use yivacy_ipc::{
-    read_candidate_frame, write_candidate_frame, CandidateAction, CandidateMessage,
-    CandidateSnapshot, CandidateViewport, ScreenRect, CANDIDATE_SOCKET_ADDR,
-    CANDIDATE_SURFACE_MAX_WIDTH_PX,
+    decode_ui_message, encode_ui_message, CandidateAction, CandidateMessage, CandidateSnapshot,
+    CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION, CANDIDATE_SURFACE_MAX_WIDTH_PX,
 };
+use yivacy_winpipe::{read_frame, write_frame, PipeStream, UI_PIPE_NAME};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DictionaryItem {
@@ -203,18 +201,37 @@ struct RuntimeApplyResult {
     status: String,
 }
 
-fn send_runtime_control(request: yivacy_ipc::runtime_control::ControlRequest) -> Result<yivacy_ipc::runtime_control::ControlResponse, UiError> {
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
-    let body = yivacy_ipc::runtime_control::encode_request(&request).map_err(|_| UiError { code: "invalid_runtime_config".to_owned() })?;
-    let mut stream = TcpStream::connect_timeout(&yivacy_ipc::runtime_control::CONTROL_HTTP_ADDR.parse().unwrap(), std::time::Duration::from_millis(500)).map_err(|_| UiError { code: "tsf_control_unavailable".to_owned() })?;
-    write!(stream, "POST /runtime-control HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
-    stream.write_all(&body).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
-    stream.shutdown(std::net::Shutdown::Write).map_err(|_| UiError { code: "tsf_control_write_failed".to_owned() })?;
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).map_err(|_| UiError { code: "tsf_control_read_failed".to_owned() })?;
-    let payload = response.split(|byte| *byte == b'\n').last().ok_or_else(|| UiError { code: "tsf_control_invalid_response".to_owned() })?;
-    serde_json::from_slice(payload).map_err(|_| UiError { code: "tsf_control_invalid_response".to_owned() })
+fn send_runtime_control(
+    request: yivacy_ipc::runtime_control::ControlRequest,
+) -> Result<yivacy_ipc::runtime_control::ControlResponse, UiError> {
+    let mut stream = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(500)).map_err(|_| UiError {
+        code: "tsf_control_unavailable".to_owned(),
+    })?;
+    let hello = UiMessage::Hello {
+        protocol_version: UI_PROTOCOL_VERSION,
+        client_id: "settings-ui".to_owned(),
+    };
+    let hello = encode_ui_message(&hello).map_err(|_| UiError {
+        code: "tsf_control_write_failed".to_owned(),
+    })?;
+    write_frame(&mut stream, &hello).map_err(|_| UiError {
+        code: "tsf_control_write_failed".to_owned(),
+    })?;
+    let message = encode_ui_message(&UiMessage::Control(request)).map_err(|_| UiError {
+        code: "invalid_runtime_config".to_owned(),
+    })?;
+    write_frame(&mut stream, &message).map_err(|_| UiError {
+        code: "tsf_control_write_failed".to_owned(),
+    })?;
+    let response = read_frame(&mut stream)
+        .map_err(|_| UiError { code: "tsf_control_read_failed".to_owned() })?
+        .ok_or_else(|| UiError { code: "tsf_control_invalid_response".to_owned() })?;
+    match decode_ui_message(&response).map_err(|_| UiError {
+        code: "tsf_control_invalid_response".to_owned(),
+    })? {
+        UiMessage::ControlResult(response) => Ok(response),
+        _ => Err(UiError { code: "tsf_control_invalid_response".to_owned() }),
+    }
 }
 
 #[tauri::command]
@@ -270,7 +287,7 @@ async fn settings_apply_runtime(
 struct CandidateState {
     snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
     /// Sender for the live candidate connection, or `None` while it is down.
-    outbound: Arc<Mutex<Option<mpsc::Sender<CandidateMessage>>>>,
+    outbound: Arc<Mutex<Option<mpsc::Sender<UiMessage>>>>,
 }
 
 #[derive(Clone, Default)]
@@ -592,7 +609,9 @@ fn send_candidate_message(
         })?
         .clone();
     match sender {
-        Some(sender) => sender.send(message).map_err(|_| UiError {
+        Some(sender) => sender
+            .send(UiMessage::Candidate(message))
+            .map_err(|_| UiError {
             code: "candidate_channel_closed".to_owned(),
         }),
         None => Err(UiError {
@@ -601,63 +620,72 @@ fn send_candidate_message(
     }
 }
 
-/// Budget for the initial candidate socket connect.
+/// Budget for the initial UI pipe connect.
 #[cfg(windows)]
 const CANDIDATE_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
-/// Delay between reconnect attempts while the bridge is not up yet.
 #[cfg(windows)]
 const CANDIDATE_RECONNECT_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Connects to the bridge's candidate socket and pumps frames both ways.
-///
-/// The window is shown, positioned, and hidden here rather than in the page, so
-/// the candidate surface never depends on a WebView timer that may be throttled
-/// while the window is hidden. The bridge pushes snapshots, navigation intents,
-/// and the settings-open signal; commits and viewport reports return on the same
-/// connection.
 #[cfg(windows)]
 fn start_candidate_client(app: AppHandle, state: CandidateState) {
     std::thread::Builder::new()
-        .name("yivacy-candidate-socket".to_owned())
+        .name("yivacy-ui-pipe".to_owned())
         .spawn(move || loop {
-            let Some(stream) = connect_candidate_socket() else {
+            let Some(mut stream) = connect_ui_pipe() else {
                 std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
                 continue;
             };
-            let (sender, receiver) = mpsc::channel::<CandidateMessage>();
+            let hello = UiMessage::Hello {
+                protocol_version: UI_PROTOCOL_VERSION,
+                client_id: "candidate-ui".to_owned(),
+            };
+            let Ok(payload) = encode_ui_message(&hello) else { continue };
+            if write_frame(&mut stream, &payload).is_err() {
+                std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
+                continue;
+            }
+            let (sender, receiver) = mpsc::channel::<UiMessage>();
             if let Ok(mut slot) = state.outbound.lock() {
                 *slot = Some(sender);
             }
-            let writer = stream.try_clone().ok().map(|mut writer| {
-                std::thread::spawn(move || {
-                    while let Ok(message) = receiver.recv() {
-                        if write_candidate_frame(&mut writer, &message).is_err() {
-                            break;
-                        }
+            let writer_stream = match stream.duplicate() {
+                Ok(stream) => stream,
+                Err(_) => {
+                    if let Ok(mut slot) = state.outbound.lock() {
+                        *slot = None;
                     }
-                })
-            });
-
-            let mut reader = stream;
-            loop {
-                match read_candidate_frame(&mut reader) {
-                    Ok(Some(message)) => apply_candidate_message(&app, &state, message),
-                    Ok(None) => break,
-                    Err(error) => {
-                        ui_debug(&format!("candidate frame rejected: {error:?}"));
+                    continue;
+                }
+            };
+            let writer = std::thread::spawn(move || {
+                let mut writer_stream = writer_stream;
+                while let Ok(message) = receiver.recv() {
+                    let Ok(payload) = encode_ui_message(&message) else { break };
+                    if write_frame(&mut writer_stream, &payload).is_err() {
                         break;
                     }
                 }
-            }
+            });
 
-            // Dropping the sender lets the writer finish before the socket closes.
+            loop {
+                let message = match read_frame(&mut stream)
+                    .ok()
+                    .flatten()
+                    .and_then(|frame| decode_ui_message(&frame).ok())
+                {
+                    Some(message) => message,
+                    None => break,
+                };
+                match message {
+                    UiMessage::Candidate(message) => apply_candidate_message(&app, &state, message),
+                    UiMessage::ControlResult(_) | UiMessage::Hello { .. } | UiMessage::Control(_) => {}
+                }
+            }
             if let Ok(mut slot) = state.outbound.lock() {
                 *slot = None;
             }
-            let _ = reader.shutdown(Shutdown::Both);
-            if let Some(handle) = writer {
-                let _ = handle.join();
-            }
+            drop(stream);
+            let _ = writer.join();
             std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
         })
         .ok();
@@ -666,13 +694,9 @@ fn start_candidate_client(app: AppHandle, state: CandidateState) {
 #[cfg(not(windows))]
 fn start_candidate_client(_app: AppHandle, _state: CandidateState) {}
 
-/// Opens one candidate connection to the bridge.
 #[cfg(windows)]
-fn connect_candidate_socket() -> Option<TcpStream> {
-    let address = CANDIDATE_SOCKET_ADDR.parse().ok()?;
-    let stream = TcpStream::connect_timeout(&address, CANDIDATE_CONNECT_TIMEOUT).ok()?;
-    stream.set_nodelay(true).ok()?;
-    Some(stream)
+fn connect_ui_pipe() -> Option<PipeStream> {
+    PipeStream::connect(UI_PIPE_NAME, CANDIDATE_CONNECT_TIMEOUT).ok()
 }
 
 /// Applies one pushed frame to the window.

@@ -2,8 +2,7 @@
 //! to reach the algorithm backend.
 //!
 //! Validation happens here, before any filesystem, profile, or user-data
-//! operation is scheduled. The transport (local HTTP) and the handlers live in
-//! the backend process.
+//! operation is scheduled. Transport and handlers live in the owning process.
 
 use crate::{
     validate_identifier, validate_path_alias, ProtocolErrorCode, MAX_DEADLINE_MS, MAX_REQUEST_BYTES,

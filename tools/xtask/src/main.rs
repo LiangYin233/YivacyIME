@@ -644,6 +644,7 @@ const SERVER_ALLOWED: &[&str] = &[
     "yivacy-ipc",
     "yivacy-pack",
     "yivacy-user",
+    "yivacy-winpipe",
 ];
 
 /// Crates the embeddable engine facade links directly.
@@ -712,7 +713,8 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // entries can be checked against the allowlist here.
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
-    const FRONTEND_ALLOWED: &[&str] = &["yivacy-data", "yivacy-ipc", "yivacy-pack"];
+    const FRONTEND_ALLOWED: &[&str] =
+        &["yivacy-data", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {

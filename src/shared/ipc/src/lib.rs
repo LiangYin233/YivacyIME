@@ -28,6 +28,7 @@ pub mod candidate;
 pub mod engine;
 pub mod runtime_control;
 pub mod settings;
+pub mod ui;
 
 pub use candidate::{
     decode_candidate_action, decode_candidate_message, decode_candidate_snapshot,
@@ -35,13 +36,14 @@ pub use candidate::{
     read_candidate_frame, validate_candidates, validate_context_id, write_candidate_frame,
     CandidateAction, CandidateIntent, CandidateItem, CandidateMessage, CandidateNav,
     CandidateSnapshot, CandidateViewport, ScreenRect, CANDIDATE_FRAME_HEADER_BYTES,
-    CANDIDATE_PROTOCOL_VERSION, CANDIDATE_SOCKET_ADDR, CANDIDATE_SURFACE_MAX_WIDTH_PX,
-    MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, MAX_CONTEXT_ID_BYTES,
+    CANDIDATE_PROTOCOL_VERSION, CANDIDATE_SURFACE_MAX_WIDTH_PX, MAX_CANDIDATES,
+    MAX_CANDIDATE_TEXT_BYTES, MAX_CONTEXT_ID_BYTES, UI_PIPE_NAME,
 };
 pub use settings::{
     decode_request, encode_request, ExportFormat, OperationResult, SettingsCommand,
     SettingsRequest, SettingsResponse, StateSnapshot, SETTINGS_PROTOCOL_VERSION,
 };
+pub use ui::{decode_ui_message, encode_ui_message, UiMessage, UI_PROTOCOL_VERSION};
 
 /// Largest accepted single frame on any Yivacy local channel.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;

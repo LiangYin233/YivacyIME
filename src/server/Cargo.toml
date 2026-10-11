@@ -19,6 +19,7 @@ yivacy-engine.workspace = true
 yivacy-ipc.workspace = true
 yivacy-pack.workspace = true
 yivacy-user.workspace = true
+yivacy-winpipe.workspace = true
 
 [lints]
 workspace = true

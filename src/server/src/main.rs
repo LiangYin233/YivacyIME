@@ -3,11 +3,11 @@
 //! Usage:
 //!
 //! ```text
-//! yivacy-server [--address <host:port>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
+//! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
 //! ```
 //!
 //! This process parses its command line, opens the server-owned engine host
-//! through `yivacy-engine`, binds the local HTTP endpoint, and routes validated
+//! through `yivacy-engine`, binds the local Named Pipe, and routes validated
 //! frames to that host. The portable algorithm remains in `yivacy-engine`,
 //! while pack loading, learning storage, session ownership, and service
 //! lifecycle stay in this process.
@@ -18,19 +18,17 @@ mod server;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use yivacy_ipc::engine::ENGINE_HTTP_ADDR;
+use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
-/// The HTTP address is already owned by a running server.
-const EXIT_ADDRESS_BUSY: u8 = 3;
 /// The requested pack could not be verified or loaded.
 const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
 
 struct Options {
-    address: String,
+    pipe_name: String,
     pack: Option<PathBuf>,
     profile: String,
     log: Option<PathBuf>,
@@ -52,7 +50,7 @@ fn main() -> ExitCode {
 
 fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
-        address: ENGINE_HTTP_ADDR.to_owned(),
+        pipe_name: ENGINE_PIPE_NAME.to_owned(),
         pack: None,
         profile: "pinyin".to_owned(),
         log: None,
@@ -68,8 +66,8 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 .ok_or_else(|| format!("{} needs a value", args[index]))
         };
         match args[index].as_str() {
-            "--address" => {
-                options.address = value(index)?;
+            "--pipe" => {
+                options.pipe_name = value(index)?;
                 index += 2;
             }
             "--pack" => {
@@ -100,7 +98,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-server [--address <host:port>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]"
+                    "usage: yivacy-server [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -115,7 +113,7 @@ fn run(options: Options) -> ExitCode {
     use server::{Backend, BackendError, BackendOptions};
 
     let server_options = server::ServerOptions {
-        address: options.address,
+        pipe_name: options.pipe_name,
         log_path: options.log,
     };
     let backend = match Backend::open(BackendOptions {
@@ -147,10 +145,6 @@ fn run(options: Options) -> ExitCode {
     );
     match server::serve(backend, server_options) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(server::ServerError::AddressBusy) => {
-            eprintln!("yivacy-server: another server already owns the HTTP address");
-            ExitCode::from(EXIT_ADDRESS_BUSY)
-        }
         Err(error) => {
             eprintln!("yivacy-server: listener stopped ({error})");
             ExitCode::from(EXIT_SERVER)

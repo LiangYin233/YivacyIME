@@ -1,6 +1,6 @@
 //! TSF-thread wake-up for work that arrives on another thread.
 //!
-//! Candidate actions are queued by the HTTP worker thread, but applying one runs
+//! Candidate actions are queued by the UI pipe worker thread, but applying one runs
 //! a document edit session, which is only legal on the thread that owns the TSF
 //! context. This module creates one message-only window on that thread: the
 //! worker posts the window a message, and the host's own message pump dispatches
@@ -40,14 +40,14 @@ pub struct ThreadNotifier {
     thread_id: u32,
 }
 
-/// A handle the HTTP worker uses to wake the owning thread.
+/// A handle the UI pipe worker uses to wake the owning thread.
 #[derive(Clone, Copy)]
 pub struct ThreadWaker {
     window: HWND,
 }
 
 // SAFETY: an `HWND` is a process-wide handle and `PostMessageW` is documented as
-// callable from any thread, so this handle may travel to the HTTP worker.
+// callable from any thread, so this handle may travel to the UI pipe worker.
 unsafe impl Send for ThreadWaker {}
 unsafe impl Sync for ThreadWaker {}
 
@@ -114,7 +114,7 @@ impl ThreadNotifier {
         })
     }
 
-    /// Returns the handle the HTTP worker posts to.
+    /// Returns the handle the UI pipe worker posts to.
     pub fn waker(&self) -> ThreadWaker {
         ThreadWaker {
             window: self.window,

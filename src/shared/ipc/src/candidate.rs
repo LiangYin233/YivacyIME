@@ -23,11 +23,7 @@ pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 /// Maximum length of an opaque context identifier.
 pub const MAX_CONTEXT_ID_BYTES: usize = 128;
-/// Loopback endpoint carrying the candidate frame channel.
-///
-/// This is the port the candidate channel has always used; only the protocol
-/// changed from request/response polling to pushed frames.
-pub const CANDIDATE_SOCKET_ADDR: &str = "127.0.0.1:27991";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v1";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and

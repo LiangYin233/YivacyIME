@@ -18,11 +18,8 @@ use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
 pub const ENGINE_PROTOCOL_VERSION: u16 = 1;
-/// Local HTTP endpoint served by the algorithm backend.
-pub const ENGINE_HTTP_ADDR: &str = "127.0.0.1:27990";
-/// Local HTTP base URL used by bridge and CLI clients.
-pub const ENGINE_HTTP_BASE_URL: &str = "http://127.0.0.1:27990";
-/// Largest accepted JSON body on the engine HTTP endpoint.
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v1";
+/// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
 /// Largest number of live document contexts one engine accepts in total.
 pub const MAX_ENGINE_CONTEXTS: usize = 256;

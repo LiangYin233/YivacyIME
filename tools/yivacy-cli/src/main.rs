@@ -536,7 +536,7 @@ fn engine_command(command: &str) -> i32 {
         use yivacy_ipc::engine::{EngineRequest, EngineResponse};
         use yivacy_tsf::engine_client::EngineClient;
 
-        let client = match EngineClient::start("yivacy-cli", None) {
+        let client = match EngineClient::start("yivacy-cli") {
             Ok(client) => client,
             Err(error) => {
                 eprintln!("engine client startup failed ({error})");
@@ -544,7 +544,7 @@ fn engine_command(command: &str) -> i32 {
             }
         };
         if !client.wait_connected(Duration::from_millis(500)) {
-            eprintln!("no engine is listening on the local HTTP service");
+            eprintln!("no engine is listening on the Named Pipe");
             return 5;
         }
         let request = match command {
@@ -566,7 +566,7 @@ fn engine_command(command: &str) -> i32 {
                 }
             }
             Ok(EngineResponse::Shutdown) => {
-                println!("engine shutdown requested on the local HTTP service");
+                println!("engine shutdown requested on the Named Pipe");
                 0
             }
             Ok(other) => {

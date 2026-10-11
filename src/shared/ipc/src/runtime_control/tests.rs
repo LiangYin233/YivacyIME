@@ -1,7 +1,7 @@
 use super::*;
 #[test]
-fn runtime_control_endpoint_is_separate_from_candidate_channel() {
-    assert_ne!(CONTROL_HTTP_ADDR, crate::CANDIDATE_SOCKET_ADDR);
+fn runtime_control_shares_the_ui_channel_with_candidate_messages() {
+    assert_eq!(UI_PIPE_NAME, crate::candidate::UI_PIPE_NAME);
 }
 #[test]
 fn apply_round_trip_is_bounded() {

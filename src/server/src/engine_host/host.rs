@@ -1,11 +1,9 @@
 //! Session owner of the algorithm library.
 //!
 //! One host instance owns the `Engine` and every live `Session`, and is driven
-//! by validated [`EngineRequest`] values handed over by whichever front end
-//! owns the transport. It performs no I/O, so the whole request/response
-//! contract is unit-testable without a transport, and the `yivacy_runtime`
-//! thread-affinity rule holds trivially: sessions are created and used on the
-//! single thread that owns the host.
+//! by validated [`EngineRequest`] values handed over from the Named Pipe
+//! transport. It performs no transport I/O, so the request/response contract is
+//! unit-testable without a transport.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,7 +17,7 @@ use yivacy_ipc::engine::{
 
 use super::view;
 
-/// Connection identifier assigned by the transport; unique per accepted HTTP
+/// Connection identifier assigned by the transport; unique per accepted pipe
 /// connection for the lifetime of the process.
 pub type ConnectionId = u64;
 
@@ -80,6 +78,16 @@ impl EngineHost {
                 EngineResponse::Shutdown
             }
             EngineRequest::Shutdown => error(None, error_code::INVALID_INPUT),
+        }
+    }
+
+    /// Releases every context owned by a disconnected pipe connection.
+    pub fn disconnect(&mut self, connection: ConnectionId) {
+        if let Some(record) = self.contexts.remove(&connection) {
+            for context_id in record.contexts {
+                self.sessions.remove(&context_id);
+                self.session_owners.remove(&context_id);
+            }
         }
     }
 

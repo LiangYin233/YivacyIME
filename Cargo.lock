@@ -746,6 +746,7 @@ dependencies = [
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-user",
+ "yivacy-winpipe",
 ]
 
 [[package]]
@@ -759,6 +760,7 @@ dependencies = [
  "yivacy-dict",
  "yivacy-ipc",
  "yivacy-pack",
+ "yivacy-winpipe",
 ]
 
 [[package]]
@@ -778,6 +780,13 @@ dependencies = [
  "serde_json",
  "yivacy-data",
  "yivacy-types",
+]
+
+[[package]]
+name = "yivacy-winpipe"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

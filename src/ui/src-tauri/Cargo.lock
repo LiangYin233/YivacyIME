@@ -4322,6 +4322,14 @@ dependencies = [
  "yivacy-data",
  "yivacy-ipc",
  "yivacy-pack",
+ "yivacy-winpipe",
+]
+
+[[package]]
+name = "yivacy-winpipe"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

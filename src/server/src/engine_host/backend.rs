@@ -7,7 +7,7 @@
 //! on exactly one thread, and reconfiguring the engine means replacing that
 //! value — a restart — rather than mutating it in place.
 //!
-//! Nothing here opens a socket, spawns a thread, or calls a platform API, so
+//! Nothing here performs transport I/O, spawns a thread, or calls a platform API, so
 //! the whole composition is testable without a transport.
 
 use std::fmt;
@@ -123,6 +123,11 @@ impl Backend {
     /// This is the only way to change the state.
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
         self.host.handle(connection, request)
+    }
+
+    /// Releases sessions owned by a disconnected Named Pipe client.
+    pub fn disconnect(&mut self, connection: ConnectionId) {
+        self.host.disconnect(connection);
     }
 
     /// Reports engine identity and health without exposing user text.

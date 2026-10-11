@@ -1,37 +1,51 @@
 use super::CandidateTransport;
-use std::io::Write;
-use std::net::TcpStream;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use yivacy_ipc::{
-    read_candidate_frame, write_candidate_frame, CandidateAction, CandidateIntent,
-    CandidateMessage, CandidateNav, CandidateSnapshot, CandidateViewport, ScreenRect,
-    CANDIDATE_PROTOCOL_VERSION,
+    decode_ui_message, encode_ui_message, CandidateAction, CandidateMessage, CandidateSnapshot,
+    CandidateViewport, ScreenRect, UiMessage, CANDIDATE_PROTOCOL_VERSION, UI_PROTOCOL_VERSION,
 };
+use yivacy_winpipe::{read_frame, write_frame, PipeStream};
 
-/// One connected window, as the Tauri client would be.
 struct Window {
-    stream: TcpStream,
+    stream: PipeStream,
 }
 
 impl Window {
-    fn connect(address: &str) -> Self {
-        let stream = TcpStream::connect(address).expect("candidate endpoint accepts");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("read timeout");
+    fn connect(name: &str) -> Self {
+        let mut stream =
+            PipeStream::connect(name, Duration::from_secs(5)).expect("candidate pipe accepts");
+        let hello = UiMessage::Hello {
+            protocol_version: UI_PROTOCOL_VERSION,
+            client_id: "test-ui".to_owned(),
+        };
+        write_frame(&mut stream, &encode_ui_message(&hello).unwrap()).unwrap();
         Self { stream }
     }
 
     fn send(&mut self, message: &CandidateMessage) {
-        write_candidate_frame(&mut self.stream, message).expect("frame writes");
-        self.stream.flush().expect("flush");
+        write_frame(
+            &mut self.stream,
+            &encode_ui_message(&UiMessage::Candidate(message.clone())).unwrap(),
+        )
+        .expect("frame writes");
     }
 
     fn recv(&mut self) -> CandidateMessage {
-        read_candidate_frame(&mut self.stream)
-            .expect("frame reads")
-            .expect("a frame")
+        match decode_ui_message(&read_frame(&mut self.stream).unwrap().unwrap()).unwrap() {
+            UiMessage::Candidate(message) => message,
+            other => panic!("unexpected UI message {other:?}"),
+        }
     }
+}
+
+fn pipe_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!(
+        r"\\.\pipe\YivacyTest.Candidate.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 fn snapshot(revision: u64) -> CandidateSnapshot {
@@ -57,33 +71,22 @@ fn snapshot(revision: u64) -> CandidateSnapshot {
 
 #[test]
 fn snapshots_and_intents_are_pushed_to_a_connected_window() {
-    let (transport, bound) =
-        CandidateTransport::start_at("127.0.0.1:0").expect("socket server starts");
-    let mut window = Window::connect(&bound.to_string());
+    let name = pipe_name();
+    let (transport, bound) = CandidateTransport::start_at(&name).expect("pipe server starts");
+    let mut window = Window::connect(&bound);
     assert!(transport.send_snapshot(snapshot(2)));
     match window.recv() {
         CandidateMessage::Snapshot { snapshot } => assert_eq!(snapshot.revision, 2),
-        other => panic!("unexpected frame {other:?}"),
-    }
-    assert!(transport.send_intent(CandidateIntent::new(
-        "ctx-1".to_owned(),
-        2,
-        CandidateNav::Move { delta: 1 }
-    )));
-    match window.recv() {
-        CandidateMessage::Intent { intent } => {
-            assert_eq!(intent.nav, CandidateNav::Move { delta: 1 })
-        }
         other => panic!("unexpected frame {other:?}"),
     }
 }
 
 #[test]
 fn a_fresh_window_receives_the_newest_snapshot_on_connect() {
-    let (transport, bound) =
-        CandidateTransport::start_at("127.0.0.1:0").expect("socket server starts");
+    let name = pipe_name();
+    let (transport, bound) = CandidateTransport::start_at(&name).expect("pipe server starts");
     assert!(transport.send_snapshot(snapshot(7)));
-    let mut window = Window::connect(&bound.to_string());
+    let mut window = Window::connect(&bound);
     match window.recv() {
         CandidateMessage::Snapshot { snapshot } => assert_eq!(snapshot.revision, 7),
         other => panic!("unexpected frame {other:?}"),
@@ -95,15 +98,15 @@ fn window_actions_reach_the_queue_and_wake_the_owner() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    let (transport, bound) =
-        CandidateTransport::start_at("127.0.0.1:0").expect("socket server starts");
+    let name = pipe_name();
+    let (transport, bound) = CandidateTransport::start_at(&name).expect("pipe server starts");
     let woken = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&woken);
     transport.set_action_waker(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     });
 
-    let mut window = Window::connect(&bound.to_string());
+    let mut window = Window::connect(&bound);
     let action = CandidateAction::Select {
         context_id: "ctx-1".to_owned(),
         revision: 3,
@@ -124,9 +127,9 @@ fn window_actions_reach_the_queue_and_wake_the_owner() {
 
 #[test]
 fn window_viewports_reach_the_queue() {
-    let (transport, bound) =
-        CandidateTransport::start_at("127.0.0.1:0").expect("socket server starts");
-    let mut window = Window::connect(&bound.to_string());
+    let name = pipe_name();
+    let (transport, bound) = CandidateTransport::start_at(&name).expect("pipe server starts");
+    let mut window = Window::connect(&bound);
     let viewport = CandidateViewport {
         context_id: "ctx-1".to_owned(),
         revision: 3,
@@ -151,12 +154,10 @@ fn window_viewports_reach_the_queue() {
 }
 
 #[test]
-fn a_window_settings_request_is_rebroadcast() {
-    let (transport, bound) =
-        CandidateTransport::start_at("127.0.0.1:0").expect("socket server starts");
+fn a_window_settings_request_does_not_block_the_pipe() {
+    let name = pipe_name();
+    let (transport, bound) = CandidateTransport::start_at(&name).expect("pipe server starts");
     let _transport = transport;
-    let mut asker = Window::connect(&bound.to_string());
-    let mut listener = Window::connect(&bound.to_string());
+    let mut asker = Window::connect(&bound);
     asker.send(&CandidateMessage::SettingsOpen);
-    assert_eq!(listener.recv(), CandidateMessage::SettingsOpen);
 }

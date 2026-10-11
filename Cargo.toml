@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "src/shared/ipc",
+    "src/shared/winpipe",
     "src/engine/src/yivacy-types",
     "src/engine/src/yivacy-user",
     "src/engine/src/yivacy-data",
@@ -23,6 +24,7 @@ members = [
 ]
 default-members = [
     "src/shared/ipc",
+    "src/shared/winpipe",
     "src/engine/src/yivacy-types",
     "src/engine/src/yivacy-user",
     "src/engine/src/yivacy-data",
@@ -65,6 +67,7 @@ yivacy-engine = { path = "src/engine", version = "0.1.0" }
 yivacy-server = { path = "src/server", version = "0.1.0" }
 yivacy-tsf = { path = "src/tsf", version = "0.1.0" }
 yivacy-ipc = { path = "src/shared/ipc", version = "0.1.0" }
+yivacy-winpipe = { path = "src/shared/winpipe", version = "0.1.0" }
 yivacy-harness = { path = "tools/yivacy-harness", version = "0.1.0" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }

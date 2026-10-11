@@ -1,9 +1,14 @@
 [package]
-name = "yivacy-core"
+name = "yivacy-engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+# The facade sits at the package root; `src/` holds the internal crates this
+# one composes, so the default `src/lib.rs` location cannot be used.
+[lib]
+path = "lib.rs"
 
 [dependencies]
 yivacy-data.workspace = true

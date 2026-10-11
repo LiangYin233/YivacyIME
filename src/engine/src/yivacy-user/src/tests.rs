@@ -89,8 +89,7 @@ fn clear_profile_keeps_other_profile_data() {
 #[test]
 fn runtime_sink_adapter_forwards_commit_events_to_store() {
     let path = path("adapter");
-    let adapter =
-        LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
     assert!(yivacy_types::LearningSink::record(
         adapter.as_ref(),
         yivacy_types::LearningEvent {
@@ -178,8 +177,7 @@ fn decay_uses_timestamp_buckets_and_half_life() {
 #[test]
 fn rank_bonus_is_non_blocking_and_uses_decayed_overlay() {
     let path = path("rank-bonus");
-    let adapter =
-        LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
     assert_eq!(
         yivacy_types::LearningSink::rank_bonus_q16(adapter.as_ref(), "pinyin", "shu", "数", 42,),
         0

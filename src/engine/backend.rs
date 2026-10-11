@@ -195,6 +195,3 @@ fn open_learning(root: &DataRoot, profile_id: &str) -> Option<Arc<LearningSinkAd
     let store = LearningStore::open(path).ok()?;
     Some(LearningSinkAdapter::new(store))
 }
-
-#[cfg(test)]
-mod tests;

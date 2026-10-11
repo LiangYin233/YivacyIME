@@ -7,7 +7,7 @@
 //! ```
 //!
 //! This process is only a server. It parses its command line, opens the
-//! algorithm backend through `yivacy-core`, binds the local HTTP endpoint of
+//! algorithm backend through `yivacy-engine`, binds the local HTTP endpoint of
 //! the engine channel, and routes validated frames to that backend. No
 //! ranking, dictionary, segmentation, or session logic lives here: the
 //! input-method algorithm is the library, so rebuilding and restarting this
@@ -113,7 +113,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
 
 #[cfg(windows)]
 fn run(options: Options) -> ExitCode {
-    use yivacy_core::{Backend, BackendError, BackendOptions};
+    use yivacy_engine::{Backend, BackendError, BackendOptions};
 
     let server_options = server::ServerOptions {
         address: options.address,

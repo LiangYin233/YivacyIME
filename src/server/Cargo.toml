@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 yivacy-ipc.workspace = true
-yivacy-core.workspace = true
+yivacy-engine.workspace = true
 
 [lints]
 workspace = true

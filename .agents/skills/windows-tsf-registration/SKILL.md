@@ -35,7 +35,7 @@ cargo run --package yivacy-cli -- tsf register $dll
 
 `yivacy_tsf.dll` is mapped in `ctfmon.exe` and in every host application that loaded the text service, so staging fails while they run; `bridge.ps1` lists those processes. Restart the hosts, or sign out and back in, to load a new build.
 
-Run the engine server separately (`src/server/`, which links the algorithm library `src/engine/yivacy-core/`); the bridge connects to it and claims no keys while it is absent:
+Run the engine server separately (`src/server/`, which links the engine library `src/engine/`); the bridge connects to it and claims no keys while it is absent:
 
 ```powershell
 .\tools\dev\server.ps1       # rebuild, stage, and restart the engine server

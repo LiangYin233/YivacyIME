@@ -125,7 +125,7 @@ fn the_install_script_template_is_versioned_and_written_with_a_header() {
 /// The manifests the boundary guard reads are the repository's own, so the
 /// guard is tested against the real files rather than a fixture that can drift.
 #[test]
-fn the_server_manifest_links_the_contract_and_the_algorithm_library_only() {
+fn the_server_manifest_links_the_contract_and_the_engine_library_only() {
     let root = workspace_root().expect("repository root is discoverable");
     let manifest = std::fs::read_to_string(root.join(super::SERVER_MANIFEST))
         .expect("the server manifest is tracked");
@@ -134,7 +134,7 @@ fn the_server_manifest_links_the_contract_and_the_algorithm_library_only() {
         "the engine server must stay a binary"
     );
     super::check_manifest_dependencies(&manifest, super::SERVER_ALLOWED, "the engine server")
-        .expect("the server links yivacy-ipc and yivacy-core only");
+        .expect("the server links yivacy-ipc and yivacy-engine only");
     assert!(
         root.join("src/server/src/main.rs").is_file(),
         "the server keeps its binary entry point"
@@ -142,16 +142,37 @@ fn the_server_manifest_links_the_contract_and_the_algorithm_library_only() {
 }
 
 #[test]
-fn the_algorithm_library_manifest_has_no_platform_section() {
+fn the_engine_facade_manifest_has_no_platform_section() {
     let root = workspace_root().expect("repository root is discoverable");
     let manifest = std::fs::read_to_string(root.join(super::CORE_MANIFEST))
-        .expect("the algorithm library manifest is tracked");
+        .expect("the engine facade manifest is tracked");
     assert!(
         !super::manifest_sections(&manifest).any(|section| section.starts_with("target.")),
-        "the algorithm library must stay platform-neutral"
+        "the engine facade must stay platform-neutral"
     );
-    super::check_manifest_dependencies(&manifest, super::CORE_ALLOWED, "the algorithm library")
-        .expect("the library links algorithm crates only");
+    super::check_manifest_dependencies(&manifest, super::CORE_ALLOWED, "the engine facade")
+        .expect("the facade links its own crates only");
+}
+
+#[test]
+fn the_candidate_window_depends_on_the_facade_and_the_contract_only() {
+    let root = workspace_root().expect("repository root is discoverable");
+    let manifest = std::fs::read_to_string(root.join(super::FRONTEND_MANIFEST))
+        .expect("the candidate window manifest is tracked");
+    let mut declared = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name.trim())
+        .filter(|name| name.starts_with("yivacy-"))
+        .collect::<Vec<_>>();
+    declared.sort_unstable();
+    assert_eq!(
+        declared,
+        ["yivacy-engine", "yivacy-ipc"],
+        "the window must reach every engine crate through the facade"
+    );
 }
 
 #[test]
@@ -162,16 +183,16 @@ name = "yivacy-server"
 
 [dependencies]
 yivacy-ipc.workspace = true
-yivacy-core = { path = "../engine/yivacy-core" }
+yivacy-engine = { path = "../engine" }
 
 [dev-dependencies]
-yivacy-dict = { path = "../engine/yivacy-dict" }
+yivacy-dict = { path = "../engine/src/yivacy-dict" }
 "#;
     assert_eq!(
         super::manifest_dependencies(manifest),
         vec![
             ("dependencies".to_owned(), "yivacy-ipc".to_owned()),
-            ("dependencies".to_owned(), "yivacy-core".to_owned()),
+            ("dependencies".to_owned(), "yivacy-engine".to_owned()),
             ("dev-dependencies".to_owned(), "yivacy-dict".to_owned()),
         ]
     );

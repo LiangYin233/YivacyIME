@@ -32,8 +32,7 @@ fn encoded_pack_has_a_64_byte_header_and_36_byte_section_entry() {
     );
     assert_eq!(u16::from_le_bytes(bytes[52..54].try_into().unwrap()), 1);
     let section_offset =
-        u64::from_le_bytes(bytes[HEADER_SIZE + 4..HEADER_SIZE + 12].try_into().unwrap())
-            as usize;
+        u64::from_le_bytes(bytes[HEADER_SIZE + 4..HEADER_SIZE + 12].try_into().unwrap()) as usize;
     assert_eq!(section_offset % 8, 0);
     assert_eq!(&bytes[section_offset..][..4], b"{\"te");
     assert_eq!(

@@ -52,7 +52,8 @@ use yivacy_ipc::{
     CandidateSnapshot, CandidateViewport, ScreenRect, CANDIDATE_SOCKET_ADDR,
     CANDIDATE_SURFACE_MAX_WIDTH_PX,
 };
-use yivacy_data::DataRoot;
+use yivacy_engine::yivacy_data::DataRoot;
+use yivacy_engine::yivacy_pack;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DictionaryItem {

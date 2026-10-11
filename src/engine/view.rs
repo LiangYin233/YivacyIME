@@ -84,6 +84,3 @@ fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
         timestamp_ms: stroke.timestamp_ms,
     }
 }
-
-#[cfg(test)]
-mod tests;

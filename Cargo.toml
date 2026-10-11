@@ -2,18 +2,18 @@
 resolver = "2"
 members = [
     "src/shared/ipc",
-    "src/engine/yivacy-types",
-    "src/engine/yivacy-user",
-    "src/engine/yivacy-data",
-    "src/engine/yivacy-profile",
-    "src/engine/yivacy-input",
-    "src/engine/yivacy-dict",
-    "src/engine/yivacy-model",
-    "src/engine/yivacy-pack",
-    "src/engine/yivacy-compile",
-    "src/engine/yivacy-runtime",
-    "src/engine/yivacy-ffi",
-    "src/engine/yivacy-core",
+    "src/engine/src/yivacy-types",
+    "src/engine/src/yivacy-user",
+    "src/engine/src/yivacy-data",
+    "src/engine/src/yivacy-profile",
+    "src/engine/src/yivacy-input",
+    "src/engine/src/yivacy-dict",
+    "src/engine/src/yivacy-model",
+    "src/engine/src/yivacy-pack",
+    "src/engine/src/yivacy-compile",
+    "src/engine/src/yivacy-runtime",
+    "src/engine/src/yivacy-ffi",
+    "src/engine",
     "src/server",
     "src/tsf",
     "tools/yivacy-harness",
@@ -23,18 +23,18 @@ members = [
 ]
 default-members = [
     "src/shared/ipc",
-    "src/engine/yivacy-types",
-    "src/engine/yivacy-user",
-    "src/engine/yivacy-data",
-    "src/engine/yivacy-profile",
-    "src/engine/yivacy-input",
-    "src/engine/yivacy-dict",
-    "src/engine/yivacy-model",
-    "src/engine/yivacy-pack",
-    "src/engine/yivacy-compile",
-    "src/engine/yivacy-runtime",
-    "src/engine/yivacy-ffi",
-    "src/engine/yivacy-core",
+    "src/engine/src/yivacy-types",
+    "src/engine/src/yivacy-user",
+    "src/engine/src/yivacy-data",
+    "src/engine/src/yivacy-profile",
+    "src/engine/src/yivacy-input",
+    "src/engine/src/yivacy-dict",
+    "src/engine/src/yivacy-model",
+    "src/engine/src/yivacy-pack",
+    "src/engine/src/yivacy-compile",
+    "src/engine/src/yivacy-runtime",
+    "src/engine/src/yivacy-ffi",
+    "src/engine",
     "src/server",
     "src/tsf",
     "tools/yivacy-harness",
@@ -50,18 +50,18 @@ rust-version = "1.82"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-yivacy-types = { path = "src/engine/yivacy-types", version = "0.1.0" }
-yivacy-profile = { path = "src/engine/yivacy-profile", version = "0.1.0" }
-yivacy-input = { path = "src/engine/yivacy-input", version = "0.1.0" }
-yivacy-dict = { path = "src/engine/yivacy-dict", version = "0.1.0" }
-yivacy-model = { path = "src/engine/yivacy-model", version = "0.1.0" }
-yivacy-pack = { path = "src/engine/yivacy-pack", version = "0.1.0" }
-yivacy-compile = { path = "src/engine/yivacy-compile", version = "0.1.0" }
-yivacy-runtime = { path = "src/engine/yivacy-runtime", version = "0.1.0" }
-yivacy-user = { path = "src/engine/yivacy-user", version = "0.1.0" }
-yivacy-data = { path = "src/engine/yivacy-data", version = "0.1.0" }
-yivacy-ffi = { path = "src/engine/yivacy-ffi", version = "0.1.0" }
-yivacy-core = { path = "src/engine/yivacy-core", version = "0.1.0" }
+yivacy-types = { path = "src/engine/src/yivacy-types", version = "0.1.0" }
+yivacy-profile = { path = "src/engine/src/yivacy-profile", version = "0.1.0" }
+yivacy-input = { path = "src/engine/src/yivacy-input", version = "0.1.0" }
+yivacy-dict = { path = "src/engine/src/yivacy-dict", version = "0.1.0" }
+yivacy-model = { path = "src/engine/src/yivacy-model", version = "0.1.0" }
+yivacy-pack = { path = "src/engine/src/yivacy-pack", version = "0.1.0" }
+yivacy-compile = { path = "src/engine/src/yivacy-compile", version = "0.1.0" }
+yivacy-runtime = { path = "src/engine/src/yivacy-runtime", version = "0.1.0" }
+yivacy-user = { path = "src/engine/src/yivacy-user", version = "0.1.0" }
+yivacy-data = { path = "src/engine/src/yivacy-data", version = "0.1.0" }
+yivacy-ffi = { path = "src/engine/src/yivacy-ffi", version = "0.1.0" }
+yivacy-engine = { path = "src/engine", version = "0.1.0" }
 yivacy-server = { path = "src/server", version = "0.1.0" }
 yivacy-tsf = { path = "src/tsf", version = "0.1.0" }
 yivacy-ipc = { path = "src/shared/ipc", version = "0.1.0" }

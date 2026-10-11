@@ -24,7 +24,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
-            println!("dependency boundaries hold: the bridge and the window compile against yivacy-ipc only, the server links yivacy-ipc plus the algorithm library, and the algorithm library stays platform-neutral");
+            println!("dependency boundaries hold: the bridge links yivacy-ipc only, the window adds the engine facade, the server links yivacy-ipc plus the engine facade, every crate below the facade stays internal, and the facade stays platform-neutral");
             Ok(0)
         }
         [command] if command == "test-core" => {
@@ -144,7 +144,7 @@ const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
 /// Windows engine server manifest: transport only, algorithm linked as a library.
 const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
 /// Algorithm library manifest: the input method as a platform-neutral library.
-const CORE_MANIFEST: &str = "src/engine/yivacy-core/Cargo.toml";
+const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
 /// Versioned register/install/run script copied into the packaged folder.
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 /// Name the install script gets inside the packaged folder.
@@ -611,10 +611,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Algorithm crates that must never enter the TSF bridge binary.
+/// Engine crates that must never enter the TSF bridge binary.
 ///
 /// The bridge is loaded by ctfmon and by every TSF host process, so linking an
-/// algorithm crate would force a host restart for every backend change.
+/// engine crate — the facade or any crate it composes — would force a host
+/// restart for every backend change.
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-runtime",
     "yivacy-types",
@@ -627,7 +628,7 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-profile",
     "yivacy-user",
     "yivacy-compile",
-    "yivacy-core",
+    "yivacy-engine",
     "yivacy-server",
     "yivacy-harness",
 ];
@@ -635,17 +636,20 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 /// Bridge crates that must never enter the engine server.
 const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
-/// Crates the engine server links: the wire contract and the algorithm library.
+/// Crates the engine server links: the wire contract and the engine facade.
 ///
-/// The server is a transport, so anything else — an algorithm crate, a GUI
+/// The server is a transport, so anything else — an inner engine crate, a GUI
 /// crate, a platform crate — would move product logic back into the process a
-/// user restarts just to apply an algorithm change.
-const SERVER_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-core"];
+/// user restarts just to apply an algorithm change. Every crate below
+/// `yivacy-engine` is internal: the server reaches it through the facade.
+const SERVER_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-engine"];
 
-/// Crates the algorithm library links: algorithm and data crates only.
+/// Crates the engine facade links: its own inner crates and the wire contract.
 ///
 /// It is the input method as a library, so it stays platform-neutral: no
 /// platform binding, no transport, and no dependency on the server process.
+/// These are the crates the facade composes; nothing outside `src/engine` may
+/// depend on them directly.
 const CORE_ALLOWED: &[&str] = &[
     "yivacy-data",
     "yivacy-dict",
@@ -688,7 +692,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             .any(|line| line.starts_with(&format!("{dependency} v")))
         {
             return Err(format!(
-                "the engine server must link {dependency}: that seam is what keeps the algorithm a library"
+                "the engine server must link {dependency}: that seam is what keeps the engine a library"
             ));
         }
     }
@@ -702,20 +706,24 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     }
     check_manifest_dependencies(&server_manifest, SERVER_ALLOWED, "the engine server")?;
 
-    // The algorithm is the library, so it carries no platform-specific part.
+    // The engine facade is the library, so it carries no platform-specific part.
     let library_manifest = read_manifest(root, CORE_MANIFEST)?;
     if let Some(section) =
         manifest_sections(&library_manifest).find(|section| section.starts_with("target."))
     {
         return Err(format!(
-            "the algorithm library must stay platform-neutral; remove [{section}] from {CORE_MANIFEST}"
+            "the engine facade must stay platform-neutral; remove [{section}] from {CORE_MANIFEST}"
         ));
     }
-    check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the algorithm library")?;
+    check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
 
+    // The window is a second front end, so it reaches the engine through the
+    // facade and the wire contract and never through an inner engine crate.
+    // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
+    // entries can be checked against the allowlist here.
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
-    const FRONTEND_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-data", "yivacy-pack"];
+    const FRONTEND_ALLOWED: &[&str] = &["yivacy-engine", "yivacy-ipc"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {
@@ -725,7 +733,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             let name = name.trim();
             if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name) {
                 return Err(format!(
-                    "the candidate window must only depend on yivacy-ipc, found {name}"
+                    "the candidate window may only depend on yivacy-ipc and yivacy-engine, found {name}"
                 ));
             }
         }

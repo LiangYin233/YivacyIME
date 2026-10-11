@@ -1,6 +1,6 @@
 use super::{
-    abbreviation_candidates, beam_candidates, best_segments, exact_candidates,
-    prefix_candidates, segment_edges, ContextModel,
+    abbreviation_candidates, beam_candidates, best_segments, exact_candidates, prefix_candidates,
+    segment_edges, ContextModel,
 };
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::SegmentKind;

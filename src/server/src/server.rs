@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use yivacy_core::{Backend, ConnectionId};
+use yivacy_engine::{Backend, ConnectionId};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, validate_client_id, EngineRequest,
     EngineResponse, ENGINE_HTTP_ADDR, MAX_ENGINE_FRAME_BYTES,

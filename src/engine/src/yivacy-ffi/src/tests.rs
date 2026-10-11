@@ -170,8 +170,7 @@ fn host_can_load_a_verified_pack_through_the_abi() {
     yivacy_pack::write_atomic(&path, &dictionary).expect("pack should write");
     let path_text = CString::new(path.to_string_lossy().as_bytes()).expect("path is c-safe");
     let mut engine: *mut YivacyEngine = std::ptr::null_mut();
-    let status =
-        unsafe { yivacy_engine_load_pack(ABI_VERSION, path_text.as_ptr(), &mut engine) };
+    let status = unsafe { yivacy_engine_load_pack(ABI_VERSION, path_text.as_ptr(), &mut engine) };
     assert_eq!(status.code, ErrorCode::Ok.as_u32());
     let profile = CString::new("pinyin").unwrap();
     let mut session: *mut YivacySession = std::ptr::null_mut();

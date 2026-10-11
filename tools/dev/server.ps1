@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     This is the hot development loop for algorithm work. The input-method
-    algorithm is the library `yivacy-core`; this script rebuilds it together
+    engine is the library `yivacy-engine`; this script rebuilds it together
     with the thin `yivacy-server` process that serves it over the engine
     channel, then restarts that process. The TSF bridge and the candidate window
     are not touched: the bridge reconnects to the new process on its own and

@@ -38,7 +38,7 @@ pub const MAX_COMMIT_UTF16: usize = 1024;
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
 /// The values mirror `yivacy_types::ErrorCode::as_u32()` for the codes the
-/// backend forwards; `yivacy-core` asserts that mapping in a unit test.
+/// backend forwards; `yivacy-engine` asserts that mapping in a unit test.
 pub mod error_code {
     /// The action refers to a revision the backend session no longer holds.
     pub const STALE_REVISION: u32 = 2001;

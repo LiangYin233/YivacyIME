@@ -13,9 +13,8 @@ tauri-build = { version = "2.0.0" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 tauri = { version = "2.2.0" }
+yivacy-engine = { path = "../../engine" }
 yivacy-ipc = { path = "../../shared/ipc" }
-yivacy-data = { path = "../../engine/yivacy-data" }
-yivacy-pack = { path = "../../engine/yivacy-pack" }
 sha2 = "0.10.9"
 tokio = { version = "1.53.2", features = ["io-util", "macros", "net", "sync", "time"] }
 

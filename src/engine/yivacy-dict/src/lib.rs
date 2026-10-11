@@ -105,6 +105,7 @@ impl DictionaryEntry {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MemoryDictionary {
     entries: BTreeMap<String, Vec<DictionaryEntry>>,
+    abbreviations: BTreeMap<String, Vec<String>>,
     candidate_count: usize,
 }
 
@@ -141,8 +142,22 @@ impl MemoryDictionary {
             })
             .collect();
         let candidate_count = entries.values().map(Vec::len).sum();
+        let mut abbreviations: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let profile = InputProfile::pinyin();
+        for code in entries.keys() {
+            for form in profile.abbreviation_forms(code) {
+                if form.len() <= 4 {
+                    abbreviations.entry(form).or_default().push(code.clone());
+                }
+            }
+        }
+        for codes in abbreviations.values_mut() {
+            codes.sort();
+            codes.dedup();
+        }
         Self {
             entries,
+            abbreviations,
             candidate_count,
         }
     }
@@ -162,6 +177,18 @@ impl MemoryDictionary {
     /// Returns all entries in deterministic code/text order for controlled merging.
     pub fn entries(&self) -> impl Iterator<Item = &DictionaryEntry> {
         self.entries.values().flat_map(|entries| entries.iter())
+    }
+
+    /// Returns complete dictionary codes indexed by an exact abbreviation form.
+    pub fn codes_for_abbreviation<'a>(
+        &'a self,
+        abbreviation: &str,
+    ) -> impl Iterator<Item = &'a str> {
+        self.abbreviations
+            .get(abbreviation)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
     }
 
     /// Returns all normalized codes in deterministic byte order for model

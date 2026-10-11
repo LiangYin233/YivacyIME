@@ -231,7 +231,10 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
         let stale_path = output_dir.join(stale_name);
         if stale_path.is_file() {
             std::fs::remove_file(&stale_path).map_err(|error| {
-                format!("could not remove stale packaged asset {}: {error}", stale_path.display())
+                format!(
+                    "could not remove stale packaged asset {}: {error}",
+                    stale_path.display()
+                )
             })?;
         }
     }
@@ -797,7 +800,8 @@ mod tests {
         for (channel, source) in super::IPC_CHANNEL_SOURCES {
             let version = protocol_version(&root, channel, source)
                 .unwrap_or_else(|error| panic!("{channel}: {error}"));
-            assert_eq!(version, 1, "{channel} protocol version");
+            let expected = if *channel == "candidate" { 2 } else { 1 };
+            assert_eq!(version, expected, "{channel} protocol version");
         }
         assert!(protocol_version(&root, "missing", "src/shared/ipc/src/engine.rs").is_err());
     }
@@ -809,7 +813,7 @@ mod tests {
             entry("tsf", "yivacy_tsf.dll"),
             entry("installer", "install.ps1"),
         ];
-        let protocols = vec![("candidate".to_owned(), 1u16), ("engine".to_owned(), 2u16)];
+        let protocols = vec![("candidate".to_owned(), 2u16), ("engine".to_owned(), 1u16)];
         let built_ms = now_ms();
         let manifest = manifest_value(
             "release",
@@ -822,8 +826,8 @@ mod tests {
         );
         assert_eq!(manifest["product"], "Yivacy IME");
         assert_eq!(manifest["profile"], "release");
-        assert_eq!(manifest["protocols"]["engine"], 2);
-        assert_eq!(manifest["protocols"]["candidate"], 1);
+        assert_eq!(manifest["protocols"]["engine"], 1);
+        assert_eq!(manifest["protocols"]["candidate"], 2);
         assert_eq!(manifest["files"][1]["path"], "yivacy_tsf.dll");
         assert_eq!(manifest["files"][1]["bytes"], 42);
         assert_eq!(manifest["files"][0]["part"], "engine");

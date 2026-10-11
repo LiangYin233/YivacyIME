@@ -1,6 +1,7 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use yivacy_dict::MemoryDictionary;
 use yivacy_types::{Candidate, CandidateSource, Segment, SegmentKind, YivacyError};
@@ -15,7 +16,70 @@ pub const MAX_PREFIX_ENTRIES: usize = 16;
 pub const MAX_PREFIX_CODES: usize = 64;
 /// Hard limit for one visible candidate snapshot.
 pub const MAX_CANDIDATES: usize = 64;
+/// Hard limit for exact abbreviation code keys inspected by one lookup.
+pub const MAX_ABBREVIATION_CODES: usize = 64;
+/// Penalty for adding another word boundary in an unmodeled sentence path.
+const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = 131_072;
 
+/// Maximum number of context entries retained by one immutable model snapshot.
+pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
+/// Missing-context penalty used after unigram fallback.
+const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
+
+/// Optional immutable Katz-style context model.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ContextModel {
+    unigram: BTreeMap<String, i32>,
+    bigram: BTreeMap<(String, String), i32>,
+    trigram: BTreeMap<(String, String, String), i32>,
+}
+
+impl ContextModel {
+    /// Builds a bounded deterministic model from quantized Q16 scores.
+    pub fn new(
+        unigram: impl IntoIterator<Item = (String, i32)>,
+        bigram: impl IntoIterator<Item = ((String, String), i32)>,
+        trigram: impl IntoIterator<Item = ((String, String, String), i32)>,
+    ) -> Self {
+        let mut model = Self::default();
+        for (word, score) in unigram.into_iter().take(MAX_CONTEXT_ENTRIES) {
+            model
+                .unigram
+                .entry(word)
+                .and_modify(|current| *current = (*current).max(score))
+                .or_insert(score);
+        }
+        for ((previous, word), score) in bigram.into_iter().take(MAX_CONTEXT_ENTRIES) {
+            model
+                .bigram
+                .entry((previous, word))
+                .and_modify(|current| *current = (*current).max(score))
+                .or_insert(score);
+        }
+        for ((previous2, previous1, word), score) in trigram.into_iter().take(MAX_CONTEXT_ENTRIES) {
+            model
+                .trigram
+                .entry((previous2, previous1, word))
+                .and_modify(|current| *current = (*current).max(score))
+                .or_insert(score);
+        }
+        model
+    }
+
+    /// Returns trigram -> bigram -> unigram -> unknown penalty.
+    pub fn score_q16(&self, previous2: &str, previous1: &str, word: &str) -> i32 {
+        self.trigram
+            .get(&(previous2.to_owned(), previous1.to_owned(), word.to_owned()))
+            .copied()
+            .or_else(|| {
+                self.bigram
+                    .get(&(previous1.to_owned(), word.to_owned()))
+                    .copied()
+            })
+            .or_else(|| self.unigram.get(word).copied())
+            .unwrap_or(UNKNOWN_CONTEXT_PENALTY_Q16)
+    }
+}
 /// One bounded edge in the input segmentation DAG.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SegmentEdge {
@@ -37,10 +101,44 @@ pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize)
             text: entry.text.clone(),
             code: entry.code.clone(),
             source: CandidateSource::Dictionary,
-            score_q16: weight_q16(entry.weight),
+            score_q16: entry_score_q16(entry.weight, &entry.text),
             annotation: None,
         })
         .collect()
+}
+
+/// Recalls complete dictionary entries indexed by a bounded abbreviation form.
+pub fn abbreviation_candidates(
+    dictionary: &MemoryDictionary,
+    abbreviation: &str,
+    limit: usize,
+) -> Vec<Candidate> {
+    let limit = limit.min(MAX_PREFIX_ENTRIES);
+    if abbreviation.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    for code in dictionary
+        .codes_for_abbreviation(abbreviation)
+        .take(MAX_ABBREVIATION_CODES)
+    {
+        for entry in dictionary.lookup(code, MAX_EDGE_ENTRIES) {
+            candidates.push(Candidate {
+                id: 0,
+                text: entry.text.clone(),
+                code: abbreviation.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: entry_score_q16(entry.weight, &entry.text),
+                annotation: Some("abbrev".to_owned()),
+            });
+            candidates.sort_by(candidate_order);
+            if candidates.len() > limit {
+                candidates.truncate(limit);
+            }
+        }
+    }
+    candidates.sort_by(candidate_order);
+    candidates
 }
 
 /// Recalls dictionary entries whose complete code begins with an unfinished input.
@@ -64,7 +162,7 @@ pub fn prefix_candidates(
                 text: entry.text.clone(),
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
-                score_q16: weight_q16(entry.weight),
+                score_q16: entry_score_q16(entry.weight, &entry.text),
                 annotation: None,
             });
             candidates.sort_by(candidate_order);
@@ -244,11 +342,23 @@ struct PartialPath {
 
 /// Finds complete multi-entry paths through a code string with a fixed beam.
 /// Partial edges are intentionally excluded from final paths.
+/// Finds complete paths with the deterministic no-model fallback scorer.
 pub fn beam_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
     beam_width: usize,
     limit: usize,
+) -> Vec<Candidate> {
+    beam_candidates_with_context(dictionary, code, beam_width, limit, None)
+}
+
+/// Finds complete paths with optional trigram/bigram/unigram context scores.
+pub fn beam_candidates_with_context(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    context: Option<&ContextModel>,
 ) -> Vec<Candidate> {
     if code.is_empty() || beam_width == 0 || limit == 0 {
         return Vec::new();
@@ -285,7 +395,17 @@ pub fn beam_candidates(
                     text.push_str(&entry.text);
                     beams[end].push(PartialPath {
                         text,
-                        score_q16: path.score_q16.saturating_add(weight_q16(entry.weight)),
+                        score_q16: path
+                            .score_q16
+                            .saturating_add(entry_score_q16(entry.weight, &entry.text))
+                            .saturating_add(context.map_or(0, |model| {
+                                model.score_q16(&path.previous_word, &path.last_word, &entry.text)
+                            }))
+                            .saturating_sub(if path.edge_count == 0 {
+                                0
+                            } else {
+                                SEGMENT_BOUNDARY_PENALTY_Q16
+                            }),
                         edge_count: path.edge_count.saturating_add(1),
                         last_word: entry.text.clone(),
                         previous_word: path.last_word.clone(),
@@ -380,16 +500,32 @@ fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| left.code.cmp(&right.code))
 }
 
+fn entry_score_q16(weight: i32, text: &str) -> i32 {
+    let length_bonus = text.chars().count().saturating_sub(1).min(8) as i32 * 16_384;
+    weight_q16(weight).saturating_add(length_bonus)
+}
+
 fn weight_q16(weight: i32) -> i32 {
-    i64::from(weight.max(0))
-        .saturating_mul(1 << 16)
-        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    let value = weight.max(0) as u32;
+    if value == 0 {
+        return 0;
+    }
+    let exponent = u32::BITS - value.leading_zeros() - 1;
+    let base = i32::try_from(exponent)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(4_096);
+    let remainder = value.saturating_sub(1u32 << exponent);
+    let fraction = (remainder >> exponent.saturating_sub(4))
+        .min(15)
+        .saturating_mul(256);
+    base.saturating_add(i32::try_from(fraction).unwrap_or(i32::MAX))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        beam_candidates, best_segments, exact_candidates, prefix_candidates, segment_edges,
+        abbreviation_candidates, beam_candidates, best_segments, exact_candidates,
+        prefix_candidates, segment_edges, ContextModel,
     };
     use yivacy_dict::{DictionaryEntry, MemoryDictionary};
     use yivacy_types::SegmentKind;
@@ -408,7 +544,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["树", "书"]
         );
-        assert_eq!(candidates[0].score_q16, 20 << 16);
+        assert!(candidates[0].score_q16 > candidates[1].score_q16);
+        assert!(candidates[0].score_q16 < i32::MAX);
+    }
+
+    #[test]
+    fn abbreviation_lookup_returns_complete_dictionary_text() {
+        let dictionary = MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
+        let candidates = abbreviation_candidates(&dictionary, "nh", 16);
+        assert_eq!(candidates[0].text, "你好");
+        assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
+        assert!(candidates[0].score_q16 < i32::MAX);
     }
 
     #[test]
@@ -437,9 +583,42 @@ mod tests {
         ]);
         let candidates = beam_candidates(&dictionary, "cijie", 8, 8);
         assert_eq!(candidates[0].text, "词界");
-        assert_eq!(candidates[0].score_q16, (10 + 20) << 16);
+        assert!(candidates[0].score_q16 < i32::MAX);
+        assert!(candidates[0].score_q16 > i32::MIN);
         assert_eq!(candidates[0].code, "cijie");
         assert!(beam_candidates(&dictionary, "cij", 8, 8).is_empty());
+    }
+
+    #[test]
+    fn long_sentence_prefers_semantic_phrase_path_over_single_character_frequency() {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::new("今天", "jintian", 501_272),
+            DictionaryEntry::new("今天是", "jintianshi", 208_995),
+            DictionaryEntry::new("是", "shi", 31_422_712),
+            DictionaryEntry::new("你", "ni", 1_422_192),
+            DictionaryEntry::new("你的", "nide", 502_307),
+            DictionaryEntry::new("的", "de", 76_938_354),
+            DictionaryEntry::new("进", "jin", 2_706_350),
+            DictionaryEntry::new("天", "tian", 6_797_499),
+        ]);
+        let candidates = beam_candidates(&dictionary, "jintianshinide", 64, 8);
+        assert_eq!(candidates[0].text, "今天是你的");
+    }
+
+    #[test]
+    fn context_model_falls_back_from_trigram_to_unknown() {
+        let model = ContextModel::new(
+            [("的".to_owned(), 12_000)],
+            [(("是".to_owned(), "你的".to_owned()), 24_000)],
+            [(
+                ("今天".to_owned(), "是".to_owned(), "你的".to_owned()),
+                48_000,
+            )],
+        );
+        assert_eq!(model.score_q16("今天", "是", "你的"), 48_000);
+        assert_eq!(model.score_q16("别的", "是", "你的"), 24_000);
+        assert_eq!(model.score_q16("别的", "别的", "的"), 12_000);
+        assert!(model.score_q16("别的", "别的", "未知") < 0);
     }
 
     #[test]

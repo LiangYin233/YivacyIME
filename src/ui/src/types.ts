@@ -8,7 +8,6 @@ export type CandidateItem = { id: number; ordinal: number; text: string; annotat
  */
 export type CandidateSnapshot = {
   protocol_version: number;
-  context_id: string;
   revision: number;
   visible: boolean;
   anchor: ScreenRect;
@@ -19,14 +18,12 @@ export type CandidateSnapshot = {
 export type CandidateNav = { move: { delta: number } } | { page: { delta: number } };
 
 export type CandidateIntent = {
-  context_id: string;
   revision: number;
   nav: CandidateNav;
 };
 
 /** The page and highlight the window currently shows, reported for key routing. */
 export type CandidateViewport = {
-  context_id: string;
   revision: number;
   page_index: number;
   page_count: number;

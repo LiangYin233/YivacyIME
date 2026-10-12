@@ -342,7 +342,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 `\\.\pipe\YivacyIme.Ui.v3` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
-Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送给当前快照的来源连接，并用 revision 丢弃过期消息；`candidates` 是完整结果，`visible_ids` 是当前页。Revision 跨 TSF 上下文单调递增，使焦点切换前排队的候选操作不能作用于新上下文。
+Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送给当前快照的来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。Named Pipe 的 revision 在每个 TSF 实例内单调递增。UI 为接受的快照分配跨连接递增的显示 revision，使不同实例重复的来源 revision 不会让旧界面操作作用于新实例。
 
 导航枚举的 JSON 形状是 `{"move":{"delta":1}}` 或 `{"page":{"delta":1}}`；SettingsOpen 只触发设置窗口显示。
 
@@ -513,7 +513,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 
 ## WebView 与 Rust
 
-这一层使用 Tauri 的 `invoke(command, arguments)` 和命名事件。下面是应用命令的参数/返回值或事件 payload；Tauri 负责自己的传输封装。Rust 转发到 Named Pipe 时才使用上面的 kind/channel 包装。
+这一层使用 Tauri 的 `invoke(command, arguments)` 和命名事件。下面是应用命令的参数/返回值或事件 payload；Tauri 负责自己的传输封装。候选快照、导航、操作和 viewport 使用 UI 分配的显示 revision；Rust 校验当前显示快照后，转发到来源 TSF 时映射回 Named Pipe revision，并使用上面的 kind/channel 包装。以下示例将来源 revision=3 映射为显示 revision=103。
 
 ### settings_apply_runtime — WebView invoke -> Rust
 
@@ -548,7 +548,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 {
   "action": {
     "type": "select",
-    "revision": 3,
+    "revision": 103,
     "candidate_id": 1
   }
 }
@@ -567,7 +567,7 @@ null
 ```json
 {
   "viewport": {
-    "revision": 3,
+    "revision": 103,
     "page_index": 0,
     "page_count": 1,
     "visible_ids": [
@@ -591,7 +591,7 @@ null
 ```json
 {
   "protocol_version": 3,
-  "revision": 3,
+  "revision": 103,
   "visible": true,
   "anchor": {
     "left": 240,
@@ -616,7 +616,7 @@ null
 
 ```json
 {
-  "revision": 3,
+  "revision": 103,
   "nav": {
     "move": {
       "delta": 1

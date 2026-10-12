@@ -36,15 +36,9 @@ macro_rules! yivacy_tests {
             stream
         }
 
-        fn snapshot(
-            context_id: &str,
-            revision: u64,
-            candidate_id: u32,
-            visible: bool,
-        ) -> CandidateSnapshot {
+        fn snapshot(revision: u64, candidate_id: u32, visible: bool) -> CandidateSnapshot {
             CandidateSnapshot {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                context_id: context_id.to_owned(),
                 revision,
                 visible,
                 anchor: ScreenRect {
@@ -127,8 +121,8 @@ macro_rules! yivacy_tests {
             let peer_b = receive_connected(&event_rx);
             assert!(!routing.connected(&peer_b));
 
-            let snapshot_a = snapshot("context-a", 1, 11, true);
-            let snapshot_b = snapshot("context-b", 7, 22, true);
+            let snapshot_a = snapshot(7, 11, true);
+            let snapshot_b = snapshot(7, 11, true);
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Snapshot {
@@ -147,6 +141,7 @@ macro_rules! yivacy_tests {
             assert!(routing
                 .apply_snapshot(&received_peer_a, received_a)
                 .unwrap());
+            let display_a = routing.snapshot().unwrap().revision;
 
             send_candidate(
                 &mut host_b,
@@ -166,8 +161,10 @@ macro_rules! yivacy_tests {
             assert!(routing
                 .apply_snapshot(&received_peer_b, received_b)
                 .unwrap());
+            let display_b = routing.snapshot().unwrap().revision;
+            assert!(display_b > display_a);
 
-            let intent_a = CandidateIntent::new("context-a".to_owned(), 1, CandidateNav::Move { delta: 1 });
+            let intent_a = CandidateIntent::new(7, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Intent {
@@ -178,9 +175,9 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Intent { intent } = message else {
                 panic!("host A should send an intent");
             };
-            assert!(!routing.accepts_intent(&intent_peer_a, &intent));
+            assert!(routing.route_intent(&intent_peer_a, &intent).is_none());
 
-            let intent_b = CandidateIntent::new("context-b".to_owned(), 7, CandidateNav::Move { delta: 1 });
+            let intent_b = CandidateIntent::new(7, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_b,
                 CandidateMessage::Intent {
@@ -191,7 +188,10 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Intent { intent } = message else {
                 panic!("host B should send an intent");
             };
-            assert!(routing.accepts_intent(&intent_peer_b, &intent));
+            assert_eq!(
+                routing.route_intent(&intent_peer_b, &intent).unwrap().revision,
+                display_b
+            );
 
             send_candidate(&mut host_a, CandidateMessage::SettingsOpen);
             let (settings_peer, message) = receive_message(&event_rx);
@@ -201,7 +201,7 @@ macro_rules! yivacy_tests {
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot("context-a", 2, 11, false),
+                    snapshot: snapshot(2, 11, false),
                 },
             );
             let (hidden_peer, message) = receive_message(&event_rx);
@@ -209,13 +209,13 @@ macro_rules! yivacy_tests {
                 panic!("host A should send a hidden snapshot");
             };
             assert!(!routing.apply_snapshot(&hidden_peer, snapshot).unwrap());
-            assert_eq!(routing.snapshot().unwrap().context_id, "context-b");
+            assert_eq!(routing.snapshot().unwrap().revision, display_b);
 
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
-                    action: CandidateAction::Cancel {
-                        context_id: "context-a".to_owned(),
-                        revision: 1,
+                    action: CandidateAction::Select {
+                        revision: display_a,
+                        candidate_id: 11,
                     },
                 }),
                 Err(RoutingError::Stale)
@@ -223,9 +223,8 @@ macro_rules! yivacy_tests {
             routing
                 .send_candidate_message(CandidateMessage::Action {
                     action: CandidateAction::Select {
-                        context_id: "context-b".to_owned(),
-                        revision: 7,
-                        candidate_id: 22,
+                        revision: display_b,
+                        candidate_id: 11,
                     },
                 })
                 .expect("send action to host B");
@@ -236,12 +235,31 @@ macro_rules! yivacy_tests {
                 decode_ui_message(&action_frame).unwrap(),
                 UiMessage::Candidate(CandidateMessage::Action {
                     action: CandidateAction::Select {
-                        context_id: "context-b".to_owned(),
                         revision: 7,
-                        candidate_id: 22,
+                        candidate_id: 11,
                     },
                 })
             );
+
+            routing
+                .send_candidate_message(CandidateMessage::Viewport {
+                    viewport: yivacy_ipc::CandidateViewport {
+                        revision: display_b,
+                        page_index: 0,
+                        page_count: 1,
+                        visible_ids: vec![11],
+                        selected_id: Some(11),
+                    },
+                })
+                .expect("send viewport to host B");
+            let frame = read_frame_timeout(&mut host_b, Duration::from_secs(1))
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                decode_ui_message(&frame).unwrap(),
+                UiMessage::Candidate(CandidateMessage::Viewport { viewport })
+                    if viewport.revision == 7 && viewport.visible_ids == vec![11]
+            ));
 
             assert!(matches!(
                 read_frame_timeout(&mut host_a, Duration::from_millis(120)),
@@ -252,7 +270,7 @@ macro_rules! yivacy_tests {
             assert_eq!(disconnected, peer_a.connection);
             assert_eq!(client_id, "host-a");
             assert!(!routing.disconnected(disconnected, &client_id));
-            assert_eq!(routing.snapshot().unwrap().context_id, "context-b");
+            assert_eq!(routing.snapshot().unwrap().revision, display_b);
 
             host_b.shutdown();
             drop(host_b);
@@ -276,7 +294,7 @@ macro_rules! yivacy_tests {
             routing.connected(&peer);
 
             for visible in [true, false] {
-                let value = snapshot("context-a", 1, 11, visible);
+                let value = snapshot(1, 11, visible);
                 send_candidate(
                     &mut host,
                     CandidateMessage::Snapshot {
@@ -311,7 +329,7 @@ macro_rules! yivacy_tests {
             send_candidate(
                 &mut old_stream,
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot("old-context", 1, 1, true),
+                    snapshot: snapshot(1, 1, true),
                 },
             );
             let (peer, message) = receive_message(&event_rx);
@@ -339,7 +357,7 @@ macro_rules! yivacy_tests {
             send_candidate(
                 &mut new_stream,
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot("new-context", 3, 2, true),
+                    snapshot: snapshot(3, 2, true),
                 },
             );
             let (peer, message) = receive_message(&event_rx);
@@ -353,7 +371,7 @@ macro_rules! yivacy_tests {
                     }
                 )
                 .unwrap());
-            assert_eq!(routing.snapshot().unwrap().context_id, "new-context");
+            assert_eq!(routing.snapshot().unwrap().revision, 2);
 
             new_stream.shutdown();
             drop(new_stream);

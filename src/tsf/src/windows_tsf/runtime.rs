@@ -125,7 +125,7 @@ pub(super) fn runtime_log(message: &str) {
 }
 
 fn candidate_ui_running() -> bool {
-    let mutex_name: Vec<u16> = "Local\\YivacyIME-UI-v1\0".encode_utf16().collect();
+    let mutex_name: Vec<u16> = "Local\\YivacyIME-UI-v3\0".encode_utf16().collect();
     let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
     let Ok(mutex) = mutex else {
         return false;
@@ -153,7 +153,13 @@ pub(super) fn ensure_runtime_processes() {
         module_path.display(),
         directory.display()
     ));
-    let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime-v1\0".encode_utf16().collect();
+    let mutex_name: Vec<u16> = format!(
+        "Local\\YivacyIME-Runtime-Engine-v{}-Ui-v{}\0",
+        yivacy_ipc::engine::ENGINE_PROTOCOL_VERSION,
+        UI_PROTOCOL_VERSION
+    )
+    .encode_utf16()
+    .collect();
     let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
     let Ok(mutex) = mutex else {
         runtime_log("launch skipped: mutex creation failed");

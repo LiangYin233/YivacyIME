@@ -462,13 +462,12 @@ pub fn ended_view(revision: u64) -> SessionView {
 /// changing the cached view.
 pub fn candidate_snapshot(
     view: &SessionView,
-    context_id: &str,
+    revision: u64,
     anchor: ScreenRect,
 ) -> Result<CandidateSnapshot, ProtocolErrorCode> {
     let snapshot = CandidateSnapshot {
         protocol_version: CANDIDATE_PROTOCOL_VERSION,
-        context_id: context_id.to_owned(),
-        revision: view.revision,
+        revision,
         visible: view.composing,
         anchor,
         candidates: view.candidates.clone(),

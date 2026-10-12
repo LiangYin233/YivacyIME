@@ -15,12 +15,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
+#[cfg(windows)]
+use tauri::window::{Effect, EffectsBuilder};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
     WindowEvent,
 };
-#[cfg(windows)]
-use tauri::window::{Effect, EffectsBuilder};
 
 #[cfg(windows)]
 fn configure_settings_backdrop(window: &WebviewWindow) {
@@ -48,7 +48,7 @@ fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = "Local\\YivacyIME-UI-v1\0".encode_utf16().collect();
+    let name: Vec<u16> = "Local\\YivacyIME-UI-v3\0".encode_utf16().collect();
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
     if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
@@ -653,7 +653,6 @@ fn settings_set_dictionary_enabled(
 }
 
 const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
-static DICTIONARY_OPERATION_LOCK: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
 async fn settings_import_dictionary(
@@ -676,9 +675,6 @@ fn import_dictionary_from_path(
     settings: &SettingsStateStore,
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
-    let _operation = DICTIONARY_OPERATION_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
     let source_name = source_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -724,6 +720,11 @@ fn import_dictionary_from_path(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    // Pack verification is independent; configuration and store mutations
+    // share the same lock as settings changes and engine restarts.
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
     root.ensure_layout().map_err(|_| UiError {
         code: "data_dir_unavailable".to_owned(),
     })?;
@@ -825,7 +826,7 @@ fn remove_dictionary(
     settings: &SettingsStateStore,
     id: &str,
 ) -> Result<SettingsState, UiError> {
-    let _operation = DICTIONARY_OPERATION_LOCK.lock().map_err(|_| UiError {
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
         code: "state_lock".to_owned(),
     })?;
     if !id.starts_with("import-") {
@@ -1106,15 +1107,21 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     let result = current
                         .routing
                         .lock()
-                        .map(|mut routing| routing.apply_snapshot(&peer, snapshot.clone()))
-                        .unwrap_or(Err(RoutingError::Disconnected));
+                        .map_err(|_| RoutingError::Disconnected)
+                        .and_then(|mut routing| {
+                            if routing.apply_snapshot(&peer, snapshot)? {
+                                Ok(routing.snapshot().cloned())
+                            } else {
+                                Ok(None)
+                            }
+                        });
                     match result {
-                        Ok(true) => {
+                        Ok(Some(snapshot)) => {
                             if let Err(error) = render_candidate_snapshot(&target, &snapshot) {
                                 ui_debug(&format!("snapshot apply failed {}", error.code));
                             }
                         }
-                        Ok(false) | Err(RoutingError::Stale) => {}
+                        Ok(None) | Err(RoutingError::Stale) => {}
                         Err(error) => ui_debug(&format!("snapshot rejected {error:?}")),
                     }
                 });
@@ -1123,12 +1130,12 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 let target = app.clone();
                 let current = state.clone();
                 let _ = app.run_on_main_thread(move || {
-                    let accepted = current
+                    let intent = current
                         .routing
                         .lock()
-                        .map(|routing| routing.accepts_intent(&peer, &intent))
-                        .unwrap_or(false);
-                    if accepted {
+                        .ok()
+                        .and_then(|routing| routing.route_intent(&peer, &intent));
+                    if let Some(intent) = intent {
                         let _ = target.emit("candidate-intent", intent);
                     }
                 });
@@ -1192,13 +1199,13 @@ fn set_candidate_snapshot_inner(
     state: &CandidateState,
     snapshot: CandidateSnapshot,
 ) -> Result<(), UiError> {
-    state
+    let snapshot = state
         .routing
         .lock()
         .map_err(|_| UiError {
             code: "state_lock".to_owned(),
         })?
-        .set_local_snapshot(snapshot.clone())
+        .set_local_snapshot(snapshot)
         .map_err(|error| UiError {
             code: format!("{error:?}"),
         })?;
@@ -1226,11 +1233,9 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     } else {
         // Ended views may carry an empty screen anchor. Keep the original
         // event-before-hide order while avoiding any relocation of the window.
-        window
-            .hide()
-            .map_err(|_| UiError {
-                code: "candidate_hide_failed".to_owned(),
-            })?;
+        window.hide().map_err(|_| UiError {
+            code: "candidate_hide_failed".to_owned(),
+        })?;
     }
     Ok(())
 }
@@ -1309,7 +1314,6 @@ fn main() {
                     let _ = preview_app.run_on_main_thread(move || {
                         let preview = CandidateSnapshot {
                             protocol_version: yivacy_ipc::CANDIDATE_PROTOCOL_VERSION,
-                            context_id: "preview".to_owned(),
                             revision: 1,
                             visible: true,
                             anchor: ScreenRect {

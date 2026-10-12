@@ -16,14 +16,12 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 /// Wire version of the candidate channel.
-pub const CANDIDATE_PROTOCOL_VERSION: u16 = 2;
+pub const CANDIDATE_PROTOCOL_VERSION: u16 = 3;
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
-/// Maximum length of an opaque context identifier.
-pub const MAX_CONTEXT_ID_BYTES: usize = 128;
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v2";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v3";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and
@@ -58,7 +56,6 @@ pub struct CandidateItem {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
     pub protocol_version: u16,
-    pub context_id: String,
     pub revision: u64,
     /// Window-layer instruction to show the candidate surface.
     ///
@@ -87,7 +84,6 @@ pub enum CandidateNav {
 /// One navigation intent bound to the composition revision it belongs to.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateIntent {
-    pub context_id: String,
     pub revision: u64,
     pub nav: CandidateNav,
 }
@@ -95,7 +91,6 @@ pub struct CandidateIntent {
 /// The viewport the window currently shows, reported back for key resolution.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateViewport {
-    pub context_id: String,
     pub revision: u64,
     pub page_index: u16,
     pub page_count: u16,
@@ -109,15 +104,8 @@ pub struct CandidateViewport {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CandidateAction {
-    Select {
-        context_id: String,
-        revision: u64,
-        candidate_id: u32,
-    },
-    Cancel {
-        context_id: String,
-        revision: u64,
-    },
+    Select { revision: u64, candidate_id: u32 },
+    Cancel { revision: u64 },
 }
 
 /// One frame on the candidate channel.
@@ -138,22 +126,9 @@ pub enum CandidateMessage {
 
 impl CandidateIntent {
     /// Builds one intent.
-    pub fn new(context_id: String, revision: u64, nav: CandidateNav) -> Self {
-        Self {
-            context_id,
-            revision,
-            nav,
-        }
+    pub fn new(revision: u64, nav: CandidateNav) -> Self {
+        Self { revision, nav }
     }
-}
-
-/// Returns true when an opaque identifier is bounded and path-safe.
-pub fn validate_context_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_CONTEXT_ID_BYTES
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
 /// Validates one ordered candidate list, including the 1-based ordinals.
@@ -180,7 +155,6 @@ pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolE
 impl CandidateSnapshot {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         if self.protocol_version != CANDIDATE_PROTOCOL_VERSION
-            || !validate_context_id(&self.context_id)
             || self.candidates.len() > MAX_CANDIDATES
         {
             return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
@@ -201,8 +175,7 @@ impl CandidateNav {
 
 impl CandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if !validate_context_id(&self.context_id)
-            || self.revision == 0
+        if self.revision == 0
             || self.visible_ids.len() > MAX_CANDIDATES
             || (self.page_count == 0) != self.visible_ids.is_empty()
             || (self.page_count != 0 && self.page_index >= self.page_count)
@@ -218,18 +191,10 @@ impl CandidateViewport {
 
 impl CandidateAction {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        let (context_id, revision) = match self {
-            Self::Select {
-                context_id,
-                revision,
-                ..
-            }
-            | Self::Cancel {
-                context_id,
-                revision,
-            } => (context_id, revision),
+        let revision = match self {
+            Self::Select { revision, .. } | Self::Cancel { revision } => revision,
         };
-        if !validate_context_id(context_id) || *revision == 0 {
+        if *revision == 0 {
             return Err(ProtocolErrorCode::InvalidCandidateAction);
         }
         Ok(())
@@ -241,10 +206,7 @@ impl CandidateMessage {
         match self {
             Self::Snapshot { snapshot } => snapshot.validate(),
             Self::Intent { intent } => {
-                if intent.revision == 0
-                    || !intent.nav.is_valid()
-                    || !validate_context_id(&intent.context_id)
-                {
+                if intent.revision == 0 || !intent.nav.is_valid() {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);
                 }
                 Ok(())

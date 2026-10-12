@@ -281,13 +281,9 @@ fn validate_response(
                 engine: hello.protocol_version,
             });
         }
-        (EngineRequest::Attach(request), EngineResponse::Update(response)) => {
-            request.context_id == response.context_id
-        }
-        (EngineRequest::Input(request), EngineResponse::Update(response)) => {
-            request.context_id == response.context_id
-        }
-        (EngineRequest::Detach(_), EngineResponse::Ack)
+        (EngineRequest::Attach(_), EngineResponse::Update(_))
+        | (EngineRequest::Input(_), EngineResponse::Update(_))
+        | (EngineRequest::Detach, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
         | (EngineRequest::Shutdown, EngineResponse::Shutdown) => true,

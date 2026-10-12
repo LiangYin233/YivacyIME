@@ -18,7 +18,6 @@ use yivacy_ipc::{
 use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
 const ACTION_QUEUE_CAPACITY: usize = 32;
-const VIEWPORT_QUEUE_CAPACITY: usize = 128;
 const OUTBOUND_QUEUE_CAPACITY: usize = 32;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
 const RECONNECT_DELAY: Duration = Duration::from_millis(200);
@@ -72,9 +71,9 @@ impl OutboundQueue {
             return QueuePush::Closed;
         }
 
-        // Coalesce only the most recent matching context in the trailing run
-        // of snapshots. An intent is an ordering boundary. Visibility changes
-        // and revision resets are state boundaries too, so they must reach UI.
+        // Coalesce only the most recent snapshot in the trailing run. An
+        // intent is an ordering boundary. Visibility changes and revision
+        // resets are state boundaries too, so they must reach UI.
         let trailing_start = state
             .messages
             .iter()
@@ -86,9 +85,7 @@ impl OutboundQueue {
             .enumerate()
             .skip(trailing_start)
             .filter_map(|(index, message)| match message {
-                OutboundMessage::Snapshot(queued) if queued.context_id == snapshot.context_id => {
-                    Some((index, Arc::clone(queued)))
-                }
+                OutboundMessage::Snapshot(queued) => Some((index, Arc::clone(queued))),
                 _ => None,
             })
             .next_back()
@@ -201,7 +198,7 @@ impl Shared {
         Self {
             snapshot: Mutex::new(None),
             actions: Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)),
-            viewports: Mutex::new(VecDeque::with_capacity(VIEWPORT_QUEUE_CAPACITY)),
+            viewports: Mutex::new(VecDeque::with_capacity(1)),
             outbound: OutboundQueue::new(),
             wake: Mutex::new(None),
             active: Mutex::new(None),
@@ -410,14 +407,7 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
             UiMessage::Candidate(CandidateMessage::Viewport { viewport }) => {
                 let mut inserted = false;
                 if let Ok(mut queue) = shared.viewports.lock() {
-                    if let Some(index) = queue
-                        .iter()
-                        .position(|queued| queued.context_id == viewport.context_id)
-                    {
-                        queue.remove(index);
-                    } else if queue.len() == VIEWPORT_QUEUE_CAPACITY {
-                        queue.pop_front();
-                    }
+                    queue.clear();
                     queue.push_back(viewport);
                     inserted = true;
                 }

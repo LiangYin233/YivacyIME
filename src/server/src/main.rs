@@ -32,7 +32,7 @@ const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
 /// Stable per-user process mutex: all launch paths share one engine server.
-const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v2";
+const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v3";
 
 struct Options {
     pipe_name: String,

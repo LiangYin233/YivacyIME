@@ -13,11 +13,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.transport.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
-        self.contexts.borrow_mut().clear();
+        self.active_context.borrow_mut().take();
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
-        self.candidate_owner.set(None);
+        self.candidate_revision.set(0);
         self.candidate_visibility
             .set(CandidateVisibility::default());
         self.thread_manager_event_cookie.set(None);
@@ -72,7 +72,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // The wake window is what makes a candidate click apply at once: the
         // UI pipe worker posts it, and the host's message pump dispatches the
         // callback on this thread, the only thread allowed to edit the
-        // contexts this service owns. Without it a click still applies, but
+        // active context this service owns. Without it a click still applies, but
         // only when the next key event drains the queue.
         let state = Rc::clone(&self.state);
         match ThreadNotifier::create(move || state.apply_woken_candidate_actions()) {
@@ -128,7 +128,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.engine.borrow_mut().take();
         let manager = self.thread_manager.borrow_mut().take();
         let thread_id = self.thread_id.replace(0);
-        self.contexts.borrow_mut().clear();
+        self.active_context.borrow_mut().take();
         if let Some(manager) = manager {
             let event_unadvise = if let Some(cookie) = self.thread_manager_event_cookie.take() {
                 manager

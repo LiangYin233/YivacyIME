@@ -24,7 +24,6 @@ use super::notify::ThreadNotifier;
 use super::transport::CandidateTransport;
 use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -62,9 +61,8 @@ use windows::Win32::UI::TextServices::{
     TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, AttachRequest, DetachRequest, EngineAction,
-    EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyModifiers, SessionView,
-    ENGINE_PIPE_NAME,
+    decode_engine_response, encode_engine_request, AttachRequest, EngineAction, EngineRequest,
+    EngineResponse, HelloRequest, InputRequest, KeyModifiers, SessionView, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
@@ -88,7 +86,7 @@ const GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: GUID =
 /// Windows 8+ capability category: the TIP participates in the system tray input indicator.
 const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: GUID =
     GUID::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
-/// Built-in profile requested from the backend for every document context.
+/// Built-in profile requested from the backend for the active document.
 const PROFILE_ID: &str = "pinyin";
 const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
 const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
@@ -114,7 +112,6 @@ static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
 /// activation, preventing concurrent TSF hosts from starting duplicate
 /// engine and UI processes.
 static RUNTIME_MUTEX: OnceLock<isize> = OnceLock::new();
-const MAX_CONTEXT_SESSIONS: usize = 128;
 
 struct ObjectLifetime;
 
@@ -147,7 +144,7 @@ struct CompositionSlot {
 struct TextService {
     _lifetime: ObjectLifetime,
     /// Session state shared with the wake window, so a candidate action can
-    /// be applied on the thread that owns the contexts.
+    /// be applied on the thread that owns the active context.
     state: Rc<SharedState>,
     notifier: RefCell<Option<ThreadNotifier>>,
 }
@@ -166,14 +163,13 @@ struct SharedState {
     client_id: String,
     engine: RefCell<Option<EngineClient>>,
     generation: Cell<u64>,
-    contexts: RefCell<HashMap<usize, ContextState>>,
-    candidate_owner: Cell<Option<usize>>,
+    active_context: RefCell<Option<ContextState>>,
+    candidate_revision: Cell<u64>,
     candidate_visibility: Cell<CandidateVisibility>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
     thread_manager_event_cookie: Cell<Option<u32>>,
     thread_id: Cell<u32>,
     transport: RefCell<Option<CandidateTransport>>,
-    context_serial: Cell<u32>,
     mode: Rc<LanguageBarState>,
     observed_mode_generation: Cell<u64>,
     language_bar: RefCell<Option<LanguageBarRegistration>>,
@@ -193,9 +189,12 @@ impl Drop for CallbackGuard<'_> {
 }
 
 struct ContextState {
+    key: usize,
     _context: ITfContext,
     document_manager: Option<ITfDocumentMgr>,
-    context_id: String,
+    /// Monotonic candidate-window revision, independent of the engine
+    /// session's per-attach revision.
+    candidate_revision: u64,
     /// True while the backend holds a live session for this context.
     attached: bool,
     /// Last view reported by the backend.
@@ -223,13 +222,26 @@ impl SharedState {
         )
     }
 
+    fn is_active_context(&self, key: usize) -> bool {
+        self.active_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.key == key)
+    }
+
+    fn next_candidate_revision(&self) -> u64 {
+        let revision = self.candidate_revision.get().saturating_add(1);
+        self.candidate_revision.set(revision);
+        revision
+    }
+
     fn reconcile_input_mode(&self) {
         let generation = self.mode.generation();
         if generation == self.observed_mode_generation.get() {
             return;
         }
         self.observed_mode_generation.set(generation);
-        self.degrade_all();
+        self.degrade_all(false);
         tsf_debug(&format!(
             "input mode changed to {}",
             match self.mode.mode() {
@@ -255,7 +267,7 @@ impl SharedState {
                     health.generation
                 ));
             }
-            self.degrade_all();
+            self.degrade_all(false);
             self.generation.set(health.generation);
         }
     }
@@ -264,54 +276,38 @@ impl SharedState {
     /// composition: a live backend composition keeps its candidate state;
     /// an ended view hides the surface immediately.
     fn on_composition_terminated(&self, key: usize) {
-        let composing = self.composing(key);
-        let is_owner = self.candidate_owner.get() == Some(key);
-        if is_owner {
-            let mut visibility = self.candidate_visibility.get();
-            visibility.on_composition_terminated(composing);
-            self.candidate_visibility.set(visibility);
+        if !self.is_active_context(key) {
+            return;
         }
+        let composing = self.composing(key);
+        let mut visibility = self.candidate_visibility.get();
+        visibility.on_composition_terminated(composing);
+        self.candidate_visibility.set(visibility);
         if composing {
             return;
         }
-        let revision = self.cached_revision(key);
-        self.publish_ended_view(key, revision);
+        self.publish_ended_view(key);
         self.detach_context(key);
-        if is_owner {
-            self.candidate_owner.set(None);
-        }
         tsf_debug("host terminated an inactive composition; session detached");
     }
 
     /// Ends every live composition with its current pre-edit text and forgets
     /// the backend sessions, so the next key starts from a clean session.
-    fn degrade_all(&self) {
-        let live: Vec<usize> = self
-            .contexts
-            .borrow()
-            .iter()
-            .filter(|(_, state)| state.composing())
-            .map(|(key, _)| *key)
-            .collect();
-        let owner = self
-            .candidate_owner
-            .get()
-            .map(|key| (key, self.cached_revision(key)));
-        for key in live {
-            self.commit_preedit_literally(key);
-        }
-        for (_, state) in self.contexts.borrow_mut().iter_mut() {
-            state.attached = false;
-            state.view = None;
-            state.viewport = None;
-        }
-        if let Some((key, revision)) = owner {
-            self.publish_ended_view(key, revision);
+    fn degrade_all(&self, clear_context: bool) {
+        let key = self.active_context.borrow().as_ref().map(|state| state.key);
+        if let Some(key) = key {
+            if self.composing(key) {
+                self.commit_preedit_literally(key);
+            }
+            self.publish_ended_view(key);
+            self.detach_context(key);
+            if clear_context {
+                self.active_context.borrow_mut().take();
+            }
         }
         let mut visibility = self.candidate_visibility.get();
         visibility.on_service_focus_lost();
         self.candidate_visibility.set(visibility);
-        self.candidate_owner.set(None);
     }
 
     /// Ends one TSF-owned composition by inserting its pending pre-edit verbatim.
@@ -321,8 +317,8 @@ impl SharedState {
     /// insert the same text a second time.
     fn commit_preedit_literally(&self, key: usize) {
         let prepared = {
-            let contexts = self.contexts.borrow();
-            let Some(state) = contexts.get(&key) else {
+            let active = self.active_context.borrow();
+            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
                 return;
             };
             let Some(view) = state.view.as_ref() else {
@@ -364,37 +360,31 @@ impl SharedState {
         if !self.composing(key) {
             return;
         }
-        let revision = self.cached_revision(key);
         self.commit_preedit_literally(key);
-        self.publish_ended_view(key, revision);
+        self.publish_ended_view(key);
         self.forget_context(key);
         tsf_debug("key ended the composition; the host keeps the key");
     }
 
     /// Publishes the owning context's ended view so the candidate window
     /// hides with its composition.
-    fn publish_ended_view(&self, key: usize, revision: u64) {
-        let (context_id, is_owner) = {
-            let contexts = self.contexts.borrow();
-            let Some(state) = contexts.get(&key) else {
+    fn publish_ended_view(&self, key: usize) {
+        let revision = {
+            let active = self.active_context.borrow();
+            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
                 return;
             };
-            (
-                state.context_id.clone(),
-                self.candidate_owner.get() == Some(key),
-            )
+            state.candidate_revision
         };
         let Ok(mut snapshot) =
-            candidate_snapshot(&ended_view(revision), &context_id, ScreenRect::default())
+            candidate_snapshot(&ended_view(revision), revision, ScreenRect::default())
         else {
             return;
         };
-        if is_owner {
-            let mut visibility = self.candidate_visibility.get();
-            snapshot.visible = visibility.on_view_update(false);
-            self.candidate_visibility.set(visibility);
-            self.send_candidate_snapshot(snapshot);
-        }
+        let mut visibility = self.candidate_visibility.get();
+        snapshot.visible = visibility.on_view_update(false);
+        self.candidate_visibility.set(visibility);
+        self.send_candidate_snapshot(snapshot);
     }
 
     fn send_candidate_snapshot(&self, snapshot: CandidateSnapshot) {
@@ -404,34 +394,29 @@ impl SharedState {
     }
 
     fn on_document_focus(&self, focus: Option<&ITfDocumentMgr>) {
-        let Some(key) = self.candidate_owner.get() else {
-            return;
-        };
-        let matches_candidate_document = self
-            .contexts
-            .borrow()
-            .get(&key)
-            .and_then(|state| state.document_manager.as_ref())
-            .zip(focus)
-            .is_some_and(|(candidate, focused)| {
-                Interface::as_raw(candidate) == Interface::as_raw(focused)
+        let active =
+            self.active_context.borrow().as_ref().map(|state| {
+                (
+                    state.key,
+                    state.document_manager.as_ref().zip(focus).is_some_and(
+                        |(candidate, focused)| {
+                            Interface::as_raw(candidate) == Interface::as_raw(focused)
+                        },
+                    ),
+                )
             });
+        let matches_active_document = active.is_some_and(|(_, matches)| matches);
         let mut visibility = self.candidate_visibility.get();
-        visibility.on_document_focus(matches_candidate_document);
+        visibility.on_document_focus(matches_active_document);
         self.candidate_visibility.set(visibility);
-        if matches_candidate_document {
-            return;
+        if let Some((key, false)) = active {
+            self.degrade_all(true);
+            tsf_debug(&format!("document focus left active context {key:#x}"));
         }
-
-        let revision = self.cached_revision(key);
-        self.commit_preedit_literally(key);
-        self.publish_ended_view(key, revision);
-        self.detach_context(key);
-        self.candidate_owner.set(None);
     }
 
     fn on_service_focus_lost(&self) {
-        self.degrade_all();
+        self.degrade_all(true);
     }
 
     /// Forgets one backend session without a round trip.
@@ -440,7 +425,12 @@ impl SharedState {
     /// next key attaches a clean one and no request has to run on the key
     /// path just to end a composition.
     fn forget_context(&self, key: usize) {
-        if let Some(state) = self.contexts.borrow_mut().get_mut(&key) {
+        if let Some(state) = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| state.key == key)
+        {
             state.attached = false;
             state.view = None;
             state.viewport = None;
@@ -454,53 +444,49 @@ impl SharedState {
     /// full candidate list is the fallback, so navigation keys stay claimed
     /// and a numbered key still resolves.
     fn key_state(&self, key: usize) -> CompositionState {
-        self.contexts
-            .borrow()
-            .get(&key)
-            .map_or(CompositionState::default(), |state| {
-                let composing = state.composing();
-                let view = state.view.as_ref();
-                let viewport = state
-                    .viewport
-                    .as_ref()
-                    .filter(|viewport| view.is_some_and(|view| view.revision == viewport.revision));
-                match viewport {
-                    Some(viewport) => CompositionState {
-                        composing,
-                        page_ordinals: u16::try_from(viewport.visible_ids.len())
-                            .unwrap_or(u16::MAX),
-                        selected_ordinal: viewport
-                            .selected_id
-                            .and_then(|selected| {
-                                viewport.visible_ids.iter().position(|id| *id == selected)
-                            })
-                            .map_or(0, |index| u16::try_from(index + 1).unwrap_or(u16::MAX)),
-                    },
-                    None => CompositionState {
-                        composing,
-                        page_ordinals: view.map_or(0, |view| {
-                            u16::try_from(view.candidates.len()).unwrap_or(u16::MAX)
-                        }),
-                        selected_ordinal: 0,
-                    },
-                }
-            })
+        let active = self.active_context.borrow();
+        let Some(state) = active.as_ref().filter(|state| state.key == key) else {
+            return CompositionState::default();
+        };
+        let composing = state.composing();
+        let view = state.view.as_ref();
+        let viewport = state
+            .viewport
+            .as_ref()
+            .filter(|viewport| viewport.revision == state.candidate_revision);
+        match viewport {
+            Some(viewport) => CompositionState {
+                composing,
+                page_ordinals: u16::try_from(viewport.visible_ids.len()).unwrap_or(u16::MAX),
+                selected_ordinal: viewport
+                    .selected_id
+                    .and_then(|selected| viewport.visible_ids.iter().position(|id| *id == selected))
+                    .map_or(0, |index| u16::try_from(index + 1).unwrap_or(u16::MAX)),
+            },
+            None => CompositionState {
+                composing,
+                page_ordinals: view.map_or(0, |view| {
+                    u16::try_from(view.candidates.len()).unwrap_or(u16::MAX)
+                }),
+                selected_ordinal: 0,
+            },
+        }
     }
 
     /// Resolves one numbered candidate against the page the window shows.
     fn candidate_id_at_ordinal(&self, key: usize, ordinal: u16) -> Option<u32> {
-        self.contexts.borrow().get(&key).and_then(|state| {
-            let index = usize::from(ordinal).checked_sub(1)?;
-            let view = state.view.as_ref()?;
-            let viewport = state
-                .viewport
-                .as_ref()
-                .filter(|viewport| view.revision == viewport.revision);
-            match viewport {
-                Some(viewport) => viewport.visible_ids.get(index).copied(),
-                None => view.candidates.get(index).map(|candidate| candidate.id),
-            }
-        })
+        let active = self.active_context.borrow();
+        let state = active.as_ref().filter(|state| state.key == key)?;
+        let index = usize::from(ordinal).checked_sub(1)?;
+        let view = state.view.as_ref()?;
+        let viewport = state
+            .viewport
+            .as_ref()
+            .filter(|viewport| viewport.revision == state.candidate_revision);
+        match viewport {
+            Some(viewport) => viewport.visible_ids.get(index).copied(),
+            None => view.candidates.get(index).map(|candidate| candidate.id),
+        }
     }
 
     /// Applies one claimed host key.
@@ -532,142 +518,148 @@ impl SharedState {
 
     /// Pushes one navigation intent to the candidate window.
     fn forward_intent(&self, key: usize, nav: CandidateNav) {
-        let target = self.contexts.borrow().get(&key).map(|state| {
-            (
-                state.context_id.clone(),
-                state.view.as_ref().map_or(0, |view| view.revision),
-            )
-        });
-        let Some((context_id, revision)) = target else {
-            return;
+        let revision = {
+            let active = self.active_context.borrow();
+            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
+                return;
+            };
+            if state.view.is_none() {
+                return;
+            }
+            state.candidate_revision
         };
         if revision == 0 {
             return;
         }
         if let Some(transport) = self.transport.borrow().as_ref() {
-            let _ = transport.send_intent(CandidateIntent::new(context_id, revision, nav));
+            let _ = transport.send_intent(CandidateIntent::new(revision, nav));
         }
     }
 
     /// Drops one backend session and clears the cached view.
     fn detach_context(&self, key: usize) {
-        let context_id = self
-            .contexts
+        let attached = self
+            .active_context
             .borrow()
-            .get(&key)
-            .filter(|state| state.attached)
-            .map(|state| state.context_id.clone());
-        if let Some(context_id) = context_id {
+            .as_ref()
+            .is_some_and(|state| state.key == key && state.attached);
+        if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.request(&EngineRequest::Detach(DetachRequest { context_id }));
+                let _ = client.request(&EngineRequest::Detach);
             }
         }
-        if let Some(state) = self.contexts.borrow_mut().get_mut(&key) {
+        if let Some(state) = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| state.key == key)
+        {
             state.attached = false;
             state.view = None;
+            state.viewport = None;
         }
     }
 
-    /// Returns the backend context id, attaching a session on first use.
-    fn attach_context(&self, context: &ITfContext, key: usize) -> Option<String> {
-        if let Some(state) = self.contexts.borrow().get(&key) {
-            if state.attached {
-                return Some(state.context_id.clone());
-            }
+    /// Attaches the one engine session on first use.
+    fn attach_context(&self, context: &ITfContext, key: usize) -> bool {
+        self.ensure_context(context, key);
+        if self
+            .active_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.attached)
+        {
+            return true;
         }
-        let context_id = match self.ensure_context(context, key) {
-            Some(context_id) => context_id,
-            None => return None,
-        };
         let response = {
             let engine = self.engine.borrow();
-            let client = engine.as_ref()?;
+            let Some(client) = engine.as_ref() else {
+                return false;
+            };
             client.request(&EngineRequest::Attach(AttachRequest {
-                context_id: context_id.clone(),
                 profile_id: PROFILE_ID.to_owned(),
             }))
         };
         match response {
             Ok(EngineResponse::Update(update)) => {
                 self.store_view(key, update.view);
-                Some(context_id)
+                true
             }
             Ok(EngineResponse::Error(error)) => {
                 tsf_debug(&format!("attach rejected ({})", error.code));
-                None
+                false
             }
-            Ok(_) => None,
+            Ok(_) => false,
             Err(error) => {
                 tsf_debug(&format!("attach failed: {error}"));
-                None
+                false
             }
         }
     }
 
-    /// Inserts a pristine context entry when the context is new.
-    fn ensure_context(&self, context: &ITfContext, key: usize) -> Option<String> {
-        let mut contexts = self.contexts.borrow_mut();
-        if let Some(state) = contexts.get(&key) {
-            return Some(state.context_id.clone());
+    /// Replaces the prior TSF context before lazily activating a new one.
+    fn ensure_context(&self, context: &ITfContext, key: usize) {
+        if self.is_active_context(key) {
+            return;
         }
-        if contexts.len() >= MAX_CONTEXT_SESSIONS {
-            return None;
+        if self.active_context.borrow().is_some() {
+            self.degrade_all(true);
         }
-        let serial = self.context_serial.get().wrapping_add(1);
-        self.context_serial.set(serial);
         let state = ContextState {
+            key,
             _context: context.clone(),
             document_manager: unsafe { context.GetDocumentMgr() }.ok(),
-            context_id: format!("{}-{:08x}", self.client_id, serial),
+            candidate_revision: self.next_candidate_revision(),
             attached: false,
             view: None,
             viewport: None,
             composition: Rc::new(RefCell::new(CompositionSlot::default())),
         };
-        let context_id = state.context_id.clone();
-        contexts.insert(key, state);
-        Some(context_id)
+        self.active_context.borrow_mut().replace(state);
     }
 
     fn store_view(&self, key: usize, view: SessionView) {
-        if let Some(state) = self.contexts.borrow_mut().get_mut(&key) {
+        if let Some(state) = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| state.key == key)
+        {
             state.attached = true;
             state.view = Some(view);
         }
     }
 
-    fn cached_revision(&self, key: usize) -> u64 {
-        self.contexts
+    fn engine_revision(&self, key: usize) -> u64 {
+        self.active_context
             .borrow()
-            .get(&key)
+            .as_ref()
+            .filter(|state| state.key == key)
             .and_then(|state| state.view.as_ref())
             .map(|view| view.revision)
             .unwrap_or(0)
     }
 
     fn composing(&self, key: usize) -> bool {
-        self.contexts
+        self.active_context
             .borrow()
-            .get(&key)
+            .as_ref()
+            .filter(|state| state.key == key)
             .is_some_and(ContextState::composing)
     }
 
     /// Sends one input action and applies the resulting view.
     fn handle_action(&self, context: &ITfContext, key: usize, action: EngineAction) -> bool {
-        let Some(context_id) = self.attach_context(context, key) else {
+        if !self.attach_context(context, key) {
             return false;
-        };
-        let revision = self.cached_revision(key);
+        }
+        let revision = self.engine_revision(key);
         let response = {
             let engine = self.engine.borrow();
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            client.request(&EngineRequest::Input(InputRequest {
-                context_id,
-                revision,
-                action,
-            }))
+            client.request(&EngineRequest::Input(InputRequest { revision, action }))
         };
         match response {
             Ok(EngineResponse::Update(update)) => self.apply_view(key, update.view),
@@ -686,17 +678,14 @@ impl SharedState {
     /// Applies one backend view to the host composition and the candidate window.
     fn apply_view(&self, key: usize, view: SessionView) -> bool {
         let prepared = {
-            let contexts = self.contexts.borrow();
-            let Some(state) = contexts.get(&key) else {
+            let active = self.active_context.borrow();
+            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
                 return false;
             };
-            (
-                state._context.clone(),
-                Rc::clone(&state.composition),
-                state.context_id.clone(),
-            )
+            (state._context.clone(), Rc::clone(&state.composition))
         };
-        let (context, composition, context_id) = prepared;
+        let (context, composition) = prepared;
+        let candidate_revision = self.next_candidate_revision();
         let anchor = match edit_session::request_update(
             &context,
             self.thread_id.get(),
@@ -709,10 +698,17 @@ impl SharedState {
             Ok(anchor) => anchor,
             Err(error) => {
                 tsf_error("RequestEditSession", &error);
-                let revision = view.revision;
                 self.store_view(key, view);
+                if let Some(state) = self
+                    .active_context
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|state| state.key == key)
+                {
+                    state.candidate_revision = candidate_revision;
+                }
                 self.commit_preedit_literally(key);
-                self.publish_ended_view(key, revision);
+                self.publish_ended_view(key);
                 self.detach_context(key);
                 return false;
             }
@@ -724,17 +720,21 @@ impl SharedState {
             bottom: anchor.bottom,
         };
         let composing = view.composing;
-        let snapshot = candidate_snapshot(&view, &context_id, anchor).ok();
+        let snapshot = candidate_snapshot(&view, candidate_revision, anchor).ok();
         self.store_view(key, view);
+        if let Some(state) = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| state.key == key)
+        {
+            state.candidate_revision = candidate_revision;
+        }
         if let Some(mut snapshot) = snapshot {
             let mut visibility = self.candidate_visibility.get();
             snapshot.visible = visibility.on_view_update(composing);
             self.candidate_visibility.set(visibility);
-            self.candidate_owner.set(Some(key));
             self.send_candidate_snapshot(snapshot);
-            if !composing && self.candidate_owner.get() == Some(key) {
-                self.candidate_owner.set(None);
-            }
         }
         true
     }
@@ -765,19 +765,10 @@ impl SharedState {
     /// A viewport for an older revision is dropped: the window reports the
     /// page it shows, and only that page can resolve a key.
     fn apply_viewport(&self, viewport: CandidateViewport) {
-        let mut contexts = self.contexts.borrow_mut();
-        let Some(state) = contexts
-            .values_mut()
-            .find(|state| state.context_id == viewport.context_id)
-        else {
-            return;
-        };
-        if state
-            .view
-            .as_ref()
-            .is_some_and(|view| view.revision == viewport.revision)
-        {
-            state.viewport = Some(viewport);
+        if let Some(state) = self.active_context.borrow_mut().as_mut() {
+            if state.candidate_revision == viewport.revision && state.view.is_some() {
+                state.viewport = Some(viewport);
+            }
         }
     }
 
@@ -801,35 +792,27 @@ impl SharedState {
     }
 
     fn apply_candidate_action(&self, action: CandidateAction) {
-        let (context_id, revision, engine_action) = match action {
+        let (revision, engine_action) = match action {
             CandidateAction::Select {
-                context_id,
                 revision,
                 candidate_id,
-            } => (
-                context_id,
-                revision,
-                EngineAction::CommitCandidateId { candidate_id },
-            ),
-            CandidateAction::Cancel {
-                context_id,
-                revision,
-            } => (context_id, revision, EngineAction::Cancel),
+            } => (revision, EngineAction::CommitCandidateId { candidate_id }),
+            CandidateAction::Cancel { revision } => (revision, EngineAction::Cancel),
         };
-        // The action names the revision the window rendered, so it applies
-        // only while that revision is still the one this context shows. A
-        // click that lost the race with a key event arrives after the
-        // composition is gone and would otherwise revive it.
-        let key = self.contexts.borrow().iter().find_map(|(key, state)| {
-            let current = state.attached
-                && state
-                    .view
-                    .as_ref()
-                    .is_some_and(|view| view.revision == revision && view.composing);
-            (state.context_id == context_id && current).then_some(*key)
-        });
-        let Some(key) = key else {
-            tsf_debug("candidate action dropped; the context no longer shows it");
+        // The action names the candidate snapshot the window rendered. Its
+        // revision must still be current, even though only one context exists:
+        // UI messages can arrive after a later key has replaced the view.
+        let target = {
+            let active = self.active_context.borrow();
+            active.as_ref().and_then(|state| {
+                let current = state.attached
+                    && state.candidate_revision == revision
+                    && state.view.as_ref().is_some_and(|view| view.composing);
+                current.then(|| (state.key, state.view.as_ref().map(|view| view.revision)))
+            })
+        };
+        let Some((key, Some(engine_revision))) = target else {
+            tsf_debug("candidate action dropped; the active view has changed");
             return;
         };
         let response = {
@@ -838,8 +821,7 @@ impl SharedState {
                 return;
             };
             client.request(&EngineRequest::Input(InputRequest {
-                context_id,
-                revision,
+                revision: engine_revision,
                 action: engine_action,
             }))
         };
@@ -859,21 +841,7 @@ impl SharedState {
     /// Drops every backend session and takes the candidate surface off
     /// screen, so a stopped text service cannot leave a window behind.
     fn detach_all(&self) {
-        let keys: Vec<usize> = self.contexts.borrow().keys().copied().collect();
-        let owner = self
-            .candidate_owner
-            .get()
-            .map(|key| (key, self.cached_revision(key)));
-        for key in keys {
-            self.detach_context(key);
-        }
-        if let Some((key, revision)) = owner {
-            self.publish_ended_view(key, revision);
-        }
-        let mut visibility = self.candidate_visibility.get();
-        visibility.hide();
-        self.candidate_visibility.set(visibility);
-        self.candidate_owner.set(None);
+        self.degrade_all(true);
     }
 
     fn install_language_bar(

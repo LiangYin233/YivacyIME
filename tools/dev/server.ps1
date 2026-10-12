@@ -9,7 +9,7 @@
     with the thin `yivacy-server` process that serves it over the engine
     channel, then restarts that process. The TSF bridge and the candidate window
     are not touched: the bridge reconnects to the new process on its own and
-    re-attaches document contexts on the next key.
+    attaches a fresh active session on the next key.
 
     The built binary is copied into artifacts\, the single runtime location for
     the product. A running server locks its own executable, so the previous

@@ -17,7 +17,7 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
     let path = temporary_path("diagnostic", "yaml");
     let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n词 ci 3\n词 ci 7\n坏 invalid! 2\n缺少列\n";
     std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
+    let mut report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
     assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 7);
     assert_eq!(report.manifest.entry_count, 1);
     assert_eq!(report.manifest.warning_count, 1);
@@ -30,6 +30,11 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
         .diagnostics
         .iter()
         .all(|diagnostic| !diagnostic.message.contains("invalid!")));
+    report
+        .diagnostics
+        .retain(|diagnostic| diagnostic.severity == DiagnosticSeverity::Warning);
+    assert!(!report.has_errors(false));
+    assert!(report.has_errors(true));
     let _ = std::fs::remove_file(path);
 }
 
@@ -55,5 +60,20 @@ fn rime_import_honors_custom_column_order_and_lowercases_codes() {
     assert_eq!(report.dictionary.lookup("ci", 9)[0].text, "词");
     assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 4);
     assert!(report.diagnostics.is_empty());
+    for (columns, diagnostic) in [
+        ("[text, code, 1, weight]", "columns_must_be_strings"),
+        ("text", "columns_must_be_sequence"),
+        ("[text, code, code]", "columns_contain_duplicate_field"),
+    ] {
+        let contents = format!("---\nname: fixture\ncolumns: {columns}\n...\n词\tci\t7\t100\n");
+        std::fs::write(&path, contents).expect("invalid column fixture should write");
+        let report = import_rime_path(&path, "pinyin").expect("header should produce diagnostics");
+        assert_eq!(report.manifest.entry_count, 0);
+        assert!(report.has_errors(false));
+        assert!(report
+            .diagnostics
+            .iter()
+            .any(|item| item.message == diagnostic));
+    }
     let _ = std::fs::remove_file(path);
 }

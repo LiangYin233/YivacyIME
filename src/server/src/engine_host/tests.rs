@@ -12,9 +12,8 @@ use yivacy_engine::{
     MemoryDictionary, Modifiers,
 };
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse,
-    ErrorResponse, HelloRequest, InputRequest, KeyModifiers, KeyStrokeView, SessionView,
-    ENGINE_PROTOCOL_VERSION,
+    error_code, AttachRequest, EngineAction, EngineRequest, EngineResponse, ErrorResponse,
+    HelloRequest, InputRequest, KeyModifiers, KeyStrokeView, SessionView, ENGINE_PROTOCOL_VERSION,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -115,7 +114,6 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
     let attached = update(backend.handle(
         1,
         EngineRequest::Attach(AttachRequest {
-            context_id: "context-1".to_owned(),
             profile_id: "pinyin".to_owned(),
         }),
     ));
@@ -125,7 +123,6 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
         view = update(backend.handle(
             1,
             EngineRequest::Input(InputRequest {
-                context_id: "context-1".to_owned(),
                 revision: revision as u64,
                 action: EngineAction::Key(KeyStrokeView::text(key)),
             }),
@@ -181,7 +178,7 @@ fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
     })
     .expect("a verified pack loads");
     backend.handle(1, hello());
-    update(backend.handle(1, attach("ctx-1")));
+    update(backend.handle(1, attach()));
     assert_eq!(backend.status().session_count, 1);
 
     let teardown = backend.shutdown();
@@ -230,19 +227,14 @@ fn hello() -> EngineRequest {
     })
 }
 
-fn attach(context_id: &str) -> EngineRequest {
+fn attach() -> EngineRequest {
     EngineRequest::Attach(AttachRequest {
-        context_id: context_id.to_owned(),
         profile_id: "pinyin".to_owned(),
     })
 }
 
-fn input(context_id: &str, revision: u64, action: EngineAction) -> EngineRequest {
-    EngineRequest::Input(InputRequest {
-        context_id: context_id.to_owned(),
-        revision,
-        action,
-    })
+fn input(revision: u64, action: EngineAction) -> EngineRequest {
+    EngineRequest::Input(InputRequest { revision, action })
 }
 
 fn view_of(response: EngineResponse) -> SessionView {
@@ -254,7 +246,7 @@ fn view_of(response: EngineResponse) -> SessionView {
 
 fn code_of(response: EngineResponse) -> u32 {
     match response {
-        EngineResponse::Error(ErrorResponse { code, .. }) => code,
+        EngineResponse::Error(ErrorResponse { code }) => code,
         other => panic!("expected an error, got {other:?}"),
     }
 }
@@ -296,7 +288,7 @@ fn mismatched_protocol_version_is_rejected_without_registering() {
 fn attach_then_input_advances_the_session_revision() {
     let mut host = host();
     host.handle(1, hello());
-    let attached = view_of(host.handle(1, attach("ctx-1")));
+    let attached = view_of(host.handle(1, attach()));
     assert_eq!(attached.revision, 0);
     assert!(!attached.composing);
     assert_eq!(host.session_count(), 1);
@@ -305,16 +297,12 @@ fn attach_then_input_advances_the_session_revision() {
     for ch in ['s', 'h', 'u'] {
         let update = view_of(host.handle(
             1,
-            input(
-                "ctx-1",
-                revision,
-                EngineAction::Key(KeyStrokeView::text(ch)),
-            ),
+            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
         ));
         revision = update.revision;
         assert!(update.composing);
     }
-    let view = view_of(host.handle(1, input("ctx-1", revision, EngineAction::Commit)));
+    let view = view_of(host.handle(1, input(revision, EngineAction::Commit)));
     assert!(view.end_composition);
     assert_eq!(
         view.commit_utf16,
@@ -323,44 +311,41 @@ fn attach_then_input_advances_the_session_revision() {
 }
 
 #[test]
-fn stale_revision_unknown_context_and_unknown_connection_are_reported() {
+fn stale_revision_missing_session_and_unknown_connection_are_reported() {
     let mut host = host();
     host.handle(1, hello());
-    host.handle(1, attach("ctx-1"));
+    host.handle(1, attach());
 
     assert_eq!(
-        code_of(host.handle(3, input("ctx-1", 0, EngineAction::Commit))),
+        code_of(host.handle(3, input(0, EngineAction::Commit))),
         error_code::HELLO_REQUIRED
     );
     assert_eq!(
-        code_of(host.handle(1, input("ctx-1", 99, EngineAction::Commit))),
+        code_of(host.handle(1, input(99, EngineAction::Commit))),
         error_code::STALE_REVISION
     );
+    assert_eq!(host.handle(1, EngineRequest::Detach), EngineResponse::Ack);
     assert_eq!(
-        code_of(host.handle(1, input("ctx-2", 0, EngineAction::Commit))),
-        error_code::UNKNOWN_CONTEXT
+        code_of(host.handle(1, input(0, EngineAction::Commit))),
+        error_code::NO_ACTIVE_SESSION
     );
 }
 
 #[test]
-fn reattaching_a_context_resets_it_to_an_idle_session() {
+fn reattaching_resets_the_single_active_session() {
     let mut host = host();
     host.handle(1, hello());
-    host.handle(1, attach("ctx-1"));
+    host.handle(1, attach());
     let mut revision = 0;
     for ch in ['s', 'h', 'u'] {
         revision = view_of(host.handle(
             1,
-            input(
-                "ctx-1",
-                revision,
-                EngineAction::Key(KeyStrokeView::text(ch)),
-            ),
+            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
         ))
         .revision;
     }
     assert_eq!(revision, 3);
-    let reattached = view_of(host.handle(1, attach("ctx-1")));
+    let reattached = view_of(host.handle(1, attach()));
     assert_eq!(reattached.revision, 0);
     assert!(!reattached.composing);
     assert_eq!(host.session_count(), 1);
@@ -370,20 +355,16 @@ fn reattaching_a_context_resets_it_to_an_idle_session() {
 fn candidate_id_commit_targets_a_candidate_in_the_list() {
     let mut host = host();
     host.handle(1, hello());
-    host.handle(1, attach("ctx-1"));
+    host.handle(1, attach());
     let mut revision = 0;
     for ch in ['s', 'h', 'u'] {
         revision = view_of(host.handle(
             1,
-            input(
-                "ctx-1",
-                revision,
-                EngineAction::Key(KeyStrokeView::text(ch)),
-            ),
+            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
         ))
         .revision;
     }
-    let cancelled = view_of(host.handle(1, input("ctx-1", revision, EngineAction::Cancel)));
+    let cancelled = view_of(host.handle(1, input(revision, EngineAction::Cancel)));
     assert!(!cancelled.composing);
 
     revision = cancelled.revision;
@@ -391,11 +372,7 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
     for ch in ['s', 'h', 'u'] {
         let view = view_of(host.handle(
             1,
-            input(
-                "ctx-1",
-                revision,
-                EngineAction::Key(KeyStrokeView::text(ch)),
-            ),
+            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
         ));
         revision = view.revision;
         candidates = view.candidates;
@@ -405,18 +382,13 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
     let candidate_id = candidates.first().expect("candidate list").id;
     let committed = view_of(host.handle(
         1,
-        input(
-            "ctx-1",
-            revision,
-            EngineAction::CommitCandidateId { candidate_id },
-        ),
+        input(revision, EngineAction::CommitCandidateId { candidate_id }),
     ));
     assert!(committed.end_composition);
     assert_eq!(
         code_of(host.handle(
             1,
             input(
-                "ctx-1",
                 committed.revision,
                 EngineAction::CommitCandidateId {
                     candidate_id: 9_999
@@ -428,45 +400,50 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
 }
 
 #[test]
-fn a_repeated_hello_releases_only_the_sessions_of_that_client() {
+fn repeating_hello_releases_only_the_callers_active_session() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(2, hello());
-    host.handle(1, attach("ctx-1"));
-    host.handle(2, attach("ctx-2"));
-    assert_eq!(host.session_count(), 2);
+    host.handle(1, attach());
+    host.handle(2, attach());
+    assert_eq!(host.session_count(), 1);
 
-    // A client that restarts reuses its identity, so the new registration
-    // releases the sessions it left behind; the other client keeps its own.
+    // The second client owns the only session. Re-registering the first client
+    // must not release another connection's active session.
     host.handle(1, hello());
     assert_eq!(host.session_count(), 1);
     assert_eq!(
-        code_of(host.handle(1, input("ctx-1", 0, EngineAction::Commit))),
-        error_code::UNKNOWN_CONTEXT
+        code_of(host.handle(1, input(0, EngineAction::Commit))),
+        error_code::NO_ACTIVE_SESSION
     );
-    let revision = view_of(host.handle(
-        2,
-        input("ctx-2", 0, EngineAction::Key(KeyStrokeView::text('a'))),
-    ))
-    .revision;
+    let revision =
+        view_of(host.handle(2, input(0, EngineAction::Key(KeyStrokeView::text('a'))))).revision;
     assert_eq!(revision, 1);
     assert_eq!(host.status().clients.len(), 2);
 }
 
 #[test]
-fn a_context_cannot_be_attached_by_another_connection() {
+fn attaching_from_another_connection_takes_over_the_single_session() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(2, hello());
     assert!(matches!(
-        host.handle(1, attach("ctx-shared")),
+        host.handle(1, attach()),
         EngineResponse::Update(_)
     ));
-    assert_eq!(
-        code_of(host.handle(2, attach("ctx-shared"))),
-        error_code::INVALID_INPUT
-    );
+    assert!(matches!(
+        host.handle(2, attach()),
+        EngineResponse::Update(_)
+    ));
     assert_eq!(host.session_count(), 1);
+    assert_eq!(
+        code_of(host.handle(1, input(0, EngineAction::Commit))),
+        error_code::NO_ACTIVE_SESSION
+    );
+    assert!(matches!(
+        host.handle(2, input(0, EngineAction::Key(KeyStrokeView::text('s')))),
+        EngineResponse::Update(_)
+    ));
 }
 
 #[test]
@@ -487,33 +464,20 @@ fn shutdown_requires_a_registered_client() {
 fn detach_removes_the_session_once() {
     let mut host = host();
     host.handle(1, hello());
-    host.handle(1, attach("ctx-1"));
+    host.handle(1, attach());
     assert!(matches!(
-        host.handle(
-            1,
-            EngineRequest::Detach(DetachRequest {
-                context_id: "ctx-1".to_owned()
-            })
-        ),
+        host.handle(1, EngineRequest::Detach),
         EngineResponse::Ack
     ));
     assert_eq!(host.session_count(), 0);
-    assert_eq!(
-        code_of(host.handle(
-            1,
-            EngineRequest::Detach(DetachRequest {
-                context_id: "ctx-1".to_owned()
-            })
-        )),
-        error_code::UNKNOWN_CONTEXT
-    );
+    assert_eq!(host.handle(1, EngineRequest::Detach), EngineResponse::Ack);
 }
 
 #[test]
 fn requests_before_hello_are_rejected() {
     let mut host = host();
     assert_eq!(
-        code_of(host.handle(1, attach("ctx-1"))),
+        code_of(host.handle(1, attach())),
         error_code::HELLO_REQUIRED
     );
     assert_eq!(host.session_count(), 0);
@@ -540,11 +504,8 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     .unwrap();
     backend.handle(1, hello());
     backend.handle(2, hello());
-    update(backend.handle(1, attach("ctx-1")));
-    update(backend.handle(
-        1,
-        input("ctx-1", 0, EngineAction::Key(KeyStrokeView::text('s'))),
-    ));
+    update(backend.handle(1, attach()));
+    update(backend.handle(1, input(0, EngineAction::Key(KeyStrokeView::text('s')))));
     let config = runtime_config(&["custom"]);
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(config)),
@@ -582,7 +543,7 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
     })
     .unwrap();
     backend.handle(1, hello());
-    update(backend.handle(1, attach("ctx-1")));
+    update(backend.handle(1, attach()));
     assert!(matches!(
         backend.handle(1, EngineRequest::Apply(runtime_config(&["missing"]))),
         EngineResponse::Error(_)
@@ -591,11 +552,7 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
     assert_eq!(backend.status().session_count, 1);
     assert!(root.read_runtime_config().unwrap().is_none());
     assert!(
-        update(backend.handle(
-            1,
-            input("ctx-1", 0, EngineAction::Key(KeyStrokeView::text('s')))
-        ))
-        .composing
+        update(backend.handle(1, input(0, EngineAction::Key(KeyStrokeView::text('s'))))).composing
     );
     backend.handle(2, hello());
     assert_eq!(
@@ -657,7 +614,7 @@ fn internal_error_codes_match_the_wire_mirror() {
     assert_eq!(ErrorCode::InvalidInput.as_u32(), error_code::INVALID_INPUT);
     assert_eq!(
         ErrorCode::InvalidHandle.as_u32(),
-        error_code::UNKNOWN_CONTEXT
+        error_code::NO_ACTIVE_SESSION
     );
     assert_eq!(
         ErrorCode::AbiMismatch.as_u32(),

@@ -305,7 +305,7 @@ macro_rules! yivacy_tests {
             assert_eq!(view.cursor_utf16, 3);
             // The document write is the same pre-edit, so ending a composition never
             // loses what the user typed, and the surface hides with it.
-            let snapshot = candidate_snapshot(&view, "ctx-1", ScreenRect::default())
+            let snapshot = candidate_snapshot(&view, view.revision, ScreenRect::default())
                 .expect("a literal commit publishes");
             assert!(!snapshot.visible);
 
@@ -361,7 +361,7 @@ macro_rules! yivacy_tests {
             let view = ended_view(4);
             assert!(view.validate().is_ok());
             let snapshot =
-                candidate_snapshot(&view, "ctx-1", ScreenRect::default()).expect("an ended view publishes");
+                candidate_snapshot(&view, view.revision, ScreenRect::default()).expect("an ended view publishes");
             assert!(!snapshot.visible);
             assert!(snapshot.candidates.is_empty());
             assert_eq!(snapshot.revision, 4);
@@ -371,7 +371,7 @@ macro_rules! yivacy_tests {
         fn candidate_snapshot_preserves_revision_ids_anchor_and_visibility() {
             let snapshot = candidate_snapshot(
                 &view(true, vec![candidate(4, 1, "书"), candidate(5, 2, "数")]),
-                "ctx-1",
+                7,
                 ScreenRect {
                     left: 10,
                     top: 20,
@@ -385,12 +385,12 @@ macro_rules! yivacy_tests {
             assert_eq!(snapshot.candidates[0].id, 4);
             assert_eq!(snapshot.anchor.bottom, 40);
 
-            let empty_page = candidate_snapshot(&view(true, Vec::new()), "ctx-1", ScreenRect::default())
+            let empty_page = candidate_snapshot(&view(true, Vec::new()), 7, ScreenRect::default())
                 .expect("empty page should validate");
             assert!(empty_page.visible, "an empty page still shows the surface");
             assert!(empty_page.candidates.is_empty());
 
-            let ended = candidate_snapshot(&view(false, Vec::new()), "ctx-1", ScreenRect::default())
+            let ended = candidate_snapshot(&view(false, Vec::new()), 7, ScreenRect::default())
                 .expect("ended composition should validate");
             assert!(!ended.visible);
         }
@@ -421,11 +421,6 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_snapshot_rejects_an_invalid_context_id() {
-            assert!(candidate_snapshot(&view(true, Vec::new()), "ctx 1", ScreenRect::default()).is_err());
-        }
-
-        #[test]
         fn cached_state_is_only_valid_for_the_same_live_connection() {
             assert!(!connection_changed(3, 3, true));
             assert!(connection_changed(3, 3, false));
@@ -440,8 +435,8 @@ macro_rules! yivacy_tests {
         use std::sync::mpsc;
         use std::time::Instant;
         use yivacy_ipc::engine::{
-            decode_engine_request, encode_engine_response, EngineStatus, HelloResponse, SessionView,
-            StatusResponse, UpdateResponse,
+            decode_engine_request, encode_engine_response, EngineStatus, HelloResponse,
+            StatusResponse,
         };
 
         static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);
@@ -500,32 +495,18 @@ macro_rules! yivacy_tests {
 
         fn hello_required() -> EngineResponse {
             EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                context_id: None,
                 code: error_code::HELLO_REQUIRED,
             })
         }
 
         #[test]
-        fn mismatched_response_type_or_context_is_rejected() {
+        fn mismatched_response_type_is_rejected() {
             let input = EngineRequest::Input(yivacy_ipc::engine::InputRequest {
-                context_id: "context-a".to_owned(),
                 revision: 1,
                 action: yivacy_ipc::engine::EngineAction::Backspace,
             });
-            let wrong_context = EngineResponse::Update(UpdateResponse {
-                context_id: "context-b".to_owned(),
-                view: SessionView {
-                    revision: 2,
-                    composing: false,
-                    preedit_utf16: Vec::new(),
-                    cursor_utf16: 0,
-                    commit_utf16: None,
-                    end_composition: false,
-                    candidates: Vec::new(),
-                },
-            });
             assert!(matches!(
-                validate_response(&input, wrong_context),
+                validate_response(&input, EngineResponse::Ack),
                 Err(EngineClientError::Contract(_))
             ));
             assert!(matches!(
@@ -909,7 +890,6 @@ macro_rules! yivacy_tests {
         fn snapshot(revision: u64) -> CandidateSnapshot {
             CandidateSnapshot {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                context_id: "ctx-1".to_owned(),
                 revision,
                 visible: true,
                 anchor: ScreenRect {
@@ -953,7 +933,7 @@ macro_rules! yivacy_tests {
                 other => panic!("unexpected frame {other:?}"),
             }
 
-            let intent = CandidateIntent::new("ctx-1".to_owned(), 2, CandidateNav::Move { delta: 1 });
+            let intent = CandidateIntent::new(2, CandidateNav::Move { delta: 1 });
             assert!(transport.send_intent(intent.clone()));
             assert_eq!(
                 ui.receive(),
@@ -968,7 +948,6 @@ macro_rules! yivacy_tests {
                 counter.fetch_add(1, Ordering::SeqCst);
             });
             let action = CandidateAction::Select {
-                context_id: "ctx-1".to_owned(),
                 revision: 2,
                 candidate_id: 4,
             };
@@ -981,7 +960,6 @@ macro_rules! yivacy_tests {
             assert!(transport.drain_actions().is_empty());
 
             let viewport = CandidateViewport {
-                context_id: "ctx-1".to_owned(),
                 revision: 2,
                 page_index: 0,
                 page_count: 1,
@@ -1068,7 +1046,6 @@ macro_rules! yivacy_tests {
             let started = Instant::now();
             for index in 0..64 {
                 let mut value = snapshot(index + 1);
-                value.context_id = format!("ctx-{index:03}");
                 value.candidates = large_candidates.clone();
                 let _ = transport.send_snapshot(value);
             }
@@ -1089,7 +1066,6 @@ macro_rules! yivacy_tests {
 
             for candidate_id in 0..33 {
                 let action = CandidateAction::Select {
-                    context_id: "ctx-1".to_owned(),
                     revision: 1,
                     candidate_id,
                 };
@@ -1117,7 +1093,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn viewport_updates_for_one_context_merge_to_the_latest_value() {
+        fn viewport_updates_merge_to_the_latest_revision() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());
             let (transport, _) = CandidateTransport::start_at(&name).expect("client starts");
@@ -1126,7 +1102,6 @@ macro_rules! yivacy_tests {
             for revision in 1..=3 {
                 ui.send(CandidateMessage::Viewport {
                     viewport: CandidateViewport {
-                        context_id: "ctx-1".to_owned(),
                         revision,
                         page_index: 0,
                         page_count: 1,
@@ -1152,7 +1127,7 @@ macro_rules! yivacy_tests {
                 QueuePush::Accepted
             );
 
-            let intent = CandidateIntent::new("ctx-1".to_owned(), 3, CandidateNav::Move { delta: 1 });
+            let intent = CandidateIntent::new(3, CandidateNav::Move { delta: 1 });
             assert_eq!(queue.push_intent(intent.clone()), QueuePush::Accepted);
 
             // Same revision geometry changes after an intent must remain after it.
@@ -1178,11 +1153,11 @@ macro_rules! yivacy_tests {
                 Some(OutboundMessage::Snapshot(value)) if *value == geometry_update
             ));
 
-            // A visibility transition and a revision reset are both delivered rather
-            // than folded into the newest visible snapshot.
+            // Visibility transitions remain ordering boundaries rather than being
+            // folded into the newest visible snapshot.
             let mut hidden = snapshot(4);
             hidden.visible = false;
-            let reset = snapshot(1);
+            let resumed = snapshot(5);
             assert_eq!(
                 queue.push_snapshot(Arc::new(snapshot(4))),
                 QueuePush::Accepted
@@ -1192,7 +1167,7 @@ macro_rules! yivacy_tests {
                 QueuePush::Accepted
             );
             assert_eq!(
-                queue.push_snapshot(Arc::new(reset.clone())),
+                queue.push_snapshot(Arc::new(resumed.clone())),
                 QueuePush::Accepted
             );
             assert!(matches!(
@@ -1205,7 +1180,7 @@ macro_rules! yivacy_tests {
             ));
             assert!(matches!(
                 queue.pop(&stop, &disconnected),
-                Some(OutboundMessage::Snapshot(value)) if *value == reset
+                Some(OutboundMessage::Snapshot(value)) if *value == resumed
             ));
         }
 
@@ -1215,7 +1190,6 @@ macro_rules! yivacy_tests {
             for revision in 1..=32 {
                 assert_eq!(
                     queue.push_intent(CandidateIntent::new(
-                        "ctx-1".to_owned(),
                         revision,
                         CandidateNav::Move { delta: 1 },
                     )),

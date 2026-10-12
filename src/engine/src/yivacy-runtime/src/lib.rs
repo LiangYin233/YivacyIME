@@ -44,7 +44,7 @@ impl Engine {
         self
     }
 
-    /// Opens one session per TSF document context, pinned to the caller thread.
+    /// Opens the single active session, pinned to the caller thread.
     pub fn new_session(&self, profile_id: &str) -> Result<Session, YivacyError> {
         let profile = InputProfile::builtin(profile_id)?;
         Ok(Session {

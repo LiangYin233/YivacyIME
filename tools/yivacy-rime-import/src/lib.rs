@@ -55,15 +55,9 @@ pub struct RimeImportReport {
 
 impl RimeImportReport {
     pub fn has_errors(&self, strict: bool) -> bool {
-        strict
-            && self
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.severity != DiagnosticSeverity::Warning)
-            || self
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        self.diagnostics
+            .iter()
+            .any(|diagnostic| strict || diagnostic.severity == DiagnosticSeverity::Error)
     }
 
     /// Returns the SHA-256 of the stable manifest JSON representation.
@@ -334,17 +328,34 @@ fn parse_rime_header(
             });
         }
     }
-    let columns = mapping
-        .get(serde_yaml::Value::String("columns".to_owned()))
-        .and_then(serde_yaml::Value::as_sequence)
-        .map(|values| {
-            values
+    let columns = match mapping.get(serde_yaml::Value::String("columns".to_owned())) {
+        None => vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()],
+        Some(value) => {
+            let Some(values) = value.as_sequence() else {
+                diagnostics.push(ImportDiagnostic {
+                    file: file.to_owned(),
+                    line: 1,
+                    severity: DiagnosticSeverity::Error,
+                    message: "columns_must_be_sequence".to_owned(),
+                });
+                return None;
+            };
+            let Some(columns) = values
                 .iter()
-                .filter_map(serde_yaml::Value::as_str)
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()]);
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+            else {
+                diagnostics.push(ImportDiagnostic {
+                    file: file.to_owned(),
+                    line: 1,
+                    severity: DiagnosticSeverity::Error,
+                    message: "columns_must_be_strings".to_owned(),
+                });
+                return None;
+            };
+            columns
+        }
+    };
     if columns.is_empty()
         || columns
             .iter()
@@ -355,6 +366,15 @@ fn parse_rime_header(
             line: 1,
             severity: DiagnosticSeverity::Error,
             message: "columns_contain_unknown_field".to_owned(),
+        });
+        return None;
+    }
+    if columns.iter().collect::<BTreeSet<_>>().len() != columns.len() {
+        diagnostics.push(ImportDiagnostic {
+            file: file.to_owned(),
+            line: 1,
+            severity: DiagnosticSeverity::Error,
+            message: "columns_contain_duplicate_field".to_owned(),
         });
         return None;
     }

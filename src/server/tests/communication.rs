@@ -105,7 +105,6 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         exchange(
             &mut bridge,
             EngineRequest::Attach(AttachRequest {
-                context_id: "ctx-1".into(),
                 profile_id: "pinyin".into(),
             })
         ),

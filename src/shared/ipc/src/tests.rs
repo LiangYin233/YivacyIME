@@ -5,7 +5,6 @@ macro_rules! yivacy_tests {
         fn snapshot(revision: u64) -> CandidateSnapshot {
             CandidateSnapshot {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                context_id: "ctx-1".to_owned(),
                 revision,
                 visible: true,
                 anchor: ScreenRect {
@@ -29,7 +28,6 @@ macro_rules! yivacy_tests {
             let encoded = encode_candidate_snapshot(&snapshot).expect("snapshot should encode");
             assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), snapshot);
             let action = CandidateAction::Select {
-                context_id: "ctx-1".to_owned(),
                 revision: 7,
                 candidate_id: 42,
             };
@@ -40,7 +38,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn candidate_protocol_rejects_bad_ordinals_and_zero_revisions() {
             let action = CandidateAction::Cancel {
-                context_id: "ctx-1".to_owned(),
                 revision: 0,
             };
             assert_eq!(
@@ -53,15 +50,6 @@ macro_rules! yivacy_tests {
                 bad.validate(),
                 Err(ProtocolErrorCode::InvalidCandidateSnapshot)
             );
-        }
-
-        #[test]
-        fn context_ids_reject_path_and_punctuation_bytes() {
-            assert!(validate_context_id("ctx-01ab_CD-2"));
-            assert!(!validate_context_id(""));
-            assert!(!validate_context_id("ctx/1"));
-            assert!(!validate_context_id("ctx.1"));
-            assert!(!validate_context_id(&"c".repeat(MAX_CONTEXT_ID_BYTES + 1)));
         }
 
         #[test]
@@ -89,7 +77,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn viewport_requires_a_numbered_page_and_a_visible_selection() {
             let good = CandidateViewport {
-                context_id: "ctx-1".to_owned(),
                 revision: 3,
                 page_index: 0,
                 page_count: 1,
@@ -128,22 +115,16 @@ macro_rules! yivacy_tests {
                     snapshot: snapshot(2),
                 },
                 CandidateMessage::Intent {
-                    intent: CandidateIntent::new(
-                        "ctx-1".to_owned(),
-                        2,
-                        CandidateNav::Move { delta: 1 },
-                    ),
+                    intent: CandidateIntent::new(2, CandidateNav::Move { delta: 1 }),
                 },
                 CandidateMessage::SettingsOpen,
                 CandidateMessage::Action {
                     action: CandidateAction::Cancel {
-                        context_id: "ctx-1".to_owned(),
                         revision: 2,
                     },
                 },
                 CandidateMessage::Viewport {
                     viewport: CandidateViewport {
-                        context_id: "ctx-1".to_owned(),
                         revision: 2,
                         page_index: 0,
                         page_count: 1,
@@ -169,11 +150,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn an_intent_without_movement_is_rejected() {
             let message = CandidateMessage::Intent {
-                intent: CandidateIntent::new(
-                    "ctx-1".to_owned(),
-                    2,
-                    CandidateNav::Move { delta: 0 },
-                ),
+                intent: CandidateIntent::new(2, CandidateNav::Move { delta: 0 }),
             };
             assert_eq!(
                 message.validate(),
@@ -204,17 +181,13 @@ macro_rules! yivacy_tests {
         #[test]
         fn request_and_response_frames_round_trip() {
             let request = EngineRequest::Input(InputRequest {
-                context_id: "ab12-00000000000000ff".to_owned(),
                 revision: 3,
                 action: EngineAction::Key(KeyStrokeView::text('s')),
             });
             let encoded = encode_engine_request(&request).expect("request should encode");
             assert_eq!(decode_engine_request(&encoded).unwrap(), request);
 
-            let response = EngineResponse::Update(UpdateResponse {
-                context_id: "ab12-00000000000000ff".to_owned(),
-                view: view(),
-            });
+            let response = EngineResponse::Update(UpdateResponse { view: view() });
             let encoded = encode_engine_response(&response).expect("response should encode");
             assert_eq!(decode_engine_response(&encoded).unwrap(), response);
         }
@@ -265,7 +238,6 @@ macro_rules! yivacy_tests {
                     clients: vec![ClientStatus {
                         client_id: "3f9a".to_owned(),
                         client_build: "0.1.0".to_owned(),
-                        contexts: 1,
                     }],
                 },
             });
@@ -296,7 +268,7 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(
                 decode_engine_request(
-                    br#"{"kind":"attach","payload":{"context_id":"ctx 1","profile_id":"pinyin"}}"#
+                    br#"{"kind":"attach","payload":{"profile_id":"../bad"}}"#
                 ),
                 Err(ProtocolErrorCode::InvalidEngineMessage)
             );
@@ -309,7 +281,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn invalid_actions_and_views_are_rejected() {
             let request = EngineRequest::Input(InputRequest {
-                context_id: "ctx-1".to_owned(),
                 revision: 1,
                 action: EngineAction::Key(KeyStrokeView {
                     modifiers: KeyModifiers(1 << 15),

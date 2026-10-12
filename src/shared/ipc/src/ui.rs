@@ -4,7 +4,7 @@ use crate::candidate::CandidateMessage;
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
-pub const UI_PROTOCOL_VERSION: u16 = 2;
+pub const UI_PROTOCOL_VERSION: u16 = 3;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "channel", content = "payload", rename_all = "snake_case")]

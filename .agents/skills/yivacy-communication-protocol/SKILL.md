@@ -24,6 +24,6 @@ Use this skill for work on messages exchanged by the engine server, TSF bridge, 
 
 - Both named pipes carry a four-byte big-endian payload length followed by UTF-8 JSON; the maximum payload is 65,536 bytes.
 - The engine server has one active session globally. A successful `attach` transfers ownership to that connection; requests from the previous owner are rejected. Engine `revision` values reject input based on an outdated engine view.
-- The candidate channel routes actions and viewport updates to the connection that published the current snapshot. Its `revision` rejects queued UI messages after the active composition changes.
+- The candidate channel routes actions and viewport updates to the connection that published the current snapshot. Named-pipe revisions belong to each TSF instance. The UI assigns a unique display revision across all connections, maps navigation intents to that display revision, and translates accepted WebView actions and viewports back to the owner's TSF revision.
 - The Tauri WebView/Rust interface has its own command and event payloads. It is distinct from the JSON envelopes carried over named pipes.
 - The current pipe and message protocol version is 3. When changing message shapes or transport behavior, update the source contract and both reference files together. Keep examples representative of encoder output; use existing serialization/round-trip coverage when validation is requested.

@@ -13,8 +13,7 @@ import type { CandidateIntent, CandidateSnapshot } from "../types";
 // The window only renders content. Hiding and showing belong to the window
 // layer, so this surface never toggles its own display state.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
-  protocol_version: 2,
-  context_id: "initial",
+  protocol_version: 3,
   revision: 1,
   visible: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },
@@ -37,7 +36,7 @@ export function CandidateApp() {
   const frameRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const lockedHeightRef = useRef<number | null>(null);
-  const snapshotLayoutKey = JSON.stringify([snapshot.context_id, snapshot.revision]);
+  const snapshotLayoutKey = String(snapshot.revision);
   const pageStarts = pageLayout?.key === snapshotLayoutKey ? pageLayout.starts : [];
 
   // The latest view state for the intent listener, which is subscribed once.
@@ -59,7 +58,7 @@ export function CandidateApp() {
     setPageLayout({ key: snapshotLayoutKey, starts });
     setPageIndex(0);
     setSelectedId(null);
-  }, [snapshot.context_id, snapshot.revision, snapshot.visible, snapshot.candidates, snapshotLayoutKey]);
+  }, [snapshot.revision, snapshot.visible, snapshot.candidates, snapshotLayoutKey]);
 
   // Lock the first height only after the page layout for this snapshot has
   // committed, so the first measurement includes the rendered candidate row.
@@ -90,7 +89,6 @@ export function CandidateApp() {
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
     sendViewport({
-      context_id: snapshot.context_id,
       revision: snapshot.revision,
       page_index: pageIndex,
       page_count: pageCount,
@@ -99,7 +97,7 @@ export function CandidateApp() {
     });
     // `visibleIds` is derived from the listed values, so it is not listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.context_id, snapshot.revision, snapshot.visible, pageIndex, pageCount, pageStart, pageEnd, selectedId]);
+  }, [snapshot.revision, snapshot.visible, pageIndex, pageCount, pageStart, pageEnd, selectedId]);
 
   useEffect(
     () =>
@@ -107,7 +105,6 @@ export function CandidateApp() {
         const current = stateRef.current;
         if (
           !current.snapshot.visible
-          || intent.context_id !== current.snapshot.context_id
           || intent.revision !== current.snapshot.revision
         ) {
           return;
@@ -172,7 +169,7 @@ export function CandidateApp() {
                   className={item.id === selectedId ? "candidate-row selected" : "candidate-row"}
                   onMouseDown={(event) => {
                     event.preventDefault();
-                    sendCandidate({ type: "select", context_id: snapshot.context_id, revision: snapshot.revision, candidate_id: item.id });
+                    sendCandidate({ type: "select", revision: snapshot.revision, candidate_id: item.id });
                   }}
                 >
                   <span className="ordinal">{index + 1}.</span>

@@ -12,17 +12,15 @@
 //! requires bumping [`ENGINE_PROTOCOL_VERSION`], while changing internal
 //! `yivacy-types` values must not change this module.
 
-use crate::candidate::{validate_candidates, validate_context_id, CandidateItem};
+use crate::candidate::{validate_candidates, CandidateItem};
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
-pub const ENGINE_PROTOCOL_VERSION: u16 = 2;
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v2";
+pub const ENGINE_PROTOCOL_VERSION: u16 = 3;
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v3";
 /// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
-/// Largest number of live document contexts one engine accepts in total.
-pub const MAX_ENGINE_CONTEXTS: usize = 256;
 /// Maximum length of a client identifier or build string.
 pub const MAX_CLIENT_ID_BYTES: usize = 64;
 /// Maximum length of an engine build string.
@@ -47,8 +45,8 @@ pub mod error_code {
     pub const CANDIDATE_OUT_OF_RANGE: u32 = 1005;
     /// The action or input is malformed.
     pub const INVALID_INPUT: u32 = 1001;
-    /// The referenced context has no live session.
-    pub const UNKNOWN_CONTEXT: u32 = 3002;
+    /// This connection does not own the active engine session.
+    pub const NO_ACTIVE_SESSION: u32 = 3002;
     /// The two ends use different engine protocol versions.
     pub const PROTOCOL_MISMATCH: u32 = 3001;
     /// This connection must greet the current engine before issuing requests.
@@ -132,7 +130,7 @@ pub enum EngineAction {
 pub enum EngineRequest {
     Hello(HelloRequest),
     Attach(AttachRequest),
-    Detach(DetachRequest),
+    Detach,
     Input(InputRequest),
     Apply(RuntimeConfig),
     Status,
@@ -173,18 +171,11 @@ pub struct HelloRequest {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AttachRequest {
-    pub context_id: String,
     pub profile_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct DetachRequest {
-    pub context_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputRequest {
-    pub context_id: String,
     pub revision: u64,
     pub action: EngineAction,
 }
@@ -214,15 +205,11 @@ pub struct HelloResponse {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct UpdateResponse {
-    pub context_id: String,
     pub view: SessionView,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ErrorResponse {
-    /// Context the failure belongs to, when the request named one.
-    #[serde(default)]
-    pub context_id: Option<String>,
     /// Stable numeric code, see [`error_code`].
     pub code: u32,
 }
@@ -276,7 +263,6 @@ pub struct EngineStatus {
 pub struct ClientStatus {
     pub client_id: String,
     pub client_build: String,
-    pub contexts: usize,
 }
 
 impl KeyModifiers {
@@ -313,23 +299,12 @@ impl EngineRequest {
                 Ok(())
             }
             Self::Attach(attach) => {
-                if !validate_context_id(&attach.context_id)
-                    || !crate::validate_identifier(&attach.profile_id)
-                {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
-            }
-            Self::Detach(detach) => {
-                if !validate_context_id(&detach.context_id) {
+                if !crate::validate_identifier(&attach.profile_id) {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
                 }
                 Ok(())
             }
             Self::Input(input) => {
-                if !validate_context_id(&input.context_id) {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
                 if matches!(input.action, EngineAction::Key(stroke) if !stroke.modifiers.is_valid())
                 {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
@@ -337,7 +312,7 @@ impl EngineRequest {
                 Ok(())
             }
             Self::Apply(config) => config.validate(),
-            Self::Status | Self::Shutdown => Ok(()),
+            Self::Detach | Self::Status | Self::Shutdown => Ok(()),
         }
     }
 }

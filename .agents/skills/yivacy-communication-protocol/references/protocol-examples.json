@@ -520,7 +520,7 @@
       "arguments": {
         "action": {
           "type": "select",
-          "revision": 3,
+          "revision": 103,
           "candidate_id": 1
         }
       },
@@ -531,7 +531,7 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {
         "viewport": {
-          "revision": 3,
+          "revision": 103,
           "page_index": 0,
           "page_count": 1,
           "visible_ids": [
@@ -547,7 +547,7 @@
       "direction": "Rust event -> WebView",
       "payload": {
         "protocol_version": 3,
-        "revision": 3,
+        "revision": 103,
         "visible": true,
         "anchor": {
           "left": 240,
@@ -569,7 +569,7 @@
       "name": "candidate-intent",
       "direction": "Rust event -> WebView",
       "payload": {
-        "revision": 3,
+        "revision": 103,
         "nav": {
           "move": {
             "delta": 1

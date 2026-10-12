@@ -270,7 +270,6 @@ fn serve_connection(
             EngineResponse::Shutdown
                 | EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
                     code: error_code::HELLO_REQUIRED,
-                    ..
                 })
         ) {
             break;

@@ -43,7 +43,7 @@ cargo run --offline --locked --package yivacy-cli -- pack verify $pack --source 
 ## Parsing behavior
 
 - Parse YAML metadata with the structured YAML parser; do not parse headers with regex.
-- Tab-delimited rows follow the declared `columns` order. The importer supports `text`, `code`, and optional `weight` columns in any order.
+- Tab-delimited rows follow the declared `columns` order. The importer supports `text`, `code`, and optional `weight` columns in any order. An explicit `columns` value must be a sequence of unique strings naming supported fields; invalid definitions produce an error before rows are imported.
 - Whitespace-delimited rows use positional heuristics: when `text` precedes `code`, the first token is text and remaining code tokens are concatenated without spaces; when `code` precedes `text`, the first token is code and remaining text tokens are joined with spaces. A weight token is removed only when it parses successfully at the inferred position. Use tabs when weights are present and need reliable validation, or when the source does not match these layouts.
 - An absent or empty weight means zero. For tab-delimited rows, non-empty weights must be finite and between zero and `i32::MAX`; accepted decimal values are rounded to an integer. A malformed whitespace-delimited weight may be absorbed into the inferred text or code fields instead of producing a weight error.
 - The importer trims fields, removes all whitespace characters from the code field, and normalizes each code character through the selected profile. It does not apply NFC normalization. Codes outside the profile alphabet or length limit are errors.

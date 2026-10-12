@@ -239,10 +239,7 @@ impl Backend {
 }
 
 fn failure(code: u32) -> EngineResponse {
-    EngineResponse::Error(ErrorResponse {
-        context_id: None,
-        code,
-    })
+    EngineResponse::Error(ErrorResponse { code })
 }
 
 /// How the learning queue was left by [`Backend::shutdown`].

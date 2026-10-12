@@ -89,7 +89,7 @@ public static class YivacyWindowsSmoke {
       r["candidate_visible_before_commit"]=false;for(int i=0;i<10;i++){if(IsWindowVisible(FindWindow(null,"Yivacy Candidates"))){r["candidate_visible_before_commit"]=true;break;}System.Threading.Thread.Sleep(100);}
       r["preedit_length"]=edit.TextLength;
       if(GetForegroundWindow()!=form.Handle){r["abort_reason"]="test_host_lost_foreground";form.Close();break;}
-      Press(0x32);Press(0x0D);break;
+      Press(0x32);break;
      case 3:
       r["commit_length"]=edit.TextLength;r["commit_matches_expected"]=edit.Text=="\u6570";
       r["candidate_hidden_after_commit"]=!IsWindowVisible(FindWindow(null,"Yivacy Candidates"));

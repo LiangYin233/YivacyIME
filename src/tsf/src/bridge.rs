@@ -20,6 +20,46 @@ use yivacy_ipc::{
     CandidateNav, CandidateSnapshot, ProtocolErrorCode, ScreenRect, CANDIDATE_PROTOCOL_VERSION,
 };
 
+/// Tracks the candidate surface independently from whether a backend
+/// composition is active. Content updates and document-focus events each own
+/// their visibility decision, just as the TSF candidate surface does.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CandidateVisibility {
+    visible: bool,
+}
+
+impl CandidateVisibility {
+    /// A content refresh shows the surface only while its composition is live.
+    pub(crate) fn on_view_update(&mut self, composing: bool) -> bool {
+        self.visible = composing;
+        self.visible
+    }
+
+    /// A document focus change directly selects whether the surface is shown.
+    pub(crate) fn on_document_focus(&mut self, matches_candidate_document: bool) -> bool {
+        self.visible = matches_candidate_document;
+        self.visible
+    }
+
+    /// Losing the text service's foreground focus ends the live surface.
+    pub(crate) fn on_service_focus_lost(&mut self) -> bool {
+        self.hide()
+    }
+
+    pub(crate) fn hide(&mut self) -> bool {
+        self.visible = false;
+        self.visible
+    }
+
+    /// A host termination leaves a still-live backend composition visible.
+    pub(crate) fn on_composition_terminated(&mut self, composing: bool) -> bool {
+        if !composing {
+            self.visible = false;
+        }
+        self.visible
+    }
+}
+
 /// Virtual-key values used by the bridge. They intentionally match Win32 VK_* values.
 pub mod virtual_key {
     pub const BACKSPACE: u16 = 0x08;
@@ -414,9 +454,10 @@ pub fn ended_view(revision: u64) -> SessionView {
 /// Adapts one immutable backend view to the candidate-window wire value.
 ///
 /// The window receives the current page and the revision needed for stale-action
-/// checks; the anchor comes from the TSF text extent. `visible` tracks the live
-/// composition rather than the page: a composing session with no candidate rows
-/// still shows the surface, so an empty page never makes the window vanish.
+/// checks; the anchor comes from the TSF text extent. `visible` initially tracks
+/// the live composition rather than the page, so an empty candidate page still
+/// shows the surface. TSF focus callbacks may later override visibility without
+/// changing the cached view.
 pub fn candidate_snapshot(
     view: &SessionView,
     context_id: &str,

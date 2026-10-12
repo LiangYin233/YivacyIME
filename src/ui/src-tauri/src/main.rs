@@ -742,9 +742,9 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
         .map_err(|_| UiError {
             code: "snapshot_emit_failed".to_owned(),
         })?;
-    // The window layer hides only when the session says the surface is over.
-    // An empty candidate page still shows the window: the surface belongs to
-    // the composition, not to the page that happens to be in it.
+    // Visibility is an explicit surface instruction. Content updates normally
+    // follow composition state, while focus changes may show cached contents.
+    // An empty candidate page does not by itself hide the surface.
     if snapshot.visible {
         window.show().map_err(|_| UiError {
             code: "candidate_show_failed".to_owned(),

@@ -263,6 +263,43 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn the_same_candidate_owner_can_hide_and_restore_its_cached_view() {
+            let name = pipe_name();
+            let (event_tx, event_rx) = mpsc::channel();
+            let _listener = start_listener(name.clone(), move |event| {
+                let _ = event_tx.send(event);
+            })
+            .expect("start UI listener");
+            let mut routing = CandidateRouting::default();
+            let mut host = connect(&name, "host-a");
+            let peer = receive_connected(&event_rx);
+            routing.connected(&peer);
+
+            for visible in [true, false, true] {
+                let value = snapshot("context-a", 1, 11, visible);
+                send_candidate(
+                    &mut host,
+                    CandidateMessage::Snapshot {
+                        snapshot: value.clone(),
+                    },
+                );
+                let (received_peer, message) = receive_message(&event_rx);
+                let CandidateMessage::Snapshot { snapshot: received } = message else {
+                    panic!("host should send a candidate snapshot");
+                };
+                assert_eq!(received_peer.connection, peer.connection);
+                assert_eq!(received, value);
+                assert!(routing.apply_snapshot(&received_peer, received).unwrap());
+                assert_eq!(routing.snapshot().unwrap().visible, visible);
+            }
+
+            assert!(routing.accepts_intent(
+                &peer,
+                &CandidateIntent::new("context-a".to_owned(), 1, CandidateNav::Move { delta: 1 }),
+            ));
+        }
+
+        #[test]
         fn reconnect_replaces_the_old_connection_for_a_stable_client_id() {
             let name = pipe_name();
             let (event_tx, event_rx) = mpsc::channel();

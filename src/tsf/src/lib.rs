@@ -42,8 +42,8 @@ mod windows_tsf {
     mod language_bar;
     use super::bridge::{
         ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-        letter_from_virtual_key, literal_commit_view, route_for_mode, CompositionState, InputMode,
-        KeyRoute, TsfAction, TsfKeyEvent,
+        letter_from_virtual_key, literal_commit_view, route_for_mode, CandidateVisibility,
+        CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
     };
     use super::debug;
     use super::engine_client::{EngineClient, EngineClientError};
@@ -55,11 +55,11 @@ mod windows_tsf {
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
-    use std::rc::Rc;
+    use std::rc::{Rc, Weak};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::OnceLock;
     use std::time::Duration;
-    use windows::core::{implement, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
+    use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF,
         ERROR_ALREADY_EXISTS, E_FAIL, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
@@ -75,17 +75,19 @@ mod windows_tsf {
         CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
         IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfCompartmentMgr, ITfComposition,
         ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
-        ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfEditSession,
-        ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
-        ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
-        ITfRange, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
-        GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
-        GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
-        GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-        GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
-        TF_AE_NONE, TF_ANCHOR_END, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE,
-        TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
-        TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
+        ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr,
+        ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink,
+        ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton,
+        ITfLangBarItemMgr, ITfProperty, ITfRange, ITfSource, ITfTextInputProcessor,
+        ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
+        ITfThreadMgrEventSink_Impl, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+        GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE,
+        GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT, GUID_TFCAT_TIPCAP_SECUREMODE,
+        GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD, TF_AE_NONE, TF_ANCHOR_END,
+        TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0, TF_DISPLAYATTRIBUTE, TF_ES_READWRITE,
+        TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID,
+        TF_SELECTION, TF_SELECTIONSTYLE,
     };
     use yivacy_ipc::engine::{
         decode_engine_response, encode_engine_request, AttachRequest, DetachRequest, EngineAction,
@@ -94,7 +96,7 @@ mod windows_tsf {
     };
     use yivacy_ipc::{
         encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
-        CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION,
+        CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION,
     };
     use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
@@ -258,15 +260,17 @@ mod windows_tsf {
         }
     }
 
-    /// Compositions are ended by the bridge as well as by the host, so the slot
-    /// records a host-side termination for the next reconciliation pass.
     #[derive(Default)]
     struct CompositionSlot {
         composition: Option<ITfComposition>,
-        host_terminated: bool,
     }
 
-    #[implement(ITfTextInputProcessor, ITfKeyEventSink, ITfDisplayAttributeProvider)]
+    #[implement(
+        ITfTextInputProcessor,
+        ITfKeyEventSink,
+        ITfDisplayAttributeProvider,
+        ITfThreadMgrEventSink
+    )]
     struct TextService {
         _lifetime: ObjectLifetime,
         /// Session state shared with the wake window, so a candidate action can
@@ -285,11 +289,15 @@ mod windows_tsf {
 
     /// Everything one text service owns on its TSF thread.
     struct SharedState {
+        self_weak: Weak<SharedState>,
         client_id: String,
         engine: RefCell<Option<EngineClient>>,
         generation: Cell<u64>,
         contexts: RefCell<HashMap<usize, ContextState>>,
+        candidate_owner: Cell<Option<usize>>,
+        candidate_visibility: Cell<CandidateVisibility>,
         thread_manager: RefCell<Option<ITfThreadMgr>>,
+        thread_manager_event_cookie: Cell<Option<u32>>,
         thread_id: Cell<u32>,
         transport: RefCell<Option<CandidateTransport>>,
         context_serial: Cell<u32>,
@@ -336,6 +344,7 @@ mod windows_tsf {
 
     struct ContextState {
         _context: ITfContext,
+        document_manager: Option<ITfDocumentMgr>,
         context_id: String,
         /// True while the backend holds a live session for this context.
         attached: bool,
@@ -346,6 +355,8 @@ mod windows_tsf {
         /// The window owns the page and the highlight; this is only the cached
         /// copy the key path resolves numbered and Enter commits against.
         viewport: Option<CandidateViewport>,
+        /// Last contents associated with this context, reused on focus return.
+        last_candidate_snapshot: Option<CandidateSnapshot>,
         composition: Rc<RefCell<CompositionSlot>>,
     }
 
@@ -380,14 +391,9 @@ mod windows_tsf {
             ));
         }
 
-        /// Reconciles cached context state with the backend and with the host.
-        ///
-        /// Runs at the start of every keyboard callback: it is the only place
-        /// that turns a lost backend connection or a host-terminated composition
-        /// into a consistent state, and it never depends on a key being consumed.
+        /// Reconciles cached context state with the backend.
         fn reconcile(&self) {
             self.reconcile_input_mode();
-            self.reconcile_host_terminations();
             let engine = self.engine.borrow();
             let Some(client) = engine.as_ref() else {
                 return;
@@ -406,49 +412,48 @@ mod windows_tsf {
             }
         }
 
-        /// Ends compositions the host terminated on its own and drops their
-        /// backend sessions, so a cancelled document context cannot leave a
-        /// stale remote session behind.
-        fn reconcile_host_terminations(&self) {
-            let terminated: Vec<(usize, String)> = self
-                .contexts
-                .borrow()
-                .iter()
-                .filter(|(_, state)| state.composition.borrow().host_terminated)
-                .map(|(key, state)| (*key, state.context_id.clone()))
-                .collect();
-            for (key, context_id) in terminated {
-                let revision = self.cached_revision(key);
-                if let Some(state) = self.contexts.borrow().get(&key) {
-                    state.composition.borrow_mut().host_terminated = false;
-                }
-                // The host ended this composition behind the bridge, so its
-                // candidates must leave the screen with it.
-                self.publish_ended_view(&context_id, revision);
-                self.detach_context(key);
-                tsf_debug("host terminated a composition; session detached");
+        /// Matches the reference behavior when the host terminates a TSF
+        /// composition: a live backend composition keeps its candidate state;
+        /// an ended view hides the surface immediately.
+        fn on_composition_terminated(&self, key: usize) {
+            let composing = self.composing(key);
+            if self.candidate_owner.get() == Some(key) {
+                let mut visibility = self.candidate_visibility.get();
+                visibility.on_composition_terminated(composing);
+                self.candidate_visibility.set(visibility);
             }
+            if composing {
+                return;
+            }
+            let revision = self.cached_revision(key);
+            self.publish_ended_view(key, revision);
+            self.detach_context(key);
+            tsf_debug("host terminated an inactive composition; session detached");
         }
 
         /// Ends every live composition with its current pre-edit text and forgets
         /// the backend sessions, so the next key starts from a clean session.
         fn degrade_all(&self) {
-            let live: Vec<(usize, String)> = self
+            let live: Vec<usize> = self
                 .contexts
                 .borrow()
                 .iter()
                 .filter(|(_, state)| state.composing())
-                .map(|(key, state)| (*key, state.context_id.clone()))
+                .map(|(key, _)| *key)
                 .collect();
-            for (key, context_id) in live {
+            for key in live {
                 let revision = self.cached_revision(key);
                 self.commit_preedit_literally(key);
-                self.publish_ended_view(&context_id, revision);
+                self.publish_ended_view(key, revision);
             }
             for (_, state) in self.contexts.borrow_mut().iter_mut() {
                 state.attached = false;
                 state.view = None;
             }
+            let mut visibility = self.candidate_visibility.get();
+            let visible = visibility.on_service_focus_lost();
+            self.candidate_visibility.set(visibility);
+            self.publish_owner_visibility(visible);
         }
 
         /// Ends one composition by inserting the pending pre-edit text verbatim.
@@ -473,8 +478,14 @@ mod windows_tsf {
             };
             let (context, composition, preedit, cursor) = prepared;
             let update = literal_commit_view(preedit, cursor);
-            if let Err(error) = request_update(&context, self.thread_id.get(), &update, composition)
-            {
+            if let Err(error) = request_update(
+                &context,
+                self.thread_id.get(),
+                &update,
+                composition,
+                self.self_weak.clone(),
+                key,
+            ) {
                 tsf_error("degradation edit session", &error);
             }
         }
@@ -491,15 +502,8 @@ mod windows_tsf {
                 return;
             }
             let revision = self.cached_revision(key);
-            let context_id = self
-                .contexts
-                .borrow()
-                .get(&key)
-                .map(|state| state.context_id.clone());
             self.commit_preedit_literally(key);
-            if let Some(context_id) = context_id {
-                self.publish_ended_view(&context_id, revision);
-            }
+            self.publish_ended_view(key, revision);
             self.forget_context(key);
             tsf_debug("key ended the composition; the host keeps the key");
         }
@@ -510,15 +514,86 @@ mod windows_tsf {
         /// Every path that ends a composition publishes this: the window layer
         /// derives show and hide from `visible`, so a path that only clears
         /// bridge state would leave the candidates on screen.
-        fn publish_ended_view(&self, context_id: &str, revision: u64) {
-            let Ok(snapshot) =
-                candidate_snapshot(&ended_view(revision), context_id, ScreenRect::default())
+        fn publish_ended_view(&self, key: usize, revision: u64) {
+            let (context_id, anchor, is_owner) = {
+                let contexts = self.contexts.borrow();
+                let Some(state) = contexts.get(&key) else {
+                    return;
+                };
+                (
+                    state.context_id.clone(),
+                    state
+                        .last_candidate_snapshot
+                        .as_ref()
+                        .map_or(ScreenRect::default(), |snapshot| snapshot.anchor),
+                    self.candidate_owner.get() == Some(key),
+                )
+            };
+            let Ok(mut snapshot) = candidate_snapshot(&ended_view(revision), &context_id, anchor)
             else {
                 return;
             };
+            if is_owner {
+                let mut visibility = self.candidate_visibility.get();
+                snapshot.visible = visibility.on_view_update(false);
+                self.candidate_visibility.set(visibility);
+            }
+            if let Some(state) = self.contexts.borrow_mut().get_mut(&key) {
+                state.last_candidate_snapshot = Some(snapshot.clone());
+            }
+            if is_owner {
+                self.send_candidate_snapshot(snapshot);
+            }
+        }
+
+        fn send_candidate_snapshot(&self, snapshot: CandidateSnapshot) {
             if let Some(transport) = self.transport.borrow().as_ref() {
                 let _ = transport.send_snapshot(snapshot);
             }
+        }
+
+        fn publish_owner_visibility(&self, visible: bool) {
+            let Some(key) = self.candidate_owner.get() else {
+                return;
+            };
+            let snapshot = {
+                let mut contexts = self.contexts.borrow_mut();
+                let Some(state) = contexts.get_mut(&key) else {
+                    return;
+                };
+                let Some(mut snapshot) = state.last_candidate_snapshot.clone() else {
+                    return;
+                };
+                snapshot.visible = visible;
+                state.last_candidate_snapshot = Some(snapshot.clone());
+                snapshot
+            };
+            self.send_candidate_snapshot(snapshot);
+        }
+
+        fn on_document_focus(&self, focus: Option<&ITfDocumentMgr>) {
+            let matches_candidate_document = self
+                .candidate_owner
+                .get()
+                .and_then(|key| {
+                    let contexts = self.contexts.borrow();
+                    contexts
+                        .get(&key)
+                        .and_then(|state| state.document_manager.as_ref())
+                        .zip(focus)
+                        .map(|(candidate, focused)| {
+                            Interface::as_raw(candidate) == Interface::as_raw(focused)
+                        })
+                })
+                .unwrap_or(false);
+            let mut visibility = self.candidate_visibility.get();
+            let visible = visibility.on_document_focus(matches_candidate_document);
+            self.candidate_visibility.set(visibility);
+            self.publish_owner_visibility(visible);
+        }
+
+        fn on_service_focus_lost(&self) {
+            self.degrade_all();
         }
 
         /// Forgets one backend session without a round trip.
@@ -702,10 +777,12 @@ mod windows_tsf {
             self.context_serial.set(serial);
             let state = ContextState {
                 _context: context.clone(),
+                document_manager: unsafe { context.GetDocumentMgr() }.ok(),
                 context_id: format!("{}-{:08x}", self.client_id, serial),
                 attached: false,
                 view: None,
                 viewport: None,
+                last_candidate_snapshot: None,
                 composition: Rc::new(RefCell::new(CompositionSlot::default())),
             };
             let context_id = state.context_id.clone();
@@ -781,14 +858,21 @@ mod windows_tsf {
                 )
             };
             let (context, composition, context_id) = prepared;
-            let anchor = match request_update(&context, self.thread_id.get(), &view, composition) {
+            let anchor = match request_update(
+                &context,
+                self.thread_id.get(),
+                &view,
+                composition,
+                self.self_weak.clone(),
+                key,
+            ) {
                 Ok(anchor) => anchor,
                 Err(error) => {
                     tsf_error("RequestEditSession", &error);
                     let revision = view.revision;
                     self.store_view(key, view);
                     self.commit_preedit_literally(key);
-                    self.publish_ended_view(&context_id, revision);
+                    self.publish_ended_view(key, revision);
                     self.detach_context(key);
                     return false;
                 }
@@ -799,12 +883,18 @@ mod windows_tsf {
                 right: anchor.right,
                 bottom: anchor.bottom,
             };
+            let composing = view.composing;
             let snapshot = candidate_snapshot(&view, &context_id, anchor).ok();
             self.store_view(key, view);
-            if let Some(snapshot) = snapshot {
-                if let Some(transport) = self.transport.borrow().as_ref() {
-                    let _ = transport.send_snapshot(snapshot);
+            if let Some(mut snapshot) = snapshot {
+                let mut visibility = self.candidate_visibility.get();
+                snapshot.visible = visibility.on_view_update(composing);
+                self.candidate_visibility.set(visibility);
+                self.candidate_owner.set(Some(key));
+                if let Some(state) = self.contexts.borrow_mut().get_mut(&key) {
+                    state.last_candidate_snapshot = Some(snapshot.clone());
                 }
+                self.send_candidate_snapshot(snapshot);
             }
             true
         }
@@ -931,22 +1021,18 @@ mod windows_tsf {
         fn detach_all(&self) {
             let keys: Vec<usize> = self.contexts.borrow().keys().copied().collect();
             for key in keys {
-                let context_id = self
-                    .contexts
-                    .borrow()
-                    .get(&key)
-                    .map(|state| state.context_id.clone());
                 let revision = self.cached_revision(key);
                 let composing = self.composing(key);
                 self.detach_context(key);
-                // `Deactivate` drops the transport right after this, so the
-                // hide has to be published while it is still running.
                 if composing {
-                    if let Some(context_id) = context_id {
-                        self.publish_ended_view(&context_id, revision);
-                    }
+                    self.publish_ended_view(key, revision);
                 }
             }
+            let mut visibility = self.candidate_visibility.get();
+            let visible = visibility.hide();
+            self.candidate_visibility.set(visibility);
+            self.publish_owner_visibility(visible);
+            self.candidate_owner.set(None);
         }
 
         fn install_language_bar(
@@ -1010,9 +1096,14 @@ mod windows_tsf {
             self.generation.set(0);
             self.thread_id.set(thread_id);
             self.busy.set(false);
+            self.candidate_owner.set(None);
+            self.candidate_visibility
+                .set(CandidateVisibility::default());
+            self.thread_manager_event_cookie.set(None);
             ensure_runtime_processes();
 
             let manager = thread_manager.ok()?.clone();
+            let event_source: ITfSource = manager.cast()?;
             if let Err(error) = self.install_language_bar(&manager, thread_id) {
                 runtime_log(&format!(
                     "language bar install failed hresult=0x{:08x}",
@@ -1025,9 +1116,22 @@ mod windows_tsf {
             let key_sink: ITfKeyEventSink = self.to_interface();
             let keystroke_manager: ITfKeystrokeMgr =
                 tsf_result("QueryInterface(ITfKeystrokeMgr)", manager.cast())?;
+            let focus_sink: ITfThreadMgrEventSink = self.to_interface();
+            let focus_sink_unknown: IUnknown = focus_sink.cast()?;
             tsf_result("AdviseKeyEventSink", unsafe {
                 keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)
             })?;
+            let focus_cookie = match unsafe {
+                event_source.AdviseSink(&ITfThreadMgrEventSink::IID, &focus_sink_unknown)
+            } {
+                Ok(cookie) => cookie,
+                Err(error) => {
+                    let _ = unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id) };
+                    return Err(error);
+                }
+            };
+            self.thread_manager_event_cookie.set(Some(focus_cookie));
+            self.thread_manager.borrow_mut().replace(manager);
             match CandidateTransport::start() {
                 Ok(transport) => {
                     runtime_log("candidate transport started");
@@ -1085,7 +1189,6 @@ mod windows_tsf {
                     ));
                 }
             }
-            self.thread_manager.borrow_mut().replace(manager);
             self.thread_id.set(thread_id);
             tsf_debug("Activate completed");
             runtime_log("Activate completed");
@@ -1106,8 +1209,21 @@ mod windows_tsf {
             let thread_id = self.thread_id.replace(0);
             self.contexts.borrow_mut().clear();
             if let Some(manager) = manager {
-                let keystroke_manager: ITfKeystrokeMgr = manager.cast()?;
-                unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id)? };
+                let event_unadvise = if let Some(cookie) = self.thread_manager_event_cookie.take() {
+                    manager
+                        .cast::<ITfSource>()
+                        .and_then(|event_source| unsafe { event_source.UnadviseSink(cookie) })
+                } else {
+                    Ok(())
+                };
+                let key_unadvise =
+                    manager
+                        .cast::<ITfKeystrokeMgr>()
+                        .and_then(|keystroke_manager| unsafe {
+                            keystroke_manager.UnadviseKeyEventSink(thread_id)
+                        });
+                event_unadvise?;
+                key_unadvise?;
             }
             Ok(())
         }
@@ -1116,7 +1232,7 @@ mod windows_tsf {
     impl ITfKeyEventSink_Impl for TextService_Impl {
         fn OnSetFocus(&self, foreground: windows::core::BOOL) -> windows::core::Result<()> {
             if !foreground.as_bool() {
-                self.degrade_all();
+                self.on_service_focus_lost();
             }
             Ok(())
         }
@@ -1224,21 +1340,65 @@ mod windows_tsf {
         }
     }
 
+    impl ITfThreadMgrEventSink_Impl for TextService_Impl {
+        fn OnInitDocumentMgr(&self, _document: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn OnUninitDocumentMgr(&self, _document: Ref<ITfDocumentMgr>) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn OnSetFocus(
+            &self,
+            focused_document: Ref<ITfDocumentMgr>,
+            _previous_document: Ref<ITfDocumentMgr>,
+        ) -> windows::core::Result<()> {
+            self.on_document_focus(focused_document.ok().ok());
+            Ok(())
+        }
+
+        fn OnPushContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn OnPopContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
     #[implement(windows::Win32::UI::TextServices::ITfCompositionSink)]
     struct CompositionSink {
         composition: std::rc::Weak<RefCell<CompositionSlot>>,
+        state: Weak<SharedState>,
+        context_key: usize,
     }
 
     impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSink_Impl {
         fn OnCompositionTerminated(
             &self,
             _ec: u32,
-            _composition: Ref<ITfComposition>,
+            composition: Ref<ITfComposition>,
         ) -> windows::core::Result<()> {
-            if let Some(slot) = self.composition.upgrade() {
+            let Ok(terminated) = composition.ok() else {
+                return Ok(());
+            };
+            let is_current = if let Some(slot) = self.composition.upgrade() {
                 let mut slot = slot.borrow_mut();
-                slot.composition = None;
-                slot.host_terminated = true;
+                let is_current = slot.composition.as_ref().is_some_and(|current| {
+                    Interface::as_raw(current) == Interface::as_raw(terminated)
+                });
+                if is_current {
+                    slot.composition = None;
+                }
+                is_current
+            } else {
+                false
+            };
+            if is_current {
+                if let Some(state) = self.state.upgrade() {
+                    state.on_composition_terminated(self.context_key);
+                }
             }
             Ok(())
         }
@@ -1250,6 +1410,8 @@ mod windows_tsf {
         update: SessionView,
         composition: Rc<RefCell<CompositionSlot>>,
         anchor: Rc<RefCell<RECT>>,
+        state: Weak<SharedState>,
+        context_key: usize,
     }
 
     impl ITfEditSession_Impl for EditSession_Impl {
@@ -1261,6 +1423,8 @@ mod windows_tsf {
                 &self.update,
                 &self.composition,
                 &self.anchor,
+                self.state.clone(),
+                self.context_key,
             )
         }
     }
@@ -1270,6 +1434,8 @@ mod windows_tsf {
         thread_id: u32,
         update: &SessionView,
         composition: Rc<RefCell<CompositionSlot>>,
+        state: Weak<SharedState>,
+        context_key: usize,
     ) -> windows::core::Result<RECT> {
         let anchor = Rc::new(RefCell::new(RECT::default()));
         let edit_session: ITfEditSession = EditSession {
@@ -1277,6 +1443,8 @@ mod windows_tsf {
             update: update.clone(),
             composition,
             anchor: Rc::clone(&anchor),
+            state,
+            context_key,
         }
         .into();
         unsafe {
@@ -1333,6 +1501,8 @@ mod windows_tsf {
         update: &SessionView,
         composition: &Rc<RefCell<CompositionSlot>>,
         anchor: &Rc<RefCell<RECT>>,
+        state: Weak<SharedState>,
+        context_key: usize,
     ) -> windows::core::Result<()> {
         let existing = composition.borrow().composition.clone();
         let current = if let Some(current) = existing {
@@ -1359,6 +1529,8 @@ mod windows_tsf {
             let composition_context: ITfContextComposition = context.cast()?;
             let sink: windows::Win32::UI::TextServices::ITfCompositionSink = CompositionSink {
                 composition: Rc::downgrade(composition),
+                state,
+                context_key,
             }
             .into();
             let started = tsf_result("StartComposition", unsafe {
@@ -1493,22 +1665,27 @@ mod windows_tsf {
             if !outer.is_null() {
                 return Err(CLASS_E_NOAGGREGATION.into());
             }
+            let state = Rc::new_cyclic(|self_weak| SharedState {
+                self_weak: self_weak.clone(),
+                client_id: SharedState::client_id(),
+                engine: RefCell::new(None),
+                generation: Cell::new(0),
+                contexts: RefCell::new(HashMap::new()),
+                candidate_owner: Cell::new(None),
+                candidate_visibility: Cell::new(CandidateVisibility::default()),
+                thread_manager: RefCell::new(None),
+                thread_manager_event_cookie: Cell::new(None),
+                thread_id: Cell::new(0),
+                transport: RefCell::new(None),
+                context_serial: Cell::new(0),
+                mode: Rc::new(LanguageBarState::default()),
+                observed_mode_generation: Cell::new(0),
+                language_bar: RefCell::new(None),
+                busy: Cell::new(false),
+            });
             let service: ITfTextInputProcessor = TextService {
                 _lifetime: ObjectLifetime::new(),
-                state: Rc::new(SharedState {
-                    client_id: SharedState::client_id(),
-                    engine: RefCell::new(None),
-                    generation: Cell::new(0),
-                    contexts: RefCell::new(HashMap::new()),
-                    thread_manager: RefCell::new(None),
-                    thread_id: Cell::new(0),
-                    transport: RefCell::new(None),
-                    context_serial: Cell::new(0),
-                    mode: Rc::new(LanguageBarState::default()),
-                    observed_mode_generation: Cell::new(0),
-                    language_bar: RefCell::new(None),
-                    busy: Cell::new(false),
-                }),
+                state,
                 notifier: RefCell::new(None),
             }
             .into();

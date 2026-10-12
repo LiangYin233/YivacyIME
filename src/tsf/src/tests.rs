@@ -3,7 +3,7 @@ macro_rules! yivacy_tests {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
-            CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+            CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
         use yivacy_ipc::{CandidateItem, CandidateNav, ScreenRect};
@@ -393,6 +393,30 @@ macro_rules! yivacy_tests {
             let ended = candidate_snapshot(&view(false, Vec::new()), "ctx-1", ScreenRect::default())
                 .expect("ended composition should validate");
             assert!(!ended.visible);
+        }
+
+        #[test]
+        fn candidate_visibility_follows_content_and_document_focus_events() {
+            let mut visibility = CandidateVisibility::default();
+            assert_eq!(visibility, CandidateVisibility::default());
+
+            assert!(visibility.on_view_update(true));
+            assert!(!visibility.on_document_focus(false));
+            // A focus return directly shows the cached surface, independent of
+            // the composition bit, matching the TSF candidate-list callback.
+            assert!(visibility.on_document_focus(true));
+            assert!(!visibility.on_view_update(false));
+        }
+
+        #[test]
+        fn candidate_visibility_host_termination_matches_composition_state() {
+            let mut visibility = CandidateVisibility::default();
+            assert!(visibility.on_view_update(true));
+            assert!(visibility.on_composition_terminated(true));
+            assert!(!visibility.on_composition_terminated(false));
+
+            assert!(visibility.on_document_focus(true));
+            assert!(!visibility.on_service_focus_lost());
         }
 
         #[test]

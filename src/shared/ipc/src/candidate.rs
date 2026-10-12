@@ -60,11 +60,11 @@ pub struct CandidateSnapshot {
     pub protocol_version: u16,
     pub context_id: String,
     pub revision: u64,
-    /// Window-layer instruction: show the candidate surface for this session.
+    /// Window-layer instruction to show the candidate surface.
     ///
-    /// This tracks the live composition, not the candidate population, so a
-    /// composing session whose `candidates` list is empty still shows the
-    /// surface.
+    /// Content updates set this from composition state, so a composing session
+    /// with an empty `candidates` list still shows the surface. TSF document
+    /// focus changes can override it while the cached contents stay unchanged.
     pub visible: bool,
     pub anchor: ScreenRect,
     pub candidates: Vec<CandidateItem>,

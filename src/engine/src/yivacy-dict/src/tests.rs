@@ -26,6 +26,47 @@ fn duplicate_entries_merge_by_max_and_sort_deterministically() {
 }
 
 #[test]
+fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("今天吃什么", "jintianchishenme", 10),
+        DictionaryEntry::new("当年也是", "dangnianyeshi", 20),
+        DictionaryEntry::new("智慧", "zhihui", 30),
+        DictionaryEntry::new("吃饭", "chifan", 40),
+    ]);
+
+    let mixed = dictionary.codes_matching_spelling("jtchishenme", 4_096, 64);
+    assert!(mixed
+        .iter()
+        .any(|matched| { matched.code == "jintianchishenme" && matched.omitted_letters == 5 }));
+    let initials = dictionary.codes_matching_spelling("dnys", 4_096, 64);
+    assert!(initials
+        .iter()
+        .any(|matched| matched.code == "dangnianyeshi"));
+
+    let single_letter = dictionary.codes_matching_spelling("zh", 4_096, 64);
+    let digraph = dictionary.codes_matching_spelling("zhh", 4_096, 64);
+    let ch_digraph = dictionary.codes_matching_spelling("chf", 4_096, 64);
+    assert!(single_letter.iter().any(|matched| matched.code == "zhihui"));
+    assert!(digraph.iter().any(|matched| matched.code == "zhihui"));
+    assert!(ch_digraph.iter().any(|matched| matched.code == "chifan"));
+    assert!(digraph.iter().all(|matched| matched.code != "chifan"));
+}
+
+#[test]
+fn spelling_index_respects_query_state_budget() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("今天吃什么", "jintianchishenme", 10),
+        DictionaryEntry::new("当年也是", "dangnianyeshi", 20),
+    ]);
+    assert!(dictionary
+        .codes_matching_spelling("jtchishenme", 0, 64)
+        .is_empty());
+    assert!(dictionary
+        .codes_matching_spelling("jtchishenme", 1, 64)
+        .is_empty());
+}
+
+#[test]
 fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::new("输入法\n", "shurufa", 7)]);
     let jsonl = dictionary.to_jsonl();

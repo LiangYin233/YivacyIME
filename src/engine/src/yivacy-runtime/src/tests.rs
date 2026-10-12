@@ -1,4 +1,5 @@
 use super::Engine;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
@@ -315,6 +316,92 @@ fn abbreviation_inputs_recall_and_commit_hello() {
             .expect("abbreviation candidate should commit");
         assert_eq!(result.committed.expect("commit result").text, "你好");
     }
+}
+
+#[test]
+fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("今天吃什么", "jintianchishenme", 500_000),
+        DictionaryEntry::new("当年也是", "dangnianyeshi", 300_000),
+        DictionaryEntry::new("电脑艺术", "diannaoyishu", 400_000),
+        DictionaryEntry::new("精确候选", "nhao", 1_000),
+        DictionaryEntry::new("你好", "nihao", 1_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+
+    for (input, expected) in [
+        ("jtchishenme", vec!["今天吃什么"]),
+        ("dnys", vec!["当年也是", "电脑艺术"]),
+        ("nhao", vec!["精确候选", "你好"]),
+        ("nihao", vec!["你好"]),
+    ] {
+        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        type_code(&mut session, input);
+        let candidates = &session.snapshot().candidates;
+        for text in expected {
+            assert!(
+                candidates.iter().any(|candidate| candidate.text == text),
+                "{text} should be recalled for {input}"
+            );
+        }
+        assert!(candidates.len() <= 64);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            candidates.len(),
+            "candidate text should be deduplicated for {input}"
+        );
+        if input == "nhao" {
+            assert_eq!(candidates[0].text, "精确候选");
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.annotation.as_deref() == Some("abbrev")));
+        }
+    }
+}
+
+#[test]
+fn exact_full_code_ranks_above_longer_prefix_continuations() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("我去", "woqu", 10),
+        DictionaryEntry::new(
+            "我却用它来寻找光明",
+            "woqueyongtalaixunzhaoguangming",
+            1_000_000,
+        ),
+        DictionaryEntry::new("我去上班了", "woqushangbanle", 1_000_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "woqu");
+
+    let candidates = &session.snapshot().candidates;
+    assert_eq!(candidates[0].text, "我去");
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.text == "我却用它来寻找光明"));
+}
+
+#[test]
+fn one_letter_input_only_displays_single_character_candidates() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("我", "wo", 10),
+        DictionaryEntry::new("我们", "women", 100_000),
+        DictionaryEntry::new("哇", "wa", 20),
+        DictionaryEntry::new("哇的一声哭出来", "wadeyishengkuchulai", 1_000_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "w");
+
+    let candidates = &session.snapshot().candidates;
+    assert!(!candidates.is_empty());
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.text.chars().count() == 1));
 }
 
 #[test]

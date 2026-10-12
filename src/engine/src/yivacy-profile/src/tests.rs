@@ -3,7 +3,9 @@ use yivacy_types::ErrorCode;
 
 #[test]
 fn pinyin_profile_validates_and_rejects_unknown_ids() {
-    assert!(InputProfile::pinyin().validate().is_ok());
+    let profile = InputProfile::pinyin();
+    assert!(profile.validate().is_ok());
+    assert_eq!(profile.max_code_length, 64);
     assert_eq!(
         InputProfile::builtin("unknown").err().map(|e| e.code()),
         Some(ErrorCode::UnsupportedProfile)

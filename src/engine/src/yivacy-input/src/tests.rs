@@ -51,3 +51,19 @@ fn profile_length_limit_is_enforced_before_mutation() {
         .is_err());
     assert_eq!(input.as_string(), "a");
 }
+
+#[test]
+fn pinyin_profile_accepts_64_characters_and_rejects_the_65th() {
+    let profile = InputProfile::pinyin();
+    let mut input = InputBuffer::new();
+    for _ in 0..64 {
+        input
+            .apply(&profile, &Action::Key(KeyStroke::text('a')))
+            .expect("each of the first 64 characters should fit");
+    }
+    assert_eq!(input.as_string().chars().count(), 64);
+    assert!(input
+        .apply(&profile, &Action::Key(KeyStroke::text('a')))
+        .is_err());
+    assert_eq!(input.as_string().chars().count(), 64);
+}

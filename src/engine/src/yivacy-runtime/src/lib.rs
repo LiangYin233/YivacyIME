@@ -1,5 +1,7 @@
 //! Portable engine/session composition loop.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
@@ -213,29 +215,35 @@ impl Session {
                 &code,
                 MAX_CANDIDATES_PER_SNAPSHOT,
             );
-            if ranked.is_empty() {
-                ranked = yivacy_model::beam_candidates_with_context(
-                    &self.dictionary,
-                    &code,
-                    64,
-                    MAX_CANDIDATES_PER_SNAPSHOT,
-                    self.context_model.as_deref(),
-                );
+            ranked.extend(yivacy_model::beam_candidates_with_context(
+                &self.dictionary,
+                &code,
+                64,
+                MAX_CANDIDATES_PER_SNAPSHOT,
+                self.context_model.as_deref(),
+            ));
+            ranked.extend(yivacy_model::abbreviation_candidates(
+                &self.dictionary,
+                &code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+            ));
+            let mut prefixes = yivacy_model::prefix_candidates(
+                &self.dictionary,
+                &code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+            );
+            let complete_code_exists = !self.dictionary.lookup(&code, 1).is_empty();
+            for candidate in &mut prefixes {
+                candidate.score_q16 = candidate
+                    .score_q16
+                    .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
+                if complete_code_exists && candidate.code != code {
+                    candidate.score_q16 = candidate
+                        .score_q16
+                        .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
+                }
             }
-            if ranked.is_empty() {
-                ranked = yivacy_model::abbreviation_candidates(
-                    &self.dictionary,
-                    &code,
-                    yivacy_model::MAX_PREFIX_ENTRIES,
-                );
-            }
-            if ranked.is_empty() {
-                ranked = yivacy_model::prefix_candidates(
-                    &self.dictionary,
-                    &code,
-                    yivacy_model::MAX_PREFIX_ENTRIES,
-                );
-            }
+            ranked.extend(prefixes);
             for candidate in &mut ranked {
                 if let Some(sink) = &self.learning_sink {
                     let bonus = sink.rank_bonus_q16(
@@ -245,19 +253,12 @@ impl Session {
                         timestamp_bucket,
                     );
                     candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-                    if bonus > 0 {
+                    if bonus > 0 && candidate.annotation.is_none() {
                         candidate.annotation = Some("user".to_owned());
                     }
                 }
             }
-            ranked.sort_by(|left, right| {
-                right
-                    .score_q16
-                    .cmp(&left.score_q16)
-                    .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
-                    .then_with(|| left.text.cmp(&right.text))
-                    .then_with(|| left.code.cmp(&right.code))
-            });
+            ranked = merge_candidates(ranked, &code, MAX_CANDIDATES_PER_SNAPSHOT);
             for candidate in &mut ranked {
                 candidate.id = next_candidate_id;
                 next_candidate_id = next_candidate_id
@@ -354,6 +355,56 @@ impl Session {
         }
         Ok(())
     }
+}
+
+fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {
+    let mut merged = BTreeMap::<String, Candidate>::new();
+    let mut can_commit_without_selection = BTreeMap::<String, bool>::new();
+    for candidate in candidates {
+        let text = candidate.text.clone();
+        let committable =
+            candidate.code == input_code || candidate.annotation.as_deref() == Some("abbrev");
+        can_commit_without_selection
+            .entry(text.clone())
+            .and_modify(|value| *value |= committable)
+            .or_insert(committable);
+        match merged.get_mut(&text) {
+            Some(current) if candidate_order(&candidate, current) == Ordering::Less => {
+                *current = candidate;
+            }
+            Some(_) => {}
+            None => {
+                merged.insert(text, candidate);
+            }
+        }
+    }
+
+    let mut result: Vec<_> = merged
+        .into_iter()
+        .map(|(text, mut candidate)| {
+            if can_commit_without_selection
+                .get(&text)
+                .copied()
+                .unwrap_or(false)
+            {
+                candidate.code = input_code.to_owned();
+            }
+            candidate
+        })
+        .collect();
+    result.sort_by(candidate_order);
+    result.truncate(limit);
+    result
+}
+
+fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
+    right
+        .score_q16
+        .cmp(&left.score_q16)
+        .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
+        .then_with(|| left.text.cmp(&right.text))
+        .then_with(|| left.code.cmp(&right.code))
+        .then_with(|| left.annotation.cmp(&right.annotation))
 }
 
 #[cfg(test)]

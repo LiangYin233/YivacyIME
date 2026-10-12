@@ -22,7 +22,7 @@ impl InputProfile {
         Self {
             id: "pinyin".to_owned(),
             alphabet: "abcdefghijklmnopqrstuvwxyz'".to_owned(),
-            max_code_length: 32,
+            max_code_length: 64,
         }
     }
 

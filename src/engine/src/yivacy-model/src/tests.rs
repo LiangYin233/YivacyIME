@@ -33,6 +33,29 @@ fn abbreviation_lookup_returns_complete_dictionary_text() {
 }
 
 #[test]
+fn abbreviation_candidates_cover_mixed_and_pure_initial_paths_with_penalties() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("今天吃什么", "jintianchishenme", 100_000),
+        DictionaryEntry::new("当年也是", "dangnianyeshi", 100_000),
+    ]);
+
+    let mixed = abbreviation_candidates(&dictionary, "jtchishenme", 16);
+    let mixed_candidate = mixed
+        .iter()
+        .find(|candidate| candidate.text == "今天吃什么")
+        .expect("mixed spelling should recall the sentence");
+    assert_eq!(mixed_candidate.code, "jtchishenme");
+    assert_eq!(mixed_candidate.annotation.as_deref(), Some("abbrev"));
+
+    let initials = abbreviation_candidates(&dictionary, "dnys", 16);
+    assert_eq!(initials[0].text, "当年也是");
+    assert_eq!(
+        initials[0].score_q16,
+        super::entry_score_q16(100_000, "当年也是") - 9 * super::SPELLING_OMISSION_PENALTY_Q16
+    );
+}
+
+#[test]
 fn unfinished_code_uses_bounded_prefix_recall_and_partial_segment() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("书", "shu", 10),
@@ -47,6 +70,29 @@ fn unfinished_code_uses_bounded_prefix_recall_and_partial_segment() {
         best_segments(&dictionary, "sh").unwrap()[0].kind,
         SegmentKind::Partial
     );
+}
+
+#[test]
+fn one_letter_initial_recall_only_returns_single_character_entries() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("我", "wo", 10),
+        DictionaryEntry::new("我们", "women", 100_000),
+        DictionaryEntry::new("哇", "wa", 20),
+        DictionaryEntry::new("哇的一声", "wadeyisheng", 200_000),
+    ]);
+
+    let abbreviations = abbreviation_candidates(&dictionary, "w", 16);
+    assert!(abbreviations.iter().any(|candidate| candidate.text == "我"));
+    assert!(abbreviations
+        .iter()
+        .all(|candidate| candidate.text.chars().count() == 1));
+
+    let prefixes = prefix_candidates(&dictionary, "w", 16);
+    assert!(!prefixes.is_empty());
+    assert!(prefixes.iter().any(|candidate| candidate.text == "我"));
+    assert!(prefixes
+        .iter()
+        .all(|candidate| candidate.text.chars().count() == 1));
 }
 
 #[test]

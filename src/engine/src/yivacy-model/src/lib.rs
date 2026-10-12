@@ -18,6 +18,14 @@ pub const MAX_PREFIX_CODES: usize = 64;
 pub const MAX_CANDIDATES: usize = 64;
 /// Hard limit for exact abbreviation code keys inspected by one lookup.
 pub const MAX_ABBREVIATION_CODES: usize = 64;
+/// Hard limit for spelling-trie states visited by one abbreviation query.
+pub const MAX_SPELLING_STATES: usize = 4_096;
+/// Ranking penalty for each omitted pinyin letter in an abbreviated path.
+pub const SPELLING_OMISSION_PENALTY_Q16: i32 = 1 << 12;
+/// Ranking penalty for a candidate recalled through an unfinished code prefix.
+pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
+/// Additional penalty when an unfinished code continues past an exact dictionary code.
+pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 = 1 << 18;
 /// Penalty for adding another word boundary in an unmodeled sentence path.
 const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = 131_072;
 
@@ -107,7 +115,7 @@ pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize)
         .collect()
 }
 
-/// Recalls complete dictionary entries indexed by a bounded abbreviation form.
+/// Recalls complete dictionary entries through bounded mixed spelling paths.
 pub fn abbreviation_candidates(
     dictionary: &MemoryDictionary,
     abbreviation: &str,
@@ -118,17 +126,53 @@ pub fn abbreviation_candidates(
         return Vec::new();
     }
     let mut candidates = Vec::new();
-    for code in dictionary
-        .codes_for_abbreviation(abbreviation)
-        .take(MAX_ABBREVIATION_CODES)
-    {
-        for entry in dictionary.lookup(code, MAX_EDGE_ENTRIES) {
+    if abbreviation.chars().count() == 1 {
+        if let Some(initial) = abbreviation.chars().next() {
+            for code in dictionary
+                .single_syllable_codes_for_initial(initial)
+                .take(MAX_ABBREVIATION_CODES)
+            {
+                let omitted = i32::try_from(code.len().saturating_sub(1)).unwrap_or(i32::MAX);
+                let spelling_penalty = omitted.saturating_mul(SPELLING_OMISSION_PENALTY_Q16);
+                for entry in dictionary.lookup(code, MAX_EDGE_ENTRIES) {
+                    if entry.text.chars().count() != 1 {
+                        continue;
+                    }
+                    candidates.push(Candidate {
+                        id: 0,
+                        text: entry.text.clone(),
+                        code: abbreviation.to_owned(),
+                        source: CandidateSource::Dictionary,
+                        score_q16: entry_score_q16(entry.weight, &entry.text)
+                            .saturating_sub(spelling_penalty),
+                        annotation: Some("abbrev".to_owned()),
+                    });
+                    candidates.sort_by(candidate_order);
+                    if candidates.len() > limit {
+                        candidates.truncate(limit);
+                    }
+                }
+            }
+        }
+    }
+    for spelling_match in dictionary.codes_matching_spelling(
+        abbreviation,
+        MAX_SPELLING_STATES,
+        MAX_ABBREVIATION_CODES,
+    ) {
+        let omitted = i32::try_from(spelling_match.omitted_letters).unwrap_or(i32::MAX);
+        let spelling_penalty = omitted.saturating_mul(SPELLING_OMISSION_PENALTY_Q16);
+        for entry in dictionary.lookup(&spelling_match.code, MAX_EDGE_ENTRIES) {
+            if abbreviation.chars().count() == 1 && entry.text.chars().count() != 1 {
+                continue;
+            }
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
                 code: abbreviation.to_owned(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text),
+                score_q16: entry_score_q16(entry.weight, &entry.text)
+                    .saturating_sub(spelling_penalty),
                 annotation: Some("abbrev".to_owned()),
             });
             candidates.sort_by(candidate_order);
@@ -155,8 +199,25 @@ pub fn prefix_candidates(
     }
 
     let mut candidates = Vec::new();
-    for full_code in dictionary.codes_with_prefix(code).take(MAX_PREFIX_CODES) {
+    let single_initial = code.chars().count() == 1;
+    let full_codes = if single_initial {
+        dictionary
+            .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
+            .take(MAX_PREFIX_CODES)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    } else {
+        dictionary
+            .codes_with_prefix(code)
+            .take(MAX_PREFIX_CODES)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    for full_code in &full_codes {
         for entry in dictionary.lookup(full_code, MAX_EDGE_ENTRIES) {
+            if single_initial && entry.text.chars().count() != 1 {
+                continue;
+            }
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),

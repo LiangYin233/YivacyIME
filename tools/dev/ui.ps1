@@ -15,7 +15,7 @@
 
     When the caller is elevated, the window is started through a limited
     interactive scheduled task so it runs at the same integrity level as the TSF
-    host, which is required for the candidate HTTP endpoint to be reachable.
+    host, which is required for the candidate Named Pipe to be reachable.
 
 .EXAMPLE
     .\tools\dev\ui.ps1

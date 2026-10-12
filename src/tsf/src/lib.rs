@@ -59,6 +59,7 @@ mod windows_tsf {
     use std::process::{Command, Stdio};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::OnceLock;
     use std::time::Duration;
     use windows::core::{implement, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
     use windows::Win32::Foundation::{
@@ -89,14 +90,15 @@ mod windows_tsf {
         TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
     };
     use yivacy_ipc::engine::{
-        AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse, InputRequest,
-        KeyModifiers, SessionView, ENGINE_PIPE_NAME,
+        decode_engine_response, encode_engine_request, AttachRequest, DetachRequest, EngineAction,
+        EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyModifiers, SessionView,
+        ENGINE_PIPE_NAME,
     };
     use yivacy_ipc::{
         encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
         CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION,
     };
-    use yivacy_winpipe::{write_frame, PipeStream, UI_PIPE_NAME};
+    use yivacy_winpipe::{read_frame, write_frame, PipeStream, UI_PIPE_NAME};
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -136,6 +138,10 @@ mod windows_tsf {
     static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
     static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
     static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
+    /// Keeps the cross-process runtime supervisor mutex alive after the first
+    /// activation, preventing concurrent TSF hosts from starting duplicate
+    /// engine and UI processes.
+    static RUNTIME_MUTEX: OnceLock<isize> = OnceLock::new();
     const MAX_CONTEXT_SESSIONS: usize = 128;
 
     #[implement(ITfDisplayAttributeInfo)]
@@ -1031,9 +1037,14 @@ mod windows_tsf {
             })?;
             match CandidateTransport::start() {
                 Ok(transport) => {
+                    runtime_log("candidate transport started");
                     self.transport.borrow_mut().replace(transport);
                 }
                 Err(error) => {
+                    runtime_log(&format!(
+                        "candidate transport startup failed error={}",
+                        error
+                    ));
                     tsf_debug(&format!(
                         "candidate transport startup failed (error {})",
                         error.raw_os_error().unwrap_or_default()
@@ -1640,6 +1651,32 @@ mod windows_tsf {
         )))
     }
 
+    fn engine_pipe_ready() -> bool {
+        let Ok(mut stream) = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(100))
+        else {
+            return false;
+        };
+        let hello = EngineRequest::Hello(HelloRequest {
+            protocol_version: yivacy_ipc::engine::ENGINE_PROTOCOL_VERSION,
+            client_id: "runtime-supervisor".to_owned(),
+            client_build: env!("CARGO_PKG_VERSION").to_owned(),
+        });
+        let Ok(payload) = encode_engine_request(&hello) else {
+            return false;
+        };
+        if write_frame(&mut stream, &payload).is_err() {
+            return false;
+        }
+        let Ok(Some(frame)) = read_frame(&mut stream) else {
+            return false;
+        };
+        matches!(
+            decode_engine_response(&frame),
+            Ok(EngineResponse::Hello(response))
+                if response.protocol_version == yivacy_ipc::engine::ENGINE_PROTOCOL_VERSION
+        )
+    }
+
     fn runtime_pipe_ready(name: &str) -> bool {
         PipeStream::connect(name, Duration::from_millis(50)).is_ok()
     }
@@ -1663,7 +1700,7 @@ mod windows_tsf {
     }
 
     fn candidate_ui_running() -> bool {
-        let mutex_name: Vec<u16> = "Local\\YivacyIME-Candidate-v1\0".encode_utf16().collect();
+        let mutex_name: Vec<u16> = "Local\\YivacyIME-UI-v1\0".encode_utf16().collect();
         let mutex =
             unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
         let Ok(mutex) = mutex else {
@@ -1707,10 +1744,11 @@ mod windows_tsf {
             }
             return;
         }
+        let _ = RUNTIME_MUTEX.set(mutex.0 as isize);
 
         let logs_dir = crate::data::root();
         let _ = crate::data::ensure_layout(&logs_dir);
-        let engine_ready = runtime_pipe_ready(ENGINE_PIPE_NAME);
+        let engine_ready = engine_pipe_ready();
         let server_path = directory.join("yivacy-server.exe");
         runtime_log(&format!(
             "server path={} exists={} endpoint_ready={}",
@@ -1783,42 +1821,48 @@ mod windows_tsf {
             window_path.is_file(),
             candidate_ready
         ));
-        if !candidate_ui_running() && window_path.is_file() {
-            let log_path = crate::data::logs_dir(&logs_dir).join("ui.log");
-            let stdout = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path);
-            let stderr = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path);
-            let result = match (stdout, stderr) {
-                (Ok(stdout), Ok(stderr)) => Command::new(&window_path)
-                    .current_dir(directory)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(stdout))
-                    .stderr(Stdio::from(stderr))
-                    .creation_flags(0x0800_0000)
-                    .spawn(),
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
-            match result {
-                Ok(child) => {
-                    runtime_log(&format!(
-                        "ui started pid={} log={}",
-                        child.id(),
-                        log_path.display()
-                    ));
-                    tsf_debug("runtime candidate window started");
+        if !candidate_ready {
+            if candidate_ui_running() {
+                runtime_log("ui endpoint unavailable while UI process is running");
+                tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
+            } else if window_path.is_file() {
+                let log_path = crate::data::logs_dir(&logs_dir).join("ui.log");
+                let stdout = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path);
+                let stderr = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path);
+                let result = match (stdout, stderr) {
+                    (Ok(stdout), Ok(stderr)) => Command::new(&window_path)
+                        .current_dir(directory)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::from(stdout))
+                        .stderr(Stdio::from(stderr))
+                        .creation_flags(0x0800_0000)
+                        .spawn(),
+                    (Err(error), _) | (_, Err(error)) => Err(error),
+                };
+                match result {
+                    Ok(child) => {
+                        runtime_log(&format!(
+                            "ui started pid={} log={}",
+                            child.id(),
+                            log_path.display()
+                        ));
+                        tsf_debug("runtime candidate window started");
+                    }
+                    Err(error) => {
+                        runtime_log(&format!("ui start failed error={error}"));
+                        tsf_debug(&format!("runtime candidate window start failed: {error}"));
+                    }
                 }
-                Err(error) => {
-                    runtime_log(&format!("ui start failed error={error}"));
-                    tsf_debug(&format!("runtime candidate window start failed: {error}"));
-                }
+            } else {
+                runtime_log("ui start skipped: executable missing");
+                tsf_debug("runtime UI start skipped: executable missing");
             }
-        } else if !candidate_ready {
-            runtime_log("ui start skipped: executable missing");
         }
         unsafe {
             let _ = CloseHandle(mutex);

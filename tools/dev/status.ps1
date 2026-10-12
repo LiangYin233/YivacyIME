@@ -6,15 +6,13 @@
     Answers the question this split exists for: after restarting one part, which
     process is running which build? It reports the contents of artifacts\ (the
     single runtime location), the packaged manifest, the running processes, the
-    registered bridge DLL, and the local HTTP endpoints.
+    registered bridge DLL, and the local Named Pipe endpoints.
 
 .EXAMPLE
     .\tools\dev\status.ps1
 #>
 [CmdletBinding()]
-param(
-    [string]$Address = "127.0.0.1:27990"
-)
+param()
 
 $ErrorActionPreference = "Continue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -96,26 +94,23 @@ if ($ui) {
 }
 
 Write-Output ""
-Write-Output "== local endpoints =="
-$endpoints = @("127.0.0.1:27990", "127.0.0.1:27991", "127.0.0.1:27992")
-foreach ($endpoint in $endpoints) {
-    $hostName, $port = $endpoint.Split(':')
-    $open = $false
-    try {
-        $client = [System.Net.Sockets.TcpClient]::new()
-        $open = $client.ConnectAsync($hostName, [int]$port).Wait(200)
-        $client.Close()
-    } catch { }
-    Write-Output ("http      {0}  {1}" -f $endpoint, $(if ($open) { "listening" } else { "closed" }))
+Write-Output "== named pipe endpoints =="
+$pipes = @(
+    @{ Label = "engine"; Name = "YivacyIme.Engine.v1" },
+    @{ Label = "ui"; Name = "YivacyIme.Ui.v1" }
+)
+foreach ($pipe in $pipes) {
+    $path = "\\.\pipe\$($pipe.Name)"
+    Write-Output ("{0,-9} {1}  {2}" -f $pipe.Label, $path, $(if (Test-Path $path) { "listening" } else { "closed" }))
 }
 
 Write-Output ""
-Write-Output "== backend status (HTTP $Address) =="
+Write-Output "== backend status (Named Pipe) =="
 $cli = Join-Path $artifacts "yivacy.exe"
 if (-not (Test-Path $cli)) { $cli = Join-Path $root "target\debug\yivacy.exe" }
 if (Test-Path $cli) {
     & $cli engine status
-    if ($LASTEXITCODE -ne 0) { Write-Output "engine is not reachable on HTTP $Address" }
+    if ($LASTEXITCODE -ne 0) { Write-Output "engine is not reachable on the Named Pipe" }
 } else {
     Write-Output "yivacy.exe not built yet (cargo build -p yivacy-cli or cargo xtask package)"
 }

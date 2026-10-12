@@ -257,6 +257,63 @@ mod windows_pipe {
 }
 
 #[cfg(windows)]
+mod process_mutex {
+    use super::PipeError;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::Arc;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    pub struct ProcessMutex {
+        handle: Arc<HANDLE>,
+    }
+
+    impl ProcessMutex {
+        pub fn acquire(name: &str) -> Result<Option<Self>, PipeError> {
+            let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+            let handle =
+                unsafe { CreateMutexW(None, true, PCWSTR(wide.as_ptr())) }.map_err(|error| {
+                    PipeError::Io(std::io::Error::from_raw_os_error(error.code().0))
+                })?;
+            if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                return Ok(None);
+            }
+            Ok(Some(Self {
+                handle: Arc::new(handle),
+            }))
+        }
+    }
+
+    impl Drop for ProcessMutex {
+        fn drop(&mut self) {
+            if Arc::strong_count(&self.handle) == 1 {
+                unsafe {
+                    let _ = CloseHandle(*self.handle);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use process_mutex::ProcessMutex;
+
+#[cfg(not(windows))]
+pub struct ProcessMutex;
+
+#[cfg(not(windows))]
+impl ProcessMutex {
+    pub fn acquire(_name: &str) -> Result<Option<Self>, PipeError> {
+        Ok(Some(Self))
+    }
+}
+
+#[cfg(windows)]
 pub use windows_pipe::PipeStream;
 
 #[cfg(not(windows))]

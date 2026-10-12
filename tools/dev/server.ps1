@@ -22,7 +22,6 @@
 [CmdletBinding()]
 param(
     [string]$Pack,
-    [string]$Address = "127.0.0.1:27990",
     [switch]$Stop,
     [switch]$Foreground,
     [switch]$NoBuild
@@ -63,7 +62,7 @@ Copy-Item $built $exe -Force
 $staged = Get-Item $exe
 Write-Output ("staged {0} (debug, {1:N1} MB, {2})" -f $staged.FullName, ($staged.Length / 1MB), $staged.LastWriteTime)
 
-$serverArgs = @("--address", $Address, "--log", (Join-Path $root "build\server.log"))
+$serverArgs = @("--log", (Join-Path $root "build\server.log"))
 if ($Pack) {
     $serverArgs += @("--pack", (Resolve-Path $Pack).Path)
 }
@@ -75,6 +74,6 @@ if ($Foreground) {
 }
 
 $process = Start-Process -FilePath $exe -ArgumentList $serverArgs -PassThru -WindowStyle Hidden
-Write-Output "server started (pid $($process.Id)) on HTTP $Address"
+Write-Output "server started (pid $($process.Id)) on the engine Named Pipe"
 Write-Output "changed part: engine server and algorithm library only - ctfmon, the TSF DLL and the candidate window keep running"
 Write-Output "note: artifacts\manifest.json still describes the last packaged build"

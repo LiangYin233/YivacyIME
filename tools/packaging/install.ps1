@@ -61,34 +61,23 @@ function Stop-ProductRuntime {
     Start-Sleep -Milliseconds 300
 }
 
-function Test-LocalEndpoint {
-    param([string]$Address)
-    $hostName, $port = $Address.Split(':')
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $client.ConnectAsync($hostName, [int]$port).Wait(250)
-        return $client.Connected
-    } catch {
-        return $false
-    } finally {
-        $client.Dispose()
-    }
+function Test-NamedPipe {
+    param([string]$Name)
+    return Test-Path ("\\.\pipe\{0}" -f $Name)
 }
 
 function Write-RuntimeDiagnostics {
-    $serverReady = Test-LocalEndpoint "127.0.0.1:27990"
-    $candidateReady = Test-LocalEndpoint "127.0.0.1:27991"
-    $controlReady = Test-LocalEndpoint "127.0.0.1:27992"
+    $serverReady = Test-NamedPipe "YivacyIme.Engine.v1"
+    $candidateReady = Test-NamedPipe "YivacyIme.Ui.v1"
     $server = Get-Process -Name "yivacy-server" -ErrorAction SilentlyContinue
     $window = Get-Process -Name "yivacy-ui" -ErrorAction SilentlyContinue
-    Write-Output ("runtime server={0} (process={1}), ui={2} (process={3}), control={4}" -f `
+    Write-Output ("runtime server={0} (process={1}), ui={2} (process={3})" -f `
         $(if ($serverReady) { "listening" } else { "closed" }),
         $(if ($server) { "running" } else { "missing" }),
         $(if ($candidateReady) { "listening" } else { "closed" }),
-        $(if ($window) { "running" } else { "missing" }),
-        $(if ($controlReady) { "listening" } else { "closed" }))
+        $(if ($window) { "running" } else { "missing" }))
     if (-not $serverReady -or -not $candidateReady) {
-        Write-Output "TSF activated, but one or more runtime endpoints did not start; inspect %TEMP%\yivacy-server.log and %TEMP%\yivacy-ui.log"
+        Write-Output "TSF activated, but one or more Named Pipe endpoints did not start; inspect the YivacyIME logs directory"
     }
 }
 
@@ -224,13 +213,27 @@ if ($registered -and ($registered -ne $dll)) {
 }
 
 Stop-ProductRuntime
-& $cli tsf unregister | Out-Null
-& $cli tsf register $dll
+$unregisterOutput = & $cli tsf unregister 2>&1
 if ($LASTEXITCODE -ne 0) {
+    Write-Output ($unregisterOutput -join [Environment]::NewLine)
+    Write-Output "yivacy tsf unregister reported a failure (exit $LASTEXITCODE)"
+}
+$registerOutput = & $cli tsf register $dll 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Output ($registerOutput -join [Environment]::NewLine)
     Remove-SetupTask
     Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"
     exit 4
 }
+$registeredAfter = Get-RegisteredDll
+if (-not [string]::Equals($registeredAfter, $dll, [StringComparison]::OrdinalIgnoreCase)) {
+    Write-Output "TSF registration did not point at the installed DLL"
+    Write-Output "expected: $dll"
+    Write-Output "actual:   $registeredAfter"
+    Remove-SetupTask
+    exit 4
+}
+Write-Output ($registerOutput -join [Environment]::NewLine)
 Write-Output "registered $dll (profile and TSF categories refreshed)"
 
 if ((Test-Elevated) -and -not $TaskName) {

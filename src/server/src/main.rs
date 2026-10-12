@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
+#[cfg(windows)]
+use yivacy_winpipe::ProcessMutex;
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
@@ -26,6 +28,8 @@ const EXIT_USAGE: u8 = 2;
 const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
+/// Stable per-user process mutex: all launch paths share one engine server.
+const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v1";
 
 struct Options {
     pipe_name: String,
@@ -110,6 +114,17 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
 
 #[cfg(windows)]
 fn run(options: Options) -> ExitCode {
+    let _server_mutex = match ProcessMutex::acquire(SERVER_MUTEX_NAME) {
+        Ok(Some(mutex)) => mutex,
+        Ok(None) => {
+            eprintln!("yivacy-server: another server instance is already running");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("yivacy-server: could not acquire process mutex ({error})");
+            return ExitCode::from(EXIT_SERVER);
+        }
+    };
     use server::{Backend, BackendError, BackendOptions};
 
     let server_options = server::ServerOptions {

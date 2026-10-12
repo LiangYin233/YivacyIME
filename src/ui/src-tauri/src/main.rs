@@ -16,7 +16,7 @@ fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = "Local\\YivacyIME-Candidate-v1\0".encode_utf16().collect();
+    let name: Vec<u16> = "Local\\YivacyIME-UI-v1\0".encode_utf16().collect();
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
     if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
@@ -802,6 +802,8 @@ fn set_candidate_snapshot_inner(
 }
 
 fn main() {
+    let preview_mode = std::env::args().any(|arg| arg == "--preview");
+    let settings_mode = std::env::args().any(|arg| arg == "--settings");
     let Some(_single_instance) = acquire_single_instance() else {
         ui_debug("duplicate instance exited");
         return;
@@ -829,7 +831,7 @@ fn main() {
             settings_apply_runtime,
             open_settings
         ])
-        .setup(|app| {
+        .setup(move |app| {
             if let Some(window) = app.get_webview_window("candidate") {
                 window.set_decorations(false)?;
                 window.set_always_on_top(true)?;
@@ -851,8 +853,6 @@ fn main() {
                 });
             }
             let state = app.state::<CandidateState>().inner().clone();
-            let preview_mode = std::env::args().any(|arg| arg == "--preview");
-            let settings_mode = std::env::args().any(|arg| arg == "--settings");
             if settings_mode {
                 if let Some(window) = app.get_webview_window("settings") {
                     window.show()?;
@@ -916,7 +916,7 @@ fn main() {
             } else if let Some(window) = app.get_webview_window("candidate") {
                 window.hide()?;
             }
-            if !preview_mode {
+            if !preview_mode && !settings_mode {
                 start_candidate_client(app.handle().clone(), state);
             }
             Ok(())

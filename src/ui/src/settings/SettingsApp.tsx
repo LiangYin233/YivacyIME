@@ -26,7 +26,12 @@ export function SettingsApp() {
   const { settings, activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
 
   useEffect(() => {
-    document.body.className = "settings-body";
+    document.documentElement.classList.add("settings-document");
+    document.body.classList.add("settings-body");
+    return () => {
+      document.documentElement.classList.remove("settings-document");
+      document.body.classList.remove("settings-body");
+    };
   }, []);
 
   useEffect(() => {

@@ -21,6 +21,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 html.candidate-document, html.candidate-document body, html.candidate-document #app-root { background-color: transparent; }
 body.candidate-body { min-width: 148px; overflow: hidden; background-color: transparent; }
 body.candidate-body #app-root { min-height: 0; background-color: transparent; }
+html.settings-document, html.settings-document body, html.settings-document #app-root { background-color: transparent; }
+body.settings-body { min-width: 320px; background-color: transparent; }
+body.settings-body #app-root { background-color: transparent; }
 .candidate-frame { display: grid; justify-items: start; width: max-content; padding: 18px 20px 28px; background-color: transparent; }
 /* `max-width` mirrors CANDIDATE_SURFACE_MAX_WIDTH_PX in
    src/shared/ipc/src/candidate.rs and SURFACE_MAX_WIDTH in
@@ -44,8 +47,8 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 
 /* Settings shell: the sidebar keeps its own height and the main pane is the
    only scroll container, so the navigation never scrolls out of view. */
-.settings-shell { display: grid; grid-template: 1fr / 252px minmax(0, 1fr); height: 100vh; overflow: hidden; background: #eef8f2; }
-.settings-sidebar { display: flex; flex-direction: column; min-width: 0; padding: 21px 13px 14px; overflow-y: auto; border-right: 1px solid #e0eee6; color: #2d493e; background: #e9f5ee; }
+.settings-shell { display: grid; grid-template: 1fr / 252px minmax(0, 1fr); height: 100vh; overflow: hidden; background: transparent; }
+.settings-sidebar { display: flex; flex-direction: column; min-width: 0; padding: 21px 13px 14px; overflow-y: auto; border-right: 1px solid rgba(224, 238, 230, .62); color: #2d493e; background: rgba(233, 245, 238, .78); }
 .brand { display: flex; align-items: center; justify-content: flex-start; min-height: 0; margin-top: auto; padding: 18px 9px 4px; }
 .brand-logo { display: block; width: min(100%, 76px); height: auto; object-fit: contain; }
 .settings-nav { display: grid; gap: 4px; }
@@ -58,7 +61,7 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #2aa568; }
 .status-dot.status-checking { background: #c59a43; }
 .status-dot.status-unavailable { background: #c87d70; }
-.settings-main { min-width: 0; overflow-y: auto; }
+.settings-main { min-width: 0; overflow-y: auto; background: #eef8f2; }
 .settings-content { width: min(100%, 1220px); margin: 0 auto; padding: 28px 34px 58px; }
 .settings-header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding: 3px 1px 23px; }
 .settings-header h1 { margin: 7px 0 4px; color: #173b2c; font-size: 28px; line-height: 1.2; letter-spacing: 0; }

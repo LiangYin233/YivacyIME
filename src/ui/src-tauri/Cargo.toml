@@ -22,7 +22,7 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
 yivacy-winpipe = { path = "../../shared/winpipe" }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Wdk_System_SystemServices"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

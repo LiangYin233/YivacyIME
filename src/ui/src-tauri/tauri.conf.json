@@ -38,6 +38,7 @@
         "visible": false,
         "resizable": true,
         "decorations": true,
+        "transparent": true,
         "skipTaskbar": false,
         "focus": true
       }

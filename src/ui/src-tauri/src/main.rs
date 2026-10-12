@@ -20,6 +20,29 @@ use tauri::{
     WindowEvent,
 };
 #[cfg(windows)]
+use tauri::window::{Effect, EffectsBuilder};
+
+#[cfg(windows)]
+fn configure_settings_backdrop(window: &WebviewWindow) {
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let status = unsafe { RtlGetVersion(&mut version) };
+    let effect = if status.0 == 0 && version.dwBuildNumber >= 22_000 {
+        Effect::Mica
+    } else {
+        Effect::Acrylic
+    };
+
+    if let Err(error) = window.set_effects(EffectsBuilder::new().effect(effect).build()) {
+        ui_debug(&format!("settings backdrop could not be applied: {error}"));
+    }
+}
+#[cfg(windows)]
 fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
@@ -1250,6 +1273,9 @@ fn main() {
                 });
             }
             if let Some(window) = app.get_webview_window("settings") {
+                #[cfg(windows)]
+                configure_settings_backdrop(&window);
+
                 let settings_window = window.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {

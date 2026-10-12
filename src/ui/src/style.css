@@ -19,7 +19,7 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 /* `max-width` mirrors CANDIDATE_SURFACE_MAX_WIDTH_PX in
    src/shared/ipc/src/candidate.rs and SURFACE_MAX_WIDTH in
    src/ui/src/candidate/layout.ts; keep the three in step. */
-.candidate-surface { display: inline-block; width: max-content; min-width: 280px; max-width: 1024px; padding: 5px 8px 6px; border: 1px solid rgba(177, 215, 193, .8); border-radius: 12px; color: #263f35; background: rgba(255, 255, 255, .96); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
+.candidate-surface { display: inline-block; width: max-content; min-width: 280px; max-width: 1024px; min-height: 45px; padding: 5px 8px 6px; border: 1px solid rgba(177, 215, 193, .8); border-radius: 12px; color: #263f35; background: rgba(255, 255, 255, .96); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
 .candidate-toolbar { display: flex; align-items: center; gap: 7px; width: max-content; }
 .candidate-list { display: flex; align-items: stretch; flex: 0 0 auto; list-style: none; margin: 0; padding: 0; min-width: 0; overflow: hidden; }
 .candidate-row { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 3px 9px; border-radius: 8px; color: #202d28; cursor: pointer; white-space: nowrap; transition: background .14s, color .14s; }
@@ -273,65 +273,9 @@ kbd { padding: 4px 6px; border: 1px solid #e0ece4; border-radius: 5px; color: #4
 .search-wrap > span > svg { font-size: 14px; }
 .text-button svg, .primary-button svg, .secondary-button svg { vertical-align: -0.125em; }
 
-/*
- * Responsive layout.
- *
- * `.settings-shell` reserves a fixed 252px sidebar above 900px, so a viewport
- * breakpoint is not a content width: the panels see `viewport - 252px` minus the
- * 34px side paddings (and the scrollbar). The thresholds below are derived from
- * the width the panels need, which is why they sit well above the content sizes
- * they guard. Two columns need a 145px label column next to the 214px shortcut
- * editor, so the rail only stays beside the main column once the content area is
- * roughly 850px (a viewport of about 1200px).
- */
+/* Reflow the overview rail while keeping the fixed sidebar layout. */
 @media (max-width: 1200px) {
   .overview-layout { grid-template-columns: minmax(0, 1fr); }
   .overview-rail { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
   .overview-rail > .sync-callout { grid-column: 1 / -1; }
-}
-/* The sidebar costs more than a third of the window at this point, so it becomes
-   a top bar and the panels get the full width instead. The shell stays a fixed
-   two-row box: the bar keeps its height, the pane below scrolls on its own. */
-@media (max-width: 900px) {
-  .settings-shell { display: flex; flex-direction: column; }
-  .app-topbar { height: 44px; }
-  .window-controls { width: auto; }
-  .topbar-actions { width: auto; }
-  .settings-sidebar { flex: 0 0 auto; width: 100%; padding: 14px 12px 10px; border-right: 0; border-bottom: 1px solid #dcece2; }
-  .brand { padding: 0 7px 13px; }
-  .sidebar-search { margin-bottom: 10px; }
-  .settings-nav { grid-template-columns: repeat(4, 1fr); }
-  .nav-item { justify-content: center; min-height: 36px; padding: 0 5px; font-size: 10px; }
-  .nav-item.active { box-shadow: none; }
-  .nav-icon { display: none; }
-  .nav-count, .sidebar-footer, .sidebar-account { display: none; }
-  .settings-main { flex: 1 1 auto; min-height: 0; }
-  .settings-content { padding: 25px 22px 48px; }
-  .settings-header { display: block; padding-bottom: 20px; }
-  .header-actions { margin-top: 15px; flex-wrap: wrap; }
-  .dictionary-details { display: none; }
-}
-@media (max-width: 680px) {
-  .settings-content { padding: 22px 14px 38px; }
-  .overview-rail { grid-template-columns: minmax(0, 1fr); }
-  .overview-rail .sync-callout { grid-column: auto; }
-  .mode-row, .candidate-setting-row { grid-template-columns: minmax(0, 1fr); gap: 11px; }
-  .segmented, .select-like, .shortcut-editor { justify-self: stretch; }
-  .option-grid, .key-chips, .toggle-grid { grid-template-columns: minmax(0, 1fr); }
-  .toggle-grid > div { min-height: 61px; }
-  .feedback-controls { grid-template-columns: minmax(0, 1fr); }
-  .two-columns, .status-grid, .install-grid { grid-template-columns: minmax(0, 1fr); }
-  .section-band { display: block; padding: 18px; }
-  .compact-band .primary-button, .compact-band .button-row { margin-top: 15px; }
-  .callout { align-items: flex-start; }
-  .callout .text-button { align-self: center; }
-  .table-toolbar { align-items: flex-start; flex-direction: column; }
-  .search-wrap { width: 100%; }
-  .dictionary-row { padding: 10px 13px; }
-  .dictionary-main { min-width: 0; }
-  .dictionary-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .compact-toggle { margin-left: 0; }
-  .stats-strip div { padding: 13px 12px; }
-  .toast { right: 14px; bottom: 14px; left: 14px; }
-  .candidate-body.preview .candidate-surface { min-width: 280px; max-width: 1024px; }
 }

@@ -364,4 +364,14 @@ macro_rules! yivacy_tests {
         }
 
     };
+    (candidate_window) => {
+        use super::candidate_window_height;
+
+        #[test]
+        fn candidate_window_height_keeps_the_minimum_and_maximum_bounds() {
+            assert_eq!(candidate_window_height(0), 46);
+            assert_eq!(candidate_window_height(46), 46);
+            assert_eq!(candidate_window_height(361), 360);
+        }
+    };
 }

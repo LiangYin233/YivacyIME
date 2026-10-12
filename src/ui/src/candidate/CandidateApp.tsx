@@ -32,12 +32,14 @@ const PREVIEW_SNAPSHOT: CandidateSnapshot = {
  */
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(PREVIEW_SNAPSHOT);
-  const [pageStarts, setPageStarts] = useState<number[]>([]);
+  const [pageLayout, setPageLayout] = useState<{ key: string; starts: number[] } | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const surfaceRef = useRef<HTMLElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const lockedHeightRef = useRef<number | null>(null);
+  const snapshotLayoutKey = JSON.stringify([snapshot.context_id, snapshot.revision]);
+  const pageStarts = pageLayout?.key === snapshotLayoutKey ? pageLayout.starts : [];
 
   // The latest view state for the intent listener, which is subscribed once.
   const stateRef = useRef({ snapshot, pageStarts, pageIndex, selectedId });
@@ -52,33 +54,37 @@ export function CandidateApp() {
     document.body.className = preview ? "candidate-body preview" : "candidate-body";
   }, [snapshot]);
 
+  // Measure every row and break it into pages that never exceed the surface.
   useLayoutEffect(() => {
-    if (!hasTauri || !snapshot.visible) return;
+    if (!snapshot.visible) {
+      setPageIndex(0);
+      setSelectedId(null);
+      return;
+    }
+    const starts = snapshot.candidates.length === 0
+      ? []
+      : computePageStarts(measureRowWidths(measureRef.current));
+    setPageLayout({ key: snapshotLayoutKey, starts });
+    setPageIndex(0);
+    setSelectedId(null);
+  }, [snapshot.context_id, snapshot.revision, snapshot.visible, snapshot.candidates, snapshotLayoutKey]);
+
+  // Lock the first height only after the page layout for this snapshot has
+  // committed, so the first measurement includes the rendered candidate row.
+  useLayoutEffect(() => {
+    if (!hasTauri || !snapshot.visible || pageLayout?.key !== snapshotLayoutKey) return;
     const surface = surfaceRef.current;
     if (!surface) return;
     const sync = () => {
       const width = Math.ceil(surface.scrollWidth + 2);
-      lockedHeightRef.current ??= Math.ceil(surface.scrollHeight + 2);
+      lockedHeightRef.current ??= Math.ceil(surface.getBoundingClientRect().height);
       syncCandidateContentSize(width, lockedHeightRef.current);
     };
     const observer = new ResizeObserver(sync);
     observer.observe(surface);
     sync();
     return () => observer.disconnect();
-  }, [snapshot.visible, snapshot.revision]);
-
-  // Measure every row and break it into pages that never exceed the surface.
-  useLayoutEffect(() => {
-    if (!snapshot.visible || snapshot.candidates.length === 0) {
-      setPageStarts([]);
-      setPageIndex(0);
-      setSelectedId(null);
-      return;
-    }
-    setPageStarts(computePageStarts(measureRowWidths(measureRef.current)));
-    setPageIndex(0);
-    setSelectedId(null);
-  }, [snapshot.revision, snapshot.visible, snapshot.candidates]);
+  }, [snapshot.visible, snapshotLayoutKey, pageLayout]);
 
   const pageCount = Math.max(pageStarts.length - 1, 0);
   const [pageStart, pageEnd] = pageRange(pageStarts, pageIndex);

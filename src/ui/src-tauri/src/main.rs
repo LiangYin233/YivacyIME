@@ -297,6 +297,16 @@ struct CandidateState {
 #[derive(Clone, Default)]
 struct CandidateWindowMetrics(Arc<Mutex<Option<u32>>>);
 
+const CANDIDATE_WINDOW_MIN_HEIGHT_PX: u32 = 46;
+const CANDIDATE_WINDOW_MAX_HEIGHT_PX: u32 = 360;
+
+fn candidate_window_height(height: u32) -> u32 {
+    height.clamp(
+        CANDIDATE_WINDOW_MIN_HEIGHT_PX,
+        CANDIDATE_WINDOW_MAX_HEIGHT_PX,
+    )
+}
+
 #[tauri::command]
 fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<SettingsState, UiError> {
     settings.get()
@@ -526,7 +536,7 @@ fn candidate_content_size(
         code: "candidate_window_missing".to_owned(),
     })?;
     let width = width.clamp(260, u32::from(CANDIDATE_SURFACE_MAX_WIDTH_PX) + 2);
-    let requested_height = height.clamp(42, 360);
+    let requested_height = candidate_window_height(height);
     let height = *metrics
         .0
         .lock()
@@ -879,4 +889,10 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Yivacy candidate UI");
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(candidate_window);
 }

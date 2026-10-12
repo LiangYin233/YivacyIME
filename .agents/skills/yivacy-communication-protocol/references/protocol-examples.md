@@ -2,7 +2,7 @@
 
 以下 Named Pipe 示例由当前 `yivacy-ipc` Rust 编码器生成，并通过对应解码器往返验证。候选、词库、时间戳和配置代数是示意数据；各块展示消息形状，不是需要依次执行的完整会话。
 
-机器可读集合见 [communication-json.json](communication-json.json)，其中 `pipe_examples[].message` 是实际帧的 JSON 载荷。外层示例标签和方向用于说明。
+机器可读集合见 [机器可读示例集合](protocol-examples.json)，其中 `pipe_examples[].message` 是实际帧的 JSON 载荷。外层示例标签和方向用于说明。
 
 ## 帧格式
 
@@ -10,9 +10,9 @@
 
 ## 引擎通道
 
-`\\.\pipe\YivacyIme.Engine.v2` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。
+`\\.\pipe\YivacyIme.Engine.v3` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。
 
-Attach 创建 document session，并返回 revision=0 的 Update。Input 的 revision 必须对应上一份 Update；编辑或提交成功后收到新的 Update。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
+Attach 创建唯一活动 session，并返回 revision=0 的 Update。Input 的 revision 必须对应上一份 Update；编辑或提交成功后收到新的 Update。Revision 用于拒绝基于旧状态的延迟输入。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 
 Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello 并 Attach。Status 也用于存活探测。Detach 返回 Ack，Shutdown 的确认在进程退出前发送。
 
@@ -22,7 +22,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 2,
+    "protocol_version": 3,
     "client_id": "tsf-2a-1",
     "client_build": "0.1.0"
   }
@@ -35,7 +35,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 2,
+    "protocol_version": 3,
     "client_id": "settings-ui",
     "client_build": "0.1.0"
   }
@@ -48,7 +48,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 2,
+    "protocol_version": 3,
     "engine_build": "0.1.0",
     "started_ms": 1791799200000
   }
@@ -61,7 +61,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "attach",
   "payload": {
-    "context_id": "ctx-1",
     "profile_id": "pinyin"
   }
 }
@@ -73,7 +72,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "update",
   "payload": {
-    "context_id": "ctx-1",
     "view": {
       "revision": 0,
       "composing": false,
@@ -93,7 +91,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "context_id": "ctx-1",
     "revision": 2,
     "action": {
       "type": "key",
@@ -112,7 +109,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "update",
   "payload": {
-    "context_id": "ctx-1",
     "view": {
       "revision": 3,
       "composing": true,
@@ -143,7 +139,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "context_id": "ctx-1",
     "revision": 3,
     "action": {
       "type": "backspace"
@@ -158,7 +153,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "context_id": "ctx-1",
     "revision": 3,
     "action": {
       "type": "delete"
@@ -173,7 +167,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "context_id": "ctx-1",
     "revision": 3,
     "action": {
       "type": "cancel"
@@ -188,7 +181,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "context_id": "ctx-1",
     "revision": 3,
     "action": {
       "type": "commit"
@@ -203,7 +195,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "context_id": "ctx-1",
     "revision": 3,
     "action": {
       "type": "commit_candidate_id",
@@ -219,7 +210,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "update",
   "payload": {
-    "context_id": "ctx-1",
     "view": {
       "revision": 4,
       "composing": false,
@@ -239,10 +229,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ```json
 {
-  "kind": "detach",
-  "payload": {
-    "context_id": "ctx-1"
-  }
+  "kind": "detach"
 }
 ```
 
@@ -296,7 +283,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
     "status": {
       "engine_build": "0.1.0",
       "started_ms": 1791799200000,
-      "protocol_version": 2,
+      "protocol_version": 3,
       "config_generation": 7,
       "profile_id": "pinyin",
       "pack_id": "example",
@@ -305,8 +292,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
       "clients": [
         {
           "client_id": "tsf-2a-1",
-          "client_build": "0.1.0",
-          "contexts": 1
+          "client_build": "0.1.0"
         }
       ]
     }
@@ -320,7 +306,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "error",
   "payload": {
-    "context_id": "ctx-1",
     "code": 2001
   }
 }
@@ -332,7 +317,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "error",
   "payload": {
-    "context_id": null,
     "code": 3003
   }
 }
@@ -356,9 +340,9 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ## 候选通道
 
-`\\.\pipe\YivacyIme.Ui.v2` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
+`\\.\pipe\YivacyIme.Ui.v3` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
-Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送给当前快照的来源连接，并校验 context_id/revision；`candidates` 是完整结果，`visible_ids` 是当前页。
+Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送给当前快照的来源连接，并用 revision 丢弃过期消息；`candidates` 是完整结果，`visible_ids` 是当前页。Revision 跨 TSF 上下文单调递增，使焦点切换前排队的候选操作不能作用于新上下文。
 
 导航枚举的 JSON 形状是 `{"move":{"delta":1}}` 或 `{"page":{"delta":1}}`；SettingsOpen 只触发设置窗口显示。
 
@@ -368,7 +352,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 {
   "channel": "hello",
   "payload": {
-    "protocol_version": 2,
+    "protocol_version": 3,
     "client_id": "tsf-2a-1"
   }
 }
@@ -382,8 +366,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 2,
-      "context_id": "ctx-1",
+      "protocol_version": 3,
       "revision": 3,
       "visible": true,
       "anchor": {
@@ -413,8 +396,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 2,
-      "context_id": "ctx-1",
+      "protocol_version": 3,
       "revision": 4,
       "visible": false,
       "anchor": {
@@ -437,7 +419,6 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "intent",
     "intent": {
-      "context_id": "ctx-1",
       "revision": 3,
       "nav": {
         "move": {
@@ -457,7 +438,6 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "intent",
     "intent": {
-      "context_id": "ctx-1",
       "revision": 3,
       "nav": {
         "page": {
@@ -489,7 +469,6 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
     "type": "action",
     "action": {
       "type": "select",
-      "context_id": "ctx-1",
       "revision": 3,
       "candidate_id": 1
     }
@@ -506,7 +485,6 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
     "type": "action",
     "action": {
       "type": "cancel",
-      "context_id": "ctx-1",
       "revision": 3
     }
   }
@@ -521,7 +499,6 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "viewport",
     "viewport": {
-      "context_id": "ctx-1",
       "revision": 3,
       "page_index": 0,
       "page_count": 1,
@@ -571,7 +548,6 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 {
   "action": {
     "type": "select",
-    "context_id": "ctx-1",
     "revision": 3,
     "candidate_id": 1
   }
@@ -591,7 +567,6 @@ null
 ```json
 {
   "viewport": {
-    "context_id": "ctx-1",
     "revision": 3,
     "page_index": 0,
     "page_count": 1,
@@ -615,8 +590,7 @@ null
 
 ```json
 {
-  "protocol_version": 2,
-  "context_id": "ctx-1",
+  "protocol_version": 3,
   "revision": 3,
   "visible": true,
   "anchor": {
@@ -642,7 +616,6 @@ null
 
 ```json
 {
-  "context_id": "ctx-1",
   "revision": 3,
   "nav": {
     "move": {
@@ -654,8 +627,8 @@ null
 
 ## 契约与处理入口
 
-- [引擎消息](../src/shared/ipc/src/engine.rs)与 [engine host](../src/server/src/engine_host/backend.rs)。
+- [引擎消息](../../../../src/shared/ipc/src/engine.rs)与 [engine host](../../../../src/server/src/engine_host/backend.rs)。
 
-- [UI 包装](../src/shared/ipc/src/ui.rs)、[候选消息](../src/shared/ipc/src/candidate.rs)与 [UI 路由](../src/ui/src-tauri/src/candidate_pipe.rs)。
+- [UI 包装](../../../../src/shared/ipc/src/ui.rs)、[候选消息](../../../../src/shared/ipc/src/candidate.rs)与 [UI 路由](../../../../src/ui/src-tauri/src/candidate_pipe.rs)。
 
-- [公共帧收发](../src/shared/winpipe/src/lib.rs)与 [Tauri 命令](../src/ui/src-tauri/src/main.rs)。
+- [公共帧收发](../../../../src/shared/winpipe/src/lib.rs)与 [Tauri 命令](../../../../src/ui/src-tauri/src/main.rs)。

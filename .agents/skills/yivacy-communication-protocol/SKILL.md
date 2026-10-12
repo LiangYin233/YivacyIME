@@ -1,0 +1,29 @@
+---
+name: yivacy-communication-protocol
+description: Use when inspecting, changing, or documenting Yivacy's engine, candidate-window, or WebView/Rust communication protocols.
+---
+
+# Yivacy Communication Protocol
+
+Use this skill for work on messages exchanged by the engine server, TSF bridge, candidate window, and settings UI. Treat the Rust IPC types and channel handlers as the contract source; the examples are reference snapshots and must be updated when the contract changes.
+
+- Read [protocol overview and examples](references/protocol-examples.md) for framing, channel behavior, message ordering, and sample payloads.
+- Read the [machine-readable example collection](references/protocol-examples.json) when exact payloads are needed for tools or documentation.
+
+## Contract locations
+
+- Engine messages: `src/shared/ipc/src/engine.rs`
+- Candidate messages: `src/shared/ipc/src/candidate.rs`
+- UI/engine wrappers: `src/shared/ipc/src/ui.rs`
+- Framing and named-pipe transport: `src/shared/winpipe/src/lib.rs`
+- Engine session ownership and routing: `src/server/src/engine_host/`
+- Candidate routing: `src/ui/src-tauri/src/candidate_pipe.rs`
+- WebView commands and events: `src/ui/src-tauri/src/main.rs`
+
+## Current protocol invariants
+
+- Both named pipes carry a four-byte big-endian payload length followed by UTF-8 JSON; the maximum payload is 65,536 bytes.
+- The engine server has one active session globally. A successful `attach` transfers ownership to that connection; requests from the previous owner are rejected. Engine `revision` values reject input based on an outdated engine view.
+- The candidate channel routes actions and viewport updates to the connection that published the current snapshot. Its `revision` rejects queued UI messages after the active composition changes.
+- The Tauri WebView/Rust interface has its own command and event payloads. It is distinct from the JSON envelopes carried over named pipes.
+- The current pipe and message protocol version is 3. When changing message shapes or transport behavior, update the source contract and both reference files together. Keep examples representative of encoder output; use existing serialization/round-trip coverage when validation is requested.

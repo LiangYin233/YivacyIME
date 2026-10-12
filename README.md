@@ -196,7 +196,7 @@ Both pipes carry bounded length-prefixed JSON. Engine connections start with a v
 
 Applying settings validates the requested dictionaries, saves the configuration, and replaces the engine host on its owning thread. The server assigns an increasing configuration generation. Failed validation preserves the running engine and saved settings. After a successful replacement, existing TSF connections must greet the new host and attach fresh sessions, using the same composition fallback as an engine restart. The server loads the saved configuration on startup; TSF launchers only provide its data directory.
 
-See [communication JSON examples](docs/communication-json.md) for both Named Pipe channels and the WebView/Rust bridge, with a [machine-readable example collection](docs/communication-json.json).
+See the [Yivacy communication protocol Skill](.agents/skills/yivacy-communication-protocol/SKILL.md), its [protocol examples](.agents/skills/yivacy-communication-protocol/references/protocol-examples.md), and the [machine-readable example collection](.agents/skills/yivacy-communication-protocol/references/protocol-examples.json).
 
 When the server is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim.
 

@@ -17,6 +17,7 @@ yivacy-dict.workspace = true
 yivacy-ipc.workspace = true
 yivacy-pack.workspace = true
 yivacy-profile.workspace = true
+yivacy-rime-import.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
 yivacy-user.workspace = true

@@ -19,6 +19,7 @@ members = [
     "src/tsf",
     "tools/yivacy-harness",
     "tools/yivacy-harness-cli",
+    "tools/yivacy-rime-import",
     "tools/yivacy-cli",
     "tools/xtask",
 ]
@@ -41,6 +42,7 @@ default-members = [
     "src/tsf",
     "tools/yivacy-harness",
     "tools/yivacy-harness-cli",
+    "tools/yivacy-rime-import",
     "tools/yivacy-cli",
     "tools/xtask",
 ]
@@ -69,8 +71,10 @@ yivacy-tsf = { path = "src/tsf", version = "0.1.0" }
 yivacy-ipc = { path = "src/shared/ipc", version = "0.1.0" }
 yivacy-winpipe = { path = "src/shared/winpipe", version = "0.1.0" }
 yivacy-harness = { path = "tools/yivacy-harness", version = "0.1.0" }
+yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.1.0" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
+serde_yaml = "=0.9.34"
 crc32fast = { version = "=1.5.0" }
 memmap2 = { version = "=0.9.11" }
 sha2 = { version = "=0.10.9" }

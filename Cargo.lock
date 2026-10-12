@@ -607,6 +607,7 @@ dependencies = [
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-profile",
+ "yivacy-rime-import",
  "yivacy-runtime",
  "yivacy-tsf",
  "yivacy-types",
@@ -635,10 +636,7 @@ dependencies = [
 name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
- "serde_yaml",
- "sha2",
  "yivacy-profile",
  "yivacy-types",
 ]
@@ -647,9 +645,13 @@ dependencies = [
 name = "yivacy-engine"
 version = "0.1.0"
 dependencies = [
+ "yivacy-data",
  "yivacy-dict",
+ "yivacy-ipc",
+ "yivacy-pack",
  "yivacy-runtime",
  "yivacy-types",
+ "yivacy-user",
 ]
 
 [[package]]
@@ -696,6 +698,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "yivacy-winpipe",
 ]
 
 [[package]]
@@ -726,6 +729,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-rime-import"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "yivacy-dict",
+ "yivacy-profile",
+ "yivacy-types",
+]
+
+[[package]]
 name = "yivacy-runtime"
 version = "0.1.0"
 dependencies = [
@@ -740,12 +756,8 @@ dependencies = [
 name = "yivacy-server"
 version = "0.1.0"
 dependencies = [
- "yivacy-data",
- "yivacy-dict",
  "yivacy-engine",
  "yivacy-ipc",
- "yivacy-pack",
- "yivacy-user",
  "yivacy-winpipe",
 ]
 
@@ -786,7 +798,6 @@ name = "yivacy-winpipe"
 version = "0.1.0"
 dependencies = [
  "windows",
- "yivacy-ipc",
 ]
 
 [[package]]

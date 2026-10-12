@@ -1,0 +1,18 @@
+[package]
+name = "yivacy-rime-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+yivacy-dict.workspace = true
+yivacy-profile.workspace = true
+yivacy-types.workspace = true
+
+[lints]
+workspace = true

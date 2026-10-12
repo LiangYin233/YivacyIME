@@ -1,5 +1,6 @@
 use std::path::Path;
-use yivacy_dict::{built_in_entries, import_rime_path, MemoryDictionary, RimeImportReport};
+use yivacy_dict::{built_in_entries, MemoryDictionary};
+use yivacy_rime_import::{import_rime_path, RimeImportReport};
 use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
 

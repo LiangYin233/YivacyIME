@@ -4,9 +4,9 @@ Yivacy IME is a privacy-first, offline input engine. Its portable session/model 
 
 ## Current implementation milestone
 
-This workspace implements the portable core and its testable boundaries: stable value types and ABI version, the built-in exact-code pinyin profile, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, a bounded settings IPC contract, and the versioned engine channel that connects the TSF bridge to the engine server, whose input-method algorithm is the library `yivacy-engine`.
+This workspace implements the portable core and its testable boundaries: stable value types and ABI version, the built-in exact-code pinyin profile, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, and versioned engine and candidate channels.
 
-The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. Rime YAML ingestion, mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface; the full settings UI and the optional reranker remain release-stage work.
+The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. A standalone tool under `tools/` imports the supported Rime YAML subset into YVP packs; the runtime reads only those packs. mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface; the full settings UI and the optional reranker remain release-stage work.
 
 On Windows the product runs as three parts with independent build and restart scopes: the engine server process (`yivacy-server.exe`, which links the engine library `yivacy-engine`), the TSF bridge DLL, and the candidate window. See [Three parts, three restart scopes](#three-parts-three-restart-scopes).
 
@@ -14,28 +14,29 @@ On Windows the product runs as three parts with independent build and restart sc
 
 ```text
 src/                     # the product: three parts plus the shared contract
-  server/                # Windows engine host and Named Pipe transport (yivacy-server.exe)
-    src/engine_host/      # host assembly, session ownership, and IPC projection
+  server/                # Windows process entry and Named Pipe transport (yivacy-server.exe)
+    src/server.rs         # framed IPC routing
     src/tests.rs          # transport unit tests
-  engine/                # the embeddable core facade, plus the inner algorithm crates
-    Cargo.toml           #   package `yivacy-engine`: the only engine crate a front end links
-    lib.rs tests.rs
-    src/                    #   the engine crates: internal, never linked from outside src/engine
+  engine/                # the portable engine and service facade
+    Cargo.toml           #   package `yivacy-engine`: the host-facing engine facade
+    lib.rs tests.rs engine_host/
+    src/                    #   engine implementation crates
       yivacy-runtime/ yivacy-types/ yivacy-profile/ yivacy-input/ yivacy-dict/
       yivacy-model/ yivacy-pack/ yivacy-compile/ yivacy-user/ yivacy-data/
       yivacy-ffi/
   tsf/                   # Windows TSF bridge crate (yivacy_tsf.dll), crate root directly here
   ui/                    # candidate window (Tauri + Vite, its own cargo workspace)
-  shared/ipc/            # bounded candidate, settings and engine contracts
+  shared/ipc/            # bounded candidate and engine contracts; optional transport facade
   shared/winpipe/        # common Named Pipe framing, deadlines and cancellation
 tools/                   # development tools, not part of the product
-  yivacy-cli/ yivacy-harness/ yivacy-harness-cli/ xtask/ dev/
+  yivacy-cli/ yivacy-harness/ yivacy-harness-cli/ yivacy-rime-import/ xtask/ dev/
+  dev/import-rime.ps1    # PowerShell entry point for Rime validation and import
 tests/fixtures/          # dictionary, harness and golden fixtures
 artifacts/               # built product: the single runtime location (git-ignored)
 build/                   # local scratch: packs, logs (git-ignored)
 ```
 
-`src/server` is a Windows process and host: it is a binary-only crate whose direct dependencies include the wire contract, the embeddable core, and the data/pack/learning assembly crates. The engine itself is the library `yivacy-engine`, rooted at `src/engine`: it is platform-neutral — no Windows API, transport, filesystem, or process lifecycle — so it runs, and is tested, without a host. Every algorithm crate under `src/engine/src/` is internal to the core composition, while server owns deployment and IPC adaptation. `src/engine`, `src/server` and `src/tsf` are members of the root cargo workspace; `src/ui` is a separate Tauri workspace. The transport-facing product parts share `yivacy-ipc` for wire values and `yivacy-winpipe` for framed Named Pipe I/O; `cargo xtask check-boundaries` enforces their dependency roles.
+`src/server` is a Windows process with only two direct dependencies: the engine facade and the IPC/transport facade. `yivacy-engine`, rooted at `src/engine`, owns portable session and service logic plus its data, dictionary, pack, and learning components. It uses the platform-neutral IPC contract but has no Named Pipe I/O, Windows API, or process lifecycle. Engine implementation crates live under `src/engine/src/`. `src/engine`, `src/server` and `src/tsf` are members of the root Cargo workspace; `src/ui` is a separate Tauri workspace. `yivacy-winpipe` contains the Named Pipe I/O implementation; `yivacy-ipc` optionally re-exports it for the server. `cargo xtask check-boundaries` enforces these dependency roles.
 
 ## Commands
 
@@ -54,7 +55,6 @@ cargo xtask tsf-harness --script tests/fixtures/empty.json
 cargo xtask tsf-harness --tsf-script tests/fixtures/tsf-basic.json
 cargo xtask tsf-harness --script tests/fixtures/basic.json
 cargo xtask benchmark --sizes 100k,500k,1m
-cargo xtask compatibility --hosts win32,wpf,winui,chromium,office
 cargo xtask tsf-harness --script tests/fixtures/golden.json
 cargo xtask build-pack
 cargo xtask build-win
@@ -90,11 +90,13 @@ cargo run --package yivacy-cli -- user import build/user.db build/user-export.js
 ```
 
 Check and import the supported Rime dictionary subset. YAML is parsed only by
-the build-time importer; the generated pack is what the runtime reads:
+the tool under `tools/`; the generated pack is what the runtime reads:
 
 ```powershell
-cargo run --package yivacy-cli -- dict check tests/fixtures/rime --profile pinyin --strict
-cargo run --package yivacy-cli -- dict import-rime tests/fixtures/rime --profile pinyin --out build/rime.yvp
+cargo run --offline --locked --package yivacy-cli -- dict check tests/fixtures/rime --profile pinyin --strict
+cargo run --offline --locked --package yivacy-cli -- dict import-rime tests/fixtures/rime --profile pinyin --out build/rime.yvp
+.\tools\dev\import-rime.ps1 check tests/fixtures/rime -ProfileId pinyin -Strict
+.\tools\dev\import-rime.ps1 import tests/fixtures/rime -ProfileId pinyin -OutputPack build/rime.yvp
 cargo run --package yivacy-cli -- pack verify build/rime.yvp
 cargo run --package yivacy-cli -- pack verify build/rime.yvp --source build/rime.manifest.json
 ```
@@ -181,7 +183,7 @@ The Windows product is three processes and libraries that compile and restart in
 | TSF bridge | `src/tsf` (`yivacy_tsf.dll`) | `.\tools\dev\bridge.ps1` (+ TSF host restart) | the server process, the candidate window |
 | Candidate window | `src/ui` (Tauri/WebView2) | Vite HMR, or `.\tools\dev\ui.ps1` | the server process, `ctfmon`, the bridge DLL |
 
-- `.\tools\dev\server.ps1` rebuilds, stages, and restarts the server and the engine library it links. Engine crates (`yivacy-engine` and the inner crates it composes: `yivacy-runtime`, `yivacy-dict`, `yivacy-model`, ...) only ever load into this process, so ranking, segmentation, packs, and profiles change without touching the TSF host.
+- `tools/dev/server.ps1` rebuilds, stages, and restarts the server and its engine facade. Runtime and model changes take effect with that process restart; the TSF host stays loaded.
 - `.\tools\dev\bridge.ps1` rebuilds the bridge and stages it as `artifacts\yivacy_tsf.dll`. The bridge is the only part that needs a TSF host restart, because Windows keeps the DLL mapped in `ctfmon.exe` and in every host application; the script lists the processes that still hold it when staging fails.
 - `.\tools\dev\ui.ps1` rebuilds, stages, and restarts only the candidate window. TypeScript, CSS, and HTML changes apply through Vite HMR without any restart.
 - `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, server pid and start time, the registered bridge DLL, the window process, the Named Pipe endpoints, and the backend's own status response.
@@ -214,24 +216,25 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 
 ## Dependency seams
 
-- `yivacy-ipc` holds versioned wire values, pipe names and frame bounds. `yivacy-winpipe` provides the shared framing, I/O deadlines and cancellation used by all three parts.
-- `yivacy-engine` is the embeddable, platform-neutral input core: its public surface is `Engine`/`Session` plus core actions, snapshots, candidates, and learning traits. It does not depend on IPC, paths, pack files, SQLite, process control, or Windows APIs. The host loads a dictionary and creates one session per input context.
-- `yivacy-server` owns `src/server/src/engine_host`, the service-side composition layer. It loads data and packs, opens the learning store, owns all live sessions and client/context ownership, projects core snapshots onto `yivacy-ipc`, and controls ordered shutdown. Its Named Pipe transport is in `src/server/src/server.rs`; its tests live in `src/server/src/tests.rs`.
+- `yivacy-ipc` holds versioned wire values, pipe names and frame bounds. Its optional `transport` feature re-exports `yivacy-winpipe` for the server; the bridge and window use the transport crate directly.
+- `yivacy-engine` is the embeddable, platform-neutral facade: it exports `Engine`/`Session`, service composition, and the portable data, dictionary, pack, and learning primitives. It depends on wire types but does not perform transport I/O or process control and has no Windows API dependency.
+- `tools/yivacy-rime-import` owns build-time Rime YAML parsing and manifest generation; `tools/dev/import-rime.ps1` provides its PowerShell workflow. The engine dictionary crate contains runtime dictionary values only.
+- `yivacy-engine` owns `src/engine/engine_host`, which loads data and packs, opens the learning store, owns live sessions and client/context ownership, projects snapshots onto `yivacy-ipc`, and controls ordered shutdown.
+- `yivacy-server` directly links only `yivacy-engine` and `yivacy-ipc`; it owns Named Pipe I/O and process lifecycle in `src/server/src/server.rs` and `src/server/src/main.rs`.
 - `yivacy-tsf` links the wire contract and pipe transport while keeping algorithm state in the server. The settings window links IPC, pipe transport and local data tools; runtime configuration goes directly to the server.
-- `yivacy-ipc` is an adapter contract: internal `Snapshot`/`Action` values are converted to `SessionView`/`EngineAction` in the server host, so the core does not know the wire format.
-- `cargo xtask check-boundaries` verifies that the core facade only links its runtime/type dependencies, the server links the explicit host-assembly crates, the window links only IPC and data tools, the server stays a binary, and the core remains platform-neutral.
+- `yivacy-ipc` is an adapter contract: internal `Snapshot`/`Action` values are converted to `SessionView`/`EngineAction` in `yivacy-engine`'s host layer, so the runtime core does not know the wire format.
+- `cargo xtask check-boundaries` verifies the server's two direct dependencies, the engine facade's portable component dependencies, the window's allowed contracts/data tools, and the absence of platform-specific engine dependencies.
 
 ## Architectural boundaries
 
 - `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-runtime`, and `yivacy-engine` contain no Windows APIs; the only platform branch anywhere in `src/engine` is `yivacy-pack`'s `#[cfg(windows)]` atomic replacement, which uses `MoveFileExW` where the standard library has no equivalent.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces revision-checked immutable snapshots, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
-- `yivacy-engine` is the input method as an embeddable library: it accepts an in-memory dictionary, creates thread-affine sessions, processes actions, and emits immutable snapshots and commit results. Pack loading, data roots, learning persistence, IPC projection, and service shutdown live outside the core.
-- `yivacy-server` is the process host in front of that library: its private `engine_host` loads the configured dictionary, owns every live session, adapts IPC values, enforces client/context ownership, and drains learning storage before acknowledging shutdown. The server owns Named Pipe lifecycle and process control; it does not put algorithm logic into the core.
+- `yivacy-engine` is the portable host-facing facade. Its `yivacy-runtime` core accepts an in-memory dictionary, creates thread-affine sessions, processes actions, and emits immutable snapshots and commit results. Its `engine_host` module composes data roots, verified packs, learning storage, IPC adaptation, and session ownership.
+- `yivacy-server` provides Named Pipe I/O and process lifecycle for that library; its production manifest directly links only `yivacy-engine` and `yivacy-ipc`.
 - `yivacy-ffi` exposes opaque engine/session handles, fixed-width status values, UTF-16 snapshot/candidate views, and catches panics at exported operations. Its C header is [`yivacy_ffi.h`](src/engine/src/yivacy-ffi/include/yivacy_ffi.h).
 - `yivacy-tsf` contains the Windows COM class factory, text-service activation contract, registration routines, module lifetime counters, per-context key sinks, synchronous edit sessions, and the engine client. It does not draw the candidate UI and owns no algorithm state.
 - `yivacy-tsf` exposes a platform-neutral key policy and view adapter; the Windows adapter attaches one backend session per document context, applies immutable UTF-16 composition and commit updates, and returns the key to the host whenever the backend cannot answer. `OnTestKeyDown` answers from cached state without an inter-process round trip.
-- `yivacy-ipc::settings` validates the versioned settings request envelope, deadlines, request ids, and path aliases before a platform transport schedules work.
 - The JSON harness and core unit suite run without network access or launching a host application.
 
 The learning recovery suite covers schema rejection, queue saturation, export/import replacement, and SQLite lock errors:

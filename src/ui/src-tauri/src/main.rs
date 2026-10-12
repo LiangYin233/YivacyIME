@@ -7,8 +7,9 @@ mod host_data;
 mod host_file;
 
 use candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,12 +54,11 @@ fn ui_debug(message: &str) {
         let _ = writeln!(file, "Yivacy UI {message}");
     }
 }
-#[cfg(test)]
 use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
-use yivacy_data::{DataRoot, MAX_DICTIONARY_IDS};
+use yivacy_data::{DataRoot, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION};
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-    RuntimeConfig, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
+    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
+    HelloRequest, RuntimeConfig, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
 };
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
@@ -93,9 +93,6 @@ struct SettingsState {
     learning_enabled: bool,
     data_dir: String,
     log_level: String,
-    active_pack: String,
-    engine_status: String,
-    tsf_status: String,
     dictionaries: Vec<DictionaryItem>,
     user_entries: Vec<UserEntry>,
 }
@@ -142,9 +139,6 @@ fn default_settings() -> SettingsState {
         learning_enabled: config.learning_enabled,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level,
-        active_pack: "暂无启用词库".to_owned(),
-        engine_status: "running".to_owned(),
-        tsf_status: "registered".to_owned(),
         dictionaries,
         user_entries: Vec::new(),
     }
@@ -204,51 +198,6 @@ struct UiError {
     code: String,
 }
 
-type ApplyRuntimeRequest = RuntimeConfig;
-
-#[derive(Clone, Debug, Serialize)]
-struct RuntimeApplyResult {
-    accepted: bool,
-    generation: u64,
-    status: String,
-}
-
-fn apply_runtime(config: RuntimeConfig) -> Result<u64, UiError> {
-    config.validate().map_err(|_| UiError {
-        code: "invalid_runtime_config".to_owned(),
-    })?;
-    let mut stream =
-        PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500)).map_err(|_| UiError {
-            code: "engine_unavailable".to_owned(),
-        })?;
-    let hello = EngineRequest::Hello(HelloRequest {
-        protocol_version: ENGINE_PROTOCOL_VERSION,
-        client_id: "settings-ui".to_owned(),
-        client_build: env!("CARGO_PKG_VERSION").to_owned(),
-    });
-    match engine_exchange(&mut stream, &hello, Duration::from_secs(2))? {
-        EngineResponse::Hello(hello) if hello.protocol_version == ENGINE_PROTOCOL_VERSION => {}
-        _ => {
-            return Err(UiError {
-                code: "engine_protocol_mismatch".to_owned(),
-            })
-        }
-    }
-    match engine_exchange(
-        &mut stream,
-        &EngineRequest::Apply(config),
-        Duration::from_secs(10),
-    )? {
-        EngineResponse::Applied { generation } => Ok(generation),
-        EngineResponse::Error(error) => Err(UiError {
-            code: format!("engine_apply_{}", error.code),
-        }),
-        _ => Err(UiError {
-            code: "engine_invalid_response".to_owned(),
-        }),
-    }
-}
-
 fn engine_exchange(
     stream: &mut PipeStream,
     request: &EngineRequest,
@@ -276,30 +225,224 @@ fn engine_exchange(
     })
 }
 
-#[tauri::command]
-async fn settings_apply_runtime(
-    settings: State<'_, SettingsStateStore>,
-    request: ApplyRuntimeRequest,
-) -> Result<RuntimeApplyResult, UiError> {
-    let config = request.clone();
-    let generation = tauri::async_runtime::spawn_blocking(move || apply_runtime(config))
-        .await
+fn connect_engine(client_id: &str) -> Result<PipeStream, UiError> {
+    let mut stream =
+        PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500)).map_err(|_| UiError {
+            code: "engine_unavailable".to_owned(),
+        })?;
+    let hello = EngineRequest::Hello(HelloRequest {
+        protocol_version: ENGINE_PROTOCOL_VERSION,
+        client_id: client_id.to_owned(),
+        client_build: env!("CARGO_PKG_VERSION").to_owned(),
+    });
+    match engine_exchange(&mut stream, &hello, Duration::from_secs(2))? {
+        EngineResponse::Hello(response) if response.protocol_version == ENGINE_PROTOCOL_VERSION => {
+            Ok(stream)
+        }
+        _ => Err(UiError {
+            code: "engine_protocol_mismatch".to_owned(),
+        }),
+    }
+}
+
+fn query_engine_status() -> Result<EngineStatus, UiError> {
+    let mut stream = connect_engine("settings-ui-status")?;
+    match engine_exchange(&mut stream, &EngineRequest::Status, Duration::from_secs(2))? {
+        EngineResponse::Status(response) => Ok(response.status),
+        EngineResponse::Error(error) => Err(UiError {
+            code: format!("engine_status_{}", error.code),
+        }),
+        _ => Err(UiError {
+            code: "engine_status_invalid_response".to_owned(),
+        }),
+    }
+}
+
+fn request_engine_shutdown() -> Result<(), UiError> {
+    let mut stream = connect_engine("settings-ui-restart")?;
+    match engine_exchange(
+        &mut stream,
+        &EngineRequest::Shutdown,
+        Duration::from_secs(15),
+    )? {
+        EngineResponse::Shutdown => Ok(()),
+        EngineResponse::Error(error) => Err(UiError {
+            code: format!("engine_shutdown_{}", error.code),
+        }),
+        _ => Err(UiError {
+            code: "engine_shutdown_invalid_response".to_owned(),
+        }),
+    }
+}
+
+fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
+    let current = std::env::current_exe().map_err(|_| UiError {
+        code: "engine_restart_path_unavailable".to_owned(),
+    })?;
+    let sibling = current
+        .parent()
+        .map(|directory| directory.join("yivacy-server.exe"));
+    let development =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../artifacts/yivacy-server.exe");
+    sibling
+        .filter(|path| path.is_file())
+        .or_else(|| development.is_file().then_some(development))
+        .ok_or_else(|| UiError {
+            code: "engine_server_missing".to_owned(),
+        })
+}
+
+fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {
+    let log_path = root.logs_dir().join("server.log");
+    let stdout = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
         .map_err(|_| UiError {
-            code: "engine_apply_task_failed".to_owned(),
-        })??;
+            code: "engine_log_unavailable".to_owned(),
+        })?;
+    let stderr = stdout.try_clone().map_err(|_| UiError {
+        code: "engine_log_unavailable".to_owned(),
+    })?;
+    let mut command = Command::new(server_path);
+    command
+        .arg("--log")
+        .arg(log_path)
+        .arg("--data-dir")
+        .arg(root.path())
+        .current_dir(server_path.parent().unwrap_or_else(|| Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command.spawn().map_err(|_| UiError {
+        code: "engine_start_failed".to_owned(),
+    })
+}
+
+fn wait_for_engine_stop(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match query_engine_status() {
+            Ok(_) => std::thread::sleep(Duration::from_millis(80)),
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "engine_unavailable" | "engine_disconnected"
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(150));
+                return true;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(80)),
+        }
+    }
+    false
+}
+
+fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineStatus, UiError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(status) = query_engine_status() {
+            return Ok(status);
+        }
+        if let Some(exit) = child.try_wait().map_err(|_| UiError {
+            code: "engine_start_failed".to_owned(),
+        })? {
+            return Err(UiError {
+                code: format!("engine_start_failed_{}", exit.code().unwrap_or_default()),
+            });
+        }
+        if Instant::now() >= deadline {
+            return Err(UiError {
+                code: "engine_start_timeout".to_owned(),
+            });
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn restart_engine(
+    settings: &SettingsStateStore,
+    request: RuntimeConfig,
+) -> Result<EngineStatus, UiError> {
+    request.validate().map_err(|_| UiError {
+        code: "invalid_runtime_config".to_owned(),
+    })?;
+    let server_path = engine_server_path()?;
+    let root = default_data_root();
+    root.ensure_layout().map_err(|_| UiError {
+        code: "data_dir_unavailable".to_owned(),
+    })?;
+    let available_dictionaries = discover_imported_dictionaries(&root, &[]);
+    if request.dictionary_ids.iter().any(|id| {
+        !available_dictionaries
+            .iter()
+            .any(|dictionary| dictionary.id == id.as_str())
+    }) {
+        return Err(UiError {
+            code: "runtime_dictionary_unavailable".to_owned(),
+        });
+    }
+    let engine_status = match query_engine_status() {
+        Ok(status) => Some(status),
+        Err(error) if error.code == "engine_unavailable" => None,
+        Err(error) => return Err(error),
+    };
+    let existing = root
+        .read_runtime_config()
+        .map_err(|_| UiError {
+            code: "runtime_config_read_failed".to_owned(),
+        })?
+        .unwrap_or_default();
+    let generation = engine_status
+        .as_ref()
+        .map(|status| status.config_generation)
+        .unwrap_or(existing.generation)
+        .max(existing.generation)
+        .checked_add(1)
+        .ok_or_else(|| UiError {
+            code: "runtime_config_generation_exhausted".to_owned(),
+        })?;
+    let stored = StoredRuntimeConfig {
+        protocol_version: RUNTIME_CONFIG_VERSION,
+        generation,
+        profile_id: request.profile_id.clone(),
+        dictionary_ids: request.dictionary_ids.clone(),
+        learning_enabled: request.learning_enabled,
+        log_level: request.log_level.clone(),
+    };
+    root.write_runtime_config(&stored).map_err(|_| UiError {
+        code: "runtime_config_write_failed".to_owned(),
+    })?;
     settings.update(|state| {
-        state.profile_id = request.profile_id.clone();
+        state.profile_id = request.profile_id;
         state.learning_enabled = request.learning_enabled;
-        state.log_level = request.log_level.clone();
+        state.log_level = request.log_level;
         for dictionary in &mut state.dictionaries {
             dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id);
         }
     })?;
-    Ok(RuntimeApplyResult {
-        accepted: true,
-        generation,
-        status: "ready".to_owned(),
-    })
+
+    if engine_status.is_some() {
+        match request_engine_shutdown() {
+            Ok(()) => {}
+            Err(error) if error.code == "engine_unavailable" => {}
+            Err(error) => return Err(error),
+        }
+        if !wait_for_engine_stop(Duration::from_secs(10)) {
+            return Err(UiError {
+                code: "engine_shutdown_timeout".to_owned(),
+            });
+        }
+    }
+
+    let mut child = spawn_engine_server(&server_path, &root)?;
+    wait_for_engine_start(&mut child, Duration::from_secs(60))
 }
 
 #[derive(Clone, Default)]
@@ -339,6 +482,28 @@ fn candidate_window_height(height: u32) -> u32 {
 #[tauri::command]
 fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<SettingsState, UiError> {
     settings.get()
+}
+
+#[tauri::command]
+async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
+    tauri::async_runtime::spawn_blocking(|| query_engine_status().ok())
+        .await
+        .map_err(|_| UiError {
+            code: "engine_status_task_failed".to_owned(),
+        })
+}
+
+#[tauri::command]
+async fn settings_restart_engine(
+    settings: State<'_, SettingsStateStore>,
+    request: RuntimeConfig,
+) -> Result<EngineStatus, UiError> {
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || restart_engine(&settings, request))
+        .await
+        .map_err(|_| UiError {
+            code: "engine_restart_task_failed".to_owned(),
+        })?
 }
 
 #[tauri::command]
@@ -929,6 +1094,8 @@ fn main() {
             candidate_action,
             candidate_viewport,
             settings_get_state,
+            settings_get_engine_status,
+            settings_restart_engine,
             settings_set_shortcut,
             settings_set_learning,
             settings_set_log_level,
@@ -937,7 +1104,6 @@ fn main() {
             settings_remove_dictionary,
             settings_delete_user_entry,
             settings_reset_user_data,
-            settings_apply_runtime,
             open_settings
         ])
         .setup(move |app| {

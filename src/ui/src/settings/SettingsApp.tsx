@@ -3,10 +3,10 @@ import type { SvgIconProps } from "@mui/material/SvgIcon";
 import HomeOutlinedIcon from "@mui/icons-material/HomeOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
+import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
-import { hasTauri } from "../ipc";
 import type { SettingsSection } from "../types";
-import { sectionDescription, sectionTitle, statusLabel } from "./format";
+import { sectionDescription, sectionTitle } from "./format";
 import { useSettings } from "./store";
 import { Toast } from "./components/Toast";
 import { OverviewPage } from "./sections/OverviewPage";
@@ -18,11 +18,11 @@ const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label:
   { section: "overview", Icon: HomeOutlinedIcon, label: "输入配置" },
   { section: "dictionaries", Icon: LibraryBooksOutlinedIcon, label: "词典管理" },
   { section: "user", Icon: PersonOutlinedIcon, label: "用户词典" },
-  { section: "system", Icon: SettingsOutlinedIcon, label: "数据与诊断" },
+  { section: "system", Icon: SettingsOutlinedIcon, label: "系统设置" },
 ];
 
 export function SettingsApp() {
-  const { settings, activeSection, setActiveSection, refresh, toast } = useSettings();
+  const { settings, activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
 
   useEffect(() => {
     document.body.className = "settings-body";
@@ -31,6 +31,18 @@ export function SettingsApp() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    void refreshEngineStatus();
+    const timer = window.setInterval(() => void refreshEngineStatus(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refreshEngineStatus]);
+
+  const engineStateLabel = engineStatus === undefined
+    ? "检查中"
+    : engineStatus
+      ? "运行中"
+      : "未连接";
 
   return (
     <div className="settings-shell">
@@ -45,11 +57,6 @@ export function SettingsApp() {
             </button>
           ))}
         </nav>
-        <div className="sidebar-footer">
-          <span className="connection-dot"></span>
-          <span>{hasTauri ? "本地服务已连接" : "浏览器预览模式"}</span>
-          <span className="protocol">IPC v1</span>
-        </div>
       </aside>
       <main className="settings-main">
         {/* `.settings-main` is the scroll container so the sidebar stays put;
@@ -61,13 +68,20 @@ export function SettingsApp() {
               <p>{sectionDescription(activeSection)}</p>
             </div>
             <div className="header-actions">
-              <div className="engine-pill"><span className={`status-dot status-${settings.engine_status}`}></span><span>引擎状态：{statusLabel(settings.engine_status)}</span></div>
+              <div className={`engine-pill ${engineStatus === undefined ? "engine-checking" : engineStatus ? "" : "engine-offline"}`}>
+                <span className={`status-dot ${engineStatus === undefined ? "status-checking" : engineStatus ? "status-running" : "status-unavailable"}`}></span>
+                <span>引擎状态：{engineStateLabel}</span>
+              </div>
             </div>
           </header>
           {renderSection(activeSection)}
         </div>
       </main>
       {toast ? <Toast message={toast.message} tone={toast.tone} /> : null}
+      <button className="engine-restart-button" id="restart-engine" disabled={restartingEngine} aria-busy={restartingEngine} onClick={() => void restartEngine()}>
+        <RestartAltOutlinedIcon fontSize="small" />
+        <span>{restartingEngine ? "正在重启…" : "重启引擎"}</span>
+      </button>
     </div>
   );
 }

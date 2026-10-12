@@ -52,9 +52,9 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 .nav-icon { width: 17px; color: #557c6b; font-size: 16px; text-align: center; }
 .nav-item.active .nav-icon { color: #fff; }
 .nav-count { margin-left: auto; min-width: 21px; padding: 2px 5px; border-radius: 10px; color: #238351; background: #d6f1e0; font-size: 11px; text-align: center; }
-.sidebar-footer { display: flex; align-items: center; gap: 7px; padding: 13px 8px 0; color: #789489; font-size: 10px; }
-.connection-dot, .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #2aa568; }
-.protocol { margin-left: auto; color: #9ab0a4; }
+.status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #2aa568; }
+.status-dot.status-checking { background: #c59a43; }
+.status-dot.status-unavailable { background: #c87d70; }
 .settings-main { min-width: 0; overflow-y: auto; }
 .settings-content { width: min(100%, 1220px); margin: 0 auto; padding: 28px 34px 58px; }
 .settings-header { display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding: 3px 1px 23px; }
@@ -63,6 +63,8 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 .header-actions { display: flex; align-items: center; gap: 9px; padding-top: 2px; }
 .row-menu { display: grid; place-items: center; border: 1px solid #d4e6dc; color: #56776a; background: #f9fdfb; }
 .engine-pill { display: flex; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid #cfe9d9; border-radius: 17px; color: #25754c; background: #e3f6ea; font-size: 11px; white-space: nowrap; }
+.engine-pill.engine-offline { border-color: #efd9d5; color: #9a6259; background: #fff5f3; }
+.engine-pill.engine-checking { border-color: #eadfca; color: #8e7548; background: #fffaf0; }
 .page-stack { display: grid; gap: 15px; }
 /* Cards stay inside their grid track no matter how narrow the column gets. */
 .page-stack > *, .content-grid > * { min-width: 0; }
@@ -90,14 +92,14 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .metric-line strong { color: #1f543b; font-size: 16px; }
 .metric-muted { margin-left: auto; color: #42946b; font-size: 10px; }
 .status-panel { padding-bottom: 18px; }
-.status-grid, .install-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
-.status-item, .install-item { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 11px; border: 1px solid #e7f0ea; border-radius: 9px; background: #f7fbf8; }
+.status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 18px; }
+.status-item { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 11px; border: 1px solid #e7f0ea; border-radius: 9px; background: #f7fbf8; }
 .status-icon { display: grid; place-items: center; width: 27px; height: 27px; flex: 0 0 27px; border-radius: 8px; font-size: 14px; }
 .status-icon.blue { color: #4f8b91; background: #e4f4f2; }
 .status-icon.green { color: #31865b; background: #e1f4e8; }
 .status-icon.amber { color: #aa854e; background: #fbf0dc; }
-.status-item span:not(.status-icon), .install-item span:not(.status-icon) { display: block; overflow: hidden; color: #829a8e; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.status-item strong, .install-item strong { display: block; overflow: hidden; margin-top: 3px; color: #355949; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.status-item span:not(.status-icon) { display: block; overflow: hidden; color: #829a8e; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.status-item strong { display: block; overflow: hidden; margin-top: 3px; color: #355949; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .text-button { padding: 2px 0; border: 0; color: #278352; background: transparent; font-size: 11px; }
 .text-button:hover { color: #0c6339; }
 .callout { display: flex; align-items: center; gap: 12px; padding: 14px 17px; background: #f0faf4; border-color: #d5ecdd; }
@@ -164,14 +166,13 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .setting-line strong { color: #446355; font-size: 11px; font-weight: 600; }
 .setting-line small { margin-top: 4px; overflow: hidden; max-width: 300px; color: #9aaea3; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .setting-line select { width: 92px; height: 29px; padding: 0 7px; font-size: 10px; }
-.full-button { width: 100%; margin-top: 20px; text-align: left; }
-.full-button span { float: right; font-size: 14px; }
-.install-item { align-items: flex-start; padding: 13px; }
-.install-item small { display: block; margin-top: 4px; color: #9aaea3; font-size: 9px; }
 .danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; border-color: #f0dfdc; background: #fffafa; }
 .danger-zone h2 { color: #8b554d; font-size: 13px; }
 .danger-zone p { color: #aa817b; }
 .danger-button { border: 1px solid #e7c9c4; color: #ae6659; background: #fff; }
+.engine-restart-button { position: fixed; right: 28px; bottom: 26px; z-index: 19; display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 58px; padding: 0 25px; border: 1px solid #0d7445; border-radius: 999px; color: #fff; background: #168b55; box-shadow: 0 10px 28px rgba(15, 92, 54, .28); font-size: 13px; font-weight: 600; transition: background .15s, box-shadow .15s, transform .15s; }
+.engine-restart-button:hover:not(:disabled) { transform: translateY(-2px); background: #117a49; box-shadow: 0 14px 32px rgba(15, 92, 54, .32); }
+.engine-restart-button:disabled { cursor: progress; opacity: .82; }
 .toast { position: fixed; right: 24px; bottom: 22px; z-index: 20; padding: 10px 14px; border-radius: 8px; color: #fff; background: #275442; box-shadow: 0 8px 24px #23343a30; font-size: 11px; }
 
 /* Overview workbench */

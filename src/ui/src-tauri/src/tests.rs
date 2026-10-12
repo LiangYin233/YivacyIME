@@ -420,9 +420,6 @@ macro_rules! yivacy_tests {
                 learning_enabled: true,
                 data_dir: "test-data".to_owned(),
                 log_level: "warn".to_owned(),
-                active_pack: "暂无启用词库".to_owned(),
-                engine_status: "running".to_owned(),
-                tsf_status: "registered".to_owned(),
                 dictionaries: Vec::new(),
                 user_entries: Vec::new(),
             }))))

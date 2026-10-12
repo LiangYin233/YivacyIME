@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { downloadJson, hasTauri, invokeSettings } from "../ipc";
-import type { SettingsSection, SettingsState } from "../types";
+import type { EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
 
 const defaultSettings: SettingsState = {
   profile_id: "pinyin",
@@ -8,9 +8,6 @@ const defaultSettings: SettingsState = {
   learning_enabled: true,
   data_dir: "%LOCALAPPDATA%\\YivacyIME",
   log_level: "warn",
-  active_pack: "暂无启用词库",
-  engine_status: "running",
-  tsf_status: "registered",
   dictionaries: [],
   user_entries: [],
 };
@@ -31,11 +28,14 @@ function loadLocalSettings(): SettingsState {
   try {
     const stored = localStorage.getItem("yivacy-settings");
     if (stored) {
-      const merged = { ...cloneDefault(), ...JSON.parse(stored) } as SettingsState;
+      const storedSettings = JSON.parse(stored) as Record<string, unknown>;
+      delete storedSettings.active_pack;
+      delete storedSettings.engine_status;
+      delete storedSettings.tsf_status;
+      const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
       merged.profile_id = "pinyin";
       merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
       merged.user_entries = merged.user_entries.filter((entry) => !isDefaultDemoEntry(entry));
-      if (merged.active_pack.startsWith("内置词库")) merged.active_pack = "暂无启用词库";
       return merged;
     }
   } catch {
@@ -58,9 +58,11 @@ export type SettingsContextValue = {
   settings: SettingsState;
   activeSection: SettingsSection;
   setActiveSection: (section: SettingsSection) => void;
+  engineStatus: EngineRuntimeStatus | null | undefined;
   refresh: () => Promise<void>;
-  applyRuntime: () => Promise<void>;
-  applyingRuntime: boolean;
+  refreshEngineStatus: () => Promise<void>;
+  restartEngine: () => Promise<void>;
+  restartingEngine: boolean;
   update: (
     command: string,
     args: Record<string, unknown>,
@@ -69,7 +71,6 @@ export type SettingsContextValue = {
   ) => Promise<void>;
   clearUserData: () => Promise<void>;
   exportUserData: () => Promise<void>;
-  exportDiagnostics: () => void;
   toast: { message: string; tone: ToastTone } | null;
   showToast: (message: string, tone?: ToastTone) => void;
 };
@@ -79,10 +80,12 @@ const SettingsContext = createContext<SettingsContextValue | null>(null);
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<SettingsState>(loadLocalSettings);
   const [activeSection, setActiveSection] = useState<SettingsSection>("overview");
+  const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(hasTauri ? undefined : null);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
-  const applyInFlight = useRef(false);
-  const [applyingRuntime, setApplyingRuntime] = useState(false);
+  const statusInFlight = useRef(false);
+  const restartInFlight = useRef(false);
+  const [restartingEngine, setRestartingEngine] = useState(false);
 
   useEffect(() => persistSettings(settings), [settings]);
 
@@ -99,17 +102,36 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     if (remote) setSettings(remote);
   }, [showToast]);
 
-  const applyRuntime = useCallback(async () => {
+  const refreshEngineStatus = useCallback(async () => {
     if (!hasTauri) {
-      showToast("请在应用中应用配置");
+      setEngineStatus(null);
       return;
     }
-    if (applyInFlight.current) return;
-    applyInFlight.current = true;
-    setApplyingRuntime(true);
+    if (statusInFlight.current || restartInFlight.current) return;
+    statusInFlight.current = true;
     try {
-      const result = await invokeSettings<{ accepted: boolean; generation: number; status: string }>(
-        "settings_apply_runtime",
+      const remote = await invokeSettings<EngineRuntimeStatus | null>(
+        "settings_get_engine_status",
+        undefined,
+        (message) => showToast(message, "error"),
+      );
+      setEngineStatus(remote);
+    } finally {
+      statusInFlight.current = false;
+    }
+  }, [showToast]);
+
+  const restartEngine = useCallback(async () => {
+    if (!hasTauri) {
+      showToast("请在桌面应用中重启引擎", "error");
+      return;
+    }
+    if (restartInFlight.current) return;
+    restartInFlight.current = true;
+    setRestartingEngine(true);
+    try {
+      const status = await invokeSettings<EngineRuntimeStatus>(
+        "settings_restart_engine",
         {
           request: {
             profile_id: settings.profile_id,
@@ -120,12 +142,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         },
         (message) => showToast(message, "error"),
       );
-      if (!result) return;
+      if (!status) return;
+      setEngineStatus(status);
       await refresh();
-      showToast(result.accepted ? "配置已应用" : "配置应用失败", result.accepted ? "success" : "error");
+      showToast("引擎已重启");
     } finally {
-      applyInFlight.current = false;
-      setApplyingRuntime(false);
+      restartInFlight.current = false;
+      setRestartingEngine(false);
     }
   }, [settings.profile_id, settings.dictionaries, settings.learning_enabled, settings.log_level, refresh, showToast]);
 
@@ -158,22 +181,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     showToast("用户数据已导出");
   }, [settings.user_entries, showToast]);
 
-  const exportDiagnostics = useCallback(() => {
-    const payload = {
-      product: "Yivacy IME",
-      generated_at: new Date().toISOString(),
-      engine_status: settings.engine_status,
-      tsf_status: settings.tsf_status,
-      profile_id: settings.profile_id,
-      protocol: { candidate: 2, engine: 2 },
-    };
-    downloadJson("yivacy-diagnostics.json", JSON.stringify(payload, null, 2));
-    showToast("诊断报告已导出");
-  }, [settings.engine_status, settings.tsf_status, settings.profile_id, showToast]);
-
   const value = useMemo<SettingsContextValue>(
-    () => ({ settings, activeSection, setActiveSection, refresh, applyRuntime, applyingRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast }),
-    [settings, activeSection, refresh, applyRuntime, applyingRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast],
+    () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, clearUserData, exportUserData, toast, showToast }),
+    [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, clearUserData, exportUserData, toast, showToast],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

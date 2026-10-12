@@ -51,7 +51,7 @@ export function UserPage() {
           </table>
         </div>
       </section>
-      <div className="privacy-note"><span className="lock-icon"><LockOutlinedIcon fontSize="inherit" /></span><span>未提交的预编辑文本不会进入用户词典、日志或诊断报告。</span></div>
+      <div className="privacy-note"><span className="lock-icon"><LockOutlinedIcon fontSize="inherit" /></span><span>未提交的预编辑文本不会进入用户词典或日志。</span></div>
     </div>
   );
 }

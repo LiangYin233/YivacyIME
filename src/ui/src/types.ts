@@ -46,15 +46,19 @@ export type DictionaryItem = {
 
 export type UserEntry = { id: string; text: string; code: string; frequency: number; updated: string };
 
+export type EngineRuntimeStatus = {
+  engine_build: string;
+  config_generation: number;
+  dictionary_size: number;
+  session_count: number;
+};
+
 export type SettingsState = {
   profile_id: string;
   shortcut: string;
   learning_enabled: boolean;
   data_dir: string;
   log_level: string;
-  active_pack: string;
-  engine_status: string;
-  tsf_status: string;
   dictionaries: DictionaryItem[];
   user_entries: UserEntry[];
 };

@@ -1,65 +1,46 @@
 ---
 name: windows-tsf-registration
-description: Register, activate, and troubleshoot the Yivacy Windows TSF DLL and profile on a development machine.
+description: Register or activate Yivacy's Windows TSF profile, refresh the development DLL, and troubleshoot profile or host loading problems.
 ---
 
 # Windows TSF Registration
 
-Use this skill whenever the Windows TSF DLL, language profile, COM registration, or input-source activation is changed.
+Use this skill when changing the TSF DLL, profile, registration categories, or registration icon, and when diagnosing TSF activation on Windows.
 
-## Registration invariants
+## Development registration
 
-- Build the target architecture first. Register the exact absolute path of `yivacy_tsf.dll`; do not register a CLI executable, a stale copy, or a relative path.
-- Run registration and unregistration from an elevated PowerShell. Windows may return the unhelpful `0x80004005 (E_FAIL)` from TSF profile/category APIs when the caller lacks the required registry or TSF permission.
-- The registration implementation uses `ITfInputProcessorProfileMgr::RegisterProfile` and `UnregisterProfile`, plus `ITfCategoryMgr::RegisterCategory`. Keep this flow aligned with Microsoft's TSF samples and Weasel's `Register.cpp`; do not revert to the legacy `ITfInputProcessorProfiles::Register` flow without verifying the target Windows build.
-- Keep the registered DLL at the same stable path while the profile is enabled. Side-by-side builds must use a new explicit path and a deliberate unregister/register cycle.
-- Unregistration must remove only Yivacy-owned COM/TIP/profile/category entries. It must not remove dictionaries, learning data, or unrelated input methods.
+- From the repository root, use `tools/dev/bridge.ps1` to build the debug TSF crate and stage `artifacts/yivacy_tsf.dll`. For development registration, the registered path must be the absolute path to this staged DLL, never a path under `target/`.
+- Run `.\tools\dev\bridge.ps1 -Register -Activate` from an elevated PowerShell to build, stage, register, and activate. The helper enforces elevation when `-Register` is used. Run `.\tools\dev\bridge.ps1` without switches to build and stage only.
+- The helper stops `ctfmon.exe` to release its DLL mapping. It does not stop other host applications or the server and candidate window. Close TSF host applications that still hold the DLL before retrying; if staging fails, the helper lists DLL holders. `-AlsoClose` force-stops the named processes, so use it only for disposable test hosts.
+- Restart host applications after staging, or sign out and back in, so they load the new DLL. `ctfmon.exe` restarts on demand.
+- The bridge helper updates the staged DLL but does not refresh `artifacts/manifest.json`; if present, that manifest still describes the previous package. After TSF-only development work, run `cargo xtask package` before finalizing and confirm the expected files and manifest are current.
+- Registration reads `assets/logo.ico` beside the registered DLL when present. Keep the source icon in canonical `assets/` and use the full package build to refresh the staged `artifacts/assets/` files after icon changes.
 
-## Development commands
+The current registration code uses `ITfInputProcessorProfileMgr` for the simplified Chinese Yivacy Pinyin profile and `ITfCategoryMgr` for its TSF categories. Registration writes the Yivacy-owned COM entry under the current user's registry hive. Keep registration and unregistration limited to Yivacy-owned profile, category, and COM entries; TSF unregistration does not delete dictionary or learning data.
 
-The bridge is one of three parts and lives in `src/tsf` (the crate root is that directory). Rebuild and reload only the bridge with:
+## Packaged registration
 
-```powershell
-.\tools\dev\bridge.ps1 -Register -Activate   # elevated: build, stop hosts, stage, register, activate
-.\tools\dev\bridge.ps1                       # rebuild and stage artifacts\yivacy_tsf.dll
-```
+`cargo xtask package` stages the complete runtime in `artifacts/`, including `install.ps1` and `uninstall.ps1`.
 
-`artifacts/` is the single runtime location, so the registered path is always `artifacts\yivacy_tsf.dll` and never a cargo target directory. `cargo xtask package` writes `artifacts\install.ps1` for exactly that: run it elevated to register this build and start the engine server plus the window (`-Stop`, `-Unregister`, `-Install`, `-NoStart` switch the other behaviours). By hand:
+- Running `artifacts/install.ps1` requests elevation, registers the DLL from `artifacts/`, and activates the profile.
+- `artifacts/install.ps1 -Install` copies the runtime to `%LOCALAPPDATA%\YivacyIME\bin` and registers that installed DLL. Its registration path is therefore different from the development `artifacts/` path.
+- `artifacts/install.ps1 -Unregister` removes the TSF registration and exits; it does not remove the installed runtime.
+- Use `artifacts/uninstall.ps1` to remove the `%LOCALAPPDATA%\YivacyIME\bin` runtime. User data is preserved by default; `-PurgeData` also deletes it.
 
-```powershell
-cargo build -p yivacy-tsf -p yivacy-cli --locked --offline
-$dll = (Resolve-Path .\artifacts\yivacy_tsf.dll).Path
-cargo run --package yivacy-cli -- tsf unregister
-cargo run --package yivacy-cli -- tsf register $dll
-```
+## Runtime and smoke checks
 
-`yivacy_tsf.dll` is mapped in `ctfmon.exe` and in every host application that loaded the text service, so staging fails while they run; `bridge.ps1` lists those processes. Restart the hosts, or sign out and back in, to load a new build.
+- On TSF activation, the bridge starts the adjacent `yivacy-server.exe` when the engine pipe is unavailable and the executable exists. It starts `yivacy-ui.exe` when the UI pipe is unavailable, the executable exists, and no UI process is already detected. In the development loop, `.\tools\dev\server.ps1` rebuilds, stages, and restarts the server; `.\tools\dev\ui.ps1 -Build` builds, stages, and restarts the candidate window. Neither helper changes TSF registration.
+- Run `.\tools\dev\status.ps1` to inspect staged files, the registered DLL path, running processes, and named-pipe endpoints.
+- For an end-to-end check, ensure the profile is registered and the bridge, server, and candidate window are available, then run `.\tools\dev\windows-tsf-smoke.ps1`. It opens a WinForms host and reports activation, candidate visibility, preedit length, commit result, and whether the DLL loaded. By default it writes `build/windows-tsf-smoke.json` and the adjacent `.tsf.log`.
 
-Run the engine server separately (`src/server/`, which links the engine library `src/engine/`); the bridge connects to it and claims no keys while it is absent:
+## Troubleshooting
 
-```powershell
-.\tools\dev\server.ps1       # rebuild, stage, and restart the engine server
-.\tools\dev\status.ps1       # artifacts contents and which build of each part is live
-```
+If selecting Yivacy falls back to Microsoft Pinyin or the host does not load the service:
 
-Start the Tauri candidate window (`src/ui/`) separately (`.\tools\dev\ui.ps1`). It is not responsible for registering or activating the TSF profile. `cargo xtask package` builds all three parts plus the CLI into `artifacts/`.
+1. Check `status.ps1` and confirm the registered DLL path points to the intended staged or installed runtime, as appropriate.
+2. Confirm the DLL architecture matches the host process, the file exists, and the host has been restarted since it was staged.
+3. Check the registration and activation HRESULTs. When using the development helper, registration must run elevated; the packaged installer requests elevation itself.
+4. Confirm the simplified Chinese profile and expected Yivacy profile GUID are registered and active. After a successful COM activation, investigate the server/UI named pipes and logs.
+5. The runtime log is `logs/tsf-runtime.log` under `YIVACY_DATA_DIR`, or under `%LOCALAPPDATA%\YivacyIME\logs` when that variable is unset. Server and UI logs are written beside it when the TSF runtime starts those processes.
 
-After activation, `.\tools\dev\windows-tsf-smoke.ps1` runs the end-to-end acceptance pass: it opens a WinForms host, types a key sequence, and reports the pre-edit length, the commit text, whether the candidate window appeared, and whether the DLL is loaded in the host. It writes its JSON report and bridge log into `build\`.
-
-## Activation fallback diagnosis
-
-If selecting Yivacy immediately returns to Microsoft Pinyin, treat it as TSF activation failure first. Check, in order:
-
-1. The registered `InprocServer32` value points to the current absolute DLL and the DLL architecture matches the host.
-2. `DllGetClassObject` and `DllCanUnloadNow` are exported and the DLL can be loaded with `LoadLibrary`.
-3. `ITfTextInputProcessor::Activate` completes without an HRESULT error. Log failures from `AdviseKeyEventSink`, COM marshaling, transport startup, and session initialization.
-4. The active profile has the expected language id, profile GUID, and keyboard category. Remove stale Yivacy-owned TIP entries before retrying registration.
-5. Only after activation succeeds, debug candidate-pipe or Tauri rendering behavior.
-
-Record the Windows build, architecture, absolute DLL path, registration HRESULT, activation HRESULT, and whether the profile remains selected. Do not log preedit text, candidate text, or document contents.
-
-## References
-
-- Microsoft: `ITfInputProcessorProfileMgr::RegisterProfile` https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfinputprocessorprofilemgr-registerprofile
-- Microsoft TSF samples: `Samples/Win7Samples/winui/input/tsf/textservice/*/Register.cpp`
-- Weasel TSF registration: `WeaselTSF/Register.cpp` in https://github.com/rime/weasel
+Record the Windows build, host architecture, registered DLL path, HRESULTs, and profile state. Do not record preedit text, candidate text, or document contents.

@@ -5,7 +5,7 @@ import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
-import logoUrl from "../../../../assets/logoWithBg.svg";
+import logoUrl from "../../../../assets/logoWithBg.svg?no-inline";
 import type { SettingsSection } from "../types";
 import { sectionDescription, sectionTitle } from "./format";
 import { useSettings } from "./store";

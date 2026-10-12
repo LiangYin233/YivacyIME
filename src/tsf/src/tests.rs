@@ -1,4 +1,50 @@
 macro_rules! yivacy_tests {
+    (data) => {
+        use super::ensure_layout;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        fn temporary_data_root() -> std::path::PathBuf {
+            std::env::temp_dir().join(format!(
+                "yivacy-tsf-data-test-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+        }
+
+        #[test]
+        fn layout_creates_data_directories_without_config_or_runtime() {
+            let root = temporary_data_root();
+            ensure_layout(&root).unwrap();
+
+            for name in ["profiles", "dictionaries", "logs", "tmp"] {
+                assert!(root.join(name).is_dir());
+            }
+            assert!(!root.join("runtime").exists());
+            assert!(!root.join("config").exists());
+
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn layout_leaves_existing_legacy_directories_untouched() {
+            let root = temporary_data_root();
+            let legacy_config = root.join("runtime").join("desired.json");
+            std::fs::create_dir_all(legacy_config.parent().unwrap()).unwrap();
+            std::fs::write(&legacy_config, "legacy").unwrap();
+            let legacy_directory = root.join("config");
+            std::fs::create_dir_all(&legacy_directory).unwrap();
+            std::fs::write(legacy_directory.join("legacy.txt"), "keep").unwrap();
+
+            ensure_layout(&root).unwrap();
+
+            assert!(legacy_config.is_file());
+            assert!(legacy_directory.join("legacy.txt").is_file());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    };
     (bridge) => {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,

@@ -81,7 +81,6 @@ impl DataRoot {
 
     pub fn ensure_layout(&self) -> Result<(), DataError> {
         for directory in [
-            self.runtime_dir(),
             self.profiles_dir(),
             self.dictionaries_dir(),
             self.logs_dir(),
@@ -92,9 +91,6 @@ impl DataRoot {
         Ok(())
     }
 
-    pub fn runtime_dir(&self) -> PathBuf {
-        self.path.join("runtime")
-    }
     pub fn profiles_dir(&self) -> PathBuf {
         self.path.join("profiles")
     }
@@ -108,7 +104,7 @@ impl DataRoot {
         self.path.join("tmp")
     }
     pub fn desired_config_path(&self) -> PathBuf {
-        self.runtime_dir().join("desired.json")
+        self.path.join("config.json")
     }
 
     pub fn profile_db(&self, profile_id: &str) -> Result<PathBuf, DataError> {

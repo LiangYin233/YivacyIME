@@ -64,7 +64,8 @@ pub struct CandidateSnapshot {
     ///
     /// Content updates set this from composition state, so a composing session
     /// with an empty `candidates` list still shows the surface. TSF document
-    /// focus changes can override it while the cached contents stay unchanged.
+    /// focus loss ends the composition and publishes a hidden ended state;
+    /// returning to that document does not restore the previous contents.
     pub visible: bool,
     pub anchor: ScreenRect,
     pub candidates: Vec<CandidateItem>,

@@ -263,7 +263,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn the_same_candidate_owner_can_hide_and_restore_its_cached_view() {
+        fn the_same_candidate_owner_can_hide_its_surface_after_focus_loss() {
             let name = pipe_name();
             let (event_tx, event_rx) = mpsc::channel();
             let _listener = start_listener(name.clone(), move |event| {
@@ -275,7 +275,7 @@ macro_rules! yivacy_tests {
             let peer = receive_connected(&event_rx);
             routing.connected(&peer);
 
-            for visible in [true, false, true] {
+            for visible in [true, false] {
                 let value = snapshot("context-a", 1, 11, visible);
                 send_candidate(
                     &mut host,
@@ -292,11 +292,7 @@ macro_rules! yivacy_tests {
                 assert!(routing.apply_snapshot(&received_peer, received).unwrap());
                 assert_eq!(routing.snapshot().unwrap().visible, visible);
             }
-
-            assert!(routing.accepts_intent(
-                &peer,
-                &CandidateIntent::new("context-a".to_owned(), 1, CandidateNav::Move { delta: 1 }),
-            ));
+            assert!(!routing.snapshot().unwrap().visible);
         }
 
         #[test]

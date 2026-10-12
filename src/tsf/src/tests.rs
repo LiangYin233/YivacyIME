@@ -402,9 +402,10 @@ macro_rules! yivacy_tests {
 
             assert!(visibility.on_view_update(true));
             assert!(!visibility.on_document_focus(false));
-            // A focus return directly shows the cached surface, independent of
-            // the composition bit, matching the TSF candidate-list callback.
-            assert!(visibility.on_document_focus(true));
+            // Returning to the old document does not restore the ended surface.
+            assert!(!visibility.on_document_focus(true));
+            // A later content update starts a fresh visible composition.
+            assert!(visibility.on_view_update(true));
             assert!(!visibility.on_view_update(false));
         }
 
@@ -415,7 +416,7 @@ macro_rules! yivacy_tests {
             assert!(visibility.on_composition_terminated(true));
             assert!(!visibility.on_composition_terminated(false));
 
-            assert!(visibility.on_document_focus(true));
+            assert!(!visibility.on_document_focus(true));
             assert!(!visibility.on_service_focus_lost());
         }
 
@@ -1240,7 +1241,11 @@ macro_rules! yivacy_tests {
 
     };
     (windows_tsf) => {
-        use super::{guid_registry_text, DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE};
+        use super::edit_session::should_skip_edit_without_composition;
+        use super::registration::guid_registry_text;
+        use super::{
+            DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE,
+        };
         use windows::Win32::Foundation::{S_FALSE, S_OK};
 
         #[test]
@@ -1253,6 +1258,13 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(DllCanUnloadNow(), S_OK);
             assert_ne!(DllCanUnloadNow(), S_FALSE);
+        }
+
+        #[test]
+        fn literal_focus_commit_does_not_recreate_a_host_terminated_composition() {
+            assert!(should_skip_edit_without_composition(true, false));
+            assert!(!should_skip_edit_without_composition(true, true));
+            assert!(!should_skip_edit_without_composition(false, false));
         }
 
     };

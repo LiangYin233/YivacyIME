@@ -35,9 +35,11 @@ impl CandidateVisibility {
         self.visible
     }
 
-    /// A document focus change directly selects whether the surface is shown.
+    /// Leaving the owning document hides the surface; returning does not restore it.
     pub(crate) fn on_document_focus(&mut self, matches_candidate_document: bool) -> bool {
-        self.visible = matches_candidate_document;
+        if !matches_candidate_document {
+            self.hide();
+        }
         self.visible
     }
 

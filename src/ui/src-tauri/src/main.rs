@@ -742,9 +742,9 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
         .map_err(|_| UiError {
             code: "snapshot_emit_failed".to_owned(),
         })?;
-    // Visibility is an explicit surface instruction. Content updates normally
-    // follow composition state, while focus changes may show cached contents.
-    // An empty candidate page does not by itself hide the surface.
+    // Visibility is an explicit surface instruction. Content updates follow
+    // composition state; leaving its document ends the composition and hides
+    // the window. An empty candidate page does not by itself hide the surface.
     if snapshot.visible {
         window.show().map_err(|_| UiError {
             code: "candidate_show_failed".to_owned(),

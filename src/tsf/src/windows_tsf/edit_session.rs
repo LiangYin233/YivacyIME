@@ -1,0 +1,250 @@
+use super::*;
+
+#[implement(windows::Win32::UI::TextServices::ITfCompositionSink)]
+struct CompositionSink {
+    composition: std::rc::Weak<RefCell<CompositionSlot>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+}
+
+impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSink_Impl {
+    fn OnCompositionTerminated(
+        &self,
+        _ec: u32,
+        composition: Ref<ITfComposition>,
+    ) -> windows::core::Result<()> {
+        let Ok(terminated) = composition.ok() else {
+            return Ok(());
+        };
+        let is_current = if let Some(slot) = self.composition.upgrade() {
+            let mut slot = slot.borrow_mut();
+            let is_current = slot
+                .composition
+                .as_ref()
+                .is_some_and(|current| Interface::as_raw(current) == Interface::as_raw(terminated));
+            if is_current {
+                slot.composition = None;
+            }
+            is_current
+        } else {
+            false
+        };
+        if is_current {
+            if let Some(state) = self.state.upgrade() {
+                state.on_composition_terminated(self.context_key);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[implement(ITfEditSession)]
+struct EditSession {
+    context: ITfContext,
+    update: SessionView,
+    composition: Rc<RefCell<CompositionSlot>>,
+    require_existing_composition: bool,
+    anchor: Rc<RefCell<RECT>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+}
+
+impl ITfEditSession_Impl for EditSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+        tsf_debug("DoEditSession entered");
+        apply_update(
+            &self.context,
+            ec,
+            &self.update,
+            &self.composition,
+            self.require_existing_composition,
+            &self.anchor,
+            self.state.clone(),
+            self.context_key,
+        )
+    }
+}
+
+pub(super) fn request_update(
+    context: &ITfContext,
+    thread_id: u32,
+    update: &SessionView,
+    composition: Rc<RefCell<CompositionSlot>>,
+    require_existing_composition: bool,
+    state: Weak<SharedState>,
+    context_key: usize,
+) -> windows::core::Result<RECT> {
+    let anchor = Rc::new(RefCell::new(RECT::default()));
+    let edit_session: ITfEditSession = EditSession {
+        context: context.clone(),
+        update: update.clone(),
+        composition,
+        require_existing_composition,
+        anchor: Rc::clone(&anchor),
+        state,
+        context_key,
+    }
+    .into();
+    unsafe {
+        let request_result =
+            context.RequestEditSession(thread_id, &edit_session, TF_ES_SYNC | TF_ES_READWRITE);
+        let session_result = request_result?;
+        if session_result.is_err() {
+            tsf_error(
+                "RequestEditSession edit session",
+                &windows::core::Error::from_hresult(session_result),
+            );
+            session_result.ok()?;
+        }
+    }
+    let rect = *anchor.borrow();
+    Ok(rect)
+}
+
+pub(super) fn context_key(context: &ITfContext) -> usize {
+    Interface::as_raw(context) as usize
+}
+
+fn apply_display_attribute(
+    context: &ITfContext,
+    ec: u32,
+    range: &ITfRange,
+) -> windows::core::Result<()> {
+    use std::mem::ManuallyDrop;
+    use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
+
+    let category: ITfCategoryMgr =
+        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
+    let atom = unsafe { category.RegisterGUID(&GUID_YIVACY_COMPOSITION_ATTRIBUTE)? };
+    let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
+    let value = VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_I4,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 { lVal: atom as i32 },
+            }),
+        },
+    };
+    unsafe { property.SetValue(ec, range, &value)? };
+    Ok(())
+}
+
+pub(super) fn should_skip_edit_without_composition(
+    require_existing_composition: bool,
+    has_existing_composition: bool,
+) -> bool {
+    require_existing_composition && !has_existing_composition
+}
+
+fn apply_update(
+    context: &ITfContext,
+    ec: u32,
+    update: &SessionView,
+    composition: &Rc<RefCell<CompositionSlot>>,
+    require_existing_composition: bool,
+    anchor: &Rc<RefCell<RECT>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+) -> windows::core::Result<()> {
+    let existing = composition.borrow().composition.clone();
+    if should_skip_edit_without_composition(require_existing_composition, existing.is_some()) {
+        return Ok(());
+    }
+    let current = if let Some(current) = existing {
+        current
+    } else if update.preedit_utf16.is_empty() && update.commit_utf16.is_none() {
+        return Ok(());
+    } else {
+        let mut selections = [TF_SELECTION {
+            range: std::mem::ManuallyDrop::new(None),
+            style: TF_SELECTIONSTYLE {
+                ase: TF_AE_NONE,
+                fInterimChar: false.into(),
+            },
+        }];
+        let mut fetched = 0;
+        tsf_result("GetSelection", unsafe {
+            context.GetSelection(ec, 0, &mut selections, &mut fetched)
+        })?;
+        if fetched == 0 {
+            return Err(windows::core::Error::from_hresult(E_FAIL));
+        }
+        let range = unsafe { std::mem::ManuallyDrop::take(&mut selections[0].range) }
+            .ok_or_else(|| windows::core::Error::from_hresult(E_FAIL))?;
+        let composition_context: ITfContextComposition = context.cast()?;
+        let sink: windows::Win32::UI::TextServices::ITfCompositionSink = CompositionSink {
+            composition: Rc::downgrade(composition),
+            state,
+            context_key,
+        }
+        .into();
+        let started = tsf_result("StartComposition", unsafe {
+            composition_context.StartComposition(ec, &range, &sink)
+        })?;
+        composition.borrow_mut().composition = Some(started.clone());
+        started
+    };
+
+    let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
+    if let Some(commit) = &update.commit_utf16 {
+        unsafe { range.SetText(ec, 0, commit)? };
+        unsafe { current.EndComposition(ec)? };
+        composition.borrow_mut().composition = None;
+        tsf_result("Range.Collapse(commit)", unsafe {
+            range.Collapse(ec, TF_ANCHOR_END)
+        })?;
+        let selection = TF_SELECTION {
+            range: std::mem::ManuallyDrop::new(Some(range)),
+            style: TF_SELECTIONSTYLE {
+                ase: TF_AE_NONE,
+                fInterimChar: false.into(),
+            },
+        };
+        tsf_result("Context.SetSelection(commit)", unsafe {
+            context.SetSelection(ec, &[selection])
+        })?;
+    } else if update.end_composition {
+        unsafe {
+            range.SetText(ec, 0, &[])?;
+            current.EndComposition(ec)?;
+        }
+        composition.borrow_mut().composition = None;
+    } else {
+        tsf_result("Range.SetText(preedit)", unsafe {
+            range.SetText(ec, 0, &update.preedit_utf16)
+        })?;
+        tsf_result(
+            "Range.SetCompositionAttribute",
+            apply_display_attribute(context, ec, &range),
+        )?;
+        tsf_result("Range.Collapse", unsafe {
+            range.Collapse(ec, TF_ANCHOR_END)
+        })?;
+        let selection = TF_SELECTION {
+            range: std::mem::ManuallyDrop::new(Some(range)),
+            style: TF_SELECTIONSTYLE {
+                ase: TF_AE_NONE,
+                fInterimChar: false.into(),
+            },
+        };
+        tsf_result("Context.SetSelection", unsafe {
+            context.SetSelection(ec, &[selection])
+        })?;
+    }
+    if !update.end_composition && update.commit_utf16.is_none() {
+        if let Ok(view) = unsafe { context.GetActiveView() } {
+            // GetTextExt must use a range fetched after SetText; the range
+            // captured before the update can be empty for the first key.
+            let text_ext_range = unsafe { current.GetRange() }?;
+            let mut rect = RECT::default();
+            let mut clipped = false.into();
+            if unsafe { view.GetTextExt(ec, &text_ext_range, &mut rect, &mut clipped) }.is_ok() {
+                *anchor.borrow_mut() = rect;
+            }
+        }
+    }
+    Ok(())
+}

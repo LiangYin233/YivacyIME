@@ -489,5 +489,7 @@ fn next_client_id() -> String {
 }
 
 #[cfg(test)]
-#[path = "transport/tests.rs"]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(transport);
+}

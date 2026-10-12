@@ -402,4 +402,7 @@ pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolEr
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(engine);
+}

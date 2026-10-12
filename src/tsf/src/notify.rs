@@ -216,4 +216,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(notify);
+}

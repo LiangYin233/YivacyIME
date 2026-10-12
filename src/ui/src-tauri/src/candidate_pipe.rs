@@ -403,5 +403,8 @@ fn serve_peer(
     });
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(all(test, windows))]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(candidate_pipe);
+}

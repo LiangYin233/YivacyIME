@@ -2145,7 +2145,10 @@ mod windows_tsf {
     }
 
     #[cfg(test)]
-    mod tests;
+    mod tests {
+        include!("tests.rs");
+        yivacy_tests!(windows_tsf);
+    }
 }
 
 #[cfg(windows)]

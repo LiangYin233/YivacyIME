@@ -366,4 +366,7 @@ fn read_exact_or_eof<R: Read>(
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(candidate);
+}

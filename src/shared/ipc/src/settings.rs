@@ -126,4 +126,7 @@ pub fn encode_request(request: &SettingsRequest) -> Result<Vec<u8>, ProtocolErro
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(settings);
+}

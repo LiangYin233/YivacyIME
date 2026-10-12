@@ -435,4 +435,7 @@ pub fn candidate_snapshot(
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(bridge);
+}

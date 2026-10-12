@@ -44,3 +44,7 @@ After refreshing artifacts:
 Use the Windows TSF registration workflow for changes to the DLL, profile, categories, or registered icon. Register the exact absolute path to `artifacts/yivacy_tsf.dll`; do not register a relative path or a DLL from `target/`.
 
 Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.
+
+## Rust unit test organization
+
+Keep unit tests in the source directory rather than creating a child directory that contains only `tests.rs`. When sibling modules have separate unit test suites, consolidate them into that directory's single `tests.rs` and give each owning module a named macro arm. Each module's `#[cfg(test)] mod tests` should include the shared file and expand its own arm, so the suite remains in the owning module's scope and can access its private implementation. Keep each suite grouped by its owning module.

@@ -510,4 +510,7 @@ fn sleep_or_stop(shared: &Shared, duration: Duration) {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(engine_client);
+}

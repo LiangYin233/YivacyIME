@@ -48,7 +48,6 @@ export function SettingsApp() {
   return (
     <div className="settings-shell">
       <aside className="settings-sidebar">
-        <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
         <nav className="settings-nav" aria-label="设置导航">
           {NAV.map(({ section, Icon, label }) => (
             <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} onClick={() => setActiveSection(section)}>
@@ -58,6 +57,7 @@ export function SettingsApp() {
             </button>
           ))}
         </nav>
+        <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
       </aside>
       <main className="settings-main">
         {/* `.settings-main` is the scroll container so the sidebar stays put;

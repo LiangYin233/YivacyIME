@@ -297,8 +297,24 @@ struct CandidateState {
 #[derive(Clone, Default)]
 struct CandidateWindowMetrics(Arc<Mutex<Option<u32>>>);
 
-const CANDIDATE_WINDOW_MIN_HEIGHT_PX: u32 = 46;
+// Keep the transparent frame padding in sync with `.candidate-frame` in style.css.
+const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
+const CANDIDATE_SHADOW_PADDING_TOP_PX: u32 = 18;
+const CANDIDATE_SHADOW_PADDING_BOTTOM_PX: u32 = 28;
+const CANDIDATE_SURFACE_MIN_WIDTH_PX: u32 = 280;
+const CANDIDATE_WINDOW_MIN_WIDTH_PX: u32 =
+    CANDIDATE_SURFACE_MIN_WIDTH_PX + CANDIDATE_SHADOW_PADDING_X_PX * 2;
+const CANDIDATE_SURFACE_MIN_HEIGHT_PX: u32 = 45;
+const CANDIDATE_WINDOW_MIN_HEIGHT_PX: u32 = CANDIDATE_SURFACE_MIN_HEIGHT_PX
+    + CANDIDATE_SHADOW_PADDING_TOP_PX
+    + CANDIDATE_SHADOW_PADDING_BOTTOM_PX
+    + 1;
 const CANDIDATE_WINDOW_MAX_HEIGHT_PX: u32 = 360;
+
+fn candidate_window_width(width: u32) -> u32 {
+    let max_width = u32::from(CANDIDATE_SURFACE_MAX_WIDTH_PX) + CANDIDATE_SHADOW_PADDING_X_PX * 2;
+    width.clamp(CANDIDATE_WINDOW_MIN_WIDTH_PX, max_width)
+}
 
 fn candidate_window_height(height: u32) -> u32 {
     height.clamp(
@@ -535,7 +551,7 @@ fn candidate_content_size(
     let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
         code: "candidate_window_missing".to_owned(),
     })?;
-    let width = width.clamp(260, u32::from(CANDIDATE_SURFACE_MAX_WIDTH_PX) + 2);
+    let width = candidate_window_width(width);
     let requested_height = candidate_window_height(height);
     let height = *metrics
         .0
@@ -716,8 +732,14 @@ fn position_window(
             .map(|position| (position.x.round() as i32, position.y.round() as i32 + 20))
             .unwrap_or((anchor.left, anchor.bottom))
     };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let x_padding = (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale).round() as i32;
+    let y_padding = (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale).round() as i32;
     window
-        .set_position(Position::Physical(PhysicalPosition::new(x, y)))
+        .set_position(Position::Physical(PhysicalPosition::new(
+            x - x_padding,
+            y - y_padding,
+        )))
         .map_err(|_| UiError {
             code: "candidate_position_failed".to_owned(),
         })?;
@@ -827,8 +849,6 @@ fn main() {
             }
             if preview_mode {
                 if let Some(window) = app.get_webview_window("candidate") {
-                    window.set_decorations(false)?;
-                    window.set_always_on_top(true)?;
                     window.show()?;
                     window.set_focus()?;
                 }
@@ -872,8 +892,15 @@ fn main() {
                         };
                         let _ = set_candidate_snapshot_inner(&main_app, &preview_state, preview);
                         if let Some(window) = main_app.get_webview_window("candidate") {
-                            let _ = window
-                                .set_position(Position::Physical(PhysicalPosition::new(100, 100)));
+                            let scale = window.scale_factor().unwrap_or(1.0);
+                            let x_padding =
+                                (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale).round() as i32;
+                            let y_padding =
+                                (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale).round() as i32;
+                            let _ = window.set_position(Position::Physical(PhysicalPosition::new(
+                                100 - x_padding,
+                                100 - y_padding,
+                            )));
                             let _ = window.show();
                             let _ = window.set_focus();
                         }

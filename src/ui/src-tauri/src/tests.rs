@@ -365,12 +365,20 @@ macro_rules! yivacy_tests {
 
     };
     (candidate_window) => {
-        use super::candidate_window_height;
+        use super::{candidate_window_height, candidate_window_width};
+
+        #[test]
+        fn candidate_window_width_includes_shadow_padding_with_both_bounds() {
+            assert_eq!(candidate_window_width(0), 320);
+            assert_eq!(candidate_window_width(320), 320);
+            assert_eq!(candidate_window_width(500), 500);
+            assert_eq!(candidate_window_width(2000), 1064);
+        }
 
         #[test]
         fn candidate_window_height_keeps_the_minimum_and_maximum_bounds() {
-            assert_eq!(candidate_window_height(0), 46);
-            assert_eq!(candidate_window_height(46), 46);
+            assert_eq!(candidate_window_height(0), 92);
+            assert_eq!(candidate_window_height(92), 92);
             assert_eq!(candidate_window_height(361), 360);
         }
     };

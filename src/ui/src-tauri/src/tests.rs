@@ -416,7 +416,6 @@ macro_rules! yivacy_tests {
         fn dictionary_settings() -> SettingsStateStore {
             SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
                 profile_id: "pinyin".to_owned(),
-                shortcut: "Ctrl + Space".to_owned(),
                 learning_enabled: true,
                 data_dir: "test-data".to_owned(),
                 log_level: "warn".to_owned(),
@@ -550,6 +549,66 @@ macro_rules! yivacy_tests {
                 .expect("runtime config should be readable")
                 .expect("runtime config should remain persisted");
             assert!(config.dictionary_ids.is_empty());
+        }
+    };
+    (system_settings) => {
+        #[test]
+        fn system_settings_persist_learning_log_and_dictionary_config() {
+            let temporary = TemporaryDataRoot::new();
+            let state = SettingsState {
+                profile_id: "pinyin".to_owned(),
+                learning_enabled: false,
+                data_dir: temporary.path.to_string_lossy().into_owned(),
+                log_level: "info".to_owned(),
+                dictionaries: vec![DictionaryItem {
+                    id: "import-sample".to_owned(),
+                    name: "sample".to_owned(),
+                    entries: 1,
+                    hash: "sha256: sample".to_owned(),
+                    license: "test".to_owned(),
+                    enabled: true,
+                    source: "test".to_owned(),
+                }],
+                user_entries: Vec::new(),
+            };
+
+            persist_runtime_settings_at(&temporary.root, &state)
+                .expect("system settings should persist");
+
+            let stored = temporary
+                .root
+                .read_runtime_config()
+                .expect("runtime settings should be readable")
+                .expect("runtime settings should exist");
+            assert_eq!(stored.generation, 1);
+            assert!(!stored.learning_enabled);
+            assert_eq!(stored.log_level, "info");
+            assert_eq!(stored.dictionary_ids, ["import-sample"]);
+        }
+
+        #[test]
+        fn reset_removes_the_profile_database_and_sqlite_sidecars() {
+            let temporary = TemporaryDataRoot::new();
+            let database = temporary
+                .root
+                .profile_db("pinyin")
+                .expect("profile database path should be valid");
+            std::fs::create_dir_all(database.parent().expect("database parent should exist"))
+                .expect("profile directory should be created");
+            let mut wal = database.clone();
+            wal.set_extension("db-wal");
+            let mut shared_memory = database.clone();
+            shared_memory.set_extension("db-shm");
+            for path in [&database, &wal, &shared_memory] {
+                std::fs::write(path, b"test").expect("profile data file should be created");
+            }
+
+            remove_profile_database_files(&temporary.root, "pinyin")
+                .expect("profile learning data should be removed");
+
+            assert!(!database.exists());
+            assert!(!wal.exists());
+            assert!(!shared_memory.exists());
         }
     };
 }

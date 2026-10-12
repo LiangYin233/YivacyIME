@@ -125,7 +125,7 @@ export function DictionariesPage() {
                 onToggle={(enabled) => void update("settings_set_dictionary_enabled", { id: item.id, enabled }, (draft) => {
                   const target = draft.dictionaries.find((dictionary) => dictionary.id === item.id);
                   if (target) target.enabled = enabled;
-                }, enabled ? "词库已启用" : "词库已停用")}
+                }, enabled ? "词库已启用，请重启引擎后生效" : "词库已停用，请重启引擎后生效")}
                 onInfo={() => showToast(`${item.name} · ${item.hash}`)}
                 onRemove={() => void removeDictionary(item)}
               />

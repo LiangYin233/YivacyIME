@@ -89,7 +89,6 @@ struct UserEntry {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct SettingsState {
     profile_id: String,
-    shortcut: String,
     learning_enabled: bool,
     data_dir: String,
     log_level: String,
@@ -135,7 +134,6 @@ fn default_settings() -> SettingsState {
     let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
     SettingsState {
         profile_id: config.profile_id,
-        shortcut: "Ctrl + Space".to_owned(),
         learning_enabled: config.learning_enabled,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level,
@@ -370,6 +368,9 @@ fn restart_engine(
     settings: &SettingsStateStore,
     request: RuntimeConfig,
 ) -> Result<EngineStatus, UiError> {
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
     request.validate().map_err(|_| UiError {
         code: "invalid_runtime_config".to_owned(),
     })?;
@@ -445,6 +446,8 @@ fn restart_engine(
     wait_for_engine_start(&mut child, Duration::from_secs(60))
 }
 
+static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+
 #[derive(Clone, Default)]
 struct CandidateState {
     routing: Arc<Mutex<CandidateRouting>>,
@@ -506,17 +509,65 @@ async fn settings_restart_engine(
         })?
 }
 
-#[tauri::command]
-fn settings_set_shortcut(
-    settings: State<'_, SettingsStateStore>,
-    shortcut: String,
-) -> Result<SettingsState, UiError> {
-    if shortcut.trim().is_empty() || shortcut.len() > 64 {
-        return Err(UiError {
-            code: "invalid_shortcut".to_owned(),
-        });
+fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result<(), UiError> {
+    root.ensure_layout().map_err(|_| UiError {
+        code: "data_dir_unavailable".to_owned(),
+    })?;
+    let existing = root
+        .read_runtime_config()
+        .map_err(|_| UiError {
+            code: "runtime_config_read_failed".to_owned(),
+        })?
+        .unwrap_or_default();
+    let generation = existing.generation.checked_add(1).ok_or_else(|| UiError {
+        code: "runtime_config_generation_exhausted".to_owned(),
+    })?;
+    let stored = StoredRuntimeConfig {
+        protocol_version: RUNTIME_CONFIG_VERSION,
+        generation,
+        profile_id: state.profile_id.clone(),
+        dictionary_ids: state
+            .dictionaries
+            .iter()
+            .filter(|dictionary| dictionary.enabled && dictionary.id.starts_with("import-"))
+            .map(|dictionary| dictionary.id.clone())
+            .collect(),
+        learning_enabled: state.learning_enabled,
+        log_level: state.log_level.clone(),
+    };
+    root.write_runtime_config(&stored).map_err(|_| UiError {
+        code: "runtime_config_write_failed".to_owned(),
+    })
+}
+
+fn persist_runtime_settings(state: &SettingsState) -> Result<(), UiError> {
+    let root = default_data_root();
+    persist_runtime_settings_at(&root, state)
+}
+
+fn remove_profile_database_files(root: &DataRoot, profile_id: &str) -> Result<(), UiError> {
+    let database = root.profile_db(profile_id).map_err(|_| UiError {
+        code: "learning_data_path_invalid".to_owned(),
+    })?;
+    let mut paths = vec![database.clone()];
+    let mut wal = database.clone();
+    wal.set_extension("db-wal");
+    paths.push(wal);
+    let mut shared_memory = database.clone();
+    shared_memory.set_extension("db-shm");
+    paths.push(shared_memory);
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(UiError {
+                    code: "learning_data_reset_failed".to_owned(),
+                });
+            }
+        }
     }
-    settings.update(|state| state.shortcut = shortcut)
+    Ok(())
 }
 
 #[tauri::command]
@@ -524,6 +575,12 @@ fn settings_set_learning(
     settings: State<'_, SettingsStateStore>,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
+    let mut next = settings.get()?;
+    next.learning_enabled = enabled;
+    persist_runtime_settings(&next)?;
     settings.update(|state| state.learning_enabled = enabled)
 }
 
@@ -532,11 +589,17 @@ fn settings_set_log_level(
     settings: State<'_, SettingsStateStore>,
     level: String,
 ) -> Result<SettingsState, UiError> {
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
     if !matches!(level.as_str(), "error" | "warn" | "info") {
         return Err(UiError {
             code: "invalid_log_level".to_owned(),
         });
     }
+    let mut next = settings.get()?;
+    next.log_level = level.clone();
+    persist_runtime_settings(&next)?;
     settings.update(|state| state.log_level = level)
 }
 
@@ -546,14 +609,23 @@ fn settings_set_dictionary_enabled(
     id: String,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
+    let mut next = settings.get()?;
+    let Some(dictionary) = next
+        .dictionaries
+        .iter_mut()
+        .find(|dictionary| dictionary.id == id)
+    else {
+        return Err(UiError {
+            code: "dictionary_not_found".to_owned(),
+        });
+    };
+    dictionary.enabled = enabled;
+    persist_runtime_settings(&next)?;
     settings.update(|state| {
-        if let Some(dictionary) = state
-            .dictionaries
-            .iter_mut()
-            .find(|dictionary| dictionary.id == id)
-        {
-            dictionary.enabled = enabled;
-        }
+        state.dictionaries = next.dictionaries;
     })
 }
 
@@ -782,6 +854,50 @@ fn remove_dictionary(
     settings.update(|state| state.dictionaries.retain(|dictionary| dictionary.id != id))
 }
 
+fn with_engine_paused<T>(
+    root: &DataRoot,
+    operation: impl FnOnce(&DataRoot) -> Result<T, UiError>,
+) -> Result<T, UiError> {
+    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
+    let was_running = match query_engine_status() {
+        Ok(_) => true,
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "engine_unavailable" | "engine_disconnected"
+            ) =>
+        {
+            false
+        }
+        Err(error) => return Err(error),
+    };
+    if was_running {
+        match request_engine_shutdown() {
+            Ok(()) => {}
+            Err(error) if error.code == "engine_unavailable" => {}
+            Err(error) => return Err(error),
+        }
+        if !wait_for_engine_stop(Duration::from_secs(10)) {
+            return Err(UiError {
+                code: "engine_shutdown_timeout".to_owned(),
+            });
+        }
+    }
+
+    let result = operation(root);
+    let restart_result = if was_running {
+        let server_path = engine_server_path()?;
+        let mut child = spawn_engine_server(&server_path, root)?;
+        wait_for_engine_start(&mut child, Duration::from_secs(60)).map(|_| ())
+    } else {
+        Ok(())
+    };
+    restart_result?;
+    result
+}
+
 #[tauri::command]
 fn settings_delete_user_entry(
     settings: State<'_, SettingsStateStore>,
@@ -791,15 +907,31 @@ fn settings_delete_user_entry(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn settings_reset_user_data(
+async fn settings_reset_user_data(
     settings: State<'_, SettingsStateStore>,
     profile_id: String,
 ) -> Result<SettingsState, UiError> {
-    settings.update(|state| {
-        if state.profile_id == profile_id {
-            state.user_entries.clear();
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = settings.get()?;
+        if state.profile_id != profile_id {
+            return Err(UiError {
+                code: "profile_not_found".to_owned(),
+            });
         }
+        let root = default_data_root();
+        root.ensure_layout().map_err(|_| UiError {
+            code: "data_dir_unavailable".to_owned(),
+        })?;
+        with_engine_paused(&root, |root| {
+            remove_profile_database_files(root, &profile_id)
+        })?;
+        settings.update(|current| current.user_entries.clear())
     })
+    .await
+    .map_err(|_| UiError {
+        code: "learning_data_reset_task_failed".to_owned(),
+    })?
 }
 
 fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
@@ -1096,7 +1228,6 @@ fn main() {
             settings_get_state,
             settings_get_engine_status,
             settings_restart_engine,
-            settings_set_shortcut,
             settings_set_learning,
             settings_set_log_level,
             settings_set_dictionary_enabled,
@@ -1210,4 +1341,5 @@ mod tests {
     include!("tests.rs");
     yivacy_tests!(candidate_window);
     yivacy_tests!(dictionary_management);
+    yivacy_tests!(system_settings);
 }

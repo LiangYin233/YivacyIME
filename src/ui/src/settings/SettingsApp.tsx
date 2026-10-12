@@ -5,6 +5,7 @@ import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
+import logoUrl from "../../../../assets/logoWithBg.svg";
 import type { SettingsSection } from "../types";
 import { sectionDescription, sectionTitle } from "./format";
 import { useSettings } from "./store";
@@ -47,7 +48,7 @@ export function SettingsApp() {
   return (
     <div className="settings-shell">
       <aside className="settings-sidebar">
-        <div className="brand"><div className="brand-mark">Y</div><div><strong>Yivacy IME</strong><span>输入法设置</span></div></div>
+        <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
         <nav className="settings-nav" aria-label="设置导航">
           {NAV.map(({ section, Icon, label }) => (
             <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} onClick={() => setActiveSection(section)}>

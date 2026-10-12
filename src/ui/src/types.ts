@@ -55,7 +55,6 @@ export type EngineRuntimeStatus = {
 
 export type SettingsState = {
   profile_id: string;
-  shortcut: string;
   learning_enabled: boolean;
   data_dir: string;
   log_level: string;

@@ -5,24 +5,42 @@ import { Toggle } from "../components/Toggle";
 export function SystemPage() {
   const { settings, update, clearUserData, showToast } = useSettings();
 
+  const copyDataDirectory = async () => {
+    try {
+      await navigator.clipboard.writeText(settings.data_dir);
+      showToast("数据目录已复制");
+    } catch {
+      const input = document.createElement("textarea");
+      input.value = settings.data_dir;
+      input.style.position = "fixed";
+      input.style.opacity = "0";
+      document.body.append(input);
+      input.select();
+      const copied = document.execCommand("copy");
+      input.remove();
+      showToast(copied ? "数据目录已复制" : "无法访问剪贴板，请手动复制数据目录", copied ? "success" : "error");
+    }
+  };
+
   return (
     <div className="page-stack">
       <section className="panel">
         <div className="panel-heading"><div><h2>数据与隐私</h2></div></div>
+        <p className="panel-note">学习和日志设置会保存到本机，重启引擎后生效。</p>
         <div className="setting-list">
           <div className="setting-line">
             <span><strong>启用个性化学习</strong><small>只记录成功提交的候选</small></span>
-            <Toggle id="system-learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启" : "个性化学习已关闭")} />
+            <Toggle id="system-learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
           </div>
           <div className="setting-line">
             <span><strong>数据目录</strong><small>{settings.data_dir}</small></span>
-            <button className="row-menu" title="复制数据目录" aria-label="复制数据目录" onClick={() => void navigator.clipboard?.writeText(settings.data_dir).then(() => showToast("数据目录已复制"))}><ContentCopyOutlinedIcon fontSize="inherit" /></button>
+            <button className="row-menu" title="复制数据目录" aria-label="复制数据目录" onClick={() => void copyDataDirectory()}><ContentCopyOutlinedIcon fontSize="inherit" /></button>
           </div>
           <label className="setting-line">
             <span><strong>日志级别</strong><small>日志不含输入原文</small></span>
             <select id="log-level" value={settings.log_level} onChange={(event) => {
               const level = event.target.value;
-              void update("settings_set_log_level", { level }, (draft) => { draft.log_level = level; }, "日志级别已更新");
+              void update("settings_set_log_level", { level }, (draft) => { draft.log_level = level; }, "日志级别已保存，重启引擎后生效");
             }}>
               <option value="error">仅错误</option>
               <option value="warn">警告</option>

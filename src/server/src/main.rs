@@ -139,9 +139,10 @@ fn run(options: Options) -> ExitCode {
     };
     use server::{Backend, BackendError, BackendOptions};
 
-    let server_options = server::ServerOptions {
+    let mut server_options = server::ServerOptions {
         pipe_name: options.pipe_name,
         log_path: options.log,
+        log_level: "warn".to_owned(),
     };
     let data_dir = options.data_dir.unwrap_or_else(host_data::default_data_dir);
     let mut backend_options = BackendOptions {
@@ -165,6 +166,7 @@ fn run(options: Options) -> ExitCode {
         };
         match root.read_runtime_config() {
             Ok(Some(config)) => {
+                server_options.log_level = config.log_level.clone();
                 backend_options.profile_id = config.profile_id;
                 backend_options.dictionary_ids = config.dictionary_ids;
                 backend_options.config_generation = config.generation;

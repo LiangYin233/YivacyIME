@@ -4,7 +4,6 @@ import type { EngineRuntimeStatus, SettingsSection, SettingsState } from "../typ
 
 const defaultSettings: SettingsState = {
   profile_id: "pinyin",
-  shortcut: "Ctrl + Space",
   learning_enabled: true,
   data_dir: "%LOCALAPPDATA%\\YivacyIME",
   log_level: "warn",
@@ -29,6 +28,7 @@ function loadLocalSettings(): SettingsState {
     const stored = localStorage.getItem("yivacy-settings");
     if (stored) {
       const storedSettings = JSON.parse(stored) as Record<string, unknown>;
+      delete storedSettings.shortcut;
       delete storedSettings.active_pack;
       delete storedSettings.engine_status;
       delete storedSettings.tsf_status;

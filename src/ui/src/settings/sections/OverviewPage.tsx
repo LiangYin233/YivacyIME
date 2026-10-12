@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
@@ -9,18 +8,6 @@ import { Toggle } from "../components/Toggle";
 
 export function OverviewPage() {
   const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection, showToast } = useSettings();
-  const [shortcut, setShortcut] = useState(settings.shortcut);
-
-  useEffect(() => setShortcut(settings.shortcut), [settings.shortcut]);
-
-  const saveShortcut = () => {
-    const value = shortcut.trim();
-    if (!value) {
-      showToast("快捷键不能为空", "error");
-      return;
-    }
-    void update("settings_set_shortcut", { shortcut: value }, (draft) => { draft.shortcut = value; }, "快捷键已保存");
-  };
 
   return (
     <div className="overview-layout">
@@ -32,15 +19,15 @@ export function OverviewPage() {
           </div>
           <div className="setting-surface">
             <div className="mode-row">
-              <div><strong>切换输入法</strong><small>快捷键由 Windows 输入服务接管，冲突时以系统设置为准。</small></div>
-              <div className="shortcut-editor"><input id="shortcut-input" value={shortcut} aria-label="切换输入法快捷键" onChange={(event) => setShortcut(event.target.value)} /><button className="secondary-button" id="shortcut-save" onClick={saveShortcut}>保存</button></div>
+              <div><strong>切换中英文模式</strong><small>按 Shift 切换，也可点击 Windows 语言栏图标。</small></div>
+              <kbd className="shortcut-key" aria-label="切换快捷键：Shift">Shift</kbd>
             </div>
           </div>
         </section>
         <section className="panel settings-card">
           <div className="panel-heading">
             <div><h2>个性化学习</h2></div>
-            <Toggle id="learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启" : "个性化学习已关闭")} />
+            <Toggle id="learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
           </div>
           <p className="panel-note">仅记录成功提交的候选，不保存未提交的组合串。</p>
           <div className="metric-line"><span>用户词条</span><strong>{settings.user_entries.length}</strong><span className="metric-muted">已启用</span></div>

@@ -6,7 +6,9 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -29,6 +31,7 @@ pub struct ServerOptions {
     /// Named Pipe name. Empty uses [`ENGINE_PIPE_NAME`].
     pub pipe_name: String,
     pub log_path: Option<PathBuf>,
+    pub log_level: String,
 }
 
 #[derive(Debug)]
@@ -57,14 +60,26 @@ impl From<std::io::Error> for ServerError {
 #[derive(Clone)]
 struct Logger {
     path: Option<PathBuf>,
+    max_level: Arc<AtomicU8>,
 }
 
 impl Logger {
-    fn new(path: Option<PathBuf>) -> Self {
-        Self { path }
+    fn new(path: Option<PathBuf>, level: &str) -> Self {
+        Self {
+            path,
+            max_level: Arc::new(AtomicU8::new(log_level_value(level))),
+        }
     }
 
-    fn log(&self, message: &str) {
+    fn set_level(&self, level: &str) {
+        self.max_level
+            .store(log_level_value(level), Ordering::Relaxed);
+    }
+
+    fn log(&self, severity: LogSeverity, message: &str) {
+        if severity as u8 > self.max_level.load(Ordering::Relaxed) {
+            return;
+        }
         let line = format!("Yivacy server {message}");
         println!("{line}");
         if let Some(path) = &self.path {
@@ -77,6 +92,21 @@ impl Logger {
                 let _ = writeln!(file, "{line}");
             }
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LogSeverity {
+    Error = 0,
+    Warn = 1,
+    Info = 2,
+}
+
+fn log_level_value(level: &str) -> u8 {
+    match level {
+        "error" => LogSeverity::Error as u8,
+        "info" => LogSeverity::Info as u8,
+        _ => LogSeverity::Warn as u8,
     }
 }
 
@@ -93,13 +123,16 @@ enum HostMessage {
 }
 
 pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError> {
-    let logger = Logger::new(options.log_path);
+    let logger = Logger::new(options.log_path, &options.log_level);
     let pipe_name = if options.pipe_name.is_empty() {
         ENGINE_PIPE_NAME.to_owned()
     } else {
         options.pipe_name
     };
-    logger.log(&format!("listening on engine pipe {pipe_name}"));
+    logger.log(
+        LogSeverity::Info,
+        &format!("listening on engine pipe {pipe_name}"),
+    );
 
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
     let (done_tx, done_rx) = mpsc::channel::<bool>();
@@ -130,7 +163,10 @@ fn accept_connections(pipe_name: &str, tx: Sender<HostMessage>, logger: Logger) 
         let stream = match PipeStream::server(pipe_name, first_instance) {
             Ok(stream) => stream,
             Err(error) => {
-                logger.log(&format!("engine pipe accept failed ({error})"));
+                logger.log(
+                    LogSeverity::Error,
+                    &format!("engine pipe accept failed ({error})"),
+                );
                 thread::sleep(Duration::from_millis(100));
                 continue;
             }
@@ -157,19 +193,23 @@ fn serve_connection(
             Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(error) => {
-                logger.log(&format!(
-                    "connection {connection} frame read failed ({error})"
-                ));
+                logger.log(
+                    LogSeverity::Warn,
+                    &format!("connection {connection} frame read failed ({error})"),
+                );
                 break;
             }
         };
         let request = match decode_engine_request(&frame) {
             Ok(request) => request,
             Err(error) => {
-                logger.log(&format!(
-                    "connection {connection} rejected frame ({})",
-                    error.as_u32()
-                ));
+                logger.log(
+                    LogSeverity::Warn,
+                    &format!(
+                        "connection {connection} rejected frame ({})",
+                        error.as_u32()
+                    ),
+                );
                 break;
             }
         };
@@ -195,24 +235,31 @@ fn serve_connection(
         let response = match reply_rx.recv_timeout(HOST_REPLY_TIMEOUT) {
             Ok(response) => response,
             Err(_) => {
-                logger.log(&format!("connection {connection} timed out"));
+                logger.log(
+                    LogSeverity::Warn,
+                    &format!("connection {connection} timed out"),
+                );
                 break;
             }
         };
         let payload = match encode_engine_response(&response) {
             Ok(payload) => payload,
             Err(error) => {
-                logger.log(&format!(
-                    "connection {connection} response rejected ({})",
-                    error.as_u32()
-                ));
+                logger.log(
+                    LogSeverity::Warn,
+                    &format!(
+                        "connection {connection} response rejected ({})",
+                        error.as_u32()
+                    ),
+                );
                 break;
             }
         };
         if let Err(error) = write_frame_timeout(&mut stream, &payload, Duration::from_secs(1)) {
-            logger.log(&format!(
-                "connection {connection} frame write failed ({error})"
-            ));
+            logger.log(
+                LogSeverity::Warn,
+                &format!("connection {connection} frame write failed ({error})"),
+            );
             break;
         }
         if let Some(written) = written_tx {
@@ -236,10 +283,13 @@ fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) 
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = backend.shutdown();
-            logger.log(&format!(
-                "the request channel closed; released {} session(s); learning {:?}",
-                teardown.sessions_closed, teardown.learning
-            ));
+            logger.log(
+                LogSeverity::Error,
+                &format!(
+                    "the request channel closed; released {} session(s); learning {:?}",
+                    teardown.sessions_closed, teardown.learning
+                ),
+            );
             return false;
         };
         match message {
@@ -250,13 +300,25 @@ fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) 
                 reply,
                 shutdown_written,
             } => {
+                let requested_log_level = match &request {
+                    EngineRequest::Apply(config) => Some(config.log_level.clone()),
+                    _ => None,
+                };
                 let response = backend.handle(connection, request);
+                if matches!(&response, EngineResponse::Applied { .. }) {
+                    if let Some(level) = requested_log_level.as_deref() {
+                        logger.set_level(level);
+                    }
+                }
                 if matches!(response, EngineResponse::Shutdown) {
                     let teardown = backend.shutdown();
-                    logger.log(&format!(
-                        "shutdown requested by a client; released {} session(s); learning {:?}",
-                        teardown.sessions_closed, teardown.learning
-                    ));
+                    logger.log(
+                        LogSeverity::Info,
+                        &format!(
+                            "shutdown requested by a client; released {} session(s); learning {:?}",
+                            teardown.sessions_closed, teardown.learning
+                        ),
+                    );
                     let _ = reply.send(response);
                     if let Some(written) = shutdown_written {
                         let _ = written.recv_timeout(Duration::from_secs(2));

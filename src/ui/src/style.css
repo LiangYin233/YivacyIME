@@ -25,7 +25,7 @@ body.candidate-body #app-root { min-height: 0; background-color: transparent; }
 /* `max-width` mirrors CANDIDATE_SURFACE_MAX_WIDTH_PX in
    src/shared/ipc/src/candidate.rs and SURFACE_MAX_WIDTH in
    src/ui/src/candidate/layout.ts; keep the three in step. */
-.candidate-surface { display: inline-block; width: max-content; min-width: 280px; max-width: 1024px; min-height: 45px; padding: 5px 8px 6px; border: 1px solid rgba(177, 215, 193, .72); border-radius: 12px; color: #263f35; background: rgba(250, 255, 252, .72); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
+.candidate-surface { display: inline-block; width: max-content; min-width: 280px; max-width: 1024px; min-height: 45px; padding: 5px 8px 6px; border: 1px solid rgba(177, 215, 193, .8); border-radius: 12px; color: #263f35; background: #fff; box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
 .candidate-toolbar { display: flex; align-items: center; gap: 7px; width: max-content; }
 .candidate-list { display: flex; align-items: stretch; flex: 0 0 auto; list-style: none; margin: 0; padding: 0; min-width: 0; overflow: hidden; }
 .candidate-row { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 3px 9px; border-radius: 8px; color: #202d28; cursor: pointer; white-space: nowrap; transition: background .14s, color .14s; }

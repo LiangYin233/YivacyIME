@@ -25,10 +25,7 @@
         "skipTaskbar": true,
         "focus": false,
         "resizable": false,
-        "shadow": false,
-        "windowEffects": {
-          "effects": ["acrylic"]
-        }
+        "shadow": false
       },
       {
         "label": "settings",

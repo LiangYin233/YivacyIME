@@ -23,6 +23,8 @@ const TOOLBAR_GAP = 7;
 const INDICATOR_RESERVE = 48;
 /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
 export const ROW_GAP = 2;
+/** Candidate rows are numbered with the 1–9 selection keys. */
+export const MAX_CANDIDATES_PER_PAGE = 9;
 
 /** Widest candidate list the surface can hold without overflowing. */
 export const LIST_BUDGET =
@@ -40,11 +42,16 @@ export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET): nu
   if (rowWidths.length === 0) return [];
   const starts = [0];
   let width = 0;
+  let pageStart = 0;
   for (let index = 0; index < rowWidths.length; index += 1) {
     const rowWidth = rowWidths[index];
     const withGap = width === 0 ? rowWidth : width + ROW_GAP + rowWidth;
-    if (width > 0 && withGap > budget) {
+    if (
+      index - pageStart >= MAX_CANDIDATES_PER_PAGE
+      || (width > 0 && withGap > budget)
+    ) {
       starts.push(index);
+      pageStart = index;
       width = rowWidth;
     } else {
       width = withGap;

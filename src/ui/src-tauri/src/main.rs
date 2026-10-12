@@ -1209,23 +1209,28 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
         code: "candidate_window_missing".to_owned(),
     })?;
-    position_window(&window, snapshot.anchor)?;
+    if snapshot.visible {
+        position_window(&window, snapshot.anchor)?;
+    }
     window
         .emit("candidate-snapshot", snapshot)
         .map_err(|_| UiError {
             code: "snapshot_emit_failed".to_owned(),
         })?;
-    // Visibility is an explicit surface instruction. Content updates follow
-    // composition state; leaving its document ends the composition and hides
-    // the window. An empty candidate page does not by itself hide the surface.
+    // Visibility is an explicit surface instruction. Empty candidate pages
+    // remain visible while the composition is active.
     if snapshot.visible {
         window.show().map_err(|_| UiError {
             code: "candidate_show_failed".to_owned(),
         })?;
     } else {
-        window.hide().map_err(|_| UiError {
-            code: "candidate_hide_failed".to_owned(),
-        })?;
+        // Ended views may carry an empty screen anchor. Keep the original
+        // event-before-hide order while avoiding any relocation of the window.
+        window
+            .hide()
+            .map_err(|_| UiError {
+                code: "candidate_hide_failed".to_owned(),
+            })?;
     }
     Ok(())
 }

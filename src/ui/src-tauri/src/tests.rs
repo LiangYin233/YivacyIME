@@ -382,4 +382,177 @@ macro_rules! yivacy_tests {
             assert_eq!(candidate_window_height(361), 360);
         }
     };
+    (dictionary_management) => {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::path::PathBuf;
+
+        static NEXT_DICTIONARY_TEST: AtomicU64 = AtomicU64::new(1);
+
+        struct TemporaryDataRoot {
+            path: PathBuf,
+            root: DataRoot,
+        }
+
+        impl TemporaryDataRoot {
+            fn new() -> Self {
+                let path = std::env::temp_dir().join(format!(
+                    "yivacy-ui-dictionary-{}-{}",
+                    std::process::id(),
+                    NEXT_DICTIONARY_TEST.fetch_add(1, Ordering::Relaxed)
+                ));
+                let root = DataRoot::from_path(&path).expect("temporary path should be absolute");
+                root.ensure_layout().expect("temporary data root should be created");
+                Self { path, root }
+            }
+        }
+
+        impl Drop for TemporaryDataRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+
+        fn dictionary_settings() -> SettingsStateStore {
+            SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
+                profile_id: "pinyin".to_owned(),
+                shortcut: "Ctrl + Space".to_owned(),
+                learning_enabled: true,
+                data_dir: "test-data".to_owned(),
+                log_level: "warn".to_owned(),
+                active_pack: "暂无启用词库".to_owned(),
+                engine_status: "running".to_owned(),
+                tsf_status: "registered".to_owned(),
+                dictionaries: Vec::new(),
+                user_entries: Vec::new(),
+            }))))
+        }
+
+        fn valid_dictionary_pack() -> Vec<u8> {
+            const PACK_HEX: &str = "5956503101004000000000007C76D7C5763A7CEC000000000000000000000000000000000000000000000000000000000000000001000000000000000000000003000100680000000000000026000000000000000100000000000000776A0C3901000000000000007B2274657874223A22E8AF8D222C22636F6465223A226369222C22776569676874223A317D0A";
+            PACK_HEX
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| {
+                    let byte = std::str::from_utf8(pair).expect("hex pair should be ASCII");
+                    u8::from_str_radix(byte, 16).expect("sample pack hex should be valid")
+                })
+                .collect()
+        }
+
+        #[test]
+        fn importing_a_dictionary_enables_it_and_persists_its_runtime_id() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("sample.yvp");
+            std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
+
+            let updated = import_dictionary_from_path(&temporary.root, &settings, &source)
+                .expect("valid pack should import");
+
+            assert_eq!(updated.dictionaries.len(), 1);
+            assert!(updated.dictionaries[0].enabled);
+            assert_eq!(updated.dictionaries[0].id, "import-1");
+            assert!(temporary
+                .root
+                .dictionary_pack("import-1")
+                .expect("dictionary id should be valid")
+                .is_file());
+            let config = temporary
+                .root
+                .read_runtime_config()
+                .expect("runtime config should be readable")
+                .expect("runtime config should be persisted");
+            assert_eq!(config.dictionary_ids, vec!["import-1"]);
+        }
+
+        #[test]
+        fn invalid_and_oversized_dictionary_files_are_rejected_before_installation() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let invalid = temporary.path.join("invalid.yvp");
+            std::fs::write(&invalid, b"not a yvp pack").expect("invalid pack should be written");
+            assert_eq!(
+                import_dictionary_from_path(&temporary.root, &settings, &invalid)
+                    .expect_err("invalid pack should fail")
+                    .code,
+                "invalid_dictionary_pack"
+            );
+
+            let oversized = temporary.path.join("oversized.yvp");
+            std::fs::File::create(&oversized)
+                .expect("oversized file should be created")
+                .set_len(MAX_DICTIONARY_PACK_BYTES + 1)
+                .expect("oversized file should be sparse");
+            assert_eq!(
+                import_dictionary_from_path(&temporary.root, &settings, &oversized)
+                    .expect_err("oversized pack should fail")
+                    .code,
+                "dictionary_file_too_large"
+            );
+
+            assert!(settings.get().expect("settings should remain available").dictionaries.is_empty());
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .expect("runtime config should be readable")
+                .is_none());
+        }
+
+        #[test]
+        fn import_rejects_a_pack_when_all_dictionary_slots_are_enabled() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("sample.yvp");
+            std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig {
+                    protocol_version: 1,
+                    generation: 1,
+                    profile_id: "pinyin".to_owned(),
+                    dictionary_ids: (0..MAX_DICTIONARY_IDS)
+                        .map(|index| format!("import-{index}"))
+                        .collect(),
+                    learning_enabled: true,
+                    log_level: "warn".to_owned(),
+                })
+                .expect("full runtime config should be valid");
+
+            assert_eq!(
+                import_dictionary_from_path(&temporary.root, &settings, &source)
+                    .expect_err("full dictionary list should reject another pack")
+                    .code,
+                "dictionary_limit_reached"
+            );
+            assert!(settings.get().expect("settings should remain available").dictionaries.is_empty());
+        }
+
+        #[test]
+        fn removing_a_dictionary_deletes_its_pack_and_runtime_reference() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("sample.yvp");
+            std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
+            let imported = import_dictionary_from_path(&temporary.root, &settings, &source)
+                .expect("valid pack should import");
+            let id = imported.dictionaries[0].id.clone();
+            let pack = temporary
+                .root
+                .dictionary_pack(&id)
+                .expect("dictionary id should be valid");
+
+            let updated = remove_dictionary(&temporary.root, &settings, &id)
+                .expect("installed pack should be removed");
+
+            assert!(!pack.exists());
+            assert!(updated.dictionaries.is_empty());
+            let config = temporary
+                .root
+                .read_runtime_config()
+                .expect("runtime config should be readable")
+                .expect("runtime config should remain persisted");
+            assert!(config.dictionary_ids.is_empty());
+        }
+    };
 }

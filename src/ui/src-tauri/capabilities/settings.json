@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings",
+  "description": "Permissions required by the settings window.",
+  "windows": ["settings"],
+  "permissions": ["core:default", "dialog:allow-open"]
+}

@@ -1,10 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod candidate_pipe;
 #[path = "../../../shared/host_data.rs"]
 mod host_data;
 #[path = "../../../shared/host_file.rs"]
 mod host_file;
-mod candidate_pipe;
 
 use candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::Path;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
     WindowEvent,
@@ -51,7 +53,9 @@ fn ui_debug(message: &str) {
         let _ = writeln!(file, "Yivacy UI {message}");
     }
 }
-use yivacy_data::DataRoot;
+#[cfg(test)]
+use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
+use yivacy_data::{DataRoot, MAX_DICTIONARY_IDS};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
     RuntimeConfig, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
@@ -388,35 +392,70 @@ fn settings_set_dictionary_enabled(
     })
 }
 
-#[tauri::command(rename_all = "snake_case")]
-fn settings_import_dictionary(
+const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
+static DICTIONARY_OPERATION_LOCK: Mutex<()> = Mutex::new(());
+
+#[tauri::command]
+async fn settings_import_dictionary(
     settings: State<'_, SettingsStateStore>,
-    file_name: String,
-    contents: Vec<u8>,
+    path: String,
 ) -> Result<SettingsState, UiError> {
-    let file_name = file_name.trim();
-    let source_name = std::path::Path::new(file_name)
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || {
+        import_dictionary_from_path(&root, &settings, Path::new(&path))
+    })
+    .await
+    .map_err(|_| UiError {
+        code: "dictionary_import_task_failed".to_owned(),
+    })?
+}
+
+fn import_dictionary_from_path(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+    source_path: &Path,
+) -> Result<SettingsState, UiError> {
+    let _operation = DICTIONARY_OPERATION_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
+    let source_name = source_path
         .file_name()
         .and_then(|name| name.to_str())
-        .filter(|name| *name == file_name)
-        .filter(|name| {
-            matches!(
-                std::path::Path::new(name)
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .map(|extension| extension.to_ascii_lowercase())
-                    .as_deref(),
-                Some("yvp")
-            )
+        .filter(|_| {
+            source_path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("yvp"))
         })
         .ok_or_else(|| UiError {
             code: "invalid_dictionary_file".to_owned(),
-        })?;
-    if contents.is_empty() || contents.len() > 64 * 1024 * 1024 {
+        })?
+        .to_owned();
+
+    let metadata = std::fs::metadata(source_path).map_err(|_| UiError {
+        code: "dictionary_file_unavailable".to_owned(),
+    })?;
+    if metadata.len() == 0 || metadata.len() > MAX_DICTIONARY_PACK_BYTES {
         return Err(UiError {
             code: "dictionary_file_too_large".to_owned(),
         });
     }
+    let file = std::fs::File::open(source_path).map_err(|_| UiError {
+        code: "dictionary_file_unavailable".to_owned(),
+    })?;
+    let mut contents = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_DICTIONARY_PACK_BYTES + 1)
+        .read_to_end(&mut contents)
+        .map_err(|_| UiError {
+            code: "dictionary_file_read_failed".to_owned(),
+        })?;
+    if contents.is_empty() || contents.len() as u64 > MAX_DICTIONARY_PACK_BYTES {
+        return Err(UiError {
+            code: "dictionary_file_too_large".to_owned(),
+        });
+    }
+
     let dictionary = yivacy_pack::decode_for_profile("pinyin", &contents).map_err(|_| UiError {
         code: "invalid_dictionary_pack".to_owned(),
     })?;
@@ -425,17 +464,32 @@ fn settings_import_dictionary(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let root = default_data_root();
     root.ensure_layout().map_err(|_| UiError {
         code: "data_dir_unavailable".to_owned(),
     })?;
+
+    let mut runtime_config = root
+        .read_runtime_config()
+        .map_err(|_| UiError {
+            code: "dictionary_config_read_failed".to_owned(),
+        })?
+        .unwrap_or_default();
+    if runtime_config.dictionary_ids.len() >= MAX_DICTIONARY_IDS {
+        return Err(UiError {
+            code: "dictionary_limit_reached".to_owned(),
+        });
+    }
+
     let mut serial = 1u64;
     let (id, target) = loop {
         let candidate_id = format!("import-{serial}");
         let candidate_target = root.dictionary_pack(&candidate_id).map_err(|_| UiError {
             code: "invalid_dictionary_id".to_owned(),
         })?;
-        if !candidate_target.is_file() {
+        let directory_exists = candidate_target
+            .parent()
+            .is_some_and(|directory| directory.exists());
+        if !directory_exists && !runtime_config.dictionary_ids.contains(&candidate_id) {
             break (candidate_id, candidate_target);
         }
         serial = serial.saturating_add(1);
@@ -445,6 +499,7 @@ fn settings_import_dictionary(
             });
         }
     };
+
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|_| UiError {
             code: "dictionary_write_failed".to_owned(),
@@ -457,10 +512,22 @@ fn settings_import_dictionary(
     host_file::write_atomic(&target, &pack).map_err(|_| UiError {
         code: "dictionary_write_failed".to_owned(),
     })?;
+
+    runtime_config.dictionary_ids.push(id.clone());
+    if root.write_runtime_config(&runtime_config).is_err() {
+        let _ = std::fs::remove_file(&target);
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+        return Err(UiError {
+            code: "dictionary_config_write_failed".to_owned(),
+        });
+    }
+
     settings.update(|state| {
-        state.dictionaries.push(DictionaryItem {
-            id,
-            name: std::path::Path::new(source_name)
+        let item = DictionaryItem {
+            id: id.clone(),
+            name: source_path
                 .file_stem()
                 .and_then(|name| name.to_str())
                 .unwrap_or("导入词库")
@@ -468,10 +535,86 @@ fn settings_import_dictionary(
             entries: u64::try_from(entries).unwrap_or(u64::MAX),
             hash: format!("sha256: {}…", &hash[..12]),
             license: "待确认".to_owned(),
-            enabled: false,
-            source: source_name.to_owned(),
-        })
+            enabled: true,
+            source: source_name,
+        };
+        if let Some(existing) = state.dictionaries.iter_mut().find(|entry| entry.id == id) {
+            *existing = item;
+        } else {
+            state.dictionaries.push(item);
+        }
     })
+}
+
+#[tauri::command]
+async fn settings_remove_dictionary(
+    settings: State<'_, SettingsStateStore>,
+    id: String,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || remove_dictionary(&root, &settings, &id))
+        .await
+        .map_err(|_| UiError {
+            code: "dictionary_remove_task_failed".to_owned(),
+        })?
+}
+
+fn remove_dictionary(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+    id: &str,
+) -> Result<SettingsState, UiError> {
+    let _operation = DICTIONARY_OPERATION_LOCK.lock().map_err(|_| UiError {
+        code: "state_lock".to_owned(),
+    })?;
+    if !id.starts_with("import-") {
+        return Err(UiError {
+            code: "invalid_dictionary_id".to_owned(),
+        });
+    }
+    if !settings
+        .get()?
+        .dictionaries
+        .iter()
+        .any(|dictionary| dictionary.id == id)
+    {
+        return Err(UiError {
+            code: "dictionary_not_found".to_owned(),
+        });
+    }
+    let target = root.dictionary_pack(id).map_err(|_| UiError {
+        code: "invalid_dictionary_id".to_owned(),
+    })?;
+    let mut runtime_config = root
+        .read_runtime_config()
+        .map_err(|_| UiError {
+            code: "dictionary_config_read_failed".to_owned(),
+        })?
+        .unwrap_or_default();
+    let original_config = runtime_config.clone();
+    runtime_config
+        .dictionary_ids
+        .retain(|dictionary_id| dictionary_id != id);
+    if runtime_config != original_config {
+        root.write_runtime_config(&runtime_config)
+            .map_err(|_| UiError {
+                code: "dictionary_config_write_failed".to_owned(),
+            })?;
+    }
+
+    if let Some(directory) = target.parent().filter(|directory| directory.exists()) {
+        if std::fs::remove_dir_all(directory).is_err() {
+            if runtime_config != original_config {
+                let _ = root.write_runtime_config(&original_config);
+            }
+            return Err(UiError {
+                code: "dictionary_remove_failed".to_owned(),
+            });
+        }
+    }
+
+    settings.update(|state| state.dictionaries.retain(|dictionary| dictionary.id != id))
 }
 
 #[tauri::command]
@@ -701,10 +844,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
         }
     }
 }
-fn position_window(
-    window: &WebviewWindow,
-    anchor: ScreenRect,
-) -> Result<(), UiError> {
+fn position_window(window: &WebviewWindow, anchor: ScreenRect) -> Result<(), UiError> {
     let (x, y) = if anchor.right > anchor.left || anchor.bottom > anchor.top {
         (anchor.left, anchor.bottom)
     } else {
@@ -779,6 +919,7 @@ fn main() {
     };
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(CandidateState::default())
         .manage(CandidateWindowMetrics::default())
         .manage(SettingsStateStore::default())
@@ -793,6 +934,7 @@ fn main() {
             settings_set_log_level,
             settings_set_dictionary_enabled,
             settings_import_dictionary,
+            settings_remove_dictionary,
             settings_delete_user_entry,
             settings_reset_user_data,
             settings_apply_runtime,
@@ -901,4 +1043,5 @@ fn main() {
 mod tests {
     include!("tests.rs");
     yivacy_tests!(candidate_window);
+    yivacy_tests!(dictionary_management);
 }

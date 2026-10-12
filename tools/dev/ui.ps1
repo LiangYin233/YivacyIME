@@ -72,8 +72,10 @@ if ($Preview) { $arguments += "--preview" }
 if ($elevated) {
     $task = "YivacyUI-$($identity.User.Value.Replace('\','-'))"
     $wrapper = Join-Path $PSScriptRoot "ui-user.ps1"
+    $forwardedArguments = if ($arguments.Count) { " " + ($arguments -join " ") } else { "" }
+    $wrapperArguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wrapper`"$forwardedArguments"
     $action = New-ScheduledTaskAction -Execute "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `
-        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$wrapper`"" `
+        -Argument $wrapperArguments `
         -WorkingDirectory $uiRoot
     $limited = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName $task -Action $action -Principal $limited -Force | Out-Null

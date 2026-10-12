@@ -1,5 +1,5 @@
 use super::ServerOptions;
-use yivacy_winpipe::ENGINE_PIPE_NAME;
+use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 
 #[test]
 fn server_options_default_to_the_engine_named_pipe() {

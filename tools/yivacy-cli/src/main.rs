@@ -1,3 +1,6 @@
+#[path = "../../../src/shared/host_file.rs"]
+mod host_file;
+
 use std::path::Path;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_rime_import::{import_rime_path, RimeImportReport};
@@ -180,17 +183,26 @@ fn import_rime(input: &Path, profile: &str, output: &Path, allow_invalid: bool) 
             return 10;
         }
     };
-    if let Err(error) = yivacy_compile::compile_atomic_for_profile_with_manifest(
+    let pack = match yivacy_compile::compile_for_profile_with_manifest(
         profile,
         manifest_hash,
-        output,
         &report.dictionary,
     ) {
-        eprintln!("dictionary pack write failed ({})", error.code().as_u32());
-        return if error.code() == ErrorCode::Io { 4 } else { 10 };
+        Ok(pack) => pack,
+        Err(error) => {
+            eprintln!(
+                "dictionary pack compilation failed ({})",
+                error.code().as_u32()
+            );
+            return 10;
+        }
+    };
+    if host_file::write_atomic(output, &pack).is_err() {
+        eprintln!("dictionary pack write failed");
+        return 4;
     }
     let manifest_path = output.with_extension("manifest.json");
-    if atomic_write(&manifest_path, &manifest).is_err() {
+    if host_file::write_atomic(&manifest_path, &manifest).is_err() {
         eprintln!("manifest write failed");
         return 4;
     }
@@ -199,63 +211,6 @@ fn import_rime(input: &Path, profile: &str, output: &Path, allow_invalid: bool) 
         report.manifest.entry_count
     );
     0
-}
-
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let file_name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing output filename")
-    })?;
-    let temporary = parent.join(format!(
-        ".{}.{}.tmp",
-        file_name.to_string_lossy(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        use std::io::Write;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        replace_file(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
-
-#[cfg(windows)]
-fn replace_file(source: &Path, target: &Path) -> Result<(), std::io::Error> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(source.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    }
-    .map_err(|_| std::io::Error::last_os_error())
-}
-
-#[cfg(not(windows))]
-fn replace_file(source: &Path, target: &Path) -> Result<(), std::io::Error> {
-    std::fs::rename(source, target)
 }
 
 fn verify_pack(path: &Path, profile: &str) -> i32 {
@@ -342,18 +297,21 @@ fn inspect_pack(path: &Path, profile: &str) -> i32 {
 }
 
 fn build_fixture(path: &Path) -> i32 {
-    match yivacy_compile::compile_atomic(path, &built_in_entries()) {
+    let bytes = match yivacy_compile::compile(&built_in_entries()) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("pack compilation failed ({})", error.code().as_u32());
+            return 10;
+        }
+    };
+    match host_file::write_atomic(path, &bytes) {
         Ok(()) => {
             println!("built verified fixture pack at {}", path.display());
             0
         }
-        Err(error) => {
-            eprintln!("pack compilation failed ({})", error.code().as_u32());
-            if error.code() == ErrorCode::Io {
-                4
-            } else {
-                10
-            }
+        Err(_) => {
+            eprintln!("pack write failed");
+            4
         }
     }
 }
@@ -393,7 +351,17 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
             return 3;
         }
     };
-    match yivacy_compile::compile_atomic(output, &dictionary) {
+    let bytes = match yivacy_compile::compile(&dictionary) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!(
+                "dictionary pack compilation failed ({})",
+                error.code().as_u32()
+            );
+            return 10;
+        }
+    };
+    match host_file::write_atomic(output, &bytes) {
         Ok(()) => {
             println!(
                 "imported {} rows into a verified pack",
@@ -401,13 +369,9 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
             );
             0
         }
-        Err(error) => {
-            eprintln!("dictionary pack write failed ({})", error.code().as_u32());
-            if error.code() == ErrorCode::Io {
-                4
-            } else {
-                10
-            }
+        Err(_) => {
+            eprintln!("dictionary pack write failed");
+            4
         }
     }
 }

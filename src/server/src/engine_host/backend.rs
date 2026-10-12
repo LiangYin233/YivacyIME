@@ -14,14 +14,15 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use yivacy_data::{DataRoot, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION};
-use yivacy_dict::{built_in_entries, MemoryDictionary};
-use yivacy_engine::{Engine, ErrorCode, YivacyError};
+use yivacy_engine::{
+    built_in_entries, load_dictionary_pack_for_profile, DataRoot, Engine, ErrorCode,
+    LearningSinkAdapter, LearningStore, MemoryDictionary, RuntimeConfig as StoredConfig,
+    YivacyError, RUNTIME_CONFIG_VERSION,
+};
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
     StatusResponse,
 };
-use yivacy_user::{LearningSinkAdapter, LearningStore};
 
 use super::host::{ConnectionId, EngineHost};
 
@@ -35,8 +36,8 @@ pub struct BackendOptions {
     pub profile_id: String,
     /// Verified pack to load; `None` keeps the built-in exact-code entries.
     pub pack: Option<PathBuf>,
-    /// User data root; `None` uses the current user's default location.
-    pub data_dir: Option<PathBuf>,
+    /// User data root selected and supplied by the host.
+    pub data_dir: PathBuf,
     /// Installed dictionary ids to load on top of the built-in entries.
     pub dictionary_ids: Vec<String>,
     /// Generation of the settings runtime configuration this backend serves.
@@ -46,12 +47,13 @@ pub struct BackendOptions {
     pub engine_build: String,
 }
 
-impl Default for BackendOptions {
-    fn default() -> Self {
+impl BackendOptions {
+    /// Creates options with the host-selected user data directory.
+    pub fn new(data_dir: PathBuf) -> Self {
         Self {
             profile_id: DEFAULT_PROFILE.to_owned(),
             pack: None,
-            data_dir: None,
+            data_dir,
             dictionary_ids: Vec::new(),
             config_generation: 0,
             learning_enabled: true,
@@ -101,10 +103,7 @@ impl Backend {
     /// The dictionary (a verified `.yvp` pack, the built-in entries, or both)
     /// and the learning store are resolved here and never change afterwards.
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
-        let root = match options.data_dir.as_ref() {
-            Some(path) => DataRoot::from_path(path).map_err(|_| BackendError::DataRoot)?,
-            None => DataRoot::default_for_current_user(),
-        };
+        let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
         root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
         let dictionary = load_dictionary(&options, &root)?;
         let mut engine = Engine::with_dictionary(dictionary);
@@ -275,7 +274,7 @@ fn load_dictionary(
     root: &DataRoot,
 ) -> Result<MemoryDictionary, BackendError> {
     if let Some(path) = &options.pack {
-        return yivacy_pack::load_file_for_profile(&options.profile_id, path)
+        return load_dictionary_pack_for_profile(&options.profile_id, path)
             .map_err(dictionary_error);
     }
     let mut entries = built_in_entries().entries().cloned().collect::<Vec<_>>();
@@ -283,7 +282,7 @@ fn load_dictionary(
         let path = root
             .dictionary_pack(id)
             .map_err(|_| BackendError::Dictionary(ErrorCode::InvalidInput.as_u32()))?;
-        let dictionary = yivacy_pack::load_file_for_profile(&options.profile_id, &path)
+        let dictionary = load_dictionary_pack_for_profile(&options.profile_id, &path)
             .map_err(dictionary_error)?;
         entries.extend(dictionary.entries().cloned());
     }

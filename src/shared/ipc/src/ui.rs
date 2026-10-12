@@ -58,20 +58,6 @@ pub fn decode_ui_message(bytes: &[u8]) -> Result<UiMessage, ProtocolErrorCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_ui_message, encode_ui_message, UiMessage, UI_PROTOCOL_VERSION};
-
-    #[test]
-    fn hello_message_round_trips_and_rejects_wrong_version() {
-        let message = UiMessage::Hello {
-            protocol_version: UI_PROTOCOL_VERSION,
-            client_id: "settings-ui".to_owned(),
-        };
-        let bytes = encode_ui_message(&message).unwrap();
-        assert_eq!(decode_ui_message(&bytes).unwrap(), message);
-        assert!(encode_ui_message(&UiMessage::Hello {
-            protocol_version: UI_PROTOCOL_VERSION + 1,
-            client_id: "settings-ui".to_owned(),
-        })
-        .is_err());
-    }
+    include!("tests.rs");
+    yivacy_tests!(ui);
 }

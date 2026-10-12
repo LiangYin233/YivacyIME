@@ -647,7 +647,6 @@ version = "0.1.0"
 dependencies = [
  "yivacy-data",
  "yivacy-dict",
- "yivacy-ipc",
  "yivacy-pack",
  "yivacy-runtime",
  "yivacy-types",
@@ -715,7 +714,6 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "memmap2",
- "windows",
  "yivacy-dict",
  "yivacy-types",
 ]
@@ -758,6 +756,7 @@ version = "0.1.0"
 dependencies = [
  "yivacy-engine",
  "yivacy-ipc",
+ "yivacy-pack",
  "yivacy-winpipe",
 ]
 

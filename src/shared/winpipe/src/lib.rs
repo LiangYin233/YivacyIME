@@ -3,10 +3,10 @@ use std::time::Duration;
 #[cfg(windows)]
 use windows_pipe::InstantDeadline;
 
-pub use yivacy_ipc::engine::ENGINE_PIPE_NAME;
-pub use yivacy_ipc::UI_PIPE_NAME;
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v2";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v2";
 pub const FRAME_HEADER_BYTES: usize = 4;
-pub const MAX_FRAME_BYTES: usize = yivacy_ipc::MAX_REQUEST_BYTES;
+pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub enum PipeError {

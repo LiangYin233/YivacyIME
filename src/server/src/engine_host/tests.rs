@@ -1,14 +1,16 @@
-//! Flat test suite for the engine library.
+//! Flat test suite for the engine host.
 //!
-//! One file covers the whole crate — the backend composition, the session host,
+//! One file covers the host modules — backend composition, session ownership,
 //! and the projection onto the wire contract. They exercise the same fixtures,
 //! so the helpers live here once instead of in three per-module test folders.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
-use yivacy_engine::{Action, Engine, ErrorCode, KeyStroke, Modifiers};
+use yivacy_engine::{
+    built_in_entries, Action, DataRoot, DictionaryEntry, Engine, ErrorCode, KeyStroke,
+    MemoryDictionary, Modifiers,
+};
 use yivacy_ipc::engine::{
     error_code, AttachRequest, DetachRequest, EngineAction, EngineRequest, EngineResponse,
     ErrorResponse, HelloRequest, InputRequest, KeyModifiers, KeyStrokeView, SessionView,
@@ -45,7 +47,8 @@ fn fixture_dictionary() -> MemoryDictionary {
 fn write_pack(path: &std::path::Path) -> &std::path::Path {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
-    yivacy_pack::write_atomic(path, &fixture_dictionary()).expect("fixture pack should write");
+    std::fs::write(path, yivacy_pack::encode(&fixture_dictionary()))
+        .expect("fixture pack should write");
     path
 }
 
@@ -58,11 +61,8 @@ fn update(response: EngineResponse) -> SessionView {
 
 #[test]
 fn default_options_open_the_builtin_dictionary() {
-    let mut backend = Backend::open(BackendOptions {
-        data_dir: Some(temp_root("builtin")),
-        ..BackendOptions::default()
-    })
-    .expect("the built-in dictionary always loads with a fresh data root");
+    let mut backend = Backend::open(BackendOptions::new(temp_root("builtin")))
+        .expect("the built-in dictionary always loads with a fresh data root");
 
     assert_eq!(backend.config_generation(), 0);
 
@@ -91,9 +91,8 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
     let pack = write_pack(&pack_path);
     let mut backend = Backend::open(BackendOptions {
         pack: Some(pack.to_path_buf()),
-        data_dir: Some(root),
         config_generation: 7,
-        ..BackendOptions::default()
+        ..BackendOptions::new(root)
     })
     .expect("a verified pack loads");
 
@@ -147,8 +146,7 @@ fn a_missing_pack_reports_the_dictionary_error() {
     let root = temp_root("missing-pack");
     match Backend::open(BackendOptions {
         pack: Some(root.join("absent.yvp")),
-        data_dir: Some(root),
-        ..BackendOptions::default()
+        ..BackendOptions::new(root)
     }) {
         Err(failure) => assert!(
             matches!(failure, BackendError::Dictionary(_)),
@@ -161,9 +159,8 @@ fn a_missing_pack_reports_the_dictionary_error() {
 #[test]
 fn an_unknown_dictionary_id_reports_the_dictionary_error() {
     match Backend::open(BackendOptions {
-        data_dir: Some(temp_root("missing-dict")),
         dictionary_ids: vec!["not-installed".to_owned()],
-        ..BackendOptions::default()
+        ..BackendOptions::new(temp_root("missing-dict"))
     }) {
         Err(failure) => assert!(
             matches!(failure, BackendError::Dictionary(_)),
@@ -180,8 +177,7 @@ fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
     write_pack(&pack_path);
     let mut backend = Backend::open(BackendOptions {
         pack: Some(pack_path),
-        data_dir: Some(root),
-        ..BackendOptions::default()
+        ..BackendOptions::new(root)
     })
     .expect("a verified pack loads");
     backend.handle(1, hello());
@@ -200,15 +196,18 @@ fn shutdown_reports_the_sessions_it_released_and_drains_learning() {
 #[test]
 fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
     let root_path = temp_root("facade");
-    let root = yivacy_data::DataRoot::from_path(&root_path).expect("a path is a data root");
+    let root = DataRoot::from_path(&root_path).expect("a path is a data root");
     root.ensure_layout().expect("a fresh data root lays out");
 
     let path = root_path.join("facade.yvp");
-    yivacy_pack::write_atomic_for_profile("pinyin", &path, &fixture_dictionary())
-        .expect("the curated pack surface writes");
-    let contents = std::fs::read(&path).expect("the pack is readable");
-    let decoded = yivacy_pack::decode_for_profile("pinyin", &contents).expect("the pack decodes");
-    assert_eq!(decoded.candidate_count(), 2);
+    std::fs::write(
+        &path,
+        yivacy_pack::encode_for_profile("pinyin", &fixture_dictionary()),
+    )
+    .expect("the curated pack should be written");
+    let loaded = yivacy_engine::load_dictionary_pack_for_profile("pinyin", &path)
+        .expect("the engine facade loads the pack");
+    assert_eq!(loaded.candidate_count(), 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -532,12 +531,11 @@ fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
 #[test]
 fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let path = temp_root("apply");
-    let root = yivacy_data::DataRoot::from_path(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
     write_pack(&root.dictionary_pack("custom").unwrap());
     let mut backend = Backend::open(BackendOptions {
-        data_dir: Some(path),
         learning_enabled: false,
-        ..BackendOptions::default()
+        ..BackendOptions::new(path)
     })
     .unwrap();
     backend.handle(1, hello());
@@ -577,11 +575,10 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
 #[test]
 fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
     let path = temp_root("apply-failure");
-    let root = yivacy_data::DataRoot::from_path(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
     let mut backend = Backend::open(BackendOptions {
-        data_dir: Some(path),
         learning_enabled: false,
-        ..BackendOptions::default()
+        ..BackendOptions::new(path)
     })
     .unwrap();
     backend.handle(1, hello());
@@ -617,9 +614,8 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
 #[test]
 fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
     let mut backend = Backend::open(BackendOptions {
-        data_dir: Some(temp_root("apply-auth")),
         learning_enabled: false,
-        ..BackendOptions::default()
+        ..BackendOptions::new(temp_root("apply-auth"))
     })
     .unwrap();
     assert_eq!(

@@ -17,8 +17,7 @@ fn protocol_versions_come_from_the_contract_sources() {
     for (channel, source) in super::IPC_CHANNEL_SOURCES {
         let version = protocol_version(&root, channel, source)
             .unwrap_or_else(|error| panic!("{channel}: {error}"));
-        let expected = if *channel == "settings" { 1 } else { 2 };
-        assert_eq!(version, expected, "{channel} protocol version");
+        assert_eq!(version, 2, "{channel} protocol version");
     }
     assert!(protocol_version(&root, "missing", "src/shared/ipc/src/engine.rs").is_err());
 }
@@ -125,7 +124,7 @@ fn the_install_script_template_is_versioned_and_written_with_a_header() {
 /// The manifests the boundary guard reads are the repository's own, so the
 /// guard is tested against the real files rather than a fixture that can drift.
 #[test]
-fn the_server_manifest_links_the_contract_core_and_host_assembly() {
+fn the_server_manifest_links_only_the_engine_and_ipc_facades() {
     let root = workspace_root().expect("repository root is discoverable");
     let manifest = std::fs::read_to_string(root.join(super::SERVER_MANIFEST))
         .expect("the server manifest is tracked");
@@ -134,7 +133,7 @@ fn the_server_manifest_links_the_contract_core_and_host_assembly() {
         "the engine server must stay a binary"
     );
     super::check_manifest_dependencies(&manifest, super::SERVER_ALLOWED, "the engine server")
-        .expect("the server links the contract, core, and host assembly crates");
+        .expect("the server links the engine and IPC facades only");
     assert!(
         root.join("src/server/src/main.rs").is_file(),
         "the server keeps its binary entry point"
@@ -152,6 +151,23 @@ fn the_engine_facade_manifest_has_no_platform_section() {
     );
     super::check_manifest_dependencies(&manifest, super::CORE_ALLOWED, "the engine facade")
         .expect("the facade links its own crates only");
+}
+
+#[test]
+fn engine_platform_guard_rejects_os_specific_sources() {
+    for source in [
+        "#[cfg(windows)] fn host() {}",
+        "#[cfg(not(windows))] fn portable_host() {}",
+        "std::os::windows::ffi::OsStrExt",
+        "windows::Win32::Storage::FileSystem",
+        "#[cfg(target_os = \"linux\")] fn host() {}",
+        "#[cfg(target_family = \"unix\")] fn host() {}",
+    ] {
+        assert!(
+            super::engine_platform_marker(source).is_some(),
+            "platform-specific source should be rejected: {source}"
+        );
+    }
 }
 
 #[test]

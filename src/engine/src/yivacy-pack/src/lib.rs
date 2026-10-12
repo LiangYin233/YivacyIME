@@ -4,8 +4,6 @@
 //! little-endian offsets, required-section flag, and per-section checksum follow
 //! the stable container contract documented for the first implementation milestone.
 
-use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -19,7 +17,6 @@ const SECTION_FLAG_REQUIRED: u32 = 1;
 const KNOWN_HEADER_FLAGS: u32 = 0;
 const MAGIC: &[u8; 4] = b"YVP1";
 const DEFAULT_PROFILE_ID: &str = "pinyin";
-static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
 struct Section {
@@ -283,110 +280,6 @@ pub fn load_with_fallback_for_profile(
         }
     }
     Err(last_error)
-}
-
-/// Writes a pack through a same-directory temporary file, flushes and verifies it,
-/// then atomically replaces the target without deleting an unrelated temporary file.
-pub fn write_atomic(
-    path: &std::path::Path,
-    dictionary: &MemoryDictionary,
-) -> Result<(), YivacyError> {
-    write_atomic_for_profile(DEFAULT_PROFILE_ID, path, dictionary)
-}
-
-/// Writes and verifies a profile-tagged pack before atomically replacing it.
-pub fn write_atomic_for_profile(
-    profile_id: &str,
-    path: &std::path::Path,
-    dictionary: &MemoryDictionary,
-) -> Result<(), YivacyError> {
-    write_atomic_for_profile_with_manifest(profile_id, [0; 32], path, dictionary)
-}
-
-/// Writes and verifies a profile-tagged pack carrying a source manifest hash.
-pub fn write_atomic_for_profile_with_manifest(
-    profile_id: &str,
-    source_manifest_hash: [u8; 32],
-    path: &std::path::Path,
-    dictionary: &MemoryDictionary,
-) -> Result<(), YivacyError> {
-    let bytes = encode_for_profile_with_manifest(profile_id, source_manifest_hash, dictionary);
-    decode_for_profile_with_manifest(profile_id, Some(source_manifest_hash), &bytes)?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| YivacyError::new(ErrorCode::Io))?;
-    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut temporary_name = file_name.to_os_string();
-    temporary_name.push(format!(".{}.{}.yvp.tmp", std::process::id(), sequence));
-    let temporary_path = parent.join(temporary_name);
-    let mut owns_temporary = false;
-
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        owns_temporary = true;
-        file.write_all(&bytes)
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        file.sync_all()
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        drop(file);
-        let mut persisted = Vec::new();
-        std::fs::File::open(&temporary_path)
-            .and_then(|mut file| file.read_to_end(&mut persisted))
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        decode_for_profile_with_manifest(profile_id, Some(source_manifest_hash), &persisted)?;
-        replace_existing(&temporary_path, path)?;
-        owns_temporary = false;
-        Ok(())
-    })();
-
-    if owns_temporary {
-        let _ = std::fs::remove_file(&temporary_path);
-    }
-    result
-}
-
-#[cfg(windows)]
-fn replace_existing(
-    temporary: &std::path::Path,
-    target: &std::path::Path,
-) -> Result<(), YivacyError> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-    let source = temporary
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let destination = target
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
-    // SAFETY: both paths are NUL-terminated for the duration of the Win32 call.
-    unsafe {
-        MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(destination.as_ptr()), flags)
-            .map_err(|_| YivacyError::new(ErrorCode::Io))
-    }
-}
-
-#[cfg(not(windows))]
-fn replace_existing(
-    temporary: &std::path::Path,
-    target: &std::path::Path,
-) -> Result<(), YivacyError> {
-    std::fs::rename(temporary, target).map_err(|_| YivacyError::new(ErrorCode::Io))
 }
 
 fn align_to_eight(value: usize) -> usize {

@@ -9,11 +9,12 @@ license.workspace = true
 path = "lib.rs"
 
 [dependencies]
+yivacy-data.workspace = true
+yivacy-dict.workspace = true
+yivacy-pack.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
-
-[dev-dependencies]
-yivacy-dict.workspace = true
+yivacy-user.workspace = true
 
 [lints]
 workspace = true

@@ -13,43 +13,20 @@ pub fn compile_for_profile(
     profile_id: &str,
     dictionary: &MemoryDictionary,
 ) -> Result<Vec<u8>, YivacyError> {
-    yivacy_profile::InputProfile::builtin(profile_id)?;
-    let bytes = yivacy_pack::encode_for_profile(profile_id, dictionary);
-    yivacy_pack::decode_for_profile(profile_id, &bytes)?;
-    Ok(bytes)
+    compile_for_profile_with_manifest(profile_id, [0; 32], dictionary)
 }
 
-/// Compiles a deterministic pack and atomically replaces the destination.
-pub fn compile_atomic(
-    path: &std::path::Path,
-    dictionary: &MemoryDictionary,
-) -> Result<(), YivacyError> {
-    compile_atomic_for_profile("pinyin", path, dictionary)
-}
-
-/// Compiles and atomically replaces a pack tagged for one validated profile.
-pub fn compile_atomic_for_profile(
-    profile_id: &str,
-    path: &std::path::Path,
-    dictionary: &MemoryDictionary,
-) -> Result<(), YivacyError> {
-    compile_atomic_for_profile_with_manifest(profile_id, [0; 32], path, dictionary)
-}
-
-/// Compiles and atomically replaces a pack carrying its source manifest hash.
-pub fn compile_atomic_for_profile_with_manifest(
+/// Compiles and verifies a pack carrying its source manifest hash.
+pub fn compile_for_profile_with_manifest(
     profile_id: &str,
     source_manifest_hash: [u8; 32],
-    path: &std::path::Path,
     dictionary: &MemoryDictionary,
-) -> Result<(), YivacyError> {
+) -> Result<Vec<u8>, YivacyError> {
     yivacy_profile::InputProfile::builtin(profile_id)?;
-    yivacy_pack::write_atomic_for_profile_with_manifest(
-        profile_id,
-        source_manifest_hash,
-        path,
-        dictionary,
-    )
+    let bytes =
+        yivacy_pack::encode_for_profile_with_manifest(profile_id, source_manifest_hash, dictionary);
+    yivacy_pack::decode_for_profile_with_manifest(profile_id, Some(source_manifest_hash), &bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

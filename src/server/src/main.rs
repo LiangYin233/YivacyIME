@@ -6,21 +6,24 @@
 //! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
 //! ```
 //!
-//! This process parses its command line, opens the server-owned engine host
-//! through `yivacy-engine`, binds the local Named Pipe, and routes validated
-//! frames to that host. The portable algorithm remains in `yivacy-engine`,
-//! while pack loading, learning storage, session ownership, and service
-//! lifecycle stay in this process.
+//! This process parses its command line, opens the engine service through
+//! `yivacy-engine`, binds the local Named Pipe, and routes validated frames to
+//! that service. The engine facade remains portable; this process owns the
+//! Named Pipe listener and process lifecycle.
 
+#[cfg(windows)]
+#[path = "../../shared/host_data.rs"]
+mod host_data;
 #[cfg(windows)]
 mod server;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use yivacy_engine::DataRoot;
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[cfg(windows)]
-use yivacy_winpipe::ProcessMutex;
+use yivacy_ipc::transport::ProcessMutex;
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;
@@ -140,24 +143,26 @@ fn run(options: Options) -> ExitCode {
         pipe_name: options.pipe_name,
         log_path: options.log,
     };
+    let data_dir = options.data_dir.unwrap_or_else(host_data::default_data_dir);
     let mut backend_options = BackendOptions {
         profile_id: options.profile,
         pack: options.pack,
-        data_dir: options.data_dir,
         dictionary_ids: options.dictionary_ids,
         config_generation: options.config_generation,
-        ..BackendOptions::default()
+        ..BackendOptions::new(data_dir.clone())
     };
     // The server owns persisted runtime settings; launchers only name the data root.
     if backend_options.pack.is_none()
         && backend_options.dictionary_ids.is_empty()
         && backend_options.config_generation == 0
     {
-        let root = backend_options
-            .data_dir
-            .as_ref()
-            .and_then(|path| yivacy_data::DataRoot::from_path(path).ok())
-            .unwrap_or_else(yivacy_data::DataRoot::default_for_current_user);
+        let root = match DataRoot::from_path(&data_dir) {
+            Ok(root) => root,
+            Err(error) => {
+                eprintln!("yivacy-server: runtime settings are not usable ({error:?})");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
         match root.read_runtime_config() {
             Ok(Some(config)) => {
                 backend_options.profile_id = config.profile_id;

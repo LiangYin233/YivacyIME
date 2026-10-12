@@ -167,6 +167,8 @@ pub(super) fn ensure_runtime_processes() {
         }
         return;
     }
+    // Keep the kernel mutex alive for this host process so later activations
+    // cannot start a second server and candidate window.
     let _ = RUNTIME_MUTEX.set(mutex.0 as isize);
 
     let logs_dir = crate::data::root();
@@ -275,8 +277,5 @@ pub(super) fn ensure_runtime_processes() {
             runtime_log("ui start skipped: executable missing");
             tsf_debug("runtime UI start skipped: executable missing");
         }
-    }
-    unsafe {
-        let _ = CloseHandle(mutex);
     }
 }

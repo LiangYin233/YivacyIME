@@ -18,7 +18,6 @@ const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
 #[derive(Clone)]
 pub struct Engine {
     dictionary: Arc<MemoryDictionary>,
-    context_model: Option<Arc<yivacy_model::ContextModel>>,
     learning_sink: Option<Arc<dyn LearningSink>>,
 }
 
@@ -32,7 +31,6 @@ impl Engine {
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
         Self {
             dictionary: Arc::new(dictionary),
-            context_model: None,
             learning_sink: None,
         }
     }
@@ -51,7 +49,6 @@ impl Engine {
         let profile = InputProfile::builtin(profile_id)?;
         Ok(Session {
             dictionary: Arc::clone(&self.dictionary),
-            context_model: self.context_model.clone(),
             learning_sink: self.learning_sink.clone(),
             profile,
             owner_thread: thread::current().id(),
@@ -89,7 +86,6 @@ impl Default for Engine {
 pub struct Session {
     dictionary: Arc<MemoryDictionary>,
     learning_sink: Option<Arc<dyn LearningSink>>,
-    context_model: Option<Arc<yivacy_model::ContextModel>>,
     profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
@@ -215,12 +211,11 @@ impl Session {
                 &code,
                 MAX_CANDIDATES_PER_SNAPSHOT,
             );
-            ranked.extend(yivacy_model::beam_candidates_with_context(
+            ranked.extend(yivacy_model::beam_candidates(
                 &self.dictionary,
                 &code,
                 64,
                 MAX_CANDIDATES_PER_SNAPSHOT,
-                self.context_model.as_deref(),
             ));
             ranked.extend(yivacy_model::abbreviation_candidates(
                 &self.dictionary,

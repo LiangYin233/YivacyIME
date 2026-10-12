@@ -98,7 +98,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         "yivacy-communication-{}-{serial}",
         std::process::id()
     ));
-    let root = yivacy_data::DataRoot::from_path(&path).unwrap();
+    let root = yivacy_engine::DataRoot::from_path(&path).unwrap();
     let mut server = Server::start(&name, &path);
     let mut bridge = connect(&name);
     assert!(matches!(

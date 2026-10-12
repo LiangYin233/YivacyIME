@@ -1,16 +1,20 @@
-//! Portable, embeddable Yivacy input-method core.
+//! Portable Yivacy engine facade.
 //!
-//! The core owns immutable dictionary-backed engine state and creates one
-//! mutable [`Session`] per input context. It has no transport, filesystem,
-//! process, or platform responsibilities; hosts load data and adapt snapshots
-//! to their own UI or wire protocol.
+//! The runtime owns immutable dictionary-backed engine state and creates one
+//! mutable [`Session`] per input context. This facade also exposes the portable
+//! data, dictionary, pack, and learning primitives used by hosts. Protocol
+//! handling and process lifecycle belong to the host.
 
+pub use yivacy_data::{DataRoot, RuntimeConfig, RUNTIME_CONFIG_VERSION};
+pub use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
+pub use yivacy_pack::load_file_for_profile as load_dictionary_pack_for_profile;
 pub use yivacy_runtime::{Engine, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, KeyStroke,
     LearningEvent, LearningSink, Modifiers, Segment, SegmentKind, Snapshot, SnapshotStatus,
     YivacyError,
 };
+pub use yivacy_user::{LearningSinkAdapter, LearningStore};
 
 #[cfg(test)]
 mod tests;

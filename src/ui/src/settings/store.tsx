@@ -153,15 +153,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [settings.profile_id, update]);
 
   const exportUserData = useCallback(async () => {
-    const remote = await invokeSettings<{ operation_id: string }>(
-      "settings_export_user_data",
-      { profile_id: settings.profile_id, format: "json" },
-      (message) => showToast(message, "error"),
-    );
     const payload = JSON.stringify({ format_version: 1, schema_version: 1, entries: settings.user_entries }, null, 2);
     downloadJson("yivacy-user-data.json", payload);
-    showToast(remote ? `导出任务 ${remote.operation_id} 已完成` : "用户数据已导出");
-  }, [settings.profile_id, settings.user_entries, showToast]);
+    showToast("用户数据已导出");
+  }, [settings.user_entries, showToast]);
 
   const exportDiagnostics = useCallback(() => {
     const payload = {
@@ -170,7 +165,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       engine_status: settings.engine_status,
       tsf_status: settings.tsf_status,
       profile_id: settings.profile_id,
-      protocol: { settings: 1, candidate: 1, engine: 1 },
+      protocol: { candidate: 2, engine: 2 },
     };
     downloadJson("yivacy-diagnostics.json", JSON.stringify(payload, null, 2));
     showToast("诊断报告已导出");

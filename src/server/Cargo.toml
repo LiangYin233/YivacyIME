@@ -5,20 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# The product's engine server is a binary and nothing else: it links the
-# algorithm library, so there is no library target here for another crate to
-# depend on. `cargo xtask check-boundaries` enforces both halves of that rule.
+# The product's engine server is a binary and nothing else: engine services
+# live in yivacy-engine, so nothing links to this process crate.
 [[bin]]
 name = "yivacy-server"
 path = "src/main.rs"
 
 [dependencies]
-yivacy-data.workspace = true
-yivacy-dict.workspace = true
 yivacy-engine.workspace = true
-yivacy-ipc.workspace = true
+yivacy-ipc = { workspace = true, features = ["transport"] }
+
+[dev-dependencies]
 yivacy-pack.workspace = true
-yivacy-user.workspace = true
 yivacy-winpipe.workspace = true
 
 [lints]

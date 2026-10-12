@@ -1,8 +1,8 @@
 //! Session owner of the algorithm library.
 //!
 //! One host instance owns the `Engine` and every live `Session`, and is driven
-//! by validated [`EngineRequest`] values handed over from the Named Pipe
-//! transport. It performs no transport I/O, so the request/response contract is
+//! by validated [`EngineRequest`] values handed over from a transport. It
+//! performs no transport I/O, so the request/response contract is
 //! unit-testable without a transport.
 
 use std::collections::{HashMap, HashSet};

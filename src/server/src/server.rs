@@ -1,9 +1,8 @@
 //! Windows Named Pipe transport for the engine host.
 //!
-//! The server owns the engine host and one long-lived pipe connection per TSF
-//! bridge and short-lived settings/tool connections. The wire contract stays
-//! in `yivacy-ipc`; this module only accepts
-//! bounded frames and routes them to the single host thread.
+//! The portable engine facade owns the host state. This process handles one
+//! long-lived pipe connection per TSF bridge and short-lived settings/tool
+//! connections, accepting bounded frames and routing them to that host.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -19,7 +18,9 @@ pub use engine_host::{Backend, BackendError, BackendOptions};
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, EngineRequest, EngineResponse,
 };
-use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME};
+use yivacy_ipc::transport::{
+    read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
+};
 
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 

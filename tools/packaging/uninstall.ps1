@@ -19,9 +19,9 @@ if (-not (Test-Elevated) -and -not $TaskName) {
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath), "-TaskName")
     if ($PurgeData) { $arguments += "-PurgeData" }
-    Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -Wait
-    $exitCode = $LASTEXITCODE
-    if ($exitCode) { exit $exitCode }
+    $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -PassThru -Wait
+    $exitCode = $process.ExitCode
+    if ($null -ne $exitCode -and $exitCode -ne 0) { exit $exitCode }
     Write-Output "press any key to exit"
     $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
     exit 0

@@ -1,4 +1,6 @@
 //! Shared layout and versioned runtime configuration for product-owned data.
+//!
+//! Callers select the platform-specific location and pass it to [`DataRoot`].
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -63,16 +65,6 @@ pub enum DataError {
 }
 
 impl DataRoot {
-    pub fn default_for_current_user() -> Self {
-        let path = std::env::var_os("YIVACY_DATA_DIR")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("LOCALAPPDATA").map(|root| PathBuf::from(root).join("YivacyIME"))
-            })
-            .unwrap_or_else(|| std::env::temp_dir().join("YivacyIME"));
-        Self { path }
-    }
-
     pub fn from_path(path: impl AsRef<Path>) -> Result<Self, DataError> {
         let path = path.as_ref();
         if path.as_os_str().is_empty() || !path.is_absolute() {
@@ -89,7 +81,6 @@ impl DataRoot {
 
     pub fn ensure_layout(&self) -> Result<(), DataError> {
         for directory in [
-            self.config_dir(),
             self.runtime_dir(),
             self.profiles_dir(),
             self.dictionaries_dir(),
@@ -101,9 +92,6 @@ impl DataRoot {
         Ok(())
     }
 
-    pub fn config_dir(&self) -> PathBuf {
-        self.path.join("config")
-    }
     pub fn runtime_dir(&self) -> PathBuf {
         self.path.join("runtime")
     }
@@ -119,14 +107,8 @@ impl DataRoot {
     pub fn tmp_dir(&self) -> PathBuf {
         self.path.join("tmp")
     }
-    pub fn settings_path(&self) -> PathBuf {
-        self.config_dir().join("settings.json")
-    }
     pub fn desired_config_path(&self) -> PathBuf {
         self.runtime_dir().join("desired.json")
-    }
-    pub fn active_config_path(&self) -> PathBuf {
-        self.runtime_dir().join("active.json")
     }
 
     pub fn profile_db(&self, profile_id: &str) -> Result<PathBuf, DataError> {
@@ -137,11 +119,6 @@ impl DataRoot {
     pub fn dictionary_pack(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {
         self.checked_child(&self.dictionaries_dir(), dictionary_id)
             .map(|path| path.join("pack.yvp"))
-    }
-
-    pub fn dictionary_manifest(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {
-        self.checked_child(&self.dictionaries_dir(), dictionary_id)
-            .map(|path| path.join("manifest.json"))
     }
 
     pub fn write_runtime_config(&self, config: &RuntimeConfig) -> Result<(), DataError> {

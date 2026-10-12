@@ -12,6 +12,9 @@ mod bridge;
 #[cfg(windows)]
 mod data;
 mod debug;
+#[cfg(windows)]
+#[path = "../../shared/host_data.rs"]
+mod host_data;
 
 #[cfg(windows)]
 pub mod engine_client;

@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[path = "../../../shared/host_data.rs"]
+mod host_data;
+#[path = "../../../shared/host_file.rs"]
+mod host_file;
 mod candidate_pipe;
 
 use candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
@@ -120,7 +124,7 @@ impl SettingsStateStore {
 }
 
 fn default_settings() -> SettingsState {
-    let root = DataRoot::default_for_current_user();
+    let root = default_data_root();
     let _ = root.ensure_layout();
     let config = root
         .read_runtime_config()
@@ -140,6 +144,11 @@ fn default_settings() -> SettingsState {
         dictionaries,
         user_entries: Vec::new(),
     }
+}
+
+fn default_data_root() -> DataRoot {
+    DataRoot::from_path(host_data::default_data_dir())
+        .expect("the host data directory should be absolute")
 }
 
 fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Vec<DictionaryItem> {
@@ -416,7 +425,7 @@ fn settings_import_dictionary(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    let root = DataRoot::default_for_current_user();
+    let root = default_data_root();
     root.ensure_layout().map_err(|_| UiError {
         code: "data_dir_unavailable".to_owned(),
     })?;
@@ -441,7 +450,11 @@ fn settings_import_dictionary(
             code: "dictionary_write_failed".to_owned(),
         })?;
     }
-    yivacy_pack::write_atomic_for_profile("pinyin", &target, &dictionary).map_err(|_| UiError {
+    let pack = yivacy_pack::encode_for_profile("pinyin", &dictionary);
+    yivacy_pack::decode_for_profile("pinyin", &pack).map_err(|_| UiError {
+        code: "dictionary_write_failed".to_owned(),
+    })?;
+    host_file::write_atomic(&target, &pack).map_err(|_| UiError {
         code: "dictionary_write_failed".to_owned(),
     })?;
     settings.update(|state| {
@@ -481,28 +494,6 @@ fn settings_reset_user_data(
     })
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct ExportOperation {
-    operation_id: String,
-}
-
-#[tauri::command(rename_all = "snake_case")]
-fn settings_export_user_data(
-    settings: State<'_, SettingsStateStore>,
-    profile_id: String,
-    format: String,
-) -> Result<ExportOperation, UiError> {
-    if profile_id.is_empty() || format != "json" {
-        return Err(UiError {
-            code: "invalid_export_request".to_owned(),
-        });
-    }
-    let _ = settings.get()?;
-    Ok(ExportOperation {
-        operation_id: format!("export-{}", std::process::id()),
-    })
-}
-
 fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
     let window = app.get_webview_window("settings").ok_or_else(|| UiError {
         code: "settings_window_missing".to_owned(),
@@ -519,15 +510,6 @@ fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
 fn open_settings(app: AppHandle) -> Result<(), UiError> {
     show_settings_window(&app)
 }
-#[tauri::command]
-fn set_candidate_snapshot(
-    app: AppHandle,
-    state: State<'_, CandidateState>,
-    snapshot: CandidateSnapshot,
-) -> Result<(), UiError> {
-    set_candidate_snapshot_inner(&app, state.inner(), snapshot)
-}
-
 #[tauri::command]
 fn get_candidate_snapshot(
     state: State<'_, CandidateState>,
@@ -722,7 +704,6 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
 fn position_window(
     window: &WebviewWindow,
     anchor: ScreenRect,
-    _count: usize,
 ) -> Result<(), UiError> {
     let (x, y) = if anchor.right > anchor.left || anchor.bottom > anchor.top {
         (anchor.left, anchor.bottom)
@@ -768,7 +749,7 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
         code: "candidate_window_missing".to_owned(),
     })?;
-    position_window(&window, snapshot.anchor, snapshot.candidates.len())?;
+    position_window(&window, snapshot.anchor)?;
     window
         .emit("candidate-snapshot", snapshot)
         .map_err(|_| UiError {
@@ -802,7 +783,6 @@ fn main() {
         .manage(CandidateWindowMetrics::default())
         .manage(SettingsStateStore::default())
         .invoke_handler(tauri::generate_handler![
-            set_candidate_snapshot,
             get_candidate_snapshot,
             candidate_content_size,
             candidate_action,
@@ -815,7 +795,6 @@ fn main() {
             settings_import_dictionary,
             settings_delete_user_entry,
             settings_reset_user_data,
-            settings_export_user_data,
             settings_apply_runtime,
             open_settings
         ])

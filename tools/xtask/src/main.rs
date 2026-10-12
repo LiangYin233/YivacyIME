@@ -24,7 +24,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
-            println!("dependency boundaries hold: the bridge links yivacy-ipc only, the window links the wire contract plus data tools, the server owns host assembly and transport, and the engine facade remains a platform-neutral embeddable core");
+            println!("dependency boundaries hold: the server links yivacy-engine and yivacy-ipc, and engine crates stay platform-neutral");
             Ok(0)
         }
         [command] if command == "test-core" => {
@@ -123,12 +123,9 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 sizes,
             ])
         }
-        [command, flag, hosts] if command == "compatibility" && flag == "--hosts" => {
-            compatibility(&root, hosts)
-        }
         [command] if command == "package" => package(&root, false),
         [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
-        [] => Err("expected task name: check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark, compatibility --hosts <list>".to_owned()),
+        [] => Err("expected task name: check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
@@ -141,9 +138,9 @@ const ARTIFACTS_DIR: &str = "artifacts";
 const FRONTEND_DIR: &str = "src/ui";
 /// Frontend manifest checked by the dependency boundary guard.
 const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
-/// Windows engine server manifest: transport only, algorithm linked as a library.
+/// Windows engine server manifest: the engine and IPC facades only.
 const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
-/// Algorithm library manifest: the input method as a platform-neutral library.
+/// Engine facade manifest: portable runtime and host-facing components.
 const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
 /// Versioned register/install/run script copied into the packaged folder.
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
@@ -154,7 +151,6 @@ const UNINSTALL_SCRIPT_NAME: &str = "uninstall.ps1";
 /// Contract sources that declare one protocol version per channel.
 const IPC_CHANNEL_SOURCES: &[(&str, &str)] = &[
     ("candidate", "src/shared/ipc/src/candidate.rs"),
-    ("settings", "src/shared/ipc/src/settings.rs"),
     ("engine", "src/shared/ipc/src/engine.rs"),
     ("ui", "src/shared/ipc/src/ui.rs"),
 ];
@@ -637,19 +633,18 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 /// Bridge crates that must never enter the engine server.
 const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
-/// Crates the engine server links directly: transport, core, and host assembly.
-const SERVER_ALLOWED: &[&str] = &[
+/// Crates the engine server links directly: its engine and IPC facades.
+const SERVER_ALLOWED: &[&str] = &["yivacy-engine", "yivacy-ipc"];
+
+/// Portable crates the engine facade exposes to its hosts.
+const CORE_ALLOWED: &[&str] = &[
     "yivacy-data",
     "yivacy-dict",
-    "yivacy-engine",
-    "yivacy-ipc",
     "yivacy-pack",
+    "yivacy-runtime",
+    "yivacy-types",
     "yivacy-user",
-    "yivacy-winpipe",
 ];
-
-/// Crates the embeddable engine facade links directly.
-const CORE_ALLOWED: &[&str] = &["yivacy-runtime", "yivacy-types"];
 
 /// Verifies the dependency seams before anything is built.
 fn check_boundaries_inner(root: &Path) -> Result<(), String> {
@@ -683,7 +678,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             .any(|line| line.starts_with(&format!("{dependency} v")))
         {
             return Err(format!(
-                "the engine server must link {dependency}: that seam is what keeps the engine a library"
+                "the engine server must link {dependency} through its public boundary"
             ));
         }
     }
@@ -707,6 +702,7 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         ));
     }
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
+    check_engine_platform_neutral(root)?;
 
     // The window is a second front end, so it reaches the engine through the
     // facade and the wire contract and never through an inner engine crate.
@@ -731,6 +727,76 @@ fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
+    let engine_root = root.join("src/engine");
+    let mut pending = vec![engine_root.clone()];
+    while let Some(directory) = pending.pop() {
+        let entries = std::fs::read_dir(&directory)
+            .map_err(|error| format!("could not read {}: {error}", directory.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("could not read engine entry: {error}"))?;
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let is_manifest = path.file_name().is_some_and(|name| name == "Cargo.toml");
+            let is_rust_source = path.extension().is_some_and(|extension| extension == "rs");
+            if !is_manifest && !is_rust_source {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            if let Some(marker) = engine_platform_marker(&source) {
+                return Err(format!(
+                    "engine source must stay platform-neutral: {} contains {marker}",
+                    path.strip_prefix(root).unwrap_or(&path).display()
+                ));
+            }
+            if is_manifest {
+                if let Some(section) =
+                    manifest_sections(&source).find(|section| section.starts_with("target."))
+                {
+                    return Err(format!(
+                        "engine crates must stay platform-neutral: {} contains [{section}]",
+                        path.strip_prefix(root).unwrap_or(&path).display()
+                    ));
+                }
+                if let Some((section, dependency)) = manifest_dependencies(&source)
+                    .into_iter()
+                    .find(|(_, dependency)| {
+                        matches!(dependency.as_str(), "windows" | "windows-sys" | "winapi")
+                    })
+                {
+                    return Err(format!(
+                        "engine crates must not depend on platform API {dependency} in [{section}] ({})",
+                        path.strip_prefix(root).unwrap_or(&path).display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn engine_platform_marker(source: &str) -> Option<&'static str> {
+    [
+        "#[cfg(windows)]",
+        "#[cfg(not(windows))]",
+        "#[cfg(unix)]",
+        "#[cfg(not(unix))]",
+        "#[cfg(target_os",
+        "#[cfg(target_family",
+        "std::os::windows",
+        "std::os::unix",
+        "windows::",
+        "windows_core::",
+        "winapi::",
+    ]
+    .into_iter()
+    .find(|marker| source.contains(marker))
 }
 
 /// Rejects every shipped dependency outside `allowed`.
@@ -829,31 +895,6 @@ fn dependency_tree(root: &Path, package: &str) -> Result<Vec<String>, String> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
-}
-
-fn compatibility(root: &Path, hosts: &str) -> Result<i32, String> {
-    let supported = ["win32", "wpf", "winui", "chromium", "office"];
-    let requested: Vec<_> = hosts.split(',').filter(|host| !host.is_empty()).collect();
-    if requested.is_empty() || requested.iter().any(|host| !supported.contains(host)) {
-        return Err("compatibility hosts must be a comma-separated subset of win32,wpf,winui,chromium,office".to_owned());
-    }
-    let script = root.join("tests/fixtures/tsf-basic.json");
-    let code = run_cargo(
-        root,
-        &[
-            "run",
-            "--offline",
-            "--package",
-            "yivacy-harness-cli",
-            "--",
-            "--tsf-script",
-            &script.to_string_lossy(),
-        ],
-    )?;
-    if code == 0 {
-        println!("compatibility smoke passed for {}", requested.join(","));
-    }
-    Ok(code)
 }
 
 fn argument_value(args: &[String], key: &str) -> Option<String> {

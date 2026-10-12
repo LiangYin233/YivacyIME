@@ -654,11 +654,8 @@ null
 
 ## 契约与处理入口
 
-- [引擎消息](../src/shared/ipc/src/engine.rs)与 [server host](../src/server/src/engine_host/backend.rs)。
+- [引擎消息](../src/shared/ipc/src/engine.rs)与 [engine host](../src/server/src/engine_host/backend.rs)。
 
 - [UI 包装](../src/shared/ipc/src/ui.rs)、[候选消息](../src/shared/ipc/src/candidate.rs)与 [UI 路由](../src/ui/src-tauri/src/candidate_pipe.rs)。
 
 - [公共帧收发](../src/shared/winpipe/src/lib.rs)与 [Tauri 命令](../src/ui/src-tauri/src/main.rs)。
-
-
-manifest 中的 `settings: 1` 对应 `settings.rs` 保留的数据管理类型契约。当前设置页面通过 Tauri 命令调用 Rust，运行时配置应用使用上面的引擎 Apply。

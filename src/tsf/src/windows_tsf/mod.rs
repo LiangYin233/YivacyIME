@@ -11,7 +11,6 @@ pub use registration::{
 };
 use runtime::{current_module_path, request_settings_window};
 
-#[allow(dead_code)]
 #[path = "../language_bar.rs"]
 mod language_bar;
 use super::bridge::{

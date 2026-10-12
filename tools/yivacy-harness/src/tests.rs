@@ -173,8 +173,7 @@ fn tsf_script_ends_the_composition_for_a_text_key_the_profile_rejects() {
 
 #[test]
 fn the_checked_in_tsf_fixture_reports_both_commit_routes() {
-    // The compatibility smoke runs this same fixture and only reads its exit
-    // code, so the sequence it encodes is pinned here.
+    // Pin the sequence used by the documented TSF harness smoke.
     let script: TsfHarnessScript =
         serde_json::from_str(include_str!("../../../tests/fixtures/tsf-basic.json"))
             .expect("the fixture parses");

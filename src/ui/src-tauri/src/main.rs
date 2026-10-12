@@ -460,8 +460,6 @@ struct CandidateWindowMetrics(Arc<Mutex<Option<u32>>>);
 const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
 const CANDIDATE_SHADOW_PADDING_TOP_PX: u32 = 18;
 const CANDIDATE_SHADOW_PADDING_BOTTOM_PX: u32 = 28;
-const CANDIDATE_BACKDROP_MARGIN_PX: u32 = 8;
-const CANDIDATE_BACKDROP_CORNER_RADIUS_PX: u32 = 20;
 const CANDIDATE_SURFACE_MIN_WIDTH_PX: u32 = 280;
 const CANDIDATE_WINDOW_MIN_WIDTH_PX: u32 =
     CANDIDATE_SURFACE_MIN_WIDTH_PX + CANDIDATE_SHADOW_PADDING_X_PX * 2;
@@ -482,44 +480,6 @@ fn candidate_window_height(height: u32) -> u32 {
         CANDIDATE_WINDOW_MIN_HEIGHT_PX,
         CANDIDATE_WINDOW_MAX_HEIGHT_PX,
     )
-}
-
-#[cfg(windows)]
-fn apply_candidate_backdrop_region(
-    window: &WebviewWindow,
-    width: u32,
-    height: u32,
-    scale: f64,
-) -> Result<(), UiError> {
-    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn, HGDIOBJ};
-
-    let inset_x = (CANDIDATE_SHADOW_PADDING_X_PX - CANDIDATE_BACKDROP_MARGIN_PX) as f64;
-    let inset_top = (CANDIDATE_SHADOW_PADDING_TOP_PX - CANDIDATE_BACKDROP_MARGIN_PX) as f64;
-    let inset_bottom = (CANDIDATE_SHADOW_PADDING_BOTTOM_PX - CANDIDATE_BACKDROP_MARGIN_PX) as f64;
-    let left = (inset_x * scale).round() as i32;
-    let top = (inset_top * scale).round() as i32;
-    let right = width as i32 - left;
-    let bottom = height as i32 - (inset_bottom * scale).round() as i32;
-    let corner = (CANDIDATE_BACKDROP_CORNER_RADIUS_PX as f64 * scale).round() as i32 * 2;
-    let hwnd = window.hwnd().map_err(|_| UiError {
-        code: "candidate_window_handle_unavailable".to_owned(),
-    })?;
-    let region = unsafe { CreateRoundRectRgn(left, top, right, bottom, corner, corner) };
-    if region.0.is_null() {
-        return Err(UiError {
-            code: "candidate_backdrop_region_create_failed".to_owned(),
-        });
-    }
-
-    if unsafe { SetWindowRgn(hwnd, Some(region), true) } == 0 {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(region.0));
-        }
-        return Err(UiError {
-            code: "candidate_backdrop_region_apply_failed".to_owned(),
-        });
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1029,14 +989,7 @@ fn candidate_content_size(
         .set_size(PhysicalSize::new(physical_width, physical_height))
         .map_err(|_| UiError {
             code: "candidate_resize_failed".to_owned(),
-        })?;
-    #[cfg(windows)]
-    if let Err(error) =
-        apply_candidate_backdrop_region(&window, physical_width, physical_height, scale)
-    {
-        ui_debug(&error.code);
-    }
-    Ok(())
+        })
 }
 
 #[tauri::command]

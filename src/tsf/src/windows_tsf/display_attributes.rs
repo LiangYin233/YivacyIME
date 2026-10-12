@@ -17,12 +17,7 @@ impl ITfDisplayAttributeInfo_Impl for CompositionAttributeInfo_Impl {
             return Err(E_POINTER.into());
         }
         let mut value = TF_DISPLAYATTRIBUTE::default();
-        value.crText = TF_DA_COLOR {
-            r#type: TF_CT_COLORREF,
-            Anonymous: TF_DA_COLOR_0 {
-                cr: COLORREF(0x00000000),
-            },
-        };
+        // Leave crText unspecified so the host application chooses the text color.
         value.lsStyle = TF_LS_SOLID;
         value.crLine = TF_DA_COLOR {
             r#type: TF_CT_COLORREF,

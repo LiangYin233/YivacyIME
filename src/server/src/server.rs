@@ -1,7 +1,8 @@
 //! Windows Named Pipe transport for the engine host.
 //!
 //! The server owns the engine host and one long-lived pipe connection per TSF
-//! bridge. The wire contract stays in `yivacy-ipc`; this module only accepts
+//! bridge and short-lived settings/tool connections. The wire contract stays
+//! in `yivacy-ipc`; this module only accepts
 //! bounded frames and routes them to the single host thread.
 
 use std::fmt;
@@ -16,11 +17,11 @@ mod engine_host;
 use engine_host::ConnectionId;
 pub use engine_host::{Backend, BackendError, BackendOptions};
 use yivacy_ipc::engine::{
-    decode_engine_request, encode_engine_response, EngineRequest, EngineResponse,
+    decode_engine_request, encode_engine_response, error_code, EngineRequest, EngineResponse,
 };
-use yivacy_winpipe::{read_frame, write_frame, PipeStream, ENGINE_PIPE_NAME, MAX_FRAME_BYTES};
+use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME};
 
-const HOST_REPLY_TIMEOUT: Duration = Duration::from_millis(5_000);
+const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default)]
 pub struct ServerOptions {
@@ -83,6 +84,7 @@ enum HostMessage {
         connection: ConnectionId,
         request: EngineRequest,
         reply: Sender<EngineResponse>,
+        shutdown_written: Option<Receiver<()>>,
     },
     Disconnect {
         connection: ConnectionId,
@@ -150,7 +152,7 @@ fn serve_connection(
     logger: Logger,
 ) {
     loop {
-        let frame = match read_frame(&mut stream) {
+        let frame = match read_frame_timeout(&mut stream, Duration::from_secs(30)) {
             Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(error) => {
@@ -160,10 +162,6 @@ fn serve_connection(
                 break;
             }
         };
-        if frame.len() > MAX_FRAME_BYTES {
-            logger.log(&format!("connection {connection} frame too large"));
-            break;
-        }
         let request = match decode_engine_request(&frame) {
             Ok(request) => request,
             Err(error) => {
@@ -175,12 +173,19 @@ fn serve_connection(
             }
         };
         let shutdown = matches!(request, EngineRequest::Shutdown);
+        let (written_tx, written_rx) = if shutdown {
+            let (tx, rx) = mpsc::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let (reply_tx, reply_rx) = mpsc::channel();
         if tx
             .send(HostMessage::Request {
                 connection,
                 request,
                 reply: reply_tx,
+                shutdown_written: written_rx,
             })
             .is_err()
         {
@@ -203,13 +208,23 @@ fn serve_connection(
                 break;
             }
         };
-        if let Err(error) = write_frame(&mut stream, &payload) {
+        if let Err(error) = write_frame_timeout(&mut stream, &payload, Duration::from_secs(1)) {
             logger.log(&format!(
                 "connection {connection} frame write failed ({error})"
             ));
             break;
         }
-        if shutdown {
+        if let Some(written) = written_tx {
+            let _ = written.send(());
+        }
+        if matches!(
+            &response,
+            EngineResponse::Shutdown
+                | EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                    code: error_code::HELLO_REQUIRED,
+                    ..
+                })
+        ) {
             break;
         }
     }
@@ -232,16 +247,19 @@ fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) 
                 connection,
                 request,
                 reply,
+                shutdown_written,
             } => {
-                let shutdown = matches!(request, EngineRequest::Shutdown);
                 let response = backend.handle(connection, request);
-                if shutdown {
+                if matches!(response, EngineResponse::Shutdown) {
                     let teardown = backend.shutdown();
                     logger.log(&format!(
                         "shutdown requested by a client; released {} session(s); learning {:?}",
                         teardown.sessions_closed, teardown.learning
                     ));
                     let _ = reply.send(response);
+                    if let Some(written) = shutdown_written {
+                        let _ = written.recv_timeout(Duration::from_secs(2));
+                    }
                     return true;
                 }
                 let _ = reply.send(response);

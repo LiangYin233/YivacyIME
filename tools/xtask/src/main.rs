@@ -156,6 +156,7 @@ const IPC_CHANNEL_SOURCES: &[(&str, &str)] = &[
     ("candidate", "src/shared/ipc/src/candidate.rs"),
     ("settings", "src/shared/ipc/src/settings.rs"),
     ("engine", "src/shared/ipc/src/engine.rs"),
+    ("ui", "src/shared/ipc/src/ui.rs"),
 ];
 
 /// One built file copied into [`ARTIFACTS_DIR`].
@@ -256,7 +257,7 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
                 )
             })?
             .len();
-        let destination = output_dir.join(&artifact.name);
+        let destination = output_dir.join(artifact.name);
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("could not create {}: {error}", parent.display()))?;

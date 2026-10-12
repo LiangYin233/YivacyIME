@@ -4330,6 +4330,7 @@ name = "yivacy-winpipe"
 version = "0.1.0"
 dependencies = [
  "windows",
+ "yivacy-ipc",
 ]
 
 [[package]]

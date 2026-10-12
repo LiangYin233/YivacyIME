@@ -1,9 +1,12 @@
 use std::io::{self, Read, Write};
+use std::time::Duration;
+#[cfg(windows)]
+use windows_pipe::InstantDeadline;
 
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v1";
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v1";
+pub use yivacy_ipc::engine::ENGINE_PIPE_NAME;
+pub use yivacy_ipc::UI_PIPE_NAME;
 pub const FRAME_HEADER_BYTES: usize = 4;
-pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const MAX_FRAME_BYTES: usize = yivacy_ipc::MAX_REQUEST_BYTES;
 
 #[derive(Debug)]
 pub enum PipeError {
@@ -59,6 +62,97 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError>
     Ok(Some(payload))
 }
 
+/// Writes one complete frame before `timeout` expires.
+///
+/// The deadline covers both the length prefix and the payload, including any
+/// partial writes. This function is available on every platform so callers can
+/// share code; non-Windows builds return [`PipeError::Unsupported`].
+pub fn write_frame_timeout(
+    writer: &mut PipeStream,
+    payload: &[u8],
+    timeout: Duration,
+) -> Result<(), PipeError> {
+    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
+        return Err(PipeError::FrameTooLarge);
+    }
+    #[cfg(windows)]
+    {
+        let deadline = InstantDeadline::after(timeout);
+        let length = u32::try_from(payload.len()).map_err(|_| PipeError::FrameTooLarge)?;
+        let header = length.to_be_bytes();
+        let result = writer
+            .write_all_until(&header, deadline)
+            .and_then(|()| writer.write_all_until(payload, deadline));
+        if result.is_err() {
+            writer.shutdown();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (writer, timeout);
+        Err(PipeError::Unsupported)
+    }
+}
+
+/// Reads one complete frame before `timeout` expires.
+///
+/// The deadline covers the length prefix and payload as one operation. A peer
+/// that sends a frame in fragments cannot extend the budget by sending each
+/// fragment just before a fresh timeout.
+pub fn read_frame_timeout(
+    reader: &mut PipeStream,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, PipeError> {
+    #[cfg(windows)]
+    {
+        let deadline = InstantDeadline::after(timeout);
+        let result = (|| {
+            let mut header = [0u8; FRAME_HEADER_BYTES];
+            if !read_exact_until(reader, &mut header, deadline)? {
+                return Ok(None);
+            }
+            let length = u32::from_be_bytes(header) as usize;
+            if length == 0 || length > MAX_FRAME_BYTES {
+                return Err(PipeError::FrameTooLarge);
+            }
+            let mut payload = vec![0; length];
+            if !read_exact_until(reader, &mut payload, deadline)? {
+                return Err(PipeError::InvalidFrame);
+            }
+            Ok(Some(payload))
+        })();
+        if result.is_err() {
+            reader.shutdown();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (reader, timeout);
+        Err(PipeError::Unsupported)
+    }
+}
+
+#[cfg(windows)]
+fn read_exact_until(
+    reader: &mut PipeStream,
+    buffer: &mut [u8],
+    deadline: InstantDeadline,
+) -> Result<bool, PipeError> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match reader.read_until(&mut buffer[filled..], deadline) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => return Err(PipeError::InvalidFrame),
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(PipeError::Io(error)),
+        }
+    }
+    Ok(true)
+}
+
 fn read_exact_or_eof<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<bool, PipeError> {
     let mut filled = 0;
     while filled < buffer.len() {
@@ -79,32 +173,162 @@ mod windows_pipe {
     use std::ffi::OsStr;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::Arc;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
+        ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, HANDLE,
+        INVALID_HANDLE_VALUE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
-        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING,
+        CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+        FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
         PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+    use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    struct PipeHandle {
+        raw: OwnedHandle,
+        closed: AtomicBool,
+        start_lock: Mutex<()>,
+    }
 
     #[derive(Clone)]
     pub struct PipeStream {
-        handle: Arc<HANDLE>,
+        handle: Arc<PipeHandle>,
     }
 
-    unsafe impl Send for PipeStream {}
+    #[derive(Clone, Copy)]
+    pub(super) struct InstantDeadline(Option<Instant>);
+
+    impl InstantDeadline {
+        pub(super) fn after(timeout: Duration) -> Self {
+            Self(Instant::now().checked_add(timeout))
+        }
+
+        fn indefinite() -> Self {
+            Self(None)
+        }
+
+        fn expired(self) -> bool {
+            self.0.is_some_and(|deadline| Instant::now() >= deadline)
+        }
+
+        fn wait_millis(self) -> u32 {
+            let Some(deadline) = self.0 else {
+                return INFINITE;
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            u32::try_from(remaining.as_millis().min(u128::from(u32::MAX - 1)))
+                .unwrap_or(u32::MAX - 1)
+        }
+    }
+
+    fn raw_handle(handle: &OwnedHandle) -> HANDLE {
+        HANDLE(handle.as_raw_handle())
+    }
+
+    fn pipe_handle(handle: OwnedHandle) -> Arc<PipeHandle> {
+        Arc::new(PipeHandle {
+            raw: handle,
+            closed: AtomicBool::new(false),
+            start_lock: Mutex::new(()),
+        })
+    }
+
+    fn operation_start_lock(handle: &PipeHandle) -> io::Result<MutexGuard<'_, ()>> {
+        let guard = handle
+            .start_lock
+            .lock()
+            .map_err(|_| io::Error::other("named pipe operation lock was poisoned"))?;
+        if handle.closed.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "named pipe is shut down",
+            ));
+        }
+        Ok(guard)
+    }
+
+    fn own_handle(handle: HANDLE) -> OwnedHandle {
+        // SAFETY: each handle returned by the Windows APIs in this module has a
+        // single owner, and `OwnedHandle` closes it exactly once on drop.
+        unsafe { OwnedHandle::from_raw_handle(handle.0) }
+    }
+
+    fn io_error(error: windows::core::Error) -> io::Error {
+        let code = error.code().0 as u32 & 0xffff;
+        if code == ERROR_OPERATION_ABORTED.0 {
+            io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "named pipe operation was cancelled",
+            )
+        } else {
+            io::Error::from_raw_os_error(code as i32)
+        }
+    }
+
+    fn timeout_error() -> io::Error {
+        io::Error::new(io::ErrorKind::TimedOut, "named pipe operation timed out")
+    }
+
+    fn event_handle() -> io::Result<OwnedHandle> {
+        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(io_error)?;
+        Ok(own_handle(event))
+    }
+
+    fn overlapped(event: &OwnedHandle) -> OVERLAPPED {
+        OVERLAPPED {
+            hEvent: raw_handle(event),
+            ..Default::default()
+        }
+    }
+
+    fn wait_for_io(
+        handle: &PipeHandle,
+        event: &OwnedHandle,
+        operation: &mut OVERLAPPED,
+        deadline: InstantDeadline,
+    ) -> io::Result<u32> {
+        let raw = raw_handle(&handle.raw);
+        let wait = unsafe { WaitForSingleObject(raw_handle(event), deadline.wait_millis()) };
+        if wait == WAIT_OBJECT_0 {
+            let mut transferred = 0;
+            unsafe { GetOverlappedResult(raw, operation, &mut transferred, false) }
+                .map_err(io_error)?;
+            return Ok(transferred);
+        }
+        if wait == WAIT_TIMEOUT {
+            // Cancellation is asynchronous. Keep the OVERLAPPED and caller's
+            // buffer alive until Windows reports completion, even when the
+            // operation races with the deadline or cancellation.
+            let _ = unsafe { CancelIoEx(raw, Some(operation)) };
+            let mut transferred = 0;
+            let _ = unsafe { GetOverlappedResult(raw, operation, &mut transferred, true) };
+            return Err(timeout_error());
+        }
+
+        let wait_error = if wait == WAIT_FAILED {
+            io::Error::last_os_error()
+        } else {
+            io::Error::other("unexpected named pipe wait result")
+        };
+        let _ = unsafe { CancelIoEx(raw, Some(operation)) };
+        let mut transferred = 0;
+        let _ = unsafe { GetOverlappedResult(raw, operation, &mut transferred, true) };
+        Err(wait_error)
+    }
 
     impl PipeStream {
         pub fn connect(name: &str, timeout: Duration) -> Result<Self, PipeError> {
             let wide = wide(name);
-            let deadline = Instant::now() + timeout;
+            let deadline = Instant::now().checked_add(timeout);
             loop {
                 let handle = unsafe {
                     CreateFileW(
@@ -113,60 +337,88 @@ mod windows_pipe {
                         FILE_SHARE_MODE(0),
                         None,
                         OPEN_EXISTING,
-                        Default::default(),
+                        FILE_FLAG_OVERLAPPED,
                         None,
                     )
                 };
                 match handle {
                     Ok(handle) if !handle.is_invalid() => {
                         return Ok(Self {
-                            handle: Arc::new(handle),
+                            handle: pipe_handle(own_handle(handle)),
                         });
                     }
                     Ok(_) => {}
                     Err(error) => {
-                        if Instant::now() >= deadline {
-                            return Err(PipeError::Io(io::Error::from_raw_os_error(
-                                error.code().0,
-                            )));
+                        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                            return Err(PipeError::Io(io_error(error)));
+                        }
+                        let error = io_error(error);
+                        let remaining = deadline
+                            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+                            .unwrap_or(Duration::MAX);
+                        let millis = u32::try_from(remaining.as_millis().min(u128::from(u32::MAX)))
+                            .unwrap_or(u32::MAX);
+                        let waited = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), millis) };
+                        if !waited.as_bool() {
+                            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                                return Err(PipeError::Io(error));
+                            }
+                            let remaining = deadline
+                                .map(|deadline| {
+                                    deadline
+                                        .saturating_duration_since(Instant::now())
+                                        .min(Duration::from_millis(10))
+                                })
+                                .unwrap_or(Duration::from_millis(10));
+                            if !remaining.is_zero() {
+                                std::thread::sleep(remaining);
+                            }
                         }
                     }
-                }
-                let error = io::Error::last_os_error();
-                if Instant::now() >= deadline {
-                    return Err(PipeError::Io(error));
-                }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let millis = u32::try_from(remaining.as_millis().min(u128::from(u32::MAX)))
-                    .unwrap_or(u32::MAX);
-                let waited = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), millis) };
-                if !waited.as_bool() && Instant::now() >= deadline {
-                    return Err(PipeError::Io(io::Error::last_os_error()));
                 }
             }
         }
 
         pub fn duplicate(&self) -> Result<Self, PipeError> {
-            let mut target = HANDLE::default();
-            unsafe {
-                DuplicateHandle(
-                    windows::Win32::System::Threading::GetCurrentProcess(),
-                    *self.handle,
-                    windows::Win32::System::Threading::GetCurrentProcess(),
-                    &mut target,
-                    0,
-                    false,
-                    DUPLICATE_SAME_ACCESS,
-                )
-                .map_err(|error| PipeError::Io(io::Error::from_raw_os_error(error.code().0)))?;
-            }
-            Ok(Self {
-                handle: Arc::new(target),
-            })
+            // Duplicates share shutdown state so a reader and writer cannot
+            // leave one half blocked after the other half has disconnected.
+            Ok(self.clone())
         }
+
+        /// Prevents new I/O and cancels any operation currently pending on this connection.
+        ///
+        /// The operation-start lock makes shutdown race-safe: an operation that
+        /// wins the lock first is visible to `CancelIoEx`, while one that loses
+        /// observes the closed state and returns `ConnectionAborted`.
+        pub fn shutdown(&self) {
+            let _guard = match self.handle.start_lock.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !self.handle.closed.swap(true, Ordering::AcqRel) {
+                let _ = unsafe { CancelIoEx(raw_handle(&self.handle.raw), None) };
+            }
+        }
+
         pub fn server(name: &str, first_instance: bool) -> Result<Self, PipeError> {
+            Self::server_until(name, first_instance, InstantDeadline::indefinite())
+        }
+
+        pub fn server_timeout(
+            name: &str,
+            first_instance: bool,
+            timeout: Duration,
+        ) -> Result<Self, PipeError> {
+            Self::server_until(name, first_instance, InstantDeadline::after(timeout))
+        }
+
+        fn server_until(
+            name: &str,
+            first_instance: bool,
+            deadline: InstantDeadline,
+        ) -> Result<Self, PipeError> {
             let wide = wide(name);
-            let mut open_mode = FILE_FLAGS_AND_ATTRIBUTES(0x0000_0003);
+            let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
             if first_instance {
                 open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
             }
@@ -185,69 +437,123 @@ mod windows_pipe {
             if handle == INVALID_HANDLE_VALUE {
                 return Err(PipeError::Io(io::Error::last_os_error()));
             }
-            if let Err(error) = unsafe { ConnectNamedPipe(handle, None) } {
-                if (error.code().0 as u32 & 0xffff) != 535 {
-                    unsafe {
-                        let _ = CloseHandle(handle);
+            let handle = pipe_handle(own_handle(handle));
+            let event = event_handle().map_err(PipeError::Io)?;
+            let mut operation = overlapped(&event);
+            match unsafe { ConnectNamedPipe(raw_handle(&handle.raw), Some(&mut operation)) } {
+                Ok(()) => {}
+                Err(error) if error.code().0 as u32 & 0xffff == ERROR_PIPE_CONNECTED.0 => {}
+                Err(error) if error.code().0 as u32 & 0xffff == ERROR_IO_PENDING.0 => {
+                    wait_for_io(&handle, &event, &mut operation, deadline)
+                        .map_err(PipeError::Io)?;
+                }
+                Err(error) => return Err(PipeError::Io(io_error(error))),
+            }
+            Ok(Self { handle })
+        }
+
+        pub(super) fn read_until(
+            &self,
+            buffer: &mut [u8],
+            deadline: InstantDeadline,
+        ) -> io::Result<usize> {
+            if buffer.is_empty() {
+                return Ok(0);
+            }
+            if deadline.expired() {
+                return Err(timeout_error());
+            }
+            let event = event_handle()?;
+            let mut operation = overlapped(&event);
+            let result = {
+                let _guard = operation_start_lock(&self.handle)?;
+                unsafe {
+                    ReadFile(
+                        raw_handle(&self.handle.raw),
+                        Some(buffer),
+                        None,
+                        Some(&mut operation),
+                    )
+                }
+            };
+            match result {
+                Ok(()) => {}
+                Err(error) if error.code().0 as u32 & 0xffff == ERROR_IO_PENDING.0 => {}
+                Err(error) => return Err(io_error(error)),
+            }
+            let transferred = wait_for_io(&self.handle, &event, &mut operation, deadline)?;
+            Ok(transferred as usize)
+        }
+
+        pub(super) fn write_until(
+            &self,
+            buffer: &[u8],
+            deadline: InstantDeadline,
+        ) -> io::Result<usize> {
+            if buffer.is_empty() {
+                return Ok(0);
+            }
+            if deadline.expired() {
+                return Err(timeout_error());
+            }
+            let event = event_handle()?;
+            let mut operation = overlapped(&event);
+            let result = {
+                let _guard = operation_start_lock(&self.handle)?;
+                unsafe {
+                    WriteFile(
+                        raw_handle(&self.handle.raw),
+                        Some(buffer),
+                        None,
+                        Some(&mut operation),
+                    )
+                }
+            };
+            match result {
+                Ok(()) => {}
+                Err(error) if error.code().0 as u32 & 0xffff == ERROR_IO_PENDING.0 => {}
+                Err(error) => return Err(io_error(error)),
+            }
+            let transferred = wait_for_io(&self.handle, &event, &mut operation, deadline)?;
+            Ok(transferred as usize)
+        }
+
+        pub(super) fn write_all_until(
+            &self,
+            buffer: &[u8],
+            deadline: InstantDeadline,
+        ) -> Result<(), PipeError> {
+            let mut written = 0;
+            while written < buffer.len() {
+                match self.write_until(&buffer[written..], deadline) {
+                    Ok(0) => {
+                        return Err(PipeError::Io(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "named pipe accepted no bytes",
+                        )))
                     }
-                    return Err(PipeError::Io(io::Error::from_raw_os_error(error.code().0)));
+                    Ok(count) => written += count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(PipeError::Io(error)),
                 }
             }
-            Ok(Self {
-                handle: Arc::new(handle),
-            })
+            Ok(())
         }
     }
 
     impl io::Read for PipeStream {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            let mut read = 0u32;
-            let size = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-            let result = unsafe {
-                ReadFile(
-                    *self.handle,
-                    Some(&mut buffer[..size as usize]),
-                    Some(&mut read),
-                    None,
-                )
-            };
-            match result {
-                Ok(()) => Ok(read as usize),
-                Err(_) => Err(io::Error::last_os_error()),
-            }
+            self.read_until(buffer, InstantDeadline::indefinite())
         }
     }
 
     impl io::Write for PipeStream {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-            let mut written = 0u32;
-            let size = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-            let result = unsafe {
-                WriteFile(
-                    *self.handle,
-                    Some(&buffer[..size as usize]),
-                    Some(&mut written),
-                    None,
-                )
-            };
-            match result {
-                Ok(()) => Ok(written as usize),
-                Err(_) => Err(io::Error::last_os_error()),
-            }
+            self.write_until(buffer, InstantDeadline::indefinite())
         }
 
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
-        }
-    }
-
-    impl Drop for PipeStream {
-        fn drop(&mut self) {
-            if Arc::strong_count(&self.handle) == 1 {
-                unsafe {
-                    let _ = CloseHandle(*self.handle);
-                }
-            }
         }
     }
 
@@ -261,13 +567,13 @@ mod process_mutex {
     use super::PipeError;
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
-    use std::sync::Arc;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
     pub struct ProcessMutex {
-        handle: Arc<HANDLE>,
+        _handle: OwnedHandle,
     }
 
     impl ProcessMutex {
@@ -275,27 +581,18 @@ mod process_mutex {
             let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
             let handle =
                 unsafe { CreateMutexW(None, true, PCWSTR(wide.as_ptr())) }.map_err(|error| {
-                    PipeError::Io(std::io::Error::from_raw_os_error(error.code().0))
+                    PipeError::Io(std::io::Error::from_raw_os_error(
+                        (error.code().0 as u32 & 0xffff) as i32,
+                    ))
                 })?;
-            if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-                unsafe {
-                    let _ = CloseHandle(handle);
-                }
+            let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            // SAFETY: CreateMutexW returned a new owned kernel handle. `OwnedHandle`
+            // closes it on every path, including the already-exists case below.
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+            if already_exists {
                 return Ok(None);
             }
-            Ok(Some(Self {
-                handle: Arc::new(handle),
-            }))
-        }
-    }
-
-    impl Drop for ProcessMutex {
-        fn drop(&mut self) {
-            if Arc::strong_count(&self.handle) == 1 {
-                unsafe {
-                    let _ = CloseHandle(*self.handle);
-                }
-            }
+            Ok(Some(Self { _handle: handle }))
         }
     }
 }
@@ -332,6 +629,16 @@ impl PipeStream {
     pub fn server(_name: &str, _first_instance: bool) -> Result<Self, PipeError> {
         Err(PipeError::Unsupported)
     }
+
+    pub fn server_timeout(
+        _name: &str,
+        _first_instance: bool,
+        _timeout: std::time::Duration,
+    ) -> Result<Self, PipeError> {
+        Err(PipeError::Unsupported)
+    }
+
+    pub fn shutdown(&self) {}
 }
 
 #[cfg(test)]
@@ -357,5 +664,165 @@ mod tests {
         ))
         .is_err());
         assert!(write_frame(&mut Vec::new(), &[]).is_err());
+    }
+
+    #[cfg(windows)]
+    mod windows_tests {
+        use crate::{
+            read_frame, read_frame_timeout, write_frame_timeout, PipeError, PipeStream,
+            MAX_FRAME_BYTES,
+        };
+        use std::io::Write;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
+
+        fn pipe_name() -> String {
+            format!(
+                r"\\.\pipe\YivacyIme.Winpipe.Test.{}.{}",
+                std::process::id(),
+                NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+            )
+        }
+
+        fn pipe_pair() -> (PipeStream, PipeStream) {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (accepted_tx, accepted_rx) = mpsc::channel();
+            let accept = thread::spawn(move || {
+                let accepted = PipeStream::server(&server_name, true).unwrap();
+                accepted_tx.send(accepted).unwrap();
+            });
+            let client = PipeStream::connect(&name, Duration::from_secs(3)).unwrap();
+            let server = accepted_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            accept.join().unwrap();
+            (server, client)
+        }
+
+        fn timed_out(result: &Result<impl Sized, PipeError>) -> bool {
+            matches!(result, Err(PipeError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+        }
+
+        #[test]
+        fn named_pipe_reads_fragmented_frames_within_one_budget() {
+            let (mut server, mut client) = pipe_pair();
+            let reader =
+                thread::spawn(move || read_frame_timeout(&mut server, Duration::from_secs(2)));
+            let payload = b"a fragmented named-pipe frame";
+            let header = (payload.len() as u32).to_be_bytes();
+            client.write_all(&header[..2]).unwrap();
+            thread::sleep(Duration::from_millis(25));
+            client.write_all(&header[2..]).unwrap();
+            thread::sleep(Duration::from_millis(25));
+            client.write_all(&payload[..7]).unwrap();
+            thread::sleep(Duration::from_millis(25));
+            client.write_all(&payload[7..]).unwrap();
+            assert_eq!(reader.join().unwrap().unwrap(), Some(payload.to_vec()));
+        }
+
+        #[test]
+        fn read_timeout_covers_the_entire_frame_and_shuts_down_connection() {
+            let (mut server, mut client) = pipe_pair();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                let started = Instant::now();
+                ready_tx.send(()).unwrap();
+                let result = read_frame_timeout(&mut server, Duration::from_millis(180));
+                (server, result, started.elapsed())
+            });
+            ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            thread::sleep(Duration::from_millis(20));
+            let payload = b"trickled";
+            let header = (payload.len() as u32).to_be_bytes();
+            client.write_all(&header[..2]).unwrap();
+            thread::sleep(Duration::from_millis(110));
+            client.write_all(&header[2..]).unwrap();
+            client.write_all(&payload[..1]).unwrap();
+            thread::sleep(Duration::from_millis(110));
+            let _ = client.write_all(&payload[1..]);
+
+            let (mut server, result, elapsed) = reader.join().unwrap();
+            assert!(timed_out(&result), "expected timeout, got {result:?}");
+            assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+            let after_shutdown = read_frame(&mut server);
+            assert!(matches!(
+                after_shutdown,
+                Err(PipeError::Io(error))
+                    if error.kind() == std::io::ErrorKind::ConnectionAborted
+            ));
+        }
+
+        #[test]
+        fn named_pipe_disconnect_unblocks_reader() {
+            let (mut server, client) = pipe_pair();
+            drop(client);
+            let started = Instant::now();
+            let result = read_frame_timeout(&mut server, Duration::from_secs(2));
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(!timed_out(&result), "disconnect was reported as timeout");
+        }
+
+        #[test]
+        fn shutdown_cancels_pending_read_and_prevents_new_operations() {
+            let (server, _client) = pipe_pair();
+            let mut pending_reader = server.duplicate().unwrap();
+            let (done_tx, done_rx) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                let result = read_frame(&mut pending_reader);
+                done_tx.send(result).unwrap();
+            });
+            thread::sleep(Duration::from_millis(40));
+            server.shutdown();
+            let result = done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(matches!(
+                result,
+                Err(PipeError::Io(error))
+                    if error.kind() == std::io::ErrorKind::ConnectionAborted
+            ));
+            reader.join().unwrap();
+
+            let mut after_shutdown = server.clone();
+            assert!(matches!(
+                read_frame(&mut after_shutdown),
+                Err(PipeError::Io(error))
+                    if error.kind() == std::io::ErrorKind::ConnectionAborted
+            ));
+        }
+
+        #[test]
+        fn server_accept_timeout_cleans_up_first_pipe_instance() {
+            let name = pipe_name();
+            for _ in 0..2 {
+                let started = Instant::now();
+                let result = PipeStream::server_timeout(&name, true, Duration::from_millis(80));
+                assert!(
+                    timed_out(&result),
+                    "expected timeout, got {:?}",
+                    result.as_ref().err()
+                );
+                assert!(started.elapsed() < Duration::from_secs(1));
+            }
+        }
+
+        #[test]
+        fn write_timeout_applies_to_full_frame_when_peer_stops_reading() {
+            let (_server, mut client) = pipe_pair();
+            let payload = vec![0x5a; MAX_FRAME_BYTES];
+            let started = Instant::now();
+            let mut saw_timeout = false;
+            for _ in 0..8 {
+                let result = write_frame_timeout(&mut client, &payload, Duration::from_millis(100));
+                if timed_out(&result) {
+                    saw_timeout = true;
+                    break;
+                }
+                result.unwrap();
+            }
+            assert!(saw_timeout, "the pipe buffer never applied backpressure");
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
     }
 }

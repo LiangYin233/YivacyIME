@@ -1,6 +1,6 @@
 //! Versioned, bounded cross-process wire contracts.
 //!
-//! This is the only crate compiled by all three Yivacy parts: the Windows TSF
+//! This contract is compiled by all three Yivacy parts: the Windows TSF
 //! bridge (`yivacy-tsf`), the engine server (`yivacy-server`), and
 //! the Tauri candidate window. Each transport lives outside this crate; this
 //! layer owns the wire values, the per-channel protocol versions, and the
@@ -11,9 +11,9 @@
 //!
 //! - [`candidate`]: bridge -> candidate window snapshots, and window -> bridge
 //!   actions.
-//! - [`settings`]: settings client -> backend request envelope. The backend
-//!   serves this channel; the bridge never sees it.
-//! - [`engine`]: bridge -> backend input channel built on deliberately mirrored
+//! - [`settings`]: bounded settings envelopes for data-management clients.
+//! - [`engine`]: bridge input and UI runtime-configuration requests to the backend,
+//!   built on deliberately mirrored
 //!   value types. The mirror is what keeps an algorithm change from forcing a
 //!   bridge rebuild: internal model types (`Snapshot`, `Action`) stay inside the
 //!   backend and are projected onto [`engine::SessionView`] by the backend.
@@ -26,7 +26,6 @@ use serde::{Deserialize, Serialize};
 
 pub mod candidate;
 pub mod engine;
-pub mod runtime_control;
 pub mod settings;
 pub mod ui;
 

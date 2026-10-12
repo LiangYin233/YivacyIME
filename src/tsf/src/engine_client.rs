@@ -6,15 +6,15 @@
 //! engine restart never blocks or fails a caller.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-    ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
+    decode_engine_response, encode_engine_request, error_code, EngineRequest, EngineResponse,
+    HelloRequest, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
 };
-use yivacy_winpipe::{read_frame, write_frame, PipeStream};
+use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 
 use crate::debug;
 
@@ -24,14 +24,12 @@ pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
 /// Budget for the greeting of a fresh connection.
 ///
-/// This runs on the monitor thread, never in the key path, so it can be far more
-/// patient than a request: a backend that is still starting up should not cost a
-/// reconnect cycle.
+/// This runs on the monitor thread, never in the key path, so it can be more
+/// patient than a request while the backend is starting up.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Poll step used to bound a response wait.
+/// Poll step used for stop checks and bounded mutex acquisition.
 const POLL_STEP: Duration = Duration::from_millis(5);
-/// Budget for the idle liveness probe, kept short so a key press that lands
-/// during one is never delayed by more than this.
+/// Budget for the idle liveness probe.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
 /// Connection polls between two liveness probes.
 const POLLS_PER_PROBE: u32 = 8;
@@ -90,9 +88,12 @@ struct Shared {
     client_id: String,
     client_build: String,
     connection: Mutex<Option<Connection>>,
+    /// Lets health checks return promptly even while a request or probe owns the pipe.
+    connected: AtomicBool,
     generation: AtomicU64,
     stop: AtomicBool,
-    handshake_lock: Mutex<()>,
+    /// A clone of the active stream lets Drop cancel an in-flight monitor operation.
+    active_stream: Mutex<Option<PipeStream>>,
 }
 
 /// Blocking client for the engine Named Pipe channel.
@@ -119,19 +120,26 @@ impl EngineClient {
         client_id: impl Into<String>,
         request_timeout: Duration,
     ) -> std::io::Result<Self> {
+        Self::start_on_pipe(client_id, request_timeout, ENGINE_PIPE_NAME.to_owned())
+    }
+
+    fn start_on_pipe(
+        client_id: impl Into<String>,
+        request_timeout: Duration,
+        pipe_name: String,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
-            pipe_name: ENGINE_PIPE_NAME.to_owned(),
+            pipe_name,
             client_id: client_id.into(),
             client_build: env!("CARGO_PKG_VERSION").to_owned(),
             connection: Mutex::new(None),
+            connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             stop: AtomicBool::new(false),
-            handshake_lock: Mutex::new(()),
+            active_stream: Mutex::new(None),
         });
         let worker_shared = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("yivacy-server-http-client".to_owned())
-            .spawn(move || monitor(worker_shared))?;
+        let worker = thread::Builder::new().spawn(move || monitor(worker_shared))?;
         Ok(Self {
             shared,
             worker: Some(worker),
@@ -144,23 +152,10 @@ impl EngineClient {
         &self.shared.client_id
     }
 
-    /// Returns the current connection health.
-    ///
-    /// A published connection is probed before it is reported as healthy: the
-    /// bridge decides whether to claim a key from this value, and a backend that
-    /// died while a composition was open must be detected before the next key is
-    /// claimed, not after the request for it fails.
+    /// Returns the current connection health without waiting for pipe I/O.
     pub fn health(&self) -> EngineHealth {
-        let guard = match self.shared.connection.lock() {
-            Ok(guard) => guard,
-            Err(_) => return self.generation_health(false),
-        };
-        self.generation_health(guard.is_some())
-    }
-
-    fn generation_health(&self, connected: bool) -> EngineHealth {
         EngineHealth {
-            connected,
+            connected: self.shared.connected.load(Ordering::Acquire),
             generation: self.shared.generation.load(Ordering::Acquire),
         }
     }
@@ -179,46 +174,84 @@ impl EngineClient {
 
     /// Performs one request/response round trip on the published connection.
     pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
+        let deadline = Instant::now() + self.request_timeout;
         let bytes = encode_engine_request(request)
             .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
-        let Ok(mut guard) = self.shared.connection.lock() else {
-            return Err(EngineClientError::NotConnected);
-        };
+        let mut guard = lock_until(&self.shared.connection, deadline)?;
         let Some(connection) = guard.as_mut() else {
             return Err(EngineClientError::NotConnected);
         };
-        let result = (|| {
-            connection.write_request(&self.shared.client_id, &bytes)?;
-            let frame = connection.read_response(self.request_timeout)?;
-            decode_engine_response(&frame)
-                .map_err(|error| EngineClientError::Contract(error.as_u32()))
-        })();
-        if result.is_err() {
-            // A broken exchange cannot be resumed: the reply that never arrived
-            // could still be in flight, so the stream is discarded and the
-            // monitor thread greets a fresh one.
-            *guard = None;
+
+        let result = connection
+            .round_trip(&bytes, deadline)
+            .and_then(|frame| {
+                decode_engine_response(&frame)
+                    .map_err(|error| EngineClientError::Contract(error.as_u32()))
+            })
+            .and_then(|response| validate_response(request, response));
+        match result {
+            Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
+                disconnect(&self.shared, &mut guard);
+                Err(EngineClientError::Backend(error.code))
+            }
+            Ok(response) => Ok(response),
+            Err(error) => {
+                // A failed exchange cannot be resumed: a late reply could
+                // otherwise be mistaken for the answer to the next request.
+                disconnect(&self.shared, &mut guard);
+                Err(error)
+            }
         }
-        result
     }
 }
 
 impl Connection {
     fn open(shared: &Shared, timeout: Duration) -> Result<Self, EngineClientError> {
-        let stream = PipeStream::connect(&shared.pipe_name, timeout)
-            .map_err(|error| EngineClientError::Io(std::io::Error::other(error.to_string())))?;
+        let stream = PipeStream::connect(&shared.pipe_name, timeout).map_err(map_pipe_error)?;
         Ok(Self { stream })
     }
 
-    fn write_request(&mut self, _client_id: &str, body: &[u8]) -> Result<(), EngineClientError> {
-        write_frame(&mut self.stream, body)
-            .map_err(|error| EngineClientError::Io(std::io::Error::other(error.to_string())))
-    }
-
-    fn read_response(&mut self, _timeout: Duration) -> Result<Vec<u8>, EngineClientError> {
-        read_frame(&mut self.stream)
-            .map_err(|error| EngineClientError::Io(std::io::Error::other(error.to_string())))?
+    fn round_trip(&mut self, body: &[u8], deadline: Instant) -> Result<Vec<u8>, EngineClientError> {
+        write_frame_timeout(&mut self.stream, body, remaining(deadline)?)
+            .map_err(map_pipe_error)?;
+        read_frame_timeout(&mut self.stream, remaining(deadline)?)
+            .map_err(map_pipe_error)?
             .ok_or_else(closed)
+    }
+}
+
+fn lock_until<'a, T>(
+    mutex: &'a Mutex<T>,
+    deadline: Instant,
+) -> Result<MutexGuard<'a, T>, EngineClientError> {
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(_)) => return Err(EngineClientError::NotConnected),
+            Err(TryLockError::WouldBlock) => {
+                let duration = remaining(deadline)?;
+                thread::sleep(duration.min(POLL_STEP));
+            }
+        }
+    }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration, EngineClientError> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(EngineClientError::Timeout)
+    } else {
+        Ok(remaining)
+    }
+}
+
+fn map_pipe_error(error: PipeError) -> EngineClientError {
+    match error {
+        PipeError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+            EngineClientError::Timeout
+        }
+        PipeError::Io(error) => EngineClientError::Io(error),
+        error => EngineClientError::Io(std::io::Error::other(error.to_string())),
     }
 }
 
@@ -229,9 +262,68 @@ fn closed() -> EngineClientError {
     ))
 }
 
+fn validate_response(
+    request: &EngineRequest,
+    response: EngineResponse,
+) -> Result<EngineResponse, EngineClientError> {
+    if matches!(&response, EngineResponse::Error(_)) {
+        return Ok(response);
+    }
+    let valid = match (request, &response) {
+        (EngineRequest::Hello(_), EngineResponse::Hello(hello))
+            if hello.protocol_version == ENGINE_PROTOCOL_VERSION =>
+        {
+            true
+        }
+        (EngineRequest::Hello(_), EngineResponse::Hello(hello)) => {
+            return Err(EngineClientError::Protocol {
+                bridge: ENGINE_PROTOCOL_VERSION,
+                engine: hello.protocol_version,
+            });
+        }
+        (EngineRequest::Attach(request), EngineResponse::Update(response)) => {
+            request.context_id == response.context_id
+        }
+        (EngineRequest::Input(request), EngineResponse::Update(response)) => {
+            request.context_id == response.context_id
+        }
+        (EngineRequest::Detach(_), EngineResponse::Ack)
+        | (EngineRequest::Status, EngineResponse::Status(_))
+        | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
+        | (EngineRequest::Shutdown, EngineResponse::Shutdown) => true,
+        _ => false,
+    };
+    if valid {
+        Ok(response)
+    } else {
+        Err(EngineClientError::Contract(
+            yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage.as_u32(),
+        ))
+    }
+}
+
+fn set_active_stream(shared: &Shared, stream: Option<PipeStream>) {
+    if let Ok(mut active) = shared.active_stream.lock() {
+        *active = stream;
+    }
+}
+
+fn disconnect(shared: &Shared, slot: &mut Option<Connection>) {
+    shared.connected.store(false, Ordering::Release);
+    if let Some(connection) = slot.take() {
+        connection.stream.shutdown();
+    }
+    set_active_stream(shared, None);
+}
+
 impl Drop for EngineClient {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
+        if let Ok(active) = self.shared.active_stream.lock() {
+            if let Some(stream) = active.as_ref() {
+                stream.shutdown();
+            }
+        }
         if let Some(worker) = self.worker.take() {
             if worker.thread().id() != thread::current().id() {
                 let _ = worker.join();
@@ -252,12 +344,7 @@ fn request_timeout() -> Duration {
 fn monitor(shared: Arc<Shared>) {
     let mut polls_since_probe = 0u32;
     while !shared.stop.load(Ordering::Acquire) {
-        let connected = shared
-            .connection
-            .lock()
-            .map(|connection| connection.is_some())
-            .unwrap_or(true);
-        if !connected {
+        if !shared.connected.load(Ordering::Acquire) {
             greet(&shared);
             polls_since_probe = 0;
         } else {
@@ -277,23 +364,41 @@ fn monitor(shared: Arc<Shared>) {
 /// something uses it, so an idle bridge would keep claiming keys for an engine
 /// that is gone. A bounded status probe detects that and drops the stream.
 fn probe(shared: &Shared) {
-    let Ok(mut guard) = shared.connection.lock() else {
-        return;
+    let mut guard = match shared.connection.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::Poisoned(_)) => {
+            shared.connected.store(false, Ordering::Release);
+            return;
+        }
     };
     let Some(connection) = guard.as_mut() else {
+        shared.connected.store(false, Ordering::Release);
         return;
     };
     let Ok(bytes) = encode_engine_request(&EngineRequest::Status) else {
+        disconnect(shared, &mut guard);
         return;
     };
-    let outcome = connection
-        .write_request(&shared.client_id, &bytes)
-        .and_then(|()| connection.read_response(PROBE_TIMEOUT))
-        .map(|frame| decode_engine_response(&frame));
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let outcome = connection.round_trip(&bytes, deadline).and_then(|frame| {
+        decode_engine_response(&frame).map_err(|error| EngineClientError::Contract(error.as_u32()))
+    });
     match outcome {
-        Ok(Ok(_)) | Err(EngineClientError::Timeout) | Ok(Err(_)) => {}
+        Ok(EngineResponse::Status(_)) => {}
+        Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
+            disconnect(shared, &mut guard);
+            debug::log("engine", "liveness probe requires a new greeting");
+        }
+        Ok(_) => {
+            disconnect(shared, &mut guard);
+            debug::log(
+                "engine",
+                "liveness probe received an unexpected response type",
+            );
+        }
         Err(error) => {
-            *guard = None;
+            disconnect(shared, &mut guard);
             debug::log(
                 "engine",
                 &format!("liveness probe lost the connection: {error}"),
@@ -304,9 +409,9 @@ fn probe(shared: &Shared) {
 
 /// Opens a fresh connection and completes the engine greeting.
 fn greet(shared: &Shared) {
-    let Ok(_guard) = shared.handshake_lock.lock() else {
+    if shared.stop.load(Ordering::Acquire) {
         return;
-    };
+    }
     if shared
         .connection
         .lock()
@@ -315,50 +420,83 @@ fn greet(shared: &Shared) {
     {
         return;
     }
-    let mut connection = match Connection::open(shared, HANDSHAKE_TIMEOUT) {
+    let mut connection = match Connection::open(shared, CONNECT_RETRY) {
         Ok(connection) => connection,
         Err(error) => {
             debug::log("engine", &format!("pipe not connected: {error}"));
             return;
         }
     };
+    set_active_stream(shared, Some(connection.stream.clone()));
+    if shared.stop.load(Ordering::Acquire) {
+        connection.stream.shutdown();
+        set_active_stream(shared, None);
+        return;
+    }
     let hello = EngineRequest::Hello(HelloRequest {
         protocol_version: ENGINE_PROTOCOL_VERSION,
         client_id: shared.client_id.clone(),
         client_build: shared.client_build.clone(),
     });
     let Ok(bytes) = encode_engine_request(&hello) else {
+        connection.stream.shutdown();
+        set_active_stream(shared, None);
         debug::log("engine", "hello could not be encoded");
         return;
     };
-    let greeting = (|| {
-        connection.write_request(&shared.client_id, &bytes)?;
-        let frame = connection.read_response(HANDSHAKE_TIMEOUT)?;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let greeting = connection.round_trip(&bytes, deadline).and_then(|frame| {
         decode_engine_response(&frame).map_err(|error| EngineClientError::Contract(error.as_u32()))
-    })();
+    });
     match greeting {
         Ok(EngineResponse::Hello(hello)) => {
             if hello.protocol_version != ENGINE_PROTOCOL_VERSION {
+                connection.stream.shutdown();
+                set_active_stream(shared, None);
                 debug::log("engine", "protocol mismatch; staying disconnected");
                 return;
             }
-            let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Ok(mut slot) = shared.connection.lock() {
-                *slot = Some(connection);
-                debug::log(
-                    "engine",
-                    &format!(
-                        "pipe connected (generation {generation}, build {})",
-                        hello.engine_build
-                    ),
-                );
+            if shared.stop.load(Ordering::Acquire) {
+                connection.stream.shutdown();
+                set_active_stream(shared, None);
+                return;
             }
+            let Ok(mut slot) = shared.connection.lock() else {
+                connection.stream.shutdown();
+                set_active_stream(shared, None);
+                return;
+            };
+            if slot.is_some() || shared.stop.load(Ordering::Acquire) {
+                connection.stream.shutdown();
+                set_active_stream(shared, None);
+                return;
+            }
+            let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            *slot = Some(connection);
+            shared.connected.store(true, Ordering::Release);
+            debug::log(
+                "engine",
+                &format!(
+                    "pipe connected (generation {generation}, build {})",
+                    hello.engine_build
+                ),
+            );
         }
         Ok(EngineResponse::Error(error)) => {
+            connection.stream.shutdown();
+            set_active_stream(shared, None);
             debug::log("engine", &format!("greeting rejected ({})", error.code));
         }
-        Ok(_) => debug::log("engine", "unexpected greeting response"),
-        Err(error) => debug::log("engine", &format!("greeting failed: {error}")),
+        Ok(_) => {
+            connection.stream.shutdown();
+            set_active_stream(shared, None);
+            debug::log("engine", "unexpected greeting response");
+        }
+        Err(error) => {
+            connection.stream.shutdown();
+            set_active_stream(shared, None);
+            debug::log("engine", &format!("greeting failed: {error}"));
+        }
     }
 }
 
@@ -370,3 +508,6 @@ fn sleep_or_stop(shared: &Shared, duration: Duration) {
         remaining = remaining.saturating_sub(step);
     }
 }
+
+#[cfg(test)]
+mod tests;

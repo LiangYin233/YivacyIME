@@ -1,101 +1,252 @@
-//! Named Pipe channel between the TSF bridge and the candidate window.
+//! Candidate-window channel between the TSF bridge and the UI process.
 //!
-//! The bridge listens and the window connects. Frames are length-prefixed JSON
-//! (`yivacy_ipc::CandidateMessage`). The bridge pushes snapshots, navigation
-//! intents, and the settings-open signal; the window pushes viewport and action
-//! messages back.
+//! The UI owns the named-pipe listener. Each TSF text service connects as a
+//! client, sends its current candidate state, and receives actions and
+//! viewports on the same long-lived connection.
 
 use crate::debug;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::io;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use yivacy_ipc::{
-    CandidateAction, CandidateIntent, CandidateMessage, CandidateSnapshot, CandidateViewport,
-    UiMessage, UI_PROTOCOL_VERSION,
+    decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
+    CandidateSnapshot, CandidateViewport, UiMessage, UI_PROTOCOL_VERSION,
 };
-use yivacy_winpipe::{read_frame, write_frame, PipeStream, UI_PIPE_NAME};
+use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
 const ACTION_QUEUE_CAPACITY: usize = 32;
-const VIEWPORT_QUEUE_CAPACITY: usize = 32;
+const VIEWPORT_QUEUE_CAPACITY: usize = 128;
+const OUTBOUND_QUEUE_CAPACITY: usize = 32;
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+const RECONNECT_DELAY: Duration = Duration::from_millis(200);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 
 type ActionWaker = Arc<dyn Fn() + Send + Sync>;
-type ClientWriter = Arc<Mutex<PipeStream>>;
 
+enum OutboundMessage {
+    Snapshot(Arc<CandidateSnapshot>),
+    Intent(CandidateIntent),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QueuePush {
+    Accepted,
+    Overflow,
+    Closed,
+}
+
+struct OutboundState {
+    messages: VecDeque<OutboundMessage>,
+    closed: bool,
+    overflowed: bool,
+}
+
+struct OutboundQueue {
+    state: Mutex<OutboundState>,
+    changed: Condvar,
+}
+
+impl OutboundQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(OutboundState {
+                messages: VecDeque::with_capacity(OUTBOUND_QUEUE_CAPACITY),
+                closed: false,
+                overflowed: false,
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn push_snapshot(&self, snapshot: Arc<CandidateSnapshot>) -> QueuePush {
+        let Ok(mut state) = self.state.lock() else {
+            return QueuePush::Closed;
+        };
+        if state.closed {
+            return QueuePush::Closed;
+        }
+        if state.overflowed {
+            return QueuePush::Closed;
+        }
+
+        // Coalesce only the most recent matching context in the trailing run
+        // of snapshots. An intent is an ordering boundary. Visibility changes
+        // and revision resets are state boundaries too, so they must reach UI.
+        let trailing_start = state
+            .messages
+            .iter()
+            .rposition(|message| matches!(message, OutboundMessage::Intent(_)))
+            .map_or(0, |index| index + 1);
+        if let Some((index, queued)) = state
+            .messages
+            .iter()
+            .enumerate()
+            .skip(trailing_start)
+            .filter_map(|(index, message)| match message {
+                OutboundMessage::Snapshot(queued) if queued.context_id == snapshot.context_id => {
+                    Some((index, Arc::clone(queued)))
+                }
+                _ => None,
+            })
+            .next_back()
+        {
+            if queued.visible == snapshot.visible && queued.revision <= snapshot.revision {
+                state.messages.remove(index);
+            }
+        }
+        if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
+            state.overflowed = true;
+            self.changed.notify_all();
+            return QueuePush::Overflow;
+        }
+        state
+            .messages
+            .push_back(OutboundMessage::Snapshot(snapshot));
+        self.changed.notify_one();
+        QueuePush::Accepted
+    }
+
+    fn push_intent(&self, intent: CandidateIntent) -> QueuePush {
+        let Ok(mut state) = self.state.lock() else {
+            return QueuePush::Closed;
+        };
+        if state.closed {
+            return QueuePush::Closed;
+        }
+        if state.overflowed {
+            return QueuePush::Closed;
+        }
+        if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
+            state.overflowed = true;
+            self.changed.notify_all();
+            return QueuePush::Overflow;
+        }
+        state.messages.push_back(OutboundMessage::Intent(intent));
+        self.changed.notify_one();
+        QueuePush::Accepted
+    }
+
+    fn reset_for_reconnect(&self, snapshot: Option<Arc<CandidateSnapshot>>) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.closed {
+            return;
+        }
+        state.messages.clear();
+        state.overflowed = false;
+        if let Some(snapshot) = snapshot {
+            state
+                .messages
+                .push_back(OutboundMessage::Snapshot(snapshot));
+        }
+        self.changed.notify_one();
+    }
+
+    fn pop(&self, stop: &AtomicBool, disconnected: &AtomicBool) -> Option<OutboundMessage> {
+        let mut state = self.state.lock().ok()?;
+        loop {
+            if state.closed
+                || state.overflowed
+                || stop.load(Ordering::Acquire)
+                || disconnected.load(Ordering::Acquire)
+            {
+                return None;
+            }
+            if let Some(message) = state.messages.pop_front() {
+                return Some(message);
+            }
+            let waited = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(100))
+                .ok()?;
+            state = waited.0;
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.closed = true;
+            state.messages.clear();
+        }
+        self.changed.notify_all();
+    }
+
+    fn wake(&self) {
+        self.changed.notify_all();
+    }
+}
+
+/// One TSF text service's candidate-channel client.
 pub struct CandidateTransport {
-    snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
-    actions: Arc<Mutex<VecDeque<CandidateAction>>>,
-    viewports: Arc<Mutex<VecDeque<CandidateViewport>>>,
-    clients: Arc<Mutex<Vec<(u64, ClientWriter)>>>,
-    wake: Arc<Mutex<Option<ActionWaker>>>,
-    stop: Arc<AtomicBool>,
-    pipe_name: String,
-    worker: Option<thread::JoinHandle<()>>,
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    snapshot: Mutex<Option<Arc<CandidateSnapshot>>>,
+    actions: Mutex<VecDeque<CandidateAction>>,
+    viewports: Mutex<VecDeque<CandidateViewport>>,
+    outbound: OutboundQueue,
+    wake: Mutex<Option<ActionWaker>>,
+    active: Mutex<Option<PipeStream>>,
+    stop: AtomicBool,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            snapshot: Mutex::new(None),
+            actions: Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)),
+            viewports: Mutex::new(VecDeque::with_capacity(VIEWPORT_QUEUE_CAPACITY)),
+            outbound: OutboundQueue::new(),
+            wake: Mutex::new(None),
+            active: Mutex::new(None),
+            stop: AtomicBool::new(false),
+        }
+    }
 }
 
 impl CandidateTransport {
-    pub fn start() -> std::io::Result<Self> {
+    pub fn start() -> io::Result<Self> {
         Self::start_at(UI_PIPE_NAME).map(|(transport, _)| transport)
     }
 
-    pub fn start_at(pipe_name: &str) -> std::io::Result<(Self, String)> {
-        let snapshot = Arc::new(Mutex::new(None));
-        let actions = Arc::new(Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)));
-        let viewports = Arc::new(Mutex::new(VecDeque::with_capacity(VIEWPORT_QUEUE_CAPACITY)));
-        let clients: Arc<Mutex<Vec<(u64, ClientWriter)>>> = Arc::new(Mutex::new(Vec::new()));
-        let wake: Arc<Mutex<Option<ActionWaker>>> = Arc::new(Mutex::new(None));
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_snapshot = Arc::clone(&snapshot);
-        let worker_actions = Arc::clone(&actions);
-        let worker_viewports = Arc::clone(&viewports);
-        let worker_clients = Arc::clone(&clients);
-        let worker_wake = Arc::clone(&wake);
-        let worker_stop = Arc::clone(&stop);
+    pub fn start_at(pipe_name: &str) -> io::Result<(Self, String)> {
+        let shared = Arc::new(Shared::new());
         let name = pipe_name.to_owned();
         let worker_name = name.clone();
+        let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
-            .name("yivacy-candidate-pipe".to_owned())
+            .name("yivacy-candidate-client".to_owned())
             .spawn(move || {
-                let mut first_instance = true;
-                let mut next_client: u64 = 0;
-                while !worker_stop.load(Ordering::Acquire) {
-                    let stream = match PipeStream::server(&worker_name, first_instance) {
-                        Ok(stream) => stream,
-                        Err(error) => {
-                            debug::log("transport", &format!("pipe accept failed: {error}"));
-                            thread::sleep(Duration::from_millis(50));
-                            continue;
+                let client_id = next_client_id();
+                while !worker_shared.stop.load(Ordering::Acquire) {
+                    match PipeStream::connect(&worker_name, CONNECT_TIMEOUT) {
+                        Ok(stream) => {
+                            if worker_shared.stop.load(Ordering::Acquire) {
+                                stream.shutdown();
+                                break;
+                            }
+                            serve_connection(stream, &client_id, Arc::clone(&worker_shared));
+                            if !worker_shared.stop.load(Ordering::Acquire) {
+                                wait_for_retry(&worker_shared.stop);
+                            }
                         }
-                    };
-                    first_instance = false;
-                    let id = next_client;
-                    next_client = next_client.wrapping_add(1);
-                    let snapshot = Arc::clone(&worker_snapshot);
-                    let actions = Arc::clone(&worker_actions);
-                    let viewports = Arc::clone(&worker_viewports);
-                    let clients = Arc::clone(&worker_clients);
-                    let wake = Arc::clone(&worker_wake);
-                    let _ = thread::Builder::new()
-                        .name("yivacy-candidate-conn".to_owned())
-                        .spawn(move || {
-                            debug::log("transport", &format!("connection {id} accepted"));
-                            serve_connection(
-                                id, stream, &snapshot, &actions, &viewports, &clients, &wake,
-                            );
-                            debug::log("transport", &format!("connection {id} ended"));
-                        });
+                        Err(error) => {
+                            debug::log("transport", &format!("UI pipe connect failed: {error}"));
+                            wait_for_retry(&worker_shared.stop);
+                        }
+                    }
                 }
             })?;
+
         Ok((
             Self {
-                snapshot,
-                actions,
-                viewports,
-                clients,
-                wake,
-                stop,
-                pipe_name: name.clone(),
+                shared,
                 worker: Some(worker),
             },
             name,
@@ -103,183 +254,240 @@ impl CandidateTransport {
     }
 
     pub fn set_action_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
-        if let Ok(mut slot) = self.wake.lock() {
+        if let Ok(mut slot) = self.shared.wake.lock() {
             *slot = Some(Arc::new(waker));
         }
     }
 
+    /// Stores the newest state and queues it for asynchronous delivery.
     pub fn send_snapshot(&self, snapshot: CandidateSnapshot) -> bool {
-        if let Ok(mut slot) = self.snapshot.lock() {
-            *slot = Some(snapshot.clone());
-        }
-        self.broadcast(&UiMessage::Candidate(CandidateMessage::Snapshot {
-            snapshot,
-        }));
-        true
+        let snapshot = Arc::new(snapshot);
+        let Ok(mut latest) = self.shared.snapshot.lock() else {
+            return false;
+        };
+        *latest = Some(Arc::clone(&snapshot));
+        let result = self.shared.outbound.push_snapshot(snapshot);
+        drop(latest);
+        self.finish_outbound_push(result)
     }
 
+    /// Queues a navigation intent without waiting for the UI pipe.
     pub fn send_intent(&self, intent: CandidateIntent) -> bool {
-        self.broadcast(&UiMessage::Candidate(CandidateMessage::Intent { intent }));
-        true
+        let result = self.shared.outbound.push_intent(intent);
+        self.finish_outbound_push(result)
+    }
+
+    fn finish_outbound_push(&self, result: QueuePush) -> bool {
+        match result {
+            QueuePush::Accepted => true,
+            QueuePush::Closed => false,
+            QueuePush::Overflow => {
+                debug::log(
+                    "transport",
+                    "candidate outbound queue overflow; reconnecting to replay latest snapshot",
+                );
+                if let Ok(active) = self.shared.active.lock() {
+                    if let Some(stream) = active.as_ref() {
+                        stream.shutdown();
+                    }
+                }
+                false
+            }
+        }
     }
 
     pub fn drain_actions(&self) -> Vec<CandidateAction> {
-        self.actions
+        self.shared
+            .actions
             .lock()
-            .map(|mut actions| actions.drain(..).collect())
+            .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
     }
 
     pub fn drain_viewports(&self) -> Vec<CandidateViewport> {
-        self.viewports
+        self.shared
+            .viewports
             .lock()
-            .map(|mut viewports| viewports.drain(..).collect())
+            .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
-    }
-
-    fn broadcast(&self, message: &UiMessage) {
-        if let Ok(mut clients) = self.clients.lock() {
-            clients.retain(|(_, writer)| write_to(writer, message));
-        }
-    }
-}
-
-fn write_to(writer: &ClientWriter, message: &UiMessage) -> bool {
-    let Ok(payload) = yivacy_ipc::encode_ui_message(message) else {
-        return false;
-    };
-    let Ok(mut stream) = writer.lock() else {
-        return false;
-    };
-    write_frame(&mut *stream, &payload).is_ok()
-}
-
-fn serve_connection(
-    id: u64,
-    mut stream: PipeStream,
-    snapshot: &Arc<Mutex<Option<CandidateSnapshot>>>,
-    actions: &Arc<Mutex<VecDeque<CandidateAction>>>,
-    viewports: &Arc<Mutex<VecDeque<CandidateViewport>>>,
-    clients: &Arc<Mutex<Vec<(u64, ClientWriter)>>>,
-    wake: &Arc<Mutex<Option<ActionWaker>>>,
-) {
-    let hello = match read_frame(&mut stream)
-        .ok()
-        .flatten()
-        .and_then(|frame| yivacy_ipc::decode_ui_message(&frame).ok())
-    {
-        Some(UiMessage::Hello {
-            protocol_version,
-            client_id,
-        }) if protocol_version == UI_PROTOCOL_VERSION => {
-            debug::log("transport", &format!("ui hello accepted {client_id}"));
-            client_id
-        }
-        _ => {
-            debug::log("transport", "ui pipe hello rejected");
-            return;
-        }
-    };
-    let Ok(writer_stream) = clone_pipe(&stream) else {
-        return;
-    };
-    let writer = Arc::new(Mutex::new(writer_stream));
-    if let Ok(mut list) = clients.lock() {
-        list.push((id, Arc::clone(&writer)));
-    }
-    if let Some(current) = snapshot.lock().ok().and_then(|slot| slot.clone()) {
-        let _ = write_to(
-            &writer,
-            &UiMessage::Candidate(CandidateMessage::Snapshot { snapshot: current }),
-        );
-    }
-
-    loop {
-        match read_frame(&mut stream)
-            .map_err(|_error| yivacy_ipc::ProtocolErrorCode::InvalidCandidateMessage)
-            .and_then(|frame| {
-                debug::log("transport", "ui frame received");
-                frame
-                    .ok_or(yivacy_ipc::ProtocolErrorCode::InvalidCandidateMessage)
-                    .and_then(|frame| yivacy_ipc::decode_ui_message(&frame))
-                    .map(Some)
-            }) {
-            Ok(Some(UiMessage::Candidate(CandidateMessage::Action { action }))) => {
-                if let Ok(mut queue) = actions.lock() {
-                    if queue.len() >= ACTION_QUEUE_CAPACITY {
-                        queue.pop_front();
-                    }
-                    queue.push_back(action);
-                }
-                wake_listener(wake);
-                continue;
-            }
-            Ok(Some(UiMessage::Candidate(CandidateMessage::Viewport { viewport }))) => {
-                if let Ok(mut queue) = viewports.lock() {
-                    if queue.len() >= VIEWPORT_QUEUE_CAPACITY {
-                        queue.pop_front();
-                    }
-                    queue.push_back(viewport);
-                }
-                wake_listener(wake);
-                continue;
-            }
-            Ok(Some(UiMessage::Candidate(CandidateMessage::SettingsOpen))) => {
-                debug::log("transport", "settings open received");
-                let peers = clients
-                    .try_lock()
-                    .map(|clients| {
-                        clients
-                            .iter()
-                            .map(|(_, peer)| Arc::clone(peer))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                for peer in peers {
-                    let sent =
-                        write_to(&peer, &UiMessage::Candidate(CandidateMessage::SettingsOpen));
-                    debug::log("transport", &format!("settings broadcast sent={sent}"));
-                }
-                continue;
-            }
-            Ok(Some(UiMessage::Control(request))) => {
-                if let Some(response) = crate::control::handle_ui_request(&request, &hello) {
-                    let _ = write_to(&writer, &UiMessage::ControlResult(response));
-                }
-                continue;
-            }
-            Ok(Some(_)) => continue,
-            Ok(None) | Err(_) => break,
-        }
-    }
-
-    if let Ok(mut list) = clients.lock() {
-        list.retain(|(client_id, _)| *client_id != id);
-    }
-}
-
-fn clone_pipe(stream: &PipeStream) -> Result<PipeStream, std::io::Error> {
-    stream
-        .duplicate()
-        .map_err(|error| std::io::Error::other(error.to_string()))
-}
-
-fn wake_listener(wake: &Arc<Mutex<Option<ActionWaker>>>) {
-    let listener = wake.lock().ok().and_then(|slot| slot.clone());
-    if let Some(listener) = listener {
-        listener();
     }
 }
 
 impl Drop for CandidateTransport {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = PipeStream::connect(&self.pipe_name, Duration::from_millis(100));
+        self.shared.stop.store(true, Ordering::Release);
+        self.shared.outbound.close();
+        if let Ok(active) = self.shared.active.lock() {
+            if let Some(stream) = active.as_ref() {
+                stream.shutdown();
+            }
+        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
+fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>) {
+    let Ok(mut current) = shared.active.lock() else {
+        return;
+    };
+    *current = Some(reader.clone());
+    drop(current);
+
+    let hello = UiMessage::Hello {
+        protocol_version: UI_PROTOCOL_VERSION,
+        client_id: client_id.to_owned(),
+    };
+    let Ok(hello) = encode_ui_message(&hello) else {
+        reader.shutdown();
+        clear_active(&shared);
+        return;
+    };
+    if write_frame_timeout(&mut reader, &hello, WRITE_TIMEOUT).is_err()
+        || shared.stop.load(Ordering::Acquire)
+    {
+        reader.shutdown();
+        clear_active(&shared);
+        return;
+    }
+
+    // Lock order matches send_snapshot: snapshot, then outbound queue. This
+    // makes the replay a precise boundary between old and newly published state.
+    if let Ok(latest) = shared.snapshot.lock() {
+        shared.outbound.reset_for_reconnect(latest.clone());
+    } else {
+        reader.shutdown();
+        clear_active(&shared);
+        return;
+    }
+
+    let writer_pipe = reader.clone();
+    let disconnected = Arc::new(AtomicBool::new(false));
+    let writer_shared = Arc::clone(&shared);
+    let writer_disconnected = Arc::clone(&disconnected);
+    let writer = thread::Builder::new()
+        .name("yivacy-candidate-writer".to_owned())
+        .spawn(move || {
+            run_writer(writer_pipe, writer_shared, writer_disconnected);
+        });
+
+    let Ok(writer) = writer else {
+        reader.shutdown();
+        clear_active(&shared);
+        return;
+    };
+
+    while !shared.stop.load(Ordering::Acquire) && !disconnected.load(Ordering::Acquire) {
+        let frame = match read_frame(&mut reader) {
+            Ok(Some(frame)) => frame,
+            Ok(None) | Err(_) => break,
+        };
+        let Ok(message) = decode_ui_message(&frame) else {
+            break;
+        };
+        match message {
+            UiMessage::Candidate(CandidateMessage::Action { action }) => {
+                let inserted = shared
+                    .actions
+                    .lock()
+                    .map(|mut queue| {
+                        if queue.len() == ACTION_QUEUE_CAPACITY {
+                            false
+                        } else {
+                            queue.push_back(action);
+                            true
+                        }
+                    })
+                    .unwrap_or(false);
+                if !inserted {
+                    // Preserve accepted actions; close this connection to make
+                    // overflow visible instead of silently replacing an action.
+                    break;
+                }
+                wake_owner(&shared);
+            }
+            UiMessage::Candidate(CandidateMessage::Viewport { viewport }) => {
+                let mut inserted = false;
+                if let Ok(mut queue) = shared.viewports.lock() {
+                    if let Some(index) = queue
+                        .iter()
+                        .position(|queued| queued.context_id == viewport.context_id)
+                    {
+                        queue.remove(index);
+                    } else if queue.len() == VIEWPORT_QUEUE_CAPACITY {
+                        queue.pop_front();
+                    }
+                    queue.push_back(viewport);
+                    inserted = true;
+                }
+                if inserted {
+                    wake_owner(&shared);
+                }
+            }
+            UiMessage::Hello { .. } | UiMessage::Candidate(_) => break,
+        }
+    }
+
+    disconnected.store(true, Ordering::Release);
+    shared.outbound.wake();
+    reader.shutdown();
+    let _ = writer.join();
+    clear_active(&shared);
+}
+
+fn run_writer(mut stream: PipeStream, shared: Arc<Shared>, disconnected: Arc<AtomicBool>) {
+    while let Some(message) = shared.outbound.pop(&shared.stop, &disconnected) {
+        let message = match message {
+            OutboundMessage::Snapshot(snapshot) => CandidateMessage::Snapshot {
+                snapshot: (*snapshot).clone(),
+            },
+            OutboundMessage::Intent(intent) => CandidateMessage::Intent { intent },
+        };
+        let encoded = encode_ui_message(&UiMessage::Candidate(message));
+        let Ok(encoded) = encoded else {
+            stream.shutdown();
+            disconnected.store(true, Ordering::Release);
+            shared.outbound.wake();
+            return;
+        };
+        if write_frame_timeout(&mut stream, &encoded, WRITE_TIMEOUT).is_err() {
+            disconnected.store(true, Ordering::Release);
+            shared.outbound.wake();
+            return;
+        }
+    }
+}
+
+fn clear_active(shared: &Shared) {
+    if let Ok(mut slot) = shared.active.lock() {
+        *slot = None;
+    }
+}
+
+fn wake_owner(shared: &Shared) {
+    let waker = shared.wake.lock().ok().and_then(|slot| slot.clone());
+    if let Some(waker) = waker {
+        waker();
+    }
+}
+
+fn wait_for_retry(stop: &AtomicBool) {
+    let deadline = std::time::Instant::now() + RECONNECT_DELAY;
+    while !stop.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn next_client_id() -> String {
+    static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "tsf-{:x}-{:x}",
+        std::process::id(),
+        NEXT_CLIENT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 #[cfg(test)]
+#[path = "transport/tests.rs"]
 mod tests;

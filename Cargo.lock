@@ -754,7 +754,6 @@ name = "yivacy-tsf"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "windows",
  "windows-core",
  "yivacy-dict",
@@ -787,6 +786,7 @@ name = "yivacy-winpipe"
 version = "0.1.0"
 dependencies = [
  "windows",
+ "yivacy-ipc",
 ]
 
 [[package]]

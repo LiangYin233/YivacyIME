@@ -10,8 +10,6 @@
 
 mod bridge;
 #[cfg(windows)]
-mod control;
-#[cfg(windows)]
 mod data;
 mod debug;
 
@@ -98,7 +96,7 @@ mod windows_tsf {
         encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
         CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION,
     };
-    use yivacy_winpipe::{read_frame, write_frame, PipeStream, UI_PIPE_NAME};
+    use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
     /// Stable CLSID used by the installer, registry, and COM class factory.
     pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);
@@ -394,12 +392,7 @@ mod windows_tsf {
             let Some(client) = engine.as_ref() else {
                 return;
             };
-            let mut health = client.health();
-            if !health.connected {
-                ensure_runtime_processes();
-                let _ = client.wait_connected(Duration::from_millis(400));
-                health = client.health();
-            }
+            let health = client.health();
             if connection_changed(self.generation.get(), health.generation, health.connected) {
                 if health.connected {
                     tsf_debug(&format!(
@@ -1581,11 +1574,11 @@ mod windows_tsf {
                     client_id: "tsf-control".to_owned(),
                 };
                 let payload = encode_ui_message(&hello).ok()?;
-                write_frame(&mut stream, &payload).ok()?;
+                write_frame_timeout(&mut stream, &payload, Duration::from_millis(120)).ok()?;
                 let message =
                     encode_ui_message(&UiMessage::Candidate(CandidateMessage::SettingsOpen))
                         .ok()?;
-                write_frame(&mut stream, &message).ok()?;
+                write_frame_timeout(&mut stream, &message, Duration::from_millis(120)).ok()?;
                 Some(())
             })
             .is_some();
@@ -1664,10 +1657,10 @@ mod windows_tsf {
         let Ok(payload) = encode_engine_request(&hello) else {
             return false;
         };
-        if write_frame(&mut stream, &payload).is_err() {
+        if write_frame_timeout(&mut stream, &payload, Duration::from_millis(100)).is_err() {
             return false;
         }
-        let Ok(Some(frame)) = read_frame(&mut stream) else {
+        let Ok(Some(frame)) = read_frame_timeout(&mut stream, Duration::from_millis(100)) else {
             return false;
         };
         matches!(
@@ -1729,7 +1722,6 @@ mod windows_tsf {
             module_path.display(),
             directory.display()
         ));
-        crate::control::start(directory);
         let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime-v1\0".encode_utf16().collect();
         let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
         let Ok(mutex) = mutex else {
@@ -1768,23 +1760,12 @@ mod windows_tsf {
                 .open(&log_path);
             let result = match (stdout, stderr) {
                 (Ok(stdout), Ok(stderr)) => {
-                    let runtime_config = crate::data::read_runtime_config(&logs_dir).ok().flatten();
                     let mut command = Command::new(&server_path);
                     command
                         .arg("--log")
                         .arg(&log_path)
                         .arg("--data-dir")
-                        .arg(logs_dir.as_path())
-                        .arg("--profile")
-                        .arg("pinyin");
-                    if let Some(config) = &runtime_config {
-                        command
-                            .arg("--config-generation")
-                            .arg(config.generation.to_string());
-                        for dictionary_id in &config.dictionary_ids {
-                            command.arg("--dictionary-id").arg(dictionary_id);
-                        }
-                    }
+                        .arg(logs_dir.as_path());
                     command
                         .current_dir(directory)
                         .stdin(Stdio::null())

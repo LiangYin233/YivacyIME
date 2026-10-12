@@ -7,7 +7,7 @@ import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 
 export function SystemPage() {
-  const { settings, update, refresh, applyRuntime, clearUserData, exportDiagnostics, showToast } = useSettings();
+  const { settings, update, refresh, applyRuntime, applyingRuntime, clearUserData, exportDiagnostics, showToast } = useSettings();
 
   return (
     <div className="page-stack">
@@ -39,7 +39,7 @@ export function SystemPage() {
         <div className="panel">
           <div className="panel-heading"><div><h2>诊断报告</h2></div></div>
           <p className="panel-note">导出的报告只包含版本、状态和错误码，不包含输入内容。</p>
-          <button className="primary-button full-button" id="apply-runtime" onClick={() => void applyRuntime()}>应用配置并重启引擎</button>
+          <button className="primary-button full-button" id="apply-runtime" disabled={applyingRuntime} onClick={() => void applyRuntime()}>{applyingRuntime ? "正在应用…" : "应用配置"}</button>
           <button className="secondary-button full-button" id="diagnostics-export" onClick={exportDiagnostics}>导出诊断报告 <DownloadOutlinedIcon fontSize="inherit" /></button>
         </div>
       </section>
@@ -48,7 +48,7 @@ export function SystemPage() {
         <div className="install-grid">
           <div className="install-item"><span className="status-icon green"><CheckCircleOutlinedIcon fontSize="inherit" /></span><div><span>当前 pack</span><strong>{settings.active_pack}</strong><small>已校验</small></div></div>
           <div className="install-item"><span className="status-icon green"><CheckCircleOutlinedIcon fontSize="inherit" /></span><div><span>Windows TSF</span><strong>{statusLabel(settings.tsf_status)}</strong><small>配置已生效</small></div></div>
-          <div className="install-item"><span className="status-icon blue"><ApiOutlinedIcon fontSize="inherit" /></span><div><span>协议版本</span><strong>Settings v1</strong><small>候选 v1 · 引擎 v1</small></div></div>
+          <div className="install-item"><span className="status-icon blue"><ApiOutlinedIcon fontSize="inherit" /></span><div><span>协议版本</span><strong>Settings v1</strong><small>候选 v2 · 引擎 v2</small></div></div>
         </div>
       </section>
       <section className="danger-zone">

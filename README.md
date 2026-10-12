@@ -26,7 +26,8 @@ src/                     # the product: three parts plus the shared contract
       yivacy-ffi/
   tsf/                   # Windows TSF bridge crate (yivacy_tsf.dll), crate root directly here
   ui/                    # candidate window (Tauri + Vite, its own cargo workspace)
-  shared/ipc/            # the only crate all three parts compile: candidate / settings / engine channels
+  shared/ipc/            # bounded candidate, settings and engine contracts
+  shared/winpipe/        # common Named Pipe framing, deadlines and cancellation
 tools/                   # development tools, not part of the product
   yivacy-cli/ yivacy-harness/ yivacy-harness-cli/ xtask/ dev/
 tests/fixtures/          # dictionary, harness and golden fixtures
@@ -34,7 +35,7 @@ artifacts/               # built product: the single runtime location (git-ignor
 build/                   # local scratch: packs, logs (git-ignored)
 ```
 
-`src/server` is a Windows process and host: it is a binary-only crate whose direct dependencies include the wire contract, the embeddable core, and the data/pack/learning assembly crates. The engine itself is the library `yivacy-engine`, rooted at `src/engine`: it is platform-neutral — no Windows API, transport, filesystem, or process lifecycle — so it runs, and is tested, without a host. Every algorithm crate under `src/engine/src/` is internal to the core composition, while server owns deployment and IPC adaptation. `src/engine`, `src/server` and `src/tsf` are members of the root cargo workspace; `src/ui` is a separate Tauri workspace. Only `src/shared/ipc` (package `yivacy-ipc`) is shared across the transport-facing product parts, and `cargo xtask check-boundaries` enforces these dependency roles.
+`src/server` is a Windows process and host: it is a binary-only crate whose direct dependencies include the wire contract, the embeddable core, and the data/pack/learning assembly crates. The engine itself is the library `yivacy-engine`, rooted at `src/engine`: it is platform-neutral — no Windows API, transport, filesystem, or process lifecycle — so it runs, and is tested, without a host. Every algorithm crate under `src/engine/src/` is internal to the core composition, while server owns deployment and IPC adaptation. `src/engine`, `src/server` and `src/tsf` are members of the root cargo workspace; `src/ui` is a separate Tauri workspace. The transport-facing product parts share `yivacy-ipc` for wire values and `yivacy-winpipe` for framed Named Pipe I/O; `cargo xtask check-boundaries` enforces their dependency roles.
 
 ## Commands
 
@@ -168,7 +169,7 @@ For diagnostics, the packaged binaries can still be run directly:
 .\artifacts\yivacy.exe engine status                     # is the server answering?
 ```
 
-The four files are self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the three channel protocol versions by reading them from `src/shared/ipc`, so a version bump shows up in the packaged product instead of drifting silently. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
+The four files are self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the channel protocol versions by reading them from `src/shared/ipc`, so a version bump shows up in the packaged product instead of drifting silently. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
 
 ## Three parts, three restart scopes
 
@@ -186,7 +187,13 @@ The Windows product is three processes and libraries that compile and restart in
 - `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, server pid and start time, the registered bridge DLL, the window process, the Named Pipe endpoints, and the backend's own status response.
 - `cargo run --package yivacy-cli -- engine status|stop` queries or stops the server over the engine Named Pipe.
 
-The TSF bridge starts the packaged engine server and candidate window from the registered DLL directory when the profile is activated. The TSF bridge and server use `\\.\pipe\YivacyIme.Engine.v1` for engine requests; the bridge and UI use `\\.\pipe\YivacyIme.Ui.v1` for candidate messages and runtime control. Both pipes use bounded length-prefixed JSON frames. The candidate window stays hidden until it receives a visible snapshot.
+The TSF bridge starts the packaged engine server and candidate window from the registered DLL directory when the profile is activated. The server listens on `\\.\pipe\YivacyIme.Engine.v2`: TSF clients use it for input, and the settings UI uses it directly to apply configuration. The single-instance UI listens on `\\.\pipe\YivacyIme.Ui.v2`, and each TSF text service connects to it independently. The UI routes candidate clicks and viewport reports back to the connection that owns the displayed context. Hidden snapshots and disconnections from other contexts leave the current candidate surface alone.
+
+Both pipes carry bounded length-prefixed JSON. Engine connections start with a versioned greeting and process one request/response at a time. An input request has one deadline covering lock acquisition, frame writes and frame reads; a failed exchange closes the connection before reconnecting. Candidate snapshots are sent on a background writer so a slow UI cannot block a TSF keyboard callback. The candidate window stays hidden until it receives a visible snapshot.
+
+Applying settings validates the requested dictionaries, saves the configuration, and replaces the engine host on its owning thread. The server assigns an increasing configuration generation. Failed validation preserves the running engine and saved settings. After a successful replacement, existing TSF connections must greet the new host and attach fresh sessions, using the same composition fallback as an engine restart. The server loads the saved configuration on startup; TSF launchers only provide its data directory.
+
+See [communication JSON examples](docs/communication-json.md) for both Named Pipe channels and the WebView/Rust bridge, with a [machine-readable example collection](docs/communication-json.json).
 
 When the server is unavailable, the bridge claims no keys: input passes to the host application, and a composition that was open is ended by inserting its pending pre-edit text verbatim.
 
@@ -207,10 +214,10 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 
 ## Dependency seams
 
-- `yivacy-ipc` is the only crate compiled by all three parts. It holds the candidate channel, the settings envelope, and the engine channel with their own protocol versions.
+- `yivacy-ipc` holds versioned wire values, pipe names and frame bounds. `yivacy-winpipe` provides the shared framing, I/O deadlines and cancellation used by all three parts.
 - `yivacy-engine` is the embeddable, platform-neutral input core: its public surface is `Engine`/`Session` plus core actions, snapshots, candidates, and learning traits. It does not depend on IPC, paths, pack files, SQLite, process control, or Windows APIs. The host loads a dictionary and creates one session per input context.
 - `yivacy-server` owns `src/server/src/engine_host`, the service-side composition layer. It loads data and packs, opens the learning store, owns all live sessions and client/context ownership, projects core snapshots onto `yivacy-ipc`, and controls ordered shutdown. Its Named Pipe transport is in `src/server/src/server.rs`; its tests live in `src/server/src/tests.rs`.
-- `yivacy-tsf` 编译时只依赖 `yivacy-ipc`；候选渲染通道只通过 `yivacy-ipc` 传输。设置窗口只链接 `yivacy-ipc`、`yivacy-data` 与 `yivacy-pack`，本地数据与词库管理不再经过输入法核心。
+- `yivacy-tsf` links the wire contract and pipe transport while keeping algorithm state in the server. The settings window links IPC, pipe transport and local data tools; runtime configuration goes directly to the server.
 - `yivacy-ipc` is an adapter contract: internal `Snapshot`/`Action` values are converted to `SessionView`/`EngineAction` in the server host, so the core does not know the wire format.
 - `cargo xtask check-boundaries` verifies that the core facade only links its runtime/type dependencies, the server links the explicit host-assembly crates, the window links only IPC and data tools, the server stays a binary, and the core remains platform-neutral.
 

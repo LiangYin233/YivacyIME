@@ -60,6 +60,7 @@ export type SettingsContextValue = {
   setActiveSection: (section: SettingsSection) => void;
   refresh: () => Promise<void>;
   applyRuntime: () => Promise<void>;
+  applyingRuntime: boolean;
   update: (
     command: string,
     args: Record<string, unknown>,
@@ -80,6 +81,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [activeSection, setActiveSection] = useState<SettingsSection>("overview");
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
+  const applyInFlight = useRef(false);
+  const [applyingRuntime, setApplyingRuntime] = useState(false);
 
   useEffect(() => persistSettings(settings), [settings]);
 
@@ -98,24 +101,32 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const applyRuntime = useCallback(async () => {
     if (!hasTauri) {
-      showToast("浏览器预览模式不执行引擎重启");
+      showToast("请在应用中应用配置");
       return;
     }
-    const result = await invokeSettings<{ accepted: boolean; generation: number; status: string }>(
-      "settings_apply_runtime",
-      {
-        request: {
-          profile_id: settings.profile_id,
-          dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
-          learning_enabled: settings.learning_enabled,
-          log_level: settings.log_level,
+    if (applyInFlight.current) return;
+    applyInFlight.current = true;
+    setApplyingRuntime(true);
+    try {
+      const result = await invokeSettings<{ accepted: boolean; generation: number; status: string }>(
+        "settings_apply_runtime",
+        {
+          request: {
+            profile_id: settings.profile_id,
+            dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
+            learning_enabled: settings.learning_enabled,
+            log_level: settings.log_level,
+          },
         },
-      },
-      (message) => showToast(message, "error"),
-    );
-    if (!result) return;
-    await refresh();
-    showToast(result.accepted ? "配置已提交，engine 已重启" : "engine 重启未完成", result.accepted ? "success" : "error");
+        (message) => showToast(message, "error"),
+      );
+      if (!result) return;
+      await refresh();
+      showToast(result.accepted ? "配置已应用" : "配置应用失败", result.accepted ? "success" : "error");
+    } finally {
+      applyInFlight.current = false;
+      setApplyingRuntime(false);
+    }
   }, [settings.profile_id, settings.dictionaries, settings.learning_enabled, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
@@ -166,8 +177,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [settings.engine_status, settings.tsf_status, settings.profile_id, showToast]);
 
   const value = useMemo<SettingsContextValue>(
-    () => ({ settings, activeSection, setActiveSection, refresh, applyRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast }),
-    [settings, activeSection, refresh, applyRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast],
+    () => ({ settings, activeSection, setActiveSection, refresh, applyRuntime, applyingRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast }),
+    [settings, activeSection, refresh, applyRuntime, applyingRuntime, update, clearUserData, exportUserData, exportDiagnostics, toast, showToast],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

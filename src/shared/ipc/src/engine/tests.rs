@@ -36,6 +36,29 @@ fn request_and_response_frames_round_trip() {
 }
 
 #[test]
+fn runtime_settings_use_the_engine_request_response_channel() {
+    let config = RuntimeConfig {
+        profile_id: "pinyin".into(),
+        dictionary_ids: vec!["custom-1".into()],
+        learning_enabled: false,
+        log_level: "warn".into(),
+    };
+    let request = EngineRequest::Apply(config.clone());
+    assert_eq!(
+        decode_engine_request(&encode_engine_request(&request).unwrap()).unwrap(),
+        request
+    );
+    let response = EngineResponse::Applied { generation: 2 };
+    assert_eq!(
+        decode_engine_response(&encode_engine_response(&response).unwrap()).unwrap(),
+        response
+    );
+    let mut invalid = config;
+    invalid.dictionary_ids = vec!["../outside".into()];
+    assert!(encode_engine_request(&EngineRequest::Apply(invalid)).is_err());
+}
+
+#[test]
 fn hello_and_status_frames_round_trip() {
     let hello = EngineRequest::Hello(HelloRequest {
         protocol_version: ENGINE_PROTOCOL_VERSION,
@@ -50,6 +73,7 @@ fn hello_and_status_frames_round_trip() {
             engine_build: "0.1.0".to_owned(),
             started_ms: 42,
             protocol_version: ENGINE_PROTOCOL_VERSION,
+            config_generation: 0,
             profile_id: "pinyin".to_owned(),
             pack_id: None,
             dictionary_size: 12,

@@ -5,7 +5,7 @@
 //! only read, and [`Backend::shutdown`] is the only teardown. There is no
 //! registry and no ambient lookup: exactly one front end owns exactly one value
 //! on exactly one thread, and reconfiguring the engine means replacing that
-//! value — a restart — rather than mutating it in place.
+//! value on the host thread.
 //!
 //! Nothing here performs transport I/O, spawns a thread, or calls a platform API, so
 //! the whole composition is testable without a transport.
@@ -14,10 +14,13 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use yivacy_data::DataRoot;
+use yivacy_data::{DataRoot, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_engine::{Engine, ErrorCode, YivacyError};
-use yivacy_ipc::engine::{EngineRequest, EngineResponse, EngineStatus};
+use yivacy_ipc::engine::{
+    error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
+    StatusResponse,
+};
 use yivacy_user::{LearningSinkAdapter, LearningStore};
 
 use super::host::{ConnectionId, EngineHost};
@@ -38,6 +41,7 @@ pub struct BackendOptions {
     pub dictionary_ids: Vec<String>,
     /// Generation of the settings runtime configuration this backend serves.
     pub config_generation: u64,
+    pub learning_enabled: bool,
     /// Build string this backend reports over the engine protocol.
     pub engine_build: String,
 }
@@ -50,6 +54,7 @@ impl Default for BackendOptions {
             data_dir: None,
             dictionary_ids: Vec::new(),
             config_generation: 0,
+            learning_enabled: true,
             engine_build: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
@@ -86,6 +91,8 @@ pub struct Backend {
     host: EngineHost,
     learning: Option<Arc<LearningSinkAdapter>>,
     config_generation: u64,
+    root: DataRoot,
+    options: BackendOptions,
 }
 
 impl Backend {
@@ -102,7 +109,10 @@ impl Backend {
         let dictionary = load_dictionary(&options, &root)?;
         let mut engine = Engine::with_dictionary(dictionary);
         // The state keeps its own handle on the sink, so teardown can drain it.
-        let learning = open_learning(&root, &options.profile_id);
+        let learning = options
+            .learning_enabled
+            .then(|| open_learning(&root, &options.profile_id))
+            .flatten();
         if let Some(sink) = &learning {
             engine = engine.with_learning_sink(Arc::clone(sink));
         }
@@ -110,11 +120,13 @@ impl Backend {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
         });
-        let host = EngineHost::new(engine, options.profile_id, pack_id, options.engine_build);
+        let host = EngineHost::new(engine, &options.profile_id, pack_id, &options.engine_build);
         Ok(Self {
             host,
             learning,
             config_generation: options.config_generation,
+            root,
+            options,
         })
     }
 
@@ -122,7 +134,65 @@ impl Backend {
     ///
     /// This is the only way to change the state.
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
-        self.host.handle(connection, request)
+        if !matches!(request, EngineRequest::Hello(_)) && !self.host.has_client(connection) {
+            return failure(error_code::HELLO_REQUIRED);
+        }
+        match request {
+            EngineRequest::Apply(config) => self.apply(config),
+            EngineRequest::Status => EngineResponse::Status(StatusResponse {
+                status: self.status(),
+            }),
+            other => self.host.handle(connection, other),
+        }
+    }
+
+    fn apply(&mut self, config: RuntimeConfig) -> EngineResponse {
+        if config.validate().is_err() {
+            return failure(error_code::INVALID_INPUT);
+        }
+        let Some(generation) = self.config_generation.checked_add(1) else {
+            return failure(error_code::RESOURCE_LIMIT);
+        };
+        let options = BackendOptions {
+            profile_id: config.profile_id.clone(),
+            dictionary_ids: config.dictionary_ids.clone(),
+            pack: None,
+            config_generation: generation,
+            learning_enabled: config.learning_enabled,
+            ..self.options.clone()
+        };
+        // Build and validate before touching either live sessions or persisted settings.
+        let dictionary = match load_dictionary(&options, &self.root) {
+            Ok(dictionary) => dictionary,
+            Err(BackendError::Dictionary(code)) => return failure(code),
+            Err(_) => return failure(error_code::INTERNAL),
+        };
+        let stored = StoredConfig {
+            protocol_version: RUNTIME_CONFIG_VERSION,
+            generation,
+            profile_id: config.profile_id,
+            dictionary_ids: config.dictionary_ids,
+            learning_enabled: config.learning_enabled,
+            log_level: config.log_level,
+        };
+        if self.root.write_runtime_config(&stored).is_err() {
+            return failure(error_code::INTERNAL);
+        }
+        if self.learning.is_none() && options.learning_enabled {
+            self.learning = open_learning(&self.root, &options.profile_id);
+        }
+        let mut engine = Engine::with_dictionary(dictionary);
+        if options.learning_enabled {
+            if let Some(sink) = &self.learning {
+                engine = engine.with_learning_sink(Arc::clone(sink));
+            }
+        }
+        self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_build);
+        self.options = options;
+        self.config_generation = generation;
+        // Old connections must greet again. This uses the same reconnection path
+        // as a process restart, including ending pending TSF compositions.
+        EngineResponse::Applied { generation }
     }
 
     /// Releases sessions owned by a disconnected Named Pipe client.
@@ -136,15 +206,14 @@ impl Backend {
     /// pack, dictionary size, session count and clients, so a front end never
     /// needs a second set of accessors that could drift from it.
     pub fn status(&self) -> EngineStatus {
-        self.host.status()
+        let mut status = self.host.status();
+        status.config_generation = self.config_generation;
+        status
     }
 
     /// Settings generation this state was created for.
     ///
-    /// Reconfiguration is a restart, so the generation is fixed at [`Self::open`]
-    /// and is how a front end tells which configuration is actually live. It is
-    /// deliberately not part of `EngineStatus`: that contract describes the
-    /// running engine, not the settings that produced it.
+    /// Each successful configuration replacement advances this value.
     pub fn config_generation(&self) -> u64 {
         self.config_generation
     }
@@ -168,6 +237,13 @@ impl Backend {
             learning,
         }
     }
+}
+
+fn failure(code: u32) -> EngineResponse {
+    EngineResponse::Error(ErrorResponse {
+        context_id: None,
+        code,
+    })
 }
 
 /// How the learning queue was left by [`Backend::shutdown`].

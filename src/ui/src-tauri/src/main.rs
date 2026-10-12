@@ -1,15 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::sync::mpsc;
+mod candidate_pipe;
+
+use candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
 use std::sync::{Arc, Mutex};
-#[cfg(windows)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
-    WindowEvent,};
+    WindowEvent,
+};
 #[cfg(windows)]
 fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::core::PCWSTR;
@@ -46,11 +48,15 @@ fn ui_debug(message: &str) {
     }
 }
 use yivacy_data::DataRoot;
-use yivacy_ipc::{
-    decode_ui_message, encode_ui_message, CandidateAction, CandidateMessage, CandidateSnapshot,
-    CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION, CANDIDATE_SURFACE_MAX_WIDTH_PX,
+use yivacy_ipc::engine::{
+    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
+    RuntimeConfig, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
 };
-use yivacy_winpipe::{read_frame, write_frame, PipeStream, UI_PIPE_NAME};
+use yivacy_ipc::{
+    CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
+    CANDIDATE_SURFACE_MAX_WIDTH_PX,
+};
+use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct DictionaryItem {
@@ -116,19 +122,18 @@ impl SettingsStateStore {
 fn default_settings() -> SettingsState {
     let root = DataRoot::default_for_current_user();
     let _ = root.ensure_layout();
-    let enabled_ids = root
+    let config = root
         .read_runtime_config()
         .ok()
         .flatten()
-        .map(|config| config.dictionary_ids)
         .unwrap_or_default();
-    let dictionaries = discover_imported_dictionaries(&root, &enabled_ids);
+    let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
     SettingsState {
-        profile_id: "pinyin".to_owned(),
+        profile_id: config.profile_id,
         shortcut: "Ctrl + Space".to_owned(),
-        learning_enabled: true,
+        learning_enabled: config.learning_enabled,
         data_dir: root.path().to_string_lossy().into_owned(),
-        log_level: "warn".to_owned(),
+        log_level: config.log_level,
         active_pack: "暂无启用词库".to_owned(),
         engine_status: "running".to_owned(),
         tsf_status: "registered".to_owned(),
@@ -186,13 +191,7 @@ struct UiError {
     code: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-struct ApplyRuntimeRequest {
-    profile_id: String,
-    dictionary_ids: Vec<String>,
-    learning_enabled: bool,
-    log_level: String,
-}
+type ApplyRuntimeRequest = RuntimeConfig;
 
 #[derive(Clone, Debug, Serialize)]
 struct RuntimeApplyResult {
@@ -201,37 +200,67 @@ struct RuntimeApplyResult {
     status: String,
 }
 
-fn send_runtime_control(
-    request: yivacy_ipc::runtime_control::ControlRequest,
-) -> Result<yivacy_ipc::runtime_control::ControlResponse, UiError> {
-    let mut stream = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(500)).map_err(|_| UiError {
-        code: "tsf_control_unavailable".to_owned(),
-    })?;
-    let hello = UiMessage::Hello {
-        protocol_version: UI_PROTOCOL_VERSION,
-        client_id: "settings-ui".to_owned(),
-    };
-    let hello = encode_ui_message(&hello).map_err(|_| UiError {
-        code: "tsf_control_write_failed".to_owned(),
-    })?;
-    write_frame(&mut stream, &hello).map_err(|_| UiError {
-        code: "tsf_control_write_failed".to_owned(),
-    })?;
-    let message = encode_ui_message(&UiMessage::Control(request)).map_err(|_| UiError {
+fn apply_runtime(config: RuntimeConfig) -> Result<u64, UiError> {
+    config.validate().map_err(|_| UiError {
         code: "invalid_runtime_config".to_owned(),
     })?;
-    write_frame(&mut stream, &message).map_err(|_| UiError {
-        code: "tsf_control_write_failed".to_owned(),
-    })?;
-    let response = read_frame(&mut stream)
-        .map_err(|_| UiError { code: "tsf_control_read_failed".to_owned() })?
-        .ok_or_else(|| UiError { code: "tsf_control_invalid_response".to_owned() })?;
-    match decode_ui_message(&response).map_err(|_| UiError {
-        code: "tsf_control_invalid_response".to_owned(),
-    })? {
-        UiMessage::ControlResult(response) => Ok(response),
-        _ => Err(UiError { code: "tsf_control_invalid_response".to_owned() }),
+    let mut stream =
+        PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500)).map_err(|_| UiError {
+            code: "engine_unavailable".to_owned(),
+        })?;
+    let hello = EngineRequest::Hello(HelloRequest {
+        protocol_version: ENGINE_PROTOCOL_VERSION,
+        client_id: "settings-ui".to_owned(),
+        client_build: env!("CARGO_PKG_VERSION").to_owned(),
+    });
+    match engine_exchange(&mut stream, &hello, Duration::from_secs(2))? {
+        EngineResponse::Hello(hello) if hello.protocol_version == ENGINE_PROTOCOL_VERSION => {}
+        _ => {
+            return Err(UiError {
+                code: "engine_protocol_mismatch".to_owned(),
+            })
+        }
     }
+    match engine_exchange(
+        &mut stream,
+        &EngineRequest::Apply(config),
+        Duration::from_secs(10),
+    )? {
+        EngineResponse::Applied { generation } => Ok(generation),
+        EngineResponse::Error(error) => Err(UiError {
+            code: format!("engine_apply_{}", error.code),
+        }),
+        _ => Err(UiError {
+            code: "engine_invalid_response".to_owned(),
+        }),
+    }
+}
+
+fn engine_exchange(
+    stream: &mut PipeStream,
+    request: &EngineRequest,
+    timeout: Duration,
+) -> Result<EngineResponse, UiError> {
+    let payload = encode_engine_request(request).map_err(|_| UiError {
+        code: "engine_invalid_request".to_owned(),
+    })?;
+    let deadline = std::time::Instant::now() + timeout;
+    write_frame_timeout(stream, &payload, timeout).map_err(|_| UiError {
+        code: "engine_write_failed".to_owned(),
+    })?;
+    let bytes = read_frame_timeout(
+        stream,
+        deadline.saturating_duration_since(std::time::Instant::now()),
+    )
+    .map_err(|_| UiError {
+        code: "engine_read_failed".to_owned(),
+    })?
+    .ok_or_else(|| UiError {
+        code: "engine_disconnected".to_owned(),
+    })?;
+    decode_engine_response(&bytes).map_err(|_| UiError {
+        code: "engine_invalid_response".to_owned(),
+    })
 }
 
 #[tauri::command]
@@ -239,7 +268,13 @@ async fn settings_apply_runtime(
     settings: State<'_, SettingsStateStore>,
     request: ApplyRuntimeRequest,
 ) -> Result<RuntimeApplyResult, UiError> {
-    let state = settings.update(|state| {
+    let config = request.clone();
+    let generation = tauri::async_runtime::spawn_blocking(move || apply_runtime(config))
+        .await
+        .map_err(|_| UiError {
+            code: "engine_apply_task_failed".to_owned(),
+        })??;
+    settings.update(|state| {
         state.profile_id = request.profile_id.clone();
         state.learning_enabled = request.learning_enabled;
         state.log_level = request.log_level.clone();
@@ -247,47 +282,16 @@ async fn settings_apply_runtime(
             dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id);
         }
     })?;
-    let generation = state.dictionaries.iter().filter(|item| item.enabled).count() as u64
-        + state.user_entries.len() as u64
-        + 1;
-    let command = yivacy_ipc::runtime_control::ControlCommand::Apply {
-        request_id: format!("ui-{generation}"),
-        config: yivacy_ipc::runtime_control::RuntimeConfig {
-            generation,
-            profile_id: state.profile_id.clone(),
-            dictionary_ids: request.dictionary_ids,
-            learning_enabled: state.learning_enabled,
-            log_level: state.log_level.clone(),
-        },
-    };
-    let response = tauri::async_runtime::spawn_blocking(move || {
-        send_runtime_control(yivacy_ipc::runtime_control::ControlRequest {
-            protocol_version: yivacy_ipc::runtime_control::CONTROL_PROTOCOL_VERSION,
-            command,
-        })
-    })
-    .await
-    .map_err(|_| UiError {
-        code: "tsf_control_task_failed".to_owned(),
-    })??;
     Ok(RuntimeApplyResult {
-        accepted: matches!(
-            response.status,
-            yivacy_ipc::runtime_control::ControlStatus::Accepted
-                | yivacy_ipc::runtime_control::ControlStatus::Starting
-                | yivacy_ipc::runtime_control::ControlStatus::Ready
-        ),
-        generation: response.generation,
-        status: format!("{:?}", response.status).to_lowercase(),
+        accepted: true,
+        generation,
+        status: "ready".to_owned(),
     })
 }
 
-
 #[derive(Clone, Default)]
 struct CandidateState {
-    snapshot: Arc<Mutex<Option<CandidateSnapshot>>>,
-    /// Sender for the live candidate connection, or `None` while it is down.
-    outbound: Arc<Mutex<Option<mpsc::Sender<UiMessage>>>>,
+    routing: Arc<Mutex<CandidateRouting>>,
 }
 
 #[derive(Clone, Default)]
@@ -393,11 +397,9 @@ fn settings_import_dictionary(
     let mut serial = 1u64;
     let (id, target) = loop {
         let candidate_id = format!("import-{serial}");
-        let candidate_target = root
-            .dictionary_pack(&candidate_id)
-            .map_err(|_| UiError {
-                code: "invalid_dictionary_id".to_owned(),
-            })?;
+        let candidate_target = root.dictionary_pack(&candidate_id).map_err(|_| UiError {
+            code: "invalid_dictionary_id".to_owned(),
+        })?;
         if !candidate_target.is_file() {
             break (candidate_id, candidate_target);
         }
@@ -505,9 +507,9 @@ fn get_candidate_snapshot(
     state: State<'_, CandidateState>,
 ) -> Result<Option<CandidateSnapshot>, UiError> {
     state
-        .snapshot
+        .routing
         .lock()
-        .map(|snapshot| snapshot.clone())
+        .map(|routing| routing.snapshot().cloned())
         .map_err(|_| UiError {
             code: "state_lock".to_owned(),
         })
@@ -525,9 +527,13 @@ fn candidate_content_size(
     })?;
     let width = width.clamp(260, u32::from(CANDIDATE_SURFACE_MAX_WIDTH_PX) + 2);
     let requested_height = height.clamp(42, 360);
-    let height = *metrics.0.lock().map_err(|_| UiError {
-        code: "candidate_metrics_lock".to_owned(),
-    })?.get_or_insert(requested_height);
+    let height = *metrics
+        .0
+        .lock()
+        .map_err(|_| UiError {
+            code: "candidate_metrics_lock".to_owned(),
+        })?
+        .get_or_insert(requested_height);
     let scale = window.scale_factor().unwrap_or(1.0);
     let physical_width = (f64::from(width) * scale).round() as u32;
     let physical_height = (f64::from(height) * scale).round() as u32;
@@ -538,7 +544,6 @@ fn candidate_content_size(
         })
 }
 
-
 #[tauri::command]
 fn candidate_action(
     state: State<'_, CandidateState>,
@@ -547,37 +552,6 @@ fn candidate_action(
     action.validate().map_err(|error| UiError {
         code: format!("{error:?}"),
     })?;
-    let snapshot = state
-        .snapshot
-        .lock()
-        .map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })?
-        .clone();
-    let Some(snapshot) = snapshot else {
-        return Err(UiError {
-            code: "stale_candidate_action".to_owned(),
-        });
-    };
-    if snapshot.context_id != action_context(&action)
-        || snapshot.revision != action_revision(&action)
-        || !snapshot.visible
-    {
-        return Err(UiError {
-            code: "stale_candidate_action".to_owned(),
-        });
-    }
-    if let CandidateAction::Select { candidate_id, .. } = &action {
-        if !snapshot
-            .candidates
-            .iter()
-            .any(|candidate| candidate.id == *candidate_id)
-        {
-            return Err(UiError {
-                code: "candidate_id_not_in_snapshot".to_owned(),
-            });
-        }
-    }
     send_candidate_message(&state, CandidateMessage::Action { action })
 }
 
@@ -601,147 +575,124 @@ fn send_candidate_message(
     state: &CandidateState,
     message: CandidateMessage,
 ) -> Result<(), UiError> {
-    let sender = state
-        .outbound
+    state
+        .routing
         .lock()
         .map_err(|_| UiError {
             code: "state_lock".to_owned(),
         })?
-        .clone();
-    match sender {
-        Some(sender) => sender
-            .send(UiMessage::Candidate(message))
-            .map_err(|_| UiError {
-            code: "candidate_channel_closed".to_owned(),
-        }),
-        None => Err(UiError {
-            code: "candidate_channel_unavailable".to_owned(),
-        }),
-    }
+        .send_candidate_message(message)
+        .map_err(|error| UiError {
+            code: match error {
+                RoutingError::Invalid => "candidate_message_invalid",
+                RoutingError::Unavailable => "candidate_channel_unavailable",
+                RoutingError::Stale => "stale_candidate_action",
+                RoutingError::Full => "candidate_channel_full",
+                RoutingError::Disconnected => "candidate_channel_closed",
+            }
+            .to_owned(),
+        })
 }
 
-/// Budget for the initial UI pipe connect.
 #[cfg(windows)]
-const CANDIDATE_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
-#[cfg(windows)]
-const CANDIDATE_RECONNECT_INTERVAL: Duration = Duration::from_millis(250);
-
-#[cfg(windows)]
-fn start_candidate_client(app: AppHandle, state: CandidateState) {
-    std::thread::Builder::new()
-        .name("yivacy-ui-pipe".to_owned())
-        .spawn(move || loop {
-            let Some(mut stream) = connect_ui_pipe() else {
-                std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
-                continue;
-            };
-            let hello = UiMessage::Hello {
-                protocol_version: UI_PROTOCOL_VERSION,
-                client_id: "candidate-ui".to_owned(),
-            };
-            let Ok(payload) = encode_ui_message(&hello) else { continue };
-            if write_frame(&mut stream, &payload).is_err() {
-                std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
-                continue;
-            }
-            let (sender, receiver) = mpsc::channel::<UiMessage>();
-            if let Ok(mut slot) = state.outbound.lock() {
-                *slot = Some(sender);
-            }
-            let writer_stream = match stream.duplicate() {
-                Ok(stream) => stream,
-                Err(_) => {
-                    if let Ok(mut slot) = state.outbound.lock() {
-                        *slot = None;
-                    }
-                    continue;
-                }
-            };
-            let writer = std::thread::spawn(move || {
-                let mut writer_stream = writer_stream;
-                while let Ok(message) = receiver.recv() {
-                    let Ok(payload) = encode_ui_message(&message) else { break };
-                    if write_frame(&mut writer_stream, &payload).is_err() {
-                        break;
-                    }
-                }
-            });
-
-            loop {
-                let message = match read_frame(&mut stream)
-                    .ok()
-                    .flatten()
-                    .and_then(|frame| decode_ui_message(&frame).ok())
-                {
-                    Some(message) => message,
-                    None => break,
-                };
-                match message {
-                    UiMessage::Candidate(message) => apply_candidate_message(&app, &state, message),
-                    UiMessage::ControlResult(_) | UiMessage::Hello { .. } | UiMessage::Control(_) => {}
-                }
-            }
-            if let Ok(mut slot) = state.outbound.lock() {
-                *slot = None;
-            }
-            drop(stream);
-            let _ = writer.join();
-            std::thread::sleep(CANDIDATE_RECONNECT_INTERVAL);
-        })
-        .ok();
+fn start_candidate_server(app: AppHandle, state: CandidateState) {
+    let target = app.clone();
+    let current = state.clone();
+    if let Err(error) = candidate_pipe::start_listener(UI_PIPE_NAME, move |event| {
+        route_candidate_event(&target, &current, event);
+    }) {
+        ui_debug(&format!("candidate listener failed: {error}"));
+    }
 }
 
 #[cfg(not(windows))]
-fn start_candidate_client(_app: AppHandle, _state: CandidateState) {}
+fn start_candidate_server(_app: AppHandle, _state: CandidateState) {}
 
 #[cfg(windows)]
-fn connect_ui_pipe() -> Option<PipeStream> {
-    PipeStream::connect(UI_PIPE_NAME, CANDIDATE_CONNECT_TIMEOUT).ok()
-}
-
-/// Applies one pushed frame to the window.
-#[cfg(windows)]
-fn apply_candidate_message(app: &AppHandle, state: &CandidateState, message: CandidateMessage) {
-    match message {
-        CandidateMessage::Snapshot { snapshot } => {
+fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: CandidatePipeEvent) {
+    match event {
+        CandidatePipeEvent::Connected { peer } => {
             let target = app.clone();
             let current = state.clone();
             let _ = app.run_on_main_thread(move || {
-                if let Err(error) = set_candidate_snapshot_inner(&target, &current, snapshot) {
-                    ui_debug(&format!("snapshot apply failed {}", error.code));
+                let cleared = current
+                    .routing
+                    .lock()
+                    .map(|mut routing| routing.connected(&peer))
+                    .unwrap_or(false);
+                if cleared {
+                    if let Some(window) = target.get_webview_window("candidate") {
+                        let _ = window.hide();
+                    }
                 }
             });
         }
-        CandidateMessage::Intent { intent } => {
-            let _ = app.emit("candidate-intent", intent);
-        }
-        CandidateMessage::SettingsOpen => {
+        CandidatePipeEvent::Message { peer, message } => match message {
+            CandidateMessage::Snapshot { snapshot } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let result = current
+                        .routing
+                        .lock()
+                        .map(|mut routing| routing.apply_snapshot(&peer, snapshot.clone()))
+                        .unwrap_or(Err(RoutingError::Disconnected));
+                    match result {
+                        Ok(true) => {
+                            if let Err(error) = render_candidate_snapshot(&target, &snapshot) {
+                                ui_debug(&format!("snapshot apply failed {}", error.code));
+                            }
+                        }
+                        Ok(false) | Err(RoutingError::Stale) => {}
+                        Err(error) => ui_debug(&format!("snapshot rejected {error:?}")),
+                    }
+                });
+            }
+            CandidateMessage::Intent { intent } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let accepted = current
+                        .routing
+                        .lock()
+                        .map(|routing| routing.accepts_intent(&peer, &intent))
+                        .unwrap_or(false);
+                    if accepted {
+                        let _ = target.emit("candidate-intent", intent);
+                    }
+                });
+            }
+            CandidateMessage::SettingsOpen => {
+                let target = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Err(error) = show_settings_window(&target) {
+                        ui_debug(&format!("settings signal failed {}", error.code));
+                    }
+                });
+            }
+            CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
+        },
+        CandidatePipeEvent::Disconnected {
+            connection,
+            client_id,
+        } => {
             let target = app.clone();
+            let current = state.clone();
             let _ = app.run_on_main_thread(move || {
-                if let Err(error) = show_settings_window(&target) {
-                    ui_debug(&format!("settings signal failed {}", error.code));
+                let cleared = current
+                    .routing
+                    .lock()
+                    .map(|mut routing| routing.disconnected(connection, &client_id))
+                    .unwrap_or(false);
+                if cleared {
+                    if let Some(window) = target.get_webview_window("candidate") {
+                        let _ = window.hide();
+                    }
                 }
             });
         }
-        // The bridge only pushes snapshots, intents, and the settings signal.
-        CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
     }
 }
-
-fn action_context(action: &CandidateAction) -> &str {
-    match action {
-        CandidateAction::Select { context_id, .. }
-        | CandidateAction::Cancel { context_id, .. } => context_id,
-    }
-}
-
-fn action_revision(action: &CandidateAction) -> u64 {
-    match action {
-        CandidateAction::Select { revision, .. }
-        | CandidateAction::Cancel { revision, .. } => *revision,
-    }
-}
-
 fn position_window(
     window: &WebviewWindow,
     anchor: ScreenRect,
@@ -768,21 +719,26 @@ fn set_candidate_snapshot_inner(
     state: &CandidateState,
     snapshot: CandidateSnapshot,
 ) -> Result<(), UiError> {
-    snapshot.validate().map_err(|error| UiError {
-        code: format!("{error:?}"),
-    })?;
-    {
-        let mut current = state.snapshot.lock().map_err(|_| UiError {
+    state
+        .routing
+        .lock()
+        .map_err(|_| UiError {
             code: "state_lock".to_owned(),
+        })?
+        .set_local_snapshot(snapshot.clone())
+        .map_err(|error| UiError {
+            code: format!("{error:?}"),
         })?;
-        *current = Some(snapshot.clone());
-    }
+    render_candidate_snapshot(app, &snapshot)
+}
+
+fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> Result<(), UiError> {
     let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
         code: "candidate_window_missing".to_owned(),
     })?;
     position_window(&window, snapshot.anchor, snapshot.candidates.len())?;
     window
-        .emit("candidate-snapshot", &snapshot)
+        .emit("candidate-snapshot", snapshot)
         .map_err(|_| UiError {
             code: "snapshot_emit_failed".to_owned(),
         })?;
@@ -916,8 +872,8 @@ fn main() {
             } else if let Some(window) = app.get_webview_window("candidate") {
                 window.hide()?;
             }
-            if !preview_mode && !settings_mode {
-                start_candidate_client(app.handle().clone(), state);
+            if !preview_mode {
+                start_candidate_server(app.handle().clone(), state);
             }
             Ok(())
         })

@@ -1,11 +1,10 @@
-//! Multiplexed UI channel shared by candidate rendering and runtime control.
+//! Candidate-window channel between the TSF bridge and UI.
 
 use crate::candidate::CandidateMessage;
-use crate::runtime_control::{ControlRequest, ControlResponse};
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
-pub const UI_PROTOCOL_VERSION: u16 = 1;
+pub const UI_PROTOCOL_VERSION: u16 = 2;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "channel", content = "payload", rename_all = "snake_case")]
@@ -15,8 +14,6 @@ pub enum UiMessage {
         client_id: String,
     },
     Candidate(CandidateMessage),
-    Control(ControlRequest),
-    ControlResult(ControlResponse),
 }
 
 impl UiMessage {
@@ -36,17 +33,6 @@ impl UiMessage {
                 Ok(())
             }
             Self::Candidate(message) => message.validate(),
-            Self::Control(request) => request.validate(),
-            Self::ControlResult(response) => {
-                if response.protocol_version != crate::runtime_control::CONTROL_PROTOCOL_VERSION
-                    || response.request_id.is_empty()
-                    || response.request_id.len() > crate::MAX_REQUEST_ID_BYTES
-                    || !crate::validate_identifier(&response.request_id)
-                {
-                    return Err(ProtocolErrorCode::InvalidRequest);
-                }
-                Ok(())
-            }
         }
     }
 }

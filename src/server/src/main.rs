@@ -29,7 +29,7 @@ const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
 /// Stable per-user process mutex: all launch paths share one engine server.
-const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v1";
+const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v2";
 
 struct Options {
     pipe_name: String,
@@ -114,7 +114,16 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
 
 #[cfg(windows)]
 fn run(options: Options) -> ExitCode {
-    let _server_mutex = match ProcessMutex::acquire(SERVER_MUTEX_NAME) {
+    // Custom endpoints used by diagnostics/tests own a separate instance.
+    let mutex_name = if options.pipe_name == ENGINE_PIPE_NAME {
+        SERVER_MUTEX_NAME.to_owned()
+    } else {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        options.pipe_name.hash(&mut hash);
+        format!("{SERVER_MUTEX_NAME}-{:016x}", hash.finish())
+    };
+    let _server_mutex = match ProcessMutex::acquire(&mutex_name) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
             eprintln!("yivacy-server: another server instance is already running");
@@ -131,14 +140,39 @@ fn run(options: Options) -> ExitCode {
         pipe_name: options.pipe_name,
         log_path: options.log,
     };
-    let backend = match Backend::open(BackendOptions {
+    let mut backend_options = BackendOptions {
         profile_id: options.profile,
         pack: options.pack,
         data_dir: options.data_dir,
         dictionary_ids: options.dictionary_ids,
         config_generation: options.config_generation,
         ..BackendOptions::default()
-    }) {
+    };
+    // The server owns persisted runtime settings; launchers only name the data root.
+    if backend_options.pack.is_none()
+        && backend_options.dictionary_ids.is_empty()
+        && backend_options.config_generation == 0
+    {
+        let root = backend_options
+            .data_dir
+            .as_ref()
+            .and_then(|path| yivacy_data::DataRoot::from_path(path).ok())
+            .unwrap_or_else(yivacy_data::DataRoot::default_for_current_user);
+        match root.read_runtime_config() {
+            Ok(Some(config)) => {
+                backend_options.profile_id = config.profile_id;
+                backend_options.dictionary_ids = config.dictionary_ids;
+                backend_options.config_generation = config.generation;
+                backend_options.learning_enabled = config.learning_enabled;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("yivacy-server: runtime settings are not usable ({error:?})");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    }
+    let backend = match Backend::open(backend_options) {
         Ok(backend) => backend,
         Err(BackendError::DataRoot) => {
             eprintln!("yivacy-server: the data directory is not usable");

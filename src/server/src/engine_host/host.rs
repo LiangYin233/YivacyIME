@@ -64,8 +64,15 @@ impl EngineHost {
         self.sessions.len()
     }
 
+    pub fn has_client(&self, connection: ConnectionId) -> bool {
+        self.contexts.contains_key(&connection)
+    }
+
     /// Applies one validated request and produces exactly one response.
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
+        if !matches!(request, EngineRequest::Hello(_)) && !self.has_client(connection) {
+            return error(None, error_code::HELLO_REQUIRED);
+        }
         match request {
             EngineRequest::Hello(hello) => self.hello(connection, hello),
             EngineRequest::Attach(attach) => self.attach(connection, attach),
@@ -78,6 +85,8 @@ impl EngineHost {
                 EngineResponse::Shutdown
             }
             EngineRequest::Shutdown => error(None, error_code::INVALID_INPUT),
+            // Configuration assembly is owned by Backend.
+            EngineRequest::Apply(_) => error(None, error_code::INVALID_INPUT),
         }
     }
 
@@ -97,6 +106,7 @@ impl EngineHost {
             engine_build: self.engine_build.clone(),
             started_ms: self.started_ms,
             protocol_version: ENGINE_PROTOCOL_VERSION,
+            config_generation: 0,
             profile_id: self.profile_id.clone(),
             pack_id: self.pack_id.clone(),
             dictionary_size: self.engine.dictionary_size(),

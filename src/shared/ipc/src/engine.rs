@@ -1,7 +1,7 @@
 //! Engine channel: the only path between the Windows TSF bridge and the
-//! algorithm backend process.
+//! algorithm backend process, also used directly by the settings UI.
 //!
-//! Frames are newline-delimited JSON and bounded by [`MAX_ENGINE_FRAME_BYTES`].
+//! Frames are length-prefixed JSON and bounded by [`MAX_ENGINE_FRAME_BYTES`].
 //! A connection starts with [`EngineRequest::Hello`]; the backend answers with
 //! [`EngineResponse::Hello`] carrying its own build and protocol version. Every
 //! input request is answered by exactly one response on the same connection, so
@@ -17,8 +17,8 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
-pub const ENGINE_PROTOCOL_VERSION: u16 = 1;
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v1";
+pub const ENGINE_PROTOCOL_VERSION: u16 = 2;
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v2";
 /// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
 /// Largest number of live document contexts one engine accepts in total.
@@ -51,6 +51,8 @@ pub mod error_code {
     pub const UNKNOWN_CONTEXT: u32 = 3002;
     /// The two ends use different engine protocol versions.
     pub const PROTOCOL_MISMATCH: u32 = 3001;
+    /// This connection must greet the current engine before issuing requests.
+    pub const HELLO_REQUIRED: u32 = 3003;
     /// A bounded backend limit was exceeded.
     pub const RESOURCE_LIMIT: u32 = 4001;
     /// An unexpected backend failure occurred.
@@ -132,8 +134,34 @@ pub enum EngineRequest {
     Attach(AttachRequest),
     Detach(DetachRequest),
     Input(InputRequest),
+    Apply(RuntimeConfig),
     Status,
     Shutdown,
+}
+
+/// Settings applied by the server. The server assigns the configuration generation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RuntimeConfig {
+    pub profile_id: String,
+    pub dictionary_ids: Vec<String>,
+    pub learning_enabled: bool,
+    pub log_level: String,
+}
+
+impl RuntimeConfig {
+    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        if self.profile_id != "pinyin"
+            || self.dictionary_ids.len() > 64
+            || self
+                .dictionary_ids
+                .iter()
+                .any(|id| !crate::validate_identifier(id))
+            || !matches!(self.log_level.as_str(), "error" | "warn" | "info")
+        {
+            return Err(ProtocolErrorCode::InvalidEngineMessage);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -169,6 +197,9 @@ pub enum EngineResponse {
     Update(UpdateResponse),
     Error(ErrorResponse),
     Status(StatusResponse),
+    Applied {
+        generation: u64,
+    },
     /// The request changed backend state without producing a session view.
     Ack,
     Shutdown,
@@ -231,6 +262,7 @@ pub struct EngineStatus {
     pub engine_build: String,
     pub started_ms: u64,
     pub protocol_version: u16,
+    pub config_generation: u64,
     pub profile_id: String,
     #[serde(default)]
     pub pack_id: Option<String>,
@@ -298,16 +330,13 @@ impl EngineRequest {
                 if !validate_context_id(&input.context_id) {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
                 }
-                match input.action {
-                    EngineAction::Key(stroke) => {
-                        if !stroke.modifiers.is_valid() {
-                            return Err(ProtocolErrorCode::InvalidEngineMessage);
-                        }
-                    }
-                    _ => {}
+                if matches!(input.action, EngineAction::Key(stroke) if !stroke.modifiers.is_valid())
+                {
+                    return Err(ProtocolErrorCode::InvalidEngineMessage);
                 }
                 Ok(())
             }
+            Self::Apply(config) => config.validate(),
             Self::Status | Self::Shutdown => Ok(()),
         }
     }
@@ -336,7 +365,7 @@ fn check_frame_size(bytes: &[u8]) -> Result<(), ProtocolErrorCode> {
     Ok(())
 }
 
-/// Encodes one request without the frame delimiter.
+/// Encodes one JSON payload without its length prefix.
 pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, ProtocolErrorCode> {
     request.validate()?;
     let bytes = serde_json::to_vec(request).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
@@ -344,7 +373,7 @@ pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, Protoco
     Ok(bytes)
 }
 
-/// Encodes one response without the frame delimiter.
+/// Encodes one JSON payload without its length prefix.
 pub fn encode_engine_response(response: &EngineResponse) -> Result<Vec<u8>, ProtocolErrorCode> {
     let bytes =
         serde_json::to_vec(response).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;

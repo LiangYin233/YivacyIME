@@ -9,7 +9,7 @@
 //! viewport, so the host key path never blocks on the window.
 //!
 //! Transport: one long-lived loopback connection carrying length-prefixed JSON
-//! frames. The bridge listens; the window connects.
+//! frames. The single-instance window listens; each bridge text service connects.
 
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
@@ -23,7 +23,7 @@ pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 /// Maximum length of an opaque context identifier.
 pub const MAX_CONTEXT_ID_BYTES: usize = 128;
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v1";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v2";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and

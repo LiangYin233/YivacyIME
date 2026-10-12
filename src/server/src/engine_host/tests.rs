@@ -74,6 +74,7 @@ fn default_options_open_the_builtin_dictionary() {
     assert_eq!(status.dictionary_size, built_in_entries().entries().count());
     assert_eq!(status.session_count, 0);
     assert!(status.clients.is_empty());
+    backend.handle(1, hello());
     let reported = match backend.handle(1, EngineRequest::Status) {
         EngineResponse::Status(response) => response.status,
         other => panic!("expected status, got {other:?}"),
@@ -330,7 +331,7 @@ fn stale_revision_unknown_context_and_unknown_connection_are_reported() {
 
     assert_eq!(
         code_of(host.handle(3, input("ctx-1", 0, EngineAction::Commit))),
-        error_code::UNKNOWN_CONTEXT
+        error_code::HELLO_REQUIRED
     );
     assert_eq!(
         code_of(host.handle(1, input("ctx-1", 99, EngineAction::Commit))),
@@ -474,7 +475,7 @@ fn shutdown_requires_a_registered_client() {
     let mut host = host();
     assert_eq!(
         code_of(host.handle(1, EngineRequest::Shutdown)),
-        error_code::INVALID_INPUT
+        error_code::HELLO_REQUIRED
     );
     host.handle(1, hello());
     assert!(matches!(
@@ -514,9 +515,118 @@ fn requests_before_hello_are_rejected() {
     let mut host = host();
     assert_eq!(
         code_of(host.handle(1, attach("ctx-1"))),
-        error_code::INVALID_INPUT
+        error_code::HELLO_REQUIRED
     );
     assert_eq!(host.session_count(), 0);
+}
+
+fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
+    yivacy_ipc::engine::RuntimeConfig {
+        profile_id: "pinyin".to_owned(),
+        dictionary_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        learning_enabled: false,
+        log_level: "warn".to_owned(),
+    }
+}
+
+#[test]
+fn applying_settings_advances_generation_and_invalidates_old_connections() {
+    let path = temp_root("apply");
+    let root = yivacy_data::DataRoot::from_path(&path).unwrap();
+    write_pack(&root.dictionary_pack("custom").unwrap());
+    let mut backend = Backend::open(BackendOptions {
+        data_dir: Some(path),
+        learning_enabled: false,
+        ..BackendOptions::default()
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(2, hello());
+    update(backend.handle(1, attach("ctx-1")));
+    update(backend.handle(
+        1,
+        input("ctx-1", 0, EngineAction::Key(KeyStrokeView::text('s'))),
+    ));
+    let config = runtime_config(&["custom"]);
+    assert_eq!(
+        backend.handle(2, EngineRequest::Apply(config)),
+        EngineResponse::Applied { generation: 1 }
+    );
+    assert_eq!(backend.status().session_count, 0);
+    assert_eq!(backend.status().config_generation, 1);
+    assert_eq!(
+        backend.status().dictionary_size,
+        built_in_entries().entries().count() + 2
+    );
+    assert_eq!(
+        code_of(backend.handle(1, EngineRequest::Status)),
+        error_code::HELLO_REQUIRED
+    );
+    let stored = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(stored.generation, 1);
+    assert!(!stored.learning_enabled);
+    assert_eq!(stored.dictionary_ids, vec!["custom"]);
+    backend.handle(2, hello());
+    assert_eq!(
+        backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
+        EngineResponse::Applied { generation: 2 }
+    );
+    assert_eq!(root.read_runtime_config().unwrap().unwrap().generation, 2);
+}
+
+#[test]
+fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
+    let path = temp_root("apply-failure");
+    let root = yivacy_data::DataRoot::from_path(&path).unwrap();
+    let mut backend = Backend::open(BackendOptions {
+        data_dir: Some(path),
+        learning_enabled: false,
+        ..BackendOptions::default()
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    update(backend.handle(1, attach("ctx-1")));
+    assert!(matches!(
+        backend.handle(1, EngineRequest::Apply(runtime_config(&["missing"]))),
+        EngineResponse::Error(_)
+    ));
+    assert_eq!(backend.status().config_generation, 0);
+    assert_eq!(backend.status().session_count, 1);
+    assert!(root.read_runtime_config().unwrap().is_none());
+    assert!(
+        update(backend.handle(
+            1,
+            input("ctx-1", 0, EngineAction::Key(KeyStrokeView::text('s')))
+        ))
+        .composing
+    );
+    backend.handle(2, hello());
+    assert_eq!(
+        backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
+        EngineResponse::Applied { generation: 1 }
+    );
+    backend.handle(2, hello());
+    let stored = root.read_runtime_config().unwrap();
+    assert!(matches!(
+        backend.handle(2, EngineRequest::Apply(runtime_config(&["missing"]))),
+        EngineResponse::Error(_)
+    ));
+    assert_eq!(root.read_runtime_config().unwrap(), stored);
+}
+
+#[test]
+fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
+    let mut backend = Backend::open(BackendOptions {
+        data_dir: Some(temp_root("apply-auth")),
+        learning_enabled: false,
+        ..BackendOptions::default()
+    })
+    .unwrap();
+    assert_eq!(
+        code_of(backend.handle(1, EngineRequest::Apply(runtime_config(&[])))),
+        error_code::HELLO_REQUIRED
+    );
+    assert_eq!(backend.shutdown().learning, LearningDrain::NotAttached);
 }
 
 // ---------------------------------------------------------------------------

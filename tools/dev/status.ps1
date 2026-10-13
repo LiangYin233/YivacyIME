@@ -96,8 +96,8 @@ if ($ui) {
 Write-Output ""
 Write-Output "== named pipe endpoints =="
 $pipes = @(
-    @{ Label = "engine"; Name = "YivacyIme.Engine.v4" },
-    @{ Label = "ui"; Name = "YivacyIme.Ui.v4" }
+    @{ Label = "engine"; Name = "YivacyIme.Engine.v5" },
+    @{ Label = "ui"; Name = "YivacyIme.Ui.v5" }
 )
 foreach ($pipe in $pipes) {
     $path = "\\.\pipe\$($pipe.Name)"

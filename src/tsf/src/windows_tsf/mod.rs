@@ -15,12 +15,13 @@ use runtime::{current_module_path, request_settings_window};
 mod language_bar;
 use super::bridge::{
     ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-    letter_from_virtual_key, literal_commit_view, route_for_mode, CandidateNavigation,
-    CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+    letter_from_virtual_key, literal_commit_view, route_for_mode, CandidateDebounce,
+    CandidateNavigation, CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction,
+    TsfKeyEvent, CANDIDATE_REFRESH_DEBOUNCE_MS,
 };
 use super::debug;
 use super::engine_client::{EngineClient, EngineClientError};
-use super::notify::ThreadNotifier;
+use super::notify::{ThreadNotifier, ThreadWaker};
 use super::transport::CandidateTransport;
 use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
@@ -30,7 +31,7 @@ use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF,
@@ -63,8 +64,9 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_KEYDOWN, WM_KEYUP};
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, AttachRequest, EngineAction, EngineRequest,
-    EngineResponse, HelloRequest, InputRequest, KeyModifiers, SessionView, ENGINE_PIPE_NAME,
+    decode_engine_response, encode_engine_request, AttachRequest, EditAction, EditRequest,
+    EngineAction, EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyModifiers,
+    RevisionRequest, SessionView, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
@@ -168,6 +170,7 @@ struct SharedState {
     active_context: RefCell<Option<ContextState>>,
     candidate_revision: Cell<u64>,
     candidate_visibility: Cell<CandidateVisibility>,
+    debounce_waker: Cell<Option<ThreadWaker>>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
     thread_manager_event_cookie: Cell<Option<u32>>,
     thread_id: Cell<u32>,
@@ -207,6 +210,7 @@ struct ContextState {
     /// copy the key path resolves numbered and Enter commits against.
     viewport: Option<CandidateViewport>,
     navigation: CandidateNavigation,
+    candidate_refresh: CandidateDebounce,
     composition: Rc<RefCell<CompositionSlot>>,
 }
 
@@ -217,6 +221,24 @@ impl ContextState {
 }
 
 impl SharedState {
+    fn set_debounce_waker(&self, waker: Option<ThreadWaker>) {
+        self.debounce_waker.set(waker);
+    }
+
+    fn cancel_candidate_refresh(&self, key: usize) {
+        if let Some(state) = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| state.key == key)
+        {
+            state.candidate_refresh.cancel();
+        }
+        if let Some(waker) = self.debounce_waker.get() {
+            waker.cancel_debounce_timer();
+        }
+    }
+
     fn client_id() -> String {
         format!(
             "{:x}{:x}",
@@ -438,6 +460,7 @@ impl SharedState {
     /// next key attaches a clean one and no request has to run on the key
     /// path just to end a composition.
     fn forget_context(&self, key: usize) {
+        self.cancel_candidate_refresh(key);
         if let Some(state) = self
             .active_context
             .borrow_mut()
@@ -486,6 +509,13 @@ impl SharedState {
 
     /// Applies one claimed host key.
     fn apply_host_action(&self, context: &ITfContext, key: usize, action: TsfAction) -> bool {
+        if self.candidate_refresh_pending(key)
+            && matches!(action, TsfAction::Commit | TsfAction::CommitCandidate { .. })
+        {
+            // Keep the previous rows visible for reference, but never commit
+            // a candidate that belongs to the composition before the latest edit.
+            return true;
+        }
         let engine_action = match action {
             // Navigation belongs to the window, which owns the page breaks and
             // the highlight; the bridge only forwards the direction.
@@ -502,13 +532,54 @@ impl SharedState {
                 };
                 EngineAction::CommitCandidateId { candidate_id }
             }
-            TsfAction::Key(stroke) => EngineAction::Key(stroke),
-            TsfAction::Backspace => EngineAction::Backspace,
-            TsfAction::Delete => EngineAction::Delete,
+            TsfAction::Key(stroke) => {
+                return self.handle_edit_action(context, key, EditAction::Key(stroke));
+            }
+            TsfAction::Backspace => {
+                return self.handle_edit_action(context, key, EditAction::Backspace);
+            }
+            TsfAction::Delete => return self.handle_edit_action(context, key, EditAction::Delete),
             TsfAction::Commit => EngineAction::Commit,
-            TsfAction::Cancel => EngineAction::Cancel,
+            TsfAction::Cancel => {
+                self.cancel_candidate_refresh(key);
+                EngineAction::Cancel
+            }
         };
         self.handle_action(context, key, engine_action)
+    }
+
+    fn candidate_refresh_pending(&self, key: usize) -> bool {
+        self.active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .is_some_and(|state| state.candidate_refresh.pending())
+    }
+
+    fn handle_edit_action(&self, context: &ITfContext, key: usize, action: EditAction) -> bool {
+        if !self.attach_context(context, key) {
+            return false;
+        }
+        let revision = self.engine_revision(key);
+        let response = {
+            let engine = self.engine.borrow();
+            let Some(client) = engine.as_ref() else {
+                return false;
+            };
+            client.request(&EngineRequest::Edit(EditRequest { revision, action }))
+        };
+        match response {
+            Ok(EngineResponse::Update(update)) => self.apply_view(key, update.view),
+            Ok(EngineResponse::Error(error)) => {
+                tsf_debug(&format!("composition edit rejected ({})", error.code));
+                false
+            }
+            Ok(_) => false,
+            Err(error) => {
+                tsf_debug(&format!("composition edit failed: {error}"));
+                false
+            }
+        }
     }
 
     /// Pushes one navigation intent to the candidate window.
@@ -546,6 +617,7 @@ impl SharedState {
 
     /// Drops one backend session and clears the cached view.
     fn detach_context(&self, key: usize) {
+        self.cancel_candidate_refresh(key);
         let attached = self
             .active_context
             .borrow()
@@ -623,6 +695,7 @@ impl SharedState {
             view: None,
             viewport: None,
             navigation: CandidateNavigation::default(),
+            candidate_refresh: CandidateDebounce::default(),
             composition: Rc::new(RefCell::new(CompositionSlot::default())),
         };
         self.active_context.borrow_mut().replace(state);
@@ -732,6 +805,8 @@ impl SharedState {
             bottom: anchor.bottom,
         };
         let composing = view.composing;
+        let candidate_refresh_pending = composing && !view.candidates_selectable;
+        let engine_revision = view.revision;
         let snapshot = candidate_snapshot(&view, candidate_revision, anchor).ok();
         self.store_view(key, view);
         if let Some(state) = self
@@ -741,6 +816,22 @@ impl SharedState {
             .filter(|state| state.key == key)
         {
             state.candidate_revision = candidate_revision;
+            if candidate_refresh_pending {
+                state
+                    .candidate_refresh
+                    .schedule(engine_revision, Instant::now());
+            } else {
+                state.candidate_refresh.cancel();
+            }
+        }
+        if let Some(waker) = self.debounce_waker.get() {
+            if candidate_refresh_pending {
+                if !waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS) {
+                    tsf_debug("candidate debounce timer could not be armed");
+                }
+            } else {
+                waker.cancel_debounce_timer();
+            }
         }
         if let Some(mut snapshot) = snapshot {
             let mut visibility = self.candidate_visibility.get();
@@ -771,6 +862,61 @@ impl SharedState {
             self.apply_viewport(viewport);
         }
         self.apply_deferred_keys();
+        self.apply_debounced_candidate_refresh();
+    }
+
+    fn apply_debounced_candidate_refresh(&self) {
+        let now = Instant::now();
+        let target = {
+            let active = self.active_context.borrow();
+            active.as_ref().and_then(|state| {
+                let view = state.view.as_ref()?;
+                let deadline = state
+                    .candidate_refresh
+                    .due_deadline(view.revision, now)?;
+                (state.attached && view.composing).then_some((state.key, view.revision, deadline))
+            })
+        };
+        let Some((key, revision, deadline)) = target else {
+            return;
+        };
+        let response = self.engine.borrow().as_ref().map(|client| {
+            client.request(&EngineRequest::RefreshCandidates(RevisionRequest { revision }))
+        });
+        let Some(response) = response else {
+            self.degrade_all(false);
+            return;
+        };
+        match response {
+            Ok(EngineResponse::Update(update)) => {
+                let still_current = self.active_context.borrow().as_ref().is_some_and(|state| {
+                    state.key == key
+                        && state.candidate_refresh.matches(revision, deadline)
+                        && state.view.as_ref().is_some_and(|view| view.revision == revision)
+                });
+                if still_current
+                    && update.view.candidates_selectable
+                    && update.view.revision > revision
+                {
+                    let _ = self.apply_view(key, update.view);
+                } else if still_current {
+                    tsf_debug("candidate refresh response did not match the pending revision");
+                    self.degrade_all(false);
+                }
+            }
+            Ok(EngineResponse::Error(error)) => {
+                tsf_debug(&format!("candidate refresh rejected ({})", error.code));
+                self.degrade_all(false);
+            }
+            Ok(_) => {
+                tsf_debug("candidate refresh returned an unexpected response");
+                self.degrade_all(false);
+            }
+            Err(error) => {
+                tsf_debug(&format!("candidate refresh failed: {error}"));
+                self.degrade_all(false);
+            }
+        }
     }
 
     /// Caches the viewport the window reported for the revision on screen.
@@ -809,6 +955,7 @@ impl SharedState {
         }
         match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
             KeyRoute::PassThrough => false,
+            KeyRoute::Drop => true,
             KeyRoute::ToggleMode => {
                 if let Err(error) = self.mode.toggle() {
                     tsf_error("Shift input mode toggle", &error);
@@ -927,6 +1074,7 @@ impl SharedState {
     }
 
     fn apply_candidate_action(&self, action: CandidateAction) {
+        let is_select = matches!(&action, CandidateAction::Select { .. });
         let (revision, engine_action) = match action {
             CandidateAction::Select {
                 revision,
@@ -942,7 +1090,9 @@ impl SharedState {
             active.as_ref().and_then(|state| {
                 let current = state.attached
                     && state.candidate_revision == revision
-                    && state.view.as_ref().is_some_and(|view| view.composing);
+                    && state.view.as_ref().is_some_and(|view| {
+                        view.composing && (!is_select || view.candidates_selectable)
+                    });
                 current.then(|| (state.key, state.view.as_ref().map(|view| view.revision)))
             })
         };

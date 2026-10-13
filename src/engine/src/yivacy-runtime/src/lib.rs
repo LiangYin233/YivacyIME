@@ -75,6 +75,7 @@ impl Engine {
             input: InputBuffer::new(),
             timestamp_bucket: 0,
             next_candidate_id: 1,
+            candidates_current: true,
             snapshot: Snapshot {
                 revision: 0,
                 preedit: String::new(),
@@ -110,6 +111,7 @@ pub struct Session {
     input: InputBuffer,
     timestamp_bucket: i64,
     next_candidate_id: u32,
+    candidates_current: bool,
     snapshot: Snapshot,
 }
 
@@ -124,13 +126,77 @@ impl Session {
         &self.profile.id
     }
 
+    /// Returns whether the candidate list belongs to the current input.
+    pub fn candidates_current(&self) -> bool {
+        self.candidates_current
+    }
+
     /// Applies one action. Stale revisions leave the session unchanged.
     pub fn handle(
         &mut self,
         expected_revision: u64,
         action: Action,
     ) -> Result<HandleResult, YivacyError> {
-        self.handle_with_candidate(expected_revision, action, None)
+        self.handle_with_candidate(expected_revision, action, None, true)
+    }
+
+    /// Applies a composition edit while retaining the previous candidate list.
+    /// Candidate ranking is deferred until [`Session::refresh_candidates`].
+    pub fn edit(
+        &mut self,
+        expected_revision: u64,
+        action: Action,
+    ) -> Result<HandleResult, YivacyError> {
+        if !matches!(action, Action::Key(_) | Action::Backspace | Action::Delete) {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        self.handle_with_candidate(expected_revision, action, None, false)
+    }
+
+    /// Recomputes the candidate list for the current input revision.
+    pub fn refresh_candidates(
+        &mut self,
+        expected_revision: u64,
+    ) -> Result<HandleResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        if expected_revision != self.snapshot.revision {
+            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
+        }
+        if self.input.is_empty() {
+            return Ok(HandleResult {
+                snapshot: self.snapshot.clone(),
+                committed: None,
+            });
+        }
+
+        let code = self.input.as_string();
+        let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
+        let (candidates, next_candidate_id) = self.rank_candidates(
+            &code,
+            self.timestamp_bucket,
+            self.next_candidate_id,
+        )?;
+        let next_revision = self
+            .snapshot
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let snapshot = Snapshot {
+            revision: next_revision,
+            preedit: code,
+            cursor_utf16: self.input.cursor_utf16(),
+            segments,
+            candidates,
+            status: SnapshotStatus::CandidateVisible,
+            committed: None,
+        };
+        self.next_candidate_id = next_candidate_id;
+        self.candidates_current = true;
+        self.snapshot = snapshot.clone();
+        Ok(HandleResult {
+            snapshot,
+            committed: None,
+        })
     }
 
     /// Applies a candidate commit as one state transition.
@@ -139,9 +205,13 @@ impl Session {
         expected_revision: u64,
         action: Action,
         forced_candidate_id: Option<u32>,
+        refresh_candidates: bool,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
         if expected_revision != self.snapshot.revision {
+            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
+        }
+        if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
 
@@ -212,97 +282,26 @@ impl Session {
         }
 
         let code = draft_input.as_string();
-        let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
-
-        let candidates = if code.is_empty() {
-            Vec::new()
-        } else if code != self.snapshot.preedit {
-            let mut ranked = yivacy_model::exact_candidates(
-                &self.dictionary,
-                &code,
-                MAX_CANDIDATES_PER_SNAPSHOT,
-            );
-            ranked.extend(yivacy_model::beam_candidates_with_octagram(
-                &self.dictionary,
-                &code,
-                64,
-                MAX_CANDIDATES_PER_SNAPSHOT,
-                self.octagram_model.as_deref(),
-            ));
-            ranked.extend(yivacy_model::abbreviation_candidates(
-                &self.dictionary,
-                &code,
-                yivacy_model::MAX_PREFIX_ENTRIES,
-            ));
-            let mut prefixes = yivacy_model::prefix_candidates(
-                &self.dictionary,
-                &code,
-                yivacy_model::MAX_PREFIX_ENTRIES,
-            );
-            let complete_code_exists = !self.dictionary.lookup(&code, 1).is_empty();
-            for candidate in &mut prefixes {
-                candidate.score_q16 = candidate
-                    .score_q16
-                    .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
-                if complete_code_exists && candidate.code != code {
-                    candidate.score_q16 = candidate
-                        .score_q16
-                        .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
-                }
-            }
-            ranked.extend(prefixes);
-            for candidate in &mut ranked {
-                if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION) {
-                    if let Some(sink) = &self.learning_sink {
-                        let bonus = sink.rank_bonus_q16(
-                            &self.profile.id,
-                            &candidate.code,
-                            &candidate.text,
-                            timestamp_bucket,
-                        );
-                        candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-                        if bonus > 0
-                            && (candidate.annotation.is_none()
-                                || has_annotation(
-                                    candidate.annotation.as_deref(),
-                                    yivacy_model::OCTAGRAM_ANNOTATION,
-                                ))
-                        {
-                            candidate.annotation =
-                                append_annotation(candidate.annotation.as_deref(), "user");
-                        }
-                    }
-                }
-            }
-            ranked = merge_candidates(ranked, &code, MAX_CANDIDATES_PER_SNAPSHOT);
-            let corrections = yivacy_model::correction_candidates_with_context(
-                &self.dictionary,
-                &code,
-                64,
-                RESERVED_CORRECTION_CANDIDATE_SLOTS,
-                self.max_correction_edits,
-                None,
-            );
-            if ranked.is_empty() {
-                ranked.push(Candidate {
-                    id: 0,
-                    text: code.clone(),
-                    code: code.clone(),
-                    source: CandidateSource::Fallback,
-                    score_q16: i32::MIN,
-                    annotation: None,
-                });
-            }
-            ranked = append_correction_candidates(ranked, corrections, MAX_CANDIDATES_PER_SNAPSHOT);
-            for candidate in &mut ranked {
-                candidate.id = next_candidate_id;
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-            }
-            ranked
+        let (segments, candidates, candidates_current) = if !refresh_candidates && !code.is_empty() {
+            (
+                self.snapshot.segments.clone(),
+                self.snapshot.candidates.clone(),
+                false,
+            )
+        } else if code.is_empty() {
+            (Vec::new(), Vec::new(), true)
+        } else if code == self.snapshot.preedit && self.candidates_current {
+            (
+                self.snapshot.segments.clone(),
+                self.snapshot.candidates.clone(),
+                true,
+            )
         } else {
-            self.snapshot.candidates.clone()
+            let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
+            let (candidates, next_id) =
+                self.rank_candidates(&code, timestamp_bucket, next_candidate_id)?;
+            next_candidate_id = next_id;
+            (segments, candidates, true)
         };
         let next_revision = self
             .snapshot
@@ -327,6 +326,7 @@ impl Session {
         self.input = draft_input;
         self.timestamp_bucket = timestamp_bucket;
         self.next_candidate_id = next_candidate_id;
+        self.candidates_current = candidates_current;
         self.snapshot = snapshot.clone();
 
         if !committed_is_correction {
@@ -346,6 +346,98 @@ impl Session {
         })
     }
 
+    fn rank_candidates(
+        &self,
+        code: &str,
+        timestamp_bucket: i64,
+        mut next_candidate_id: u32,
+    ) -> Result<(Vec<Candidate>, u32), YivacyError> {
+        let mut ranked = yivacy_model::exact_candidates(
+            &self.dictionary,
+            code,
+            MAX_CANDIDATES_PER_SNAPSHOT,
+        );
+        ranked.extend(yivacy_model::beam_candidates_with_octagram(
+            &self.dictionary,
+            code,
+            64,
+            MAX_CANDIDATES_PER_SNAPSHOT,
+            self.octagram_model.as_deref(),
+        ));
+        ranked.extend(yivacy_model::abbreviation_candidates(
+            &self.dictionary,
+            code,
+            yivacy_model::MAX_PREFIX_ENTRIES,
+        ));
+        let mut prefixes = yivacy_model::prefix_candidates(
+            &self.dictionary,
+            code,
+            yivacy_model::MAX_PREFIX_ENTRIES,
+        );
+        let complete_code_exists = !self.dictionary.lookup(code, 1).is_empty();
+        for candidate in &mut prefixes {
+            candidate.score_q16 = candidate
+                .score_q16
+                .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
+            if complete_code_exists && candidate.code != code {
+                candidate.score_q16 = candidate
+                    .score_q16
+                    .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
+            }
+        }
+        ranked.extend(prefixes);
+        for candidate in &mut ranked {
+            if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION) {
+                if let Some(sink) = &self.learning_sink {
+                    let bonus = sink.rank_bonus_q16(
+                        &self.profile.id,
+                        &candidate.code,
+                        &candidate.text,
+                        timestamp_bucket,
+                    );
+                    candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
+                    if bonus > 0
+                        && (candidate.annotation.is_none()
+                            || has_annotation(
+                                candidate.annotation.as_deref(),
+                                yivacy_model::OCTAGRAM_ANNOTATION,
+                            ))
+                    {
+                        candidate.annotation =
+                            append_annotation(candidate.annotation.as_deref(), "user");
+                    }
+                }
+            }
+        }
+        ranked = merge_candidates(ranked, code, MAX_CANDIDATES_PER_SNAPSHOT);
+        let corrections = yivacy_model::correction_candidates_with_context(
+            &self.dictionary,
+            code,
+            64,
+            RESERVED_CORRECTION_CANDIDATE_SLOTS,
+            self.max_correction_edits,
+            None,
+        );
+        if ranked.is_empty() {
+            ranked.push(Candidate {
+                id: 0,
+                text: code.to_owned(),
+                code: code.to_owned(),
+                source: CandidateSource::Fallback,
+                score_q16: i32::MIN,
+                annotation: None,
+            });
+        }
+        ranked = append_correction_candidates(ranked, corrections, MAX_CANDIDATES_PER_SNAPSHOT);
+        for candidate in &mut ranked {
+            candidate.id = next_candidate_id;
+            next_candidate_id = next_candidate_id
+                .checked_add(1)
+                .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+        }
+        Ok((ranked, next_candidate_id))
+    }
+
     /// Commits a candidate only when both the observed revision and candidate id are current.
     pub fn commit_candidate(
         &mut self,
@@ -356,6 +448,9 @@ impl Session {
         if expected_revision != self.snapshot.revision {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
+        if !self.candidates_current {
+            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
+        }
         if !self
             .snapshot
             .candidates
@@ -364,7 +459,7 @@ impl Session {
         {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
-        self.handle_with_candidate(expected_revision, Action::Commit, Some(candidate_id))
+        self.handle_with_candidate(expected_revision, Action::Commit, Some(candidate_id), true)
     }
 
     fn ensure_owner_thread(&self) -> Result<(), YivacyError> {

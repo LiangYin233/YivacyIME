@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{Engine, Session};
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, ClientStatus, EngineRequest, EngineResponse, EngineStatus,
-    ErrorResponse, HelloRequest, HelloResponse, InputRequest, StatusResponse, UpdateResponse,
-    ENGINE_PROTOCOL_VERSION,
+    error_code, AttachRequest, ClientStatus, EditRequest, EngineRequest, EngineResponse,
+    EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest, RevisionRequest,
+    StatusResponse, UpdateResponse, ENGINE_PROTOCOL_VERSION,
 };
 
 use super::view;
@@ -79,6 +79,8 @@ impl EngineHost {
             EngineRequest::Attach(attach) => self.attach(connection, attach),
             EngineRequest::Detach => self.detach(connection),
             EngineRequest::Input(input) => self.input(connection, input),
+            EngineRequest::Edit(edit) => self.edit(connection, edit),
+            EngineRequest::RefreshCandidates(refresh) => self.refresh_candidates(connection, refresh),
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
@@ -154,7 +156,7 @@ impl EngineHost {
             Ok(session) => session,
             Err(failure) => return error(failure.code().as_u32()),
         };
-        let view = view::session_view(session.snapshot());
+        let view = view::session_view(session.snapshot(), session.candidates_current());
         self.session = Some(ActiveSession {
             owner: connection,
             session,
@@ -194,7 +196,44 @@ impl EngineHost {
         };
         match result {
             Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot),
+                view: view::session_view(&result.snapshot, active.session.candidates_current()),
+            }),
+            Err(failure) => error(failure.code().as_u32()),
+        }
+    }
+
+    fn edit(&mut self, connection: ConnectionId, edit: EditRequest) -> EngineResponse {
+        let Some(active) = self
+            .session
+            .as_mut()
+            .filter(|active| active.owner == connection)
+        else {
+            return error(error_code::NO_ACTIVE_SESSION);
+        };
+        let action = view::edit_action(edit.action);
+        match active.session.edit(edit.revision, action) {
+            Ok(result) => EngineResponse::Update(UpdateResponse {
+                view: view::session_view(&result.snapshot, active.session.candidates_current()),
+            }),
+            Err(failure) => error(failure.code().as_u32()),
+        }
+    }
+
+    fn refresh_candidates(
+        &mut self,
+        connection: ConnectionId,
+        refresh: RevisionRequest,
+    ) -> EngineResponse {
+        let Some(active) = self
+            .session
+            .as_mut()
+            .filter(|active| active.owner == connection)
+        else {
+            return error(error_code::NO_ACTIVE_SESSION);
+        };
+        match active.session.refresh_candidates(refresh.revision) {
+            Ok(result) => EngineResponse::Update(UpdateResponse {
+                view: view::session_view(&result.snapshot, active.session.candidates_current()),
             }),
             Err(failure) => error(failure.code().as_u32()),
         }

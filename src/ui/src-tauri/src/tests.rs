@@ -41,6 +41,7 @@ macro_rules! yivacy_tests {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
                 revision,
                 visible,
+                selectable: visible,
                 anchor: ScreenRect {
                     left: 10,
                     top: 20,
@@ -211,6 +212,42 @@ macro_rules! yivacy_tests {
             assert!(!routing.apply_snapshot(&hidden_peer, snapshot).unwrap());
             assert_eq!(routing.snapshot().unwrap().revision, display_b);
 
+            let mut waiting = snapshot_b.clone();
+            waiting.revision = 8;
+            waiting.selectable = false;
+            send_candidate(
+                &mut host_b,
+                CandidateMessage::Snapshot { snapshot: waiting },
+            );
+            let (waiting_peer, message) = receive_message(&event_rx);
+            let CandidateMessage::Snapshot { snapshot: waiting } = message else {
+                panic!("host B should publish a pending snapshot");
+            };
+            assert!(routing.apply_snapshot(&waiting_peer, waiting).unwrap());
+            let waiting_display_revision = routing.snapshot().unwrap().revision;
+            assert_eq!(
+                routing.send_candidate_message(CandidateMessage::Action {
+                    action: CandidateAction::Select {
+                        revision: waiting_display_revision,
+                        candidate_id: 11,
+                    },
+                }),
+                Err(RoutingError::Stale)
+            );
+
+            let mut ready = snapshot_b.clone();
+            ready.revision = 9;
+            send_candidate(
+                &mut host_b,
+                CandidateMessage::Snapshot { snapshot: ready },
+            );
+            let (ready_peer, message) = receive_message(&event_rx);
+            let CandidateMessage::Snapshot { snapshot: ready } = message else {
+                panic!("host B should publish refreshed candidates");
+            };
+            assert!(routing.apply_snapshot(&ready_peer, ready).unwrap());
+            let display_b = routing.snapshot().unwrap().revision;
+
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
                     action: CandidateAction::Select {
@@ -235,7 +272,7 @@ macro_rules! yivacy_tests {
                 decode_ui_message(&action_frame).unwrap(),
                 UiMessage::Candidate(CandidateMessage::Action {
                     action: CandidateAction::Select {
-                        revision: 7,
+                        revision: 9,
                         candidate_id: 11,
                     },
                 })
@@ -259,7 +296,7 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 decode_ui_message(&frame).unwrap(),
                 UiMessage::Candidate(CandidateMessage::Viewport { viewport })
-                    if viewport.revision == 7 && viewport.visible_ids == vec![11]
+                    if viewport.revision == 9 && viewport.visible_ids == vec![11]
             ));
 
             assert!(matches!(

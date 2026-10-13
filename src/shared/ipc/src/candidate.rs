@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 /// Wire version of the candidate channel.
-pub const CANDIDATE_PROTOCOL_VERSION: u16 = 4;
+pub const CANDIDATE_PROTOCOL_VERSION: u16 = 5;
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v4";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v5";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and
@@ -64,6 +64,8 @@ pub struct CandidateSnapshot {
     /// focus loss ends the composition and publishes a hidden ended state;
     /// returning to that document does not restore the previous contents.
     pub visible: bool,
+    /// False while the displayed candidates are retained from an older input.
+    pub selectable: bool,
     pub anchor: ScreenRect,
     pub candidates: Vec<CandidateItem>,
 }

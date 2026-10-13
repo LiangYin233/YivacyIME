@@ -163,6 +163,9 @@ impl CandidateRouting {
             CandidateMessage::Action { action } => {
                 if let CandidateAction::Select { candidate_id, .. } = action {
                     let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
+                    if !snapshot.selectable {
+                        return Err(RoutingError::Stale);
+                    }
                     if !snapshot
                         .candidates
                         .iter()

@@ -7,6 +7,7 @@ macro_rules! yivacy_tests {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
                 revision,
                 visible: true,
+                selectable: true,
                 anchor: ScreenRect {
                     left: 10,
                     top: 20,
@@ -27,6 +28,10 @@ macro_rules! yivacy_tests {
             let snapshot = snapshot(7);
             let encoded = encode_candidate_snapshot(&snapshot).expect("snapshot should encode");
             assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), snapshot);
+            let mut waiting = snapshot.clone();
+            waiting.selectable = false;
+            let encoded = encode_candidate_snapshot(&waiting).expect("stale rows should encode");
+            assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), waiting);
             let action = CandidateAction::Select {
                 revision: 7,
                 candidate_id: 42,
@@ -171,6 +176,7 @@ macro_rules! yivacy_tests {
                 cursor_utf16: 3,
                 commit_utf16: None,
                 end_composition: false,
+                candidates_selectable: true,
                 candidates: vec![CandidateItem {
                     id: 4,
                     ordinal: 1,
@@ -192,6 +198,17 @@ macro_rules! yivacy_tests {
             let response = EngineResponse::Update(UpdateResponse { view: view() });
             let encoded = encode_engine_response(&response).expect("response should encode");
             assert_eq!(decode_engine_response(&encoded).unwrap(), response);
+
+            for request in [
+                EngineRequest::Edit(EditRequest {
+                    revision: 3,
+                    action: EditAction::Key(KeyStrokeView::text('s')),
+                }),
+                EngineRequest::RefreshCandidates(RevisionRequest { revision: 4 }),
+            ] {
+                let encoded = encode_engine_request(&request).expect("deferred request encodes");
+                assert_eq!(decode_engine_request(&encoded).unwrap(), request);
+            }
         }
 
         #[test]
@@ -304,6 +321,18 @@ macro_rules! yivacy_tests {
             });
             assert_eq!(
                 request.validate(),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
+
+            let invalid_edit = EngineRequest::Edit(EditRequest {
+                revision: 1,
+                action: EditAction::Key(KeyStrokeView {
+                    modifiers: KeyModifiers(1 << 15),
+                    ..KeyStrokeView::text('s')
+                }),
+            });
+            assert_eq!(
+                invalid_edit.validate(),
                 Err(ProtocolErrorCode::InvalidEngineMessage)
             );
 

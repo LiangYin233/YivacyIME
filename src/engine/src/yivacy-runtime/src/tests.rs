@@ -34,6 +34,47 @@ fn dictionary_engine() -> Engine {
 }
 
 #[test]
+fn edits_keep_previous_candidates_until_the_requested_refresh() {
+    let engine = dictionary_engine();
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "shu");
+    let previous_candidates = session.snapshot().candidates.clone();
+    let previous_last_id = previous_candidates
+        .last()
+        .expect("typed input has candidates")
+        .id;
+
+    let edited = session
+        .edit(
+            session.snapshot().revision,
+            Action::Key(KeyStroke::text('a')),
+        )
+        .expect("edit should update preedit");
+    assert_eq!(edited.snapshot.preedit, "shua");
+    assert_eq!(edited.snapshot.candidates, previous_candidates);
+    assert!(!session.candidates_current());
+    assert_eq!(
+        session.handle(edited.snapshot.revision, Action::Commit),
+        Err(yivacy_types::YivacyError::new(ErrorCode::StaleSnapshot))
+    );
+    assert_eq!(
+        session.refresh_candidates(edited.snapshot.revision - 1),
+        Err(yivacy_types::YivacyError::new(ErrorCode::StaleSnapshot))
+    );
+
+    let refreshed = session
+        .refresh_candidates(edited.snapshot.revision)
+        .expect("latest input should refresh");
+    assert_eq!(refreshed.snapshot.preedit, "shua");
+    assert!(session.candidates_current());
+    assert!(refreshed
+        .snapshot
+        .candidates
+        .iter()
+        .all(|candidate| candidate.id > previous_last_id));
+}
+
+#[test]
 fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(

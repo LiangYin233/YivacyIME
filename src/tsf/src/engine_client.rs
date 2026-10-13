@@ -21,7 +21,7 @@ use crate::debug;
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
 /// Bounded wait for one key-event round trip.
-pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(1_000);
 /// Budget for the greeting of a fresh connection.
 ///
 /// This runs on the monitor thread, never in the key path, so it can be more
@@ -283,6 +283,8 @@ fn validate_response(
         }
         (EngineRequest::Attach(_), EngineResponse::Update(_))
         | (EngineRequest::Input(_), EngineResponse::Update(_))
+        | (EngineRequest::Edit(_), EngineResponse::Update(_))
+        | (EngineRequest::RefreshCandidates(_), EngineResponse::Update(_))
         | (EngineRequest::Detach, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })

@@ -10,6 +10,7 @@ export type CandidateSnapshot = {
   protocol_version: number;
   revision: number;
   visible: boolean;
+  selectable: boolean;
   anchor: ScreenRect;
   candidates: CandidateItem[];
 };

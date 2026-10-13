@@ -49,10 +49,39 @@ macro_rules! yivacy_tests {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
-            CandidateNavigation, CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+            CandidateDebounce, CandidateNavigation, CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
         use yivacy_ipc::{CandidateItem, CandidateNav, CandidateViewport, ScreenRect};
+        use std::time::{Duration, Instant};
+
+        #[test]
+        fn candidate_refresh_debounce_resets_from_the_latest_edit() {
+            let started = Instant::now();
+            let mut debounce = CandidateDebounce::default();
+            debounce.schedule(4, started);
+            assert!(debounce.pending());
+            assert_eq!(
+                debounce.due_deadline(4, started + Duration::from_millis(149)),
+                None
+            );
+
+            let latest_edit = started + Duration::from_millis(100);
+            debounce.schedule(5, latest_edit);
+            assert_eq!(
+                debounce.due_deadline(4, started + Duration::from_millis(300)),
+                None
+            );
+            assert_eq!(
+                debounce.due_deadline(5, latest_edit + Duration::from_millis(149)),
+                None
+            );
+            let deadline = latest_edit + Duration::from_millis(150);
+            assert_eq!(debounce.due_deadline(5, deadline), Some(deadline));
+            assert!(debounce.matches(5, deadline));
+            debounce.cancel();
+            assert!(!debounce.pending());
+        }
 
         #[test]
         fn navigation_waits_for_the_new_page_before_resolving_enter_or_digits() {
@@ -111,6 +140,7 @@ macro_rules! yivacy_tests {
             composing: false,
             page_ordinals: 0,
             selected_ordinal: 0,
+            candidates_selectable: false,
         };
 
         fn composing(page_ordinals: u16) -> CompositionState {
@@ -118,6 +148,7 @@ macro_rules! yivacy_tests {
                 composing: true,
                 page_ordinals,
                 selected_ordinal: 0,
+                candidates_selectable: true,
             }
         }
 
@@ -126,7 +157,25 @@ macro_rules! yivacy_tests {
                 composing: true,
                 page_ordinals,
                 selected_ordinal,
+                candidates_selectable: true,
             }
+        }
+
+        #[test]
+        fn enter_and_numbered_selection_are_dropped_while_candidates_are_stale() {
+            let pending = CompositionState {
+                candidates_selectable: false,
+                ..composing(3)
+            };
+            assert_eq!(
+                route_for_key(key(virtual_key::ENTER), pending),
+                KeyRoute::Drop
+            );
+            assert_eq!(route_for_key(key(b'2' as u16), pending), KeyRoute::Drop);
+            assert_eq!(
+                route_for_key(TsfKeyEvent::text('a'), pending),
+                KeyRoute::Action(TsfAction::Key(KeyStrokeView::text('a')))
+            );
         }
 
         fn key(code: u16) -> TsfKeyEvent {
@@ -174,6 +223,7 @@ macro_rules! yivacy_tests {
                 cursor_utf16: if composing { 3 } else { 0 },
                 commit_utf16: None,
                 end_composition: !composing,
+                candidates_selectable: composing,
                 candidates,
             }
         }
@@ -488,6 +538,16 @@ macro_rules! yivacy_tests {
                 .expect("empty page should validate");
             assert!(empty_page.visible, "an empty page still shows the surface");
             assert!(empty_page.candidates.is_empty());
+            assert!(empty_page.selectable);
+
+            let waiting_view = SessionView {
+                candidates_selectable: false,
+                ..view(true, vec![candidate(4, 1, "旧候选")])
+            };
+            let waiting = candidate_snapshot(&waiting_view, 8, ScreenRect::default())
+                .expect("retained rows should validate");
+            assert!(waiting.visible);
+            assert!(!waiting.selectable);
 
             let ended = candidate_snapshot(&view(false, Vec::new()), 7, ScreenRect::default())
                 .expect("ended composition should validate");
@@ -537,6 +597,11 @@ macro_rules! yivacy_tests {
             decode_engine_request, encode_engine_response, EngineStatus, HelloResponse,
             StatusResponse,
         };
+
+        #[test]
+        fn default_engine_request_timeout_is_one_second() {
+            assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_millis(1_000));
+        }
 
         static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);
 
@@ -852,6 +917,31 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn a_debounce_timer_dispatches_once_after_it_is_cancelled() {
+            let runs = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&runs);
+            let notifier = ThreadNotifier::create(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })
+            .expect("a wake window is created on this thread");
+            let waker = notifier.waker();
+
+            assert!(waker.arm_debounce_timer(10));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while runs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+                pump_once();
+            }
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+            waker.cancel_debounce_timer();
+            let quiet_period = Instant::now() + Duration::from_millis(40);
+            while Instant::now() < quiet_period {
+                pump_once();
+            }
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+        }
+
+        #[test]
         fn a_dropped_notifier_stops_its_callback() {
             let runs = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&runs);
@@ -992,6 +1082,7 @@ macro_rules! yivacy_tests {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
                 revision,
                 visible: true,
+                selectable: true,
                 anchor: ScreenRect {
                     left: 10,
                     top: 20,

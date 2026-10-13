@@ -23,6 +23,45 @@ use yivacy_ipc::{
     CANDIDATE_PROTOCOL_VERSION,
 };
 
+/// Quiet interval before the newest composition revision is ranked.
+pub(crate) const CANDIDATE_REFRESH_DEBOUNCE_MS: u32 = 150;
+
+/// Revision-bound trailing-edge debounce state for candidate refreshes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CandidateDebounce {
+    revision: Option<u64>,
+    deadline: Option<Instant>,
+}
+
+impl CandidateDebounce {
+    pub(crate) fn schedule(&mut self, revision: u64, now: Instant) {
+        self.revision = Some(revision);
+        self.deadline = Some(
+            now + Duration::from_millis(u64::from(CANDIDATE_REFRESH_DEBOUNCE_MS)),
+        );
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.revision = None;
+        self.deadline = None;
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.revision.is_some() && self.deadline.is_some()
+    }
+
+    pub(crate) fn due_deadline(&self, revision: u64, now: Instant) -> Option<Instant> {
+        let (Some(current), Some(deadline)) = (self.revision, self.deadline) else {
+            return None;
+        };
+        (current == revision && deadline <= now).then_some(deadline)
+    }
+
+    pub(crate) fn matches(&self, revision: u64, deadline: Instant) -> bool {
+        self.revision == Some(revision) && self.deadline == Some(deadline)
+    }
+}
+
 /// Orders host keys behind a navigation report without waiting on the key thread.
 #[derive(Default)]
 pub(crate) struct CandidateNavigation {
@@ -55,6 +94,7 @@ impl CandidateNavigation {
                 composing: view.composing,
                 page_ordinals: 9,
                 selected_ordinal: 0,
+                candidates_selectable: view.candidates_selectable,
             };
         }
         let viewport = self.current_viewport(revision, viewport);
@@ -70,6 +110,7 @@ impl CandidateNavigation {
                     })
                 })
                 .map_or(0, |index| (index + 1) as u16),
+            candidates_selectable: view.candidates_selectable,
         }
     }
 
@@ -280,6 +321,8 @@ pub struct CompositionState {
     /// Ordinal the highlight is on, or zero while the page's first candidate is
     /// only implicitly current.
     pub selected_ordinal: u16,
+    /// False while the displayed rows are retained from the prior input.
+    pub candidates_selectable: bool,
 }
 
 /// What the bridge does with one host key event.
@@ -289,6 +332,8 @@ pub enum KeyRoute {
     PassThrough,
     /// The bridge claims the key and routes `action` into the session.
     Action(TsfAction),
+    /// Consume a submit key whose candidate result is still pending.
+    Drop,
     /// Toggle the Chinese/English input mode and consume the key.
     ToggleMode,
     /// The profile cannot accept the key. The bridge ends the live composition
@@ -396,6 +441,9 @@ fn enter_route(state: CompositionState) -> KeyRoute {
     if !state.composing {
         return KeyRoute::PassThrough;
     }
+    if !state.candidates_selectable {
+        return KeyRoute::Drop;
+    }
     if state.page_ordinals == 0 {
         return KeyRoute::Action(TsfAction::Commit);
     }
@@ -436,7 +484,11 @@ fn route_text_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
             }
             let ordinal = character as u16 - '0' as u16;
             if ordinal <= state.page_ordinals {
-                KeyRoute::Action(TsfAction::CommitCandidate { ordinal })
+                if state.candidates_selectable {
+                    KeyRoute::Action(TsfAction::CommitCandidate { ordinal })
+                } else {
+                    KeyRoute::Drop
+                }
             } else {
                 // A number the page does not number is plain text: it cannot
                 // pick a candidate, so it ends the composition.
@@ -572,6 +624,7 @@ pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> Sessio
         commit_utf16: Some(preedit_utf16.clone()),
         preedit_utf16,
         end_composition: true,
+        candidates_selectable: false,
         candidates: Vec::new(),
     }
 }
@@ -590,6 +643,7 @@ pub fn ended_view(revision: u64) -> SessionView {
         cursor_utf16: 0,
         commit_utf16: None,
         end_composition: true,
+        candidates_selectable: false,
         candidates: Vec::new(),
     }
 }
@@ -610,6 +664,7 @@ pub fn candidate_snapshot(
         protocol_version: CANDIDATE_PROTOCOL_VERSION,
         revision,
         visible: view.composing,
+        selectable: view.candidates_selectable,
         anchor,
         candidates: view.candidates.clone(),
     };

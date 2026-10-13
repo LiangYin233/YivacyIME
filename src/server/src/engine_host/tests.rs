@@ -12,8 +12,9 @@ use yivacy_engine::{
     MemoryDictionary, Modifiers,
 };
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, EngineAction, EngineRequest, EngineResponse, ErrorResponse,
-    HelloRequest, InputRequest, KeyModifiers, KeyStrokeView, SessionView, ENGINE_PROTOCOL_VERSION,
+    error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
+    EngineResponse, ErrorResponse, HelloRequest, InputRequest, KeyModifiers, KeyStrokeView,
+    RevisionRequest, SessionView, ENGINE_PROTOCOL_VERSION,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -290,6 +291,14 @@ fn input(revision: u64, action: EngineAction) -> EngineRequest {
     EngineRequest::Input(InputRequest { revision, action })
 }
 
+fn edit(revision: u64, action: EditAction) -> EngineRequest {
+    EngineRequest::Edit(EditRequest { revision, action })
+}
+
+fn refresh(revision: u64) -> EngineRequest {
+    EngineRequest::RefreshCandidates(RevisionRequest { revision })
+}
+
 fn view_of(response: EngineResponse) -> SessionView {
     match response {
         EngineResponse::Update(update) => update.view,
@@ -320,6 +329,42 @@ fn hello_registers_the_client_and_reports_identity() {
     assert_eq!(status.protocol_version, ENGINE_PROTOCOL_VERSION);
     assert_eq!(status.profile_id, "pinyin");
     assert!(status.dictionary_size > 0);
+}
+
+#[test]
+fn edit_retains_disabled_candidates_until_latest_revision_refreshes() {
+    let mut host = host();
+    host.handle(1, hello());
+    let attached = update(host.handle(1, attach()));
+    assert!(attached.candidates_selectable);
+    let first = update(host.handle(
+        1,
+        edit(0, EditAction::Key(KeyStrokeView::text('s'))),
+    ));
+    assert_eq!(first.preedit_utf16, vec![u16::from(b's')]);
+    assert!(!first.candidates_selectable);
+
+    let ranked = update(host.handle(
+        1,
+        input(1, EngineAction::Key(KeyStrokeView::text('h'))),
+    ));
+    assert!(ranked.candidates_selectable);
+    let stale_rows = update(host.handle(
+        1,
+        edit(2, EditAction::Key(KeyStrokeView::text('u'))),
+    ));
+    assert_eq!(stale_rows.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
+    assert_eq!(stale_rows.candidates, ranked.candidates);
+    assert!(!stale_rows.candidates_selectable);
+    assert_eq!(
+        code_of(host.handle(1, input(3, EngineAction::Commit))),
+        error_code::STALE_REVISION
+    );
+
+    let fresh = update(host.handle(1, refresh(3)));
+    assert!(fresh.candidates_selectable);
+    assert_eq!(fresh.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
+    assert_eq!(fresh.candidates[0].text, "书");
 }
 
 #[test]
@@ -727,7 +772,7 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
             .handle(revision, Action::Key(KeyStroke::text(ch)))
             .expect("key should be accepted");
     }
-    let view = session_view(session.snapshot());
+    let view = session_view(session.snapshot(), session.candidates_current());
     assert!(view.validate().is_ok());
     assert!(view.composing);
     assert_eq!(view.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
@@ -752,7 +797,7 @@ fn commit_projects_utf16_and_ends_the_composition() {
     let result = session
         .handle(revision, Action::Commit)
         .expect("commit should be accepted");
-    let view = session_view(&result.snapshot);
+    let view = session_view(&result.snapshot, session.candidates_current());
     assert!(view.validate().is_ok());
     assert!(!view.composing);
     assert!(view.end_composition);
@@ -770,7 +815,7 @@ fn emoji_preedit_uses_utf16_code_units() {
     session
         .handle(0, Action::Key(KeyStroke::text('😀')))
         .expect("emoji should be accepted");
-    let view = session_view(session.snapshot());
+    let view = session_view(session.snapshot(), session.candidates_current());
     assert_eq!(view.preedit_utf16, vec![0xd83d, 0xde00]);
     assert_eq!(view.cursor_utf16, 2);
     assert!(view.validate().is_ok());

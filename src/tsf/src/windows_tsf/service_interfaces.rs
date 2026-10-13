@@ -10,6 +10,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         runtime::runtime_log(&format!("Activate entered thread_id={thread_id}"));
         self.remove_language_bar();
         self.notifier.borrow_mut().take();
+        self.set_debounce_waker(None);
         self.transport.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
@@ -78,6 +79,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         match ThreadNotifier::create(move || state.apply_woken_candidate_actions()) {
             Some(notifier) => {
                 let waker = notifier.waker();
+                self.set_debounce_waker(Some(waker));
                 if let Some(transport) = self.transport.borrow().as_ref() {
                     transport.set_action_waker(move || {
                         if !waker.wake() {
@@ -121,6 +123,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         // Drop the wake window first, so a message that is already queued
         // cannot apply an action while the transport is being torn down.
         self.notifier.borrow_mut().take();
+        self.set_debounce_waker(None);
         self.busy.set(false);
         self.detach_all();
         self.remove_language_bar();
@@ -176,6 +179,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let key = edit_session::context_key(context);
         match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
             KeyRoute::PassThrough => Ok(false.into()),
+            KeyRoute::Drop => Ok(true.into()),
             KeyRoute::Action(_) if !self.engine_connected() => {
                 tsf_debug("engine unavailable; key passed through");
                 Ok(false.into())

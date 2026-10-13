@@ -34,6 +34,9 @@ body.settings-body #app-root { background-color: transparent; }
 .candidate-row { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 3px 9px; border-radius: 8px; color: #202d28; cursor: pointer; white-space: nowrap; transition: background .14s, color .14s; }
 .candidate-row + .candidate-row { margin-left: 2px; }
 .candidate-row:hover, .candidate-row.selected { color: #087744; background: #dcf4e5; }
+.candidate-row.disabled { color: #89968f; cursor: default; }
+.candidate-row.disabled:hover, .candidate-row.disabled.selected { color: #89968f; background: transparent; }
+.candidate-row.disabled.selected .ordinal { color: #89968f; }
 .ordinal { color: #84958d; font-size: 11px; font-variant-numeric: tabular-nums; }
 .candidate-row.selected .ordinal { color: #087744; }
 .text { overflow: hidden; max-width: 160px; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }

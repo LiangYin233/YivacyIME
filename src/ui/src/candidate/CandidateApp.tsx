@@ -13,9 +13,10 @@ import type { CandidateIntent, CandidateSnapshot } from "../types";
 // The window only renders content. Hiding and showing belong to the window
 // layer, so this surface never toggles its own display state.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
-  protocol_version: 4,
+  protocol_version: 5,
   revision: 1,
   visible: false,
+  selectable: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },
   candidates: [],
 };
@@ -140,9 +141,11 @@ export function CandidateApp() {
               {page.map((item, index) => (
                 <li
                   key={item.id}
-                  className={item.id === selectedId ? "candidate-row selected" : "candidate-row"}
+                  className={`candidate-row${item.id === selectedId ? " selected" : ""}${snapshot.selectable ? "" : " disabled"}`}
+                  aria-disabled={!snapshot.selectable}
                   onMouseDown={(event) => {
                     event.preventDefault();
+                    if (!snapshot.selectable) return;
                     sendCandidate({ type: "select", revision: snapshot.revision, candidate_id: item.id });
                   }}
                 >

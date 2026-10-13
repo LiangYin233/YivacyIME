@@ -6,10 +6,10 @@
 use yivacy_engine::{
     Action, Candidate, ErrorCode, KeyStroke, Modifiers, Snapshot, SnapshotStatus, YivacyError,
 };
-use yivacy_ipc::engine::{EngineAction, KeyStrokeView, SessionView};
+use yivacy_ipc::engine::{EditAction, EngineAction, KeyStrokeView, SessionView};
 
 /// Immutable view of one internal snapshot.
-pub fn session_view(snapshot: &Snapshot) -> SessionView {
+pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
     SessionView {
         revision: snapshot.revision,
         composing: !snapshot.preedit.is_empty(),
@@ -20,12 +20,22 @@ pub fn session_view(snapshot: &Snapshot) -> SessionView {
             .as_ref()
             .map(|commit| commit.text.encode_utf16().collect()),
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
+        candidates_selectable,
         candidates: snapshot
             .candidates
             .iter()
             .enumerate()
             .map(|(index, candidate)| candidate_item(candidate, index))
             .collect(),
+    }
+}
+
+/// Maps a deferred-ranking edit onto the internal action model.
+pub fn edit_action(action: EditAction) -> Action {
+    match action {
+        EditAction::Key(stroke) => Action::Key(key_stroke(stroke)),
+        EditAction::Backspace => Action::Backspace,
+        EditAction::Delete => Action::Delete,
     }
 }
 

@@ -1666,6 +1666,7 @@ fn main() {
                             protocol_version: yivacy_ipc::CANDIDATE_PROTOCOL_VERSION,
                             revision: 1,
                             visible: true,
+                            selectable: true,
                             anchor: ScreenRect {
                                 left: 240,
                                 top: 180,

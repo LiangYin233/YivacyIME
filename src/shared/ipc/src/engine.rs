@@ -16,8 +16,8 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
-pub const ENGINE_PROTOCOL_VERSION: u16 = 4;
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v4";
+pub const ENGINE_PROTOCOL_VERSION: u16 = 5;
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v5";
 /// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
 /// Maximum length of a client identifier or build string.
@@ -123,6 +123,15 @@ pub enum EngineAction {
     CommitCandidateId { candidate_id: u32 },
 }
 
+/// An input edit that updates the composition before candidate ranking runs.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EditAction {
+    Key(KeyStrokeView),
+    Backspace,
+    Delete,
+}
+
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -131,6 +140,8 @@ pub enum EngineRequest {
     Attach(AttachRequest),
     Detach,
     Input(InputRequest),
+    Edit(EditRequest),
+    RefreshCandidates(RevisionRequest),
     Apply(RuntimeConfig),
     Status,
     Shutdown,
@@ -179,6 +190,17 @@ pub struct AttachRequest {
 pub struct InputRequest {
     pub revision: u64,
     pub action: EngineAction,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EditRequest {
+    pub revision: u64,
+    pub action: EditAction,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RevisionRequest {
+    pub revision: u64,
 }
 
 /// One response for exactly one request on the same connection.
@@ -240,6 +262,8 @@ pub struct SessionView {
     pub commit_utf16: Option<Vec<u16>>,
     /// True when the host composition must be ended by this update.
     pub end_composition: bool,
+    /// False while candidates describe an earlier composition revision.
+    pub candidates_selectable: bool,
     /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<CandidateItem>,
 }
@@ -312,6 +336,13 @@ impl EngineRequest {
                 }
                 Ok(())
             }
+            Self::Edit(edit) => {
+                if matches!(edit.action, EditAction::Key(stroke) if !stroke.modifiers.is_valid()) {
+                    return Err(ProtocolErrorCode::InvalidEngineMessage);
+                }
+                Ok(())
+            }
+            Self::RefreshCandidates(_) => Ok(()),
             Self::Apply(config) => config.validate(),
             Self::Detach | Self::Status | Self::Shutdown => Ok(()),
         }

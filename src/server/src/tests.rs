@@ -1,6 +1,6 @@
 use super::{log_level_value, LogSeverity, Logger, ServerOptions};
-use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 use std::sync::atomic::{AtomicU64, Ordering};
+use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
 

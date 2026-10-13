@@ -17,6 +17,8 @@ use std::io::{Read, Write};
 
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
+/// Maximum number of full-span sentence candidates before partial candidates.
+pub const MAX_SENTENCE_CANDIDATES: usize = 3;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
@@ -38,11 +40,34 @@ pub struct ScreenRect {
     pub bottom: i32,
 }
 
+/// Granularity represented by one candidate choice.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateKind {
+    /// Multi-character candidate that covers all unconsumed code.
+    Sentence,
+    /// Multi-character word that covers a prefix of the unconsumed code.
+    Word,
+    /// Single-character candidate; it may cover all or part of the unconsumed code.
+    Character,
+}
+
+impl CandidateKind {
+    const fn order(self) -> u8 {
+        match self {
+            Self::Sentence => 0,
+            Self::Word => 1,
+            Self::Character => 2,
+        }
+    }
+}
+
 /// One candidate row rendered by the candidate window.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateItem {
     pub id: u32,
     pub ordinal: u16,
+    pub kind: CandidateKind,
     pub text: String,
     pub annotation: Option<String>,
 }
@@ -136,8 +161,18 @@ pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolE
     if candidates.len() > MAX_CANDIDATES {
         return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
     }
+    let mut sentence_count = 0;
+    let mut previous_kind_order = 0;
     for (index, candidate) in candidates.iter().enumerate() {
+        let kind_order = candidate.kind.order();
+        let is_single_character = candidate.text.chars().count() == 1;
+        if candidate.kind == CandidateKind::Sentence {
+            sentence_count += 1;
+        }
         if candidate.ordinal != u16::try_from(index + 1).unwrap_or(u16::MAX)
+            || kind_order < previous_kind_order
+            || sentence_count > MAX_SENTENCE_CANDIDATES
+            || is_single_character != (candidate.kind == CandidateKind::Character)
             || candidate.text.is_empty()
             || candidate.text.len() > MAX_CANDIDATE_TEXT_BYTES
             || candidate.text.chars().any(|ch| ch.is_control())
@@ -148,6 +183,7 @@ pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolE
         {
             return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
         }
+        previous_kind_order = kind_order;
     }
     Ok(())
 }

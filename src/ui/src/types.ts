@@ -1,6 +1,14 @@
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 
-export type CandidateItem = { id: number; ordinal: number; text: string; annotation?: string | null };
+export type CandidateKind = "sentence" | "word" | "character";
+
+export type CandidateItem = {
+  id: number;
+  ordinal: number;
+  kind: CandidateKind;
+  text: string;
+  annotation?: string | null;
+};
 
 /**
  * Current composition. `candidates` is the full ordered result set: the

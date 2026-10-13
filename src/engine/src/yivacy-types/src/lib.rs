@@ -194,6 +194,18 @@ pub enum CandidateSource {
     Fallback,
 }
 
+/// Role of a candidate in the cascading sentence, word, and character list.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateKind {
+    /// Multi-character candidate covers the complete remaining input.
+    Sentence,
+    /// Multi-character word covers a prefix of the remaining input.
+    Word,
+    /// Single-character candidate; it may cover all or part of the remaining input.
+    Character,
+}
+
 /// A value candidate, valid only in the snapshot that produced it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Candidate {
@@ -201,6 +213,10 @@ pub struct Candidate {
     pub id: u32,
     /// Text inserted on commit.
     pub text: String,
+    /// Candidate role in the cascading list.
+    pub kind: CandidateKind,
+    /// Number of leading raw-input Unicode scalars consumed by this candidate.
+    pub consumed_code_len: u16,
     /// Dictionary code or raw input code.
     pub code: String,
     /// Local source classification.
@@ -308,11 +324,11 @@ pub trait LearningSink: Send + Sync {
 /// Immutable output of the current session state.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Snapshot {
-    /// Current uncommitted code, never dictionary text.
+    /// Rendered composition: locked candidate text followed by remaining raw code.
     pub preedit: String,
     /// Cursor offset in UTF-16 code units.
     pub cursor_utf16: u32,
-    /// Segments covering the current code buffer.
+    /// Segment ranges into `preedit` covering its remaining raw-code suffix.
     pub segments: Vec<Segment>,
     /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<Candidate>,

@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyCandidateIntent, computePageStarts, pageRange } from "./layout.ts";
+import {
+  applyCandidateIntent,
+  candidateKindLabel,
+  candidateKindTitle,
+  computePageStarts,
+  pageRange,
+} from "./layout.ts";
 
 const items = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
 const initial = { pageIndex: 0, selectedId: null, navigationId: 0 };
@@ -41,4 +47,15 @@ test("wide candidates still break pages before the nine-row limit", () => {
 
 test("a candidate wider than the budget gets a page of its own", () => {
   assert.deepEqual(computePageStarts([120, 20, 20], 100), [0, 1, 3]);
+});
+
+test("candidate kinds have compact visible labels and full titles", () => {
+  assert.deepEqual(
+    ["sentence", "word", "character"].map(candidateKindLabel),
+    ["句", "词", "字"],
+  );
+  assert.deepEqual(
+    ["sentence", "word", "character"].map(candidateKindTitle),
+    ["整句候选", "词语候选", "单字候选"],
+  );
 });

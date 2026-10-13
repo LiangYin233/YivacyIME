@@ -4,7 +4,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::mpsc;
         use std::time::Instant;
-        use yivacy_ipc::candidate::{CandidateItem, CandidateNav, ScreenRect};
+        use yivacy_ipc::candidate::{CandidateItem, CandidateKind, CandidateNav, ScreenRect};
         use yivacy_ipc::{
             decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, UiMessage,
         };
@@ -47,6 +47,7 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: candidate_id,
                     ordinal: 1,
+                    kind: CandidateKind::Word,
                     text: format!("候选{candidate_id}"),
                     annotation: None,
                 }],

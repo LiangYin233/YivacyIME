@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yivacy_engine::{
-    built_in_entries, Action, DataRoot, DictionaryEntry, Engine, ErrorCode, KeyStroke,
-    MemoryDictionary, Modifiers,
+    built_in_entries, Action, Candidate, CandidateKind as EngineCandidateKind, CandidateSource,
+    DataRoot, DictionaryEntry, Engine, ErrorCode, KeyStroke, MemoryDictionary, Modifiers, Snapshot,
+    SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
@@ -448,6 +449,74 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
 }
 
 #[test]
+fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("我们", "women", 100),
+        DictionaryEntry::new("我", "wo", 90),
+        DictionaryEntry::new("你", "ni", 80),
+        DictionaryEntry::new("我们你", "womenni", 1_000),
+    ]);
+    let mut host = EngineHost::new(
+        Engine::with_dictionary(dictionary),
+        "pinyin",
+        None,
+        "abcdef0",
+    );
+    host.handle(1, hello());
+    host.handle(1, attach());
+
+    let mut keys = "womenni".chars();
+    let first = keys.next().expect("the test code is non-empty");
+    let mut view = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(first)))));
+    for ch in keys {
+        view = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
+    }
+    let word_id = view
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.kind == yivacy_ipc::CandidateKind::Word && candidate.text == "我们"
+        })
+        .expect("the full input should include a leading word choice")
+        .id;
+
+    let partial = view_of(host.handle(
+        1,
+        input(EngineAction::CommitCandidateId {
+            candidate_id: word_id,
+        }),
+    ));
+    assert!(partial.composing);
+    assert!(!partial.end_composition);
+    assert_eq!(partial.commit_utf16, None);
+    assert_eq!(
+        partial.preedit_utf16,
+        "我们ni".encode_utf16().collect::<Vec<_>>()
+    );
+
+    let sentence_id = partial
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.kind == yivacy_ipc::CandidateKind::Character && candidate.text == "你"
+        })
+        .expect("the suffix should be offered as a full-span candidate")
+        .id;
+    let completed = view_of(host.handle(
+        1,
+        input(EngineAction::CommitCandidateId {
+            candidate_id: sentence_id,
+        }),
+    ));
+    assert!(!completed.composing);
+    assert!(completed.end_composition);
+    assert_eq!(
+        completed.commit_utf16,
+        Some("我们你".encode_utf16().collect())
+    );
+}
+
+#[test]
 fn repeating_hello_releases_only_the_callers_active_session() {
     let mut host = host();
     host.handle(1, hello());
@@ -713,6 +782,57 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
     assert!(!view.end_composition);
     assert!(!view.candidates.is_empty());
     assert_eq!(view.candidates[0].ordinal, 1);
+    assert_eq!(
+        view.candidates[0].kind,
+        yivacy_ipc::CandidateKind::Character
+    );
+}
+
+#[test]
+fn candidate_kinds_project_to_the_wire_contract_in_cascade_order() {
+    let kinds = [
+        EngineCandidateKind::Sentence,
+        EngineCandidateKind::Word,
+        EngineCandidateKind::Character,
+    ];
+    let snapshot = Snapshot {
+        preedit: "abc".to_owned(),
+        cursor_utf16: 3,
+        segments: Vec::new(),
+        candidates: kinds
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| Candidate {
+                id: index as u32 + 1,
+                text: match kind {
+                    EngineCandidateKind::Sentence => "一个句子".to_owned(),
+                    EngineCandidateKind::Word => "一个词语".to_owned(),
+                    EngineCandidateKind::Character => "字".to_owned(),
+                },
+                kind,
+                consumed_code_len: 1,
+                code: "a".to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: 0,
+                annotation: None,
+            })
+            .collect(),
+        status: SnapshotStatus::CandidateVisible,
+        committed: None,
+    };
+    let view = session_view(&snapshot, true);
+    assert_eq!(
+        view.candidates
+            .iter()
+            .map(|candidate| candidate.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            yivacy_ipc::CandidateKind::Sentence,
+            yivacy_ipc::CandidateKind::Word,
+            yivacy_ipc::CandidateKind::Character,
+        ]
+    );
+    assert!(view.validate().is_ok());
 }
 
 #[test]

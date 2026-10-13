@@ -7,7 +7,15 @@ import {
   subscribeCandidateIntent,
   syncCandidateContentSize,
 } from "../ipc";
-import { applyCandidateIntent, computePageStarts, measureRowWidths, pageRange, type CandidateNavigationState } from "./layout";
+import {
+  applyCandidateIntent,
+  candidateKindLabel,
+  candidateKindTitle,
+  computePageStarts,
+  measureRowWidths,
+  pageRange,
+  type CandidateNavigationState,
+} from "./layout";
 import type { CandidateIntent, CandidateSnapshot } from "../types";
 
 // The window only renders content. Hiding and showing belong to the window
@@ -142,6 +150,12 @@ export function CandidateApp() {
                   }}
                 >
                   <span className="ordinal">{index + 1}.</span>
+                  <span
+                    className={`candidate-kind kind-${item.kind}`}
+                    title={candidateKindTitle(item.kind)}
+                  >
+                    {candidateKindLabel(item.kind)}
+                  </span>
                   <span className="text">{item.text}</span>
                   {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
                 </li>
@@ -156,6 +170,7 @@ export function CandidateApp() {
         {snapshot.candidates.map((item) => (
           <span className="candidate-row" key={item.id}>
             <span className="ordinal">{item.ordinal}.</span>
+            <span className={`candidate-kind kind-${item.kind}`}>{candidateKindLabel(item.kind)}</span>
             <span className="text">{item.text}</span>
             {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
           </span>

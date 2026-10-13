@@ -4,7 +4,27 @@
  * The window owns pagination: it measures each rendered row and breaks the row
  * into pages that never exceed the surface's maximum width.
  */
-import type { CandidateItem, CandidateIntent } from "../types";
+import type { CandidateItem, CandidateIntent, CandidateKind } from "../types";
+
+const CANDIDATE_KIND_LABELS: Record<CandidateKind, string> = {
+  sentence: "句",
+  word: "词",
+  character: "字",
+};
+
+const CANDIDATE_KIND_TITLES: Record<CandidateKind, string> = {
+  sentence: "整句候选",
+  word: "词语候选",
+  character: "单字候选",
+};
+
+export function candidateKindLabel(kind: CandidateKind): string {
+  return CANDIDATE_KIND_LABELS[kind];
+}
+
+export function candidateKindTitle(kind: CandidateKind): string {
+  return CANDIDATE_KIND_TITLES[kind];
+}
 
 export type CandidateNavigationState = {
   pageIndex: number;

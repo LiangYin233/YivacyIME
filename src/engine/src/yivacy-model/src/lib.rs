@@ -1,11 +1,11 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 
 use yivacy_dict::MemoryDictionary;
 use yivacy_profile::{InputProfile, PinyinGraph};
-use yivacy_types::{Candidate, CandidateSource, Segment, SegmentKind, YivacyError};
+use yivacy_types::{Candidate, CandidateKind, CandidateSource, Segment, SegmentKind, YivacyError};
 
 mod octagram;
 pub use octagram::{validate_octagram_file, OctagramModel};
@@ -20,6 +20,13 @@ pub const MAX_PREFIX_ENTRIES: usize = 16;
 pub const MAX_PREFIX_CODES: usize = 64;
 /// Hard limit for one visible candidate snapshot.
 pub const MAX_CANDIDATES: usize = 64;
+/// Maximum number of complete-input candidates shown before partial choices.
+pub const MAX_SENTENCE_CANDIDATES: usize = 3;
+/// Maximum number of leading word choices retained in a candidate snapshot.
+pub const MAX_WORD_CANDIDATES: usize = 32;
+/// Maximum number of leading single-character choices retained in a snapshot.
+pub const MAX_CHARACTER_CANDIDATES: usize =
+    MAX_CANDIDATES - MAX_SENTENCE_CANDIDATES - MAX_WORD_CANDIDATES;
 /// Maximum number of corrected candidates retained for one input snapshot.
 pub const MAX_CORRECTION_CANDIDATES: usize = 8;
 /// Fixed ranking penalty for one adjacent-key substitution.
@@ -47,6 +54,14 @@ const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 1_024.0;
 pub const OCTAGRAM_ANNOTATION: &str = "gram";
 /// Missing-context penalty used after unigram fallback.
 const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
+
+fn full_span_candidate_kind(text: &str) -> CandidateKind {
+    if text.chars().count() == 1 {
+        CandidateKind::Character
+    } else {
+        CandidateKind::Sentence
+    }
+}
 
 /// Optional immutable Katz-style context model.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -122,6 +137,8 @@ pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize)
         .map(|(index, entry)| Candidate {
             id: (index as u32).saturating_add(1),
             text: entry.text.clone(),
+            kind: full_span_candidate_kind(&entry.text),
+            consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
             code: entry.code.clone(),
             source: CandidateSource::Dictionary,
             score_q16: entry_score_q16(entry.weight, &entry.text),
@@ -156,6 +173,9 @@ pub fn abbreviation_candidates(
                     candidates.push(Candidate {
                         id: 0,
                         text: entry.text.clone(),
+                        kind: full_span_candidate_kind(&entry.text),
+                        consumed_code_len: u16::try_from(abbreviation.chars().count())
+                            .unwrap_or(u16::MAX),
                         code: abbreviation.to_owned(),
                         source: CandidateSource::Dictionary,
                         score_q16: entry_score_q16(entry.weight, &entry.text)
@@ -184,6 +204,8 @@ pub fn abbreviation_candidates(
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
+                kind: full_span_candidate_kind(&entry.text),
+                consumed_code_len: u16::try_from(abbreviation.chars().count()).unwrap_or(u16::MAX),
                 code: abbreviation.to_owned(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(entry.weight, &entry.text)
@@ -236,6 +258,8 @@ pub fn prefix_candidates(
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
+                kind: full_span_candidate_kind(&entry.text),
+                consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(entry.weight, &entry.text),
@@ -248,6 +272,75 @@ pub fn prefix_candidates(
         }
     }
     candidates.sort_by(candidate_order);
+    candidates
+}
+
+/// Returns dictionary entries that can consume one leading word or character.
+///
+/// Only exact edges that stop before the end of the residual input are partial
+/// choices. Whole-input candidates stay in the sentence group, and unfinished
+/// syllable recall remains handled by [`prefix_candidates`].
+pub fn prefix_unit_candidates(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    kind: CandidateKind,
+    limit: usize,
+) -> Vec<Candidate> {
+    if code.is_empty() || limit == 0 || kind == CandidateKind::Sentence {
+        return Vec::new();
+    }
+    let code_len = code.chars().count();
+    let limit = match kind {
+        CandidateKind::Sentence => 0,
+        CandidateKind::Word => limit.min(MAX_WORD_CANDIDATES),
+        CandidateKind::Character => limit.min(MAX_CHARACTER_CANDIDATES),
+    };
+    let mut by_identity = BTreeMap::<(String, u16), Candidate>::new();
+    for edge in segment_edges(dictionary, code)
+        .into_iter()
+        .filter(|edge| edge.start == 0 && edge.end < code_len && edge.kind == SegmentKind::Exact)
+    {
+        let consumed_code_len = u16::try_from(edge.end).unwrap_or(u16::MAX);
+        for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
+            let text_len = entry.text.chars().count();
+            let matches_kind = match kind {
+                CandidateKind::Word => text_len > 1,
+                CandidateKind::Character => text_len == 1,
+                CandidateKind::Sentence => false,
+            };
+            if !matches_kind {
+                continue;
+            }
+            let candidate = Candidate {
+                id: 0,
+                text: entry.text.clone(),
+                kind,
+                consumed_code_len,
+                code: entry.code.clone(),
+                source: CandidateSource::Dictionary,
+                score_q16: entry_score_q16(entry.weight, &entry.text)
+                    .saturating_sub(edge.penalty_q16),
+                annotation: None,
+            };
+            let identity = (candidate.text.clone(), consumed_code_len);
+            match by_identity.entry(identity) {
+                Entry::Occupied(mut occupied) => {
+                    if candidate_order(&candidate, occupied.get()) == Ordering::Less {
+                        occupied.insert(candidate);
+                    }
+                }
+                Entry::Vacant(vacant) => {
+                    vacant.insert(candidate);
+                }
+            }
+        }
+    }
+    let mut candidates: Vec<_> = by_identity.into_values().collect();
+    candidates.sort_by(|left, right| {
+        candidate_order(left, right)
+            .then_with(|| left.consumed_code_len.cmp(&right.consumed_code_len))
+    });
+    candidates.truncate(limit);
     candidates
 }
 
@@ -578,9 +671,12 @@ fn beam_candidates_with_models(
         {
             continue;
         }
+        let kind = full_span_candidate_kind(&path.text);
         candidates.push(Candidate {
             id: (candidates.len() as u32).saturating_add(1),
             text: path.text,
+            kind,
+            consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
             code: code.to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: path.score_q16,
@@ -719,9 +815,12 @@ pub fn correction_candidates_with_context(
         {
             continue;
         }
+        let kind = full_span_candidate_kind(&path.text);
         candidates.push(Candidate {
             id: (candidates.len() as u32).saturating_add(1),
             text: path.text,
+            kind,
+            consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
             code: code.to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: path.score_q16,

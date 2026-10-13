@@ -2,11 +2,12 @@ macro_rules! yivacy_tests {
     (model) => {
         use super::{
             abbreviation_candidates, beam_candidates, best_segments,
-            correction_candidates_with_context, exact_candidates, prefix_candidates, segment_edges,
-            ContextModel, CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES,
+            correction_candidates_with_context, exact_candidates, prefix_candidates,
+            prefix_unit_candidates, segment_edges, ContextModel, CORRECTION_EDIT_PENALTY_Q16,
+            MAX_CORRECTION_CANDIDATES,
         };
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_types::SegmentKind;
+        use yivacy_types::{CandidateKind, SegmentKind};
 
         #[test]
         fn candidate_order_and_scores_are_independent_of_insertion_order() {
@@ -75,6 +76,39 @@ macro_rules! yivacy_tests {
                 best_segments(&dictionary, "sh").unwrap()[0].kind,
                 SegmentKind::Partial
             );
+        }
+
+        #[test]
+        fn leading_word_and_character_candidates_report_consumed_input_scalars() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("我们", "women", 100),
+                DictionaryEntry::new("我", "wo", 90),
+            ]);
+            let words = prefix_unit_candidates(&dictionary, "womenni", CandidateKind::Word, 8);
+            assert_eq!(words.len(), 1);
+            assert_eq!(words[0].text, "我们");
+            assert_eq!(words[0].kind, CandidateKind::Word);
+            assert_eq!(words[0].consumed_code_len, 5);
+
+            let characters =
+                prefix_unit_candidates(&dictionary, "womenni", CandidateKind::Character, 8);
+            assert_eq!(characters.len(), 1);
+            assert_eq!(characters[0].text, "我");
+            assert_eq!(characters[0].kind, CandidateKind::Character);
+            assert_eq!(characters[0].consumed_code_len, 2);
+            assert!(
+                prefix_unit_candidates(&dictionary, "women", CandidateKind::Word, 8).is_empty()
+            );
+        }
+
+        #[test]
+        fn full_span_single_character_results_are_character_candidates() {
+            let dictionary = MemoryDictionary::new([DictionaryEntry::new("你", "ni", 100)]);
+            let candidates = exact_candidates(&dictionary, "ni", 8);
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].text, "你");
+            assert_eq!(candidates[0].kind, CandidateKind::Character);
+            assert_eq!(candidates[0].consumed_code_len, 2);
         }
 
         #[test]
@@ -455,13 +489,8 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::new("乙", "b", 100),
             ]);
             let (_file, model) = fixture_model(&[("丙", "丁", 300_000)]);
-            let candidates = super::super::beam_candidates_with_octagram(
-                &dictionary,
-                "ab",
-                8,
-                8,
-                Some(&model),
-            );
+            let candidates =
+                super::super::beam_candidates_with_octagram(&dictionary, "ab", 8, 8, Some(&model));
             assert_eq!(candidates[0].text, "甲乙");
             assert_eq!(candidates[0].annotation, None);
         }

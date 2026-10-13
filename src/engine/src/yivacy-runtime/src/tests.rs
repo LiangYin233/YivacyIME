@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
-    Action, Candidate, CandidateSource, ErrorCode, KeyStroke, LearningEvent, LearningSink,
-    SnapshotStatus,
+    Action, Candidate, CandidateKind, CandidateSource, ErrorCode, KeyStroke, LearningEvent,
+    LearningSink, SnapshotStatus,
 };
 
 #[derive(Default)]
@@ -255,6 +255,8 @@ fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
     let exact = Candidate {
         id: 1,
         text: "书".to_owned(),
+        kind: CandidateKind::Character,
+        consumed_code_len: 3,
         code: "shu".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: 10,
@@ -307,6 +309,8 @@ fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels
     let base = Candidate {
         id: 1,
         text: "甲乙".to_owned(),
+        kind: CandidateKind::Sentence,
+        consumed_code_len: 2,
         code: "ab".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: 10,
@@ -342,6 +346,8 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
         .map(|index| Candidate {
             id: index + 1,
             text: format!("普通{index}"),
+            kind: CandidateKind::Sentence,
+            consumed_code_len: 5,
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 64 - index as i32,
@@ -352,6 +358,8 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
         .map(|index| Candidate {
             id: 100 + index,
             text: format!("纠正{index}"),
+            kind: CandidateKind::Sentence,
+            consumed_code_len: 5,
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 0,
@@ -377,6 +385,10 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
         append_correction_candidates(regular.clone(), Vec::new(), 64),
         regular
     );
+    let small_limit = append_correction_candidates(regular.clone(), corrections.clone(), 3);
+    assert_eq!(small_limit.len(), 3);
+    assert_eq!(&small_limit[..2], &regular[..2]);
+    assert_eq!(small_limit[2].annotation.as_deref(), Some("纠错"));
 }
 
 #[test]
@@ -405,16 +417,20 @@ fn candidate_ids_are_monotonic_across_state_updates() {
 }
 
 #[test]
-fn full_candidate_list_is_returned_without_paging() {
+fn sentence_candidate_count_is_capped_before_partial_rows() {
     let dictionary = MemoryDictionary::new(
         (0..11).map(|index| DictionaryEntry::new(format!("词{index}"), "ci", index)),
     );
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut session, "ci");
-    // The engine hands the window the whole ranked list; the window paginates.
-    assert_eq!(session.snapshot().candidates.len(), 11);
-    let candidate_id = session.snapshot().candidates[10].id;
+    assert_eq!(session.snapshot().candidates.len(), 3);
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .all(|candidate| candidate.kind == CandidateKind::Sentence));
+    let candidate_id = session.snapshot().candidates[2].id;
     let committed = session
         .commit_candidate(candidate_id)
         .expect("any candidate in the full list should commit");
@@ -425,6 +441,370 @@ fn full_candidate_list_is_returned_without_paging() {
             .map(|result| result.candidate_id),
         Some(candidate_id)
     );
+}
+
+#[test]
+fn single_vowel_syllables_only_show_exact_characters_by_default() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("的", "de", 100),
+        DictionaryEntry::new("得", "de", 90),
+        DictionaryEntry::new("德国", "de", 1_000_000),
+        DictionaryEntry::new("第二", "dier", 1_000_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "de");
+
+    let candidates = &session.snapshot().candidates;
+    assert!(candidates.iter().any(|candidate| candidate.text == "的"));
+    assert!(candidates.iter().any(|candidate| candidate.text == "得"));
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.kind == CandidateKind::Character));
+    assert!(!candidates
+        .iter()
+        .any(|candidate| { candidate.text == "德国" || candidate.text == "第二" }));
+}
+
+#[test]
+fn single_vowel_syllable_falls_back_to_exact_full_code_words() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("德国", "de", 100),
+        DictionaryEntry::new("第二", "dier", 1_000_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "de");
+
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "德国"));
+    assert!(!session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "第二"));
+}
+
+#[test]
+fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
+    struct LearnedSecond;
+    impl LearningSink for LearnedSecond {
+        fn record(&self, _event: LearningEvent) -> bool {
+            true
+        }
+
+        fn rank_bonus_q16(
+            &self,
+            _profile_id: &str,
+            code: &str,
+            text: &str,
+            _timestamp_bucket: i64,
+        ) -> i32 {
+            if code == "de" && text == "第二" {
+                1_000_000
+            } else {
+                0
+            }
+        }
+    }
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("的", "de", 100),
+        DictionaryEntry::new("第二", "dier", 1),
+    ]);
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(LearnedSecond));
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "de");
+
+    let learned = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "第二")
+        .expect("the learned phrase should remain selectable");
+    assert!(learned
+        .annotation
+        .as_deref()
+        .is_some_and(|annotation| annotation.split(" · ").any(|label| label == "user")));
+}
+
+#[test]
+fn explicit_apostrophe_keeps_abbreviation_segmentation_available() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
+        "第二", "dier", 100,
+    )]));
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "d'e");
+
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "第二"));
+}
+
+#[test]
+fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("略", "lve", 100),
+        DictionaryEntry::new("掠", "lve", 90),
+        DictionaryEntry::new("虐", "nve", 100),
+    ]));
+    let mut lue = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut lue, "lue");
+    assert_eq!(lue.snapshot().preedit, "lue");
+    assert!(lue
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "略"));
+    assert!(lue
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "掠"));
+
+    let mut nue = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut nue, "nue");
+    assert!(nue
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "虐"));
+}
+
+#[test]
+fn canonical_spellings_keep_learning_from_legacy_aliases() {
+    struct LearnedLegacyAlias;
+    impl LearningSink for LearnedLegacyAlias {
+        fn record(&self, _event: LearningEvent) -> bool {
+            true
+        }
+
+        fn rank_bonus_q16(
+            &self,
+            _profile_id: &str,
+            code: &str,
+            text: &str,
+            _timestamp_bucket: i64,
+        ) -> i32 {
+            if code == "lue" && text == "略" {
+                4_096
+            } else {
+                0
+            }
+        }
+    }
+
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
+        "略", "lve", 100,
+    )]))
+    .with_learning_sink(Arc::new(LearnedLegacyAlias));
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "lve");
+
+    let candidate = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "略")
+        .expect("the canonical spelling should find the dictionary entry");
+    assert!(candidate
+        .annotation
+        .as_deref()
+        .is_some_and(|annotation| annotation.split(" · ").any(|label| label == "user")));
+}
+
+#[test]
+fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
+    let unadjusted = yivacy_model::exact_candidates(&dictionary, "xian", 8)[0].score_q16;
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "xian");
+
+    let phrase = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "西安")
+        .expect("the multi-syllable phrase should remain available");
+    assert_eq!(phrase.score_q16, unadjusted - 4_096);
+}
+
+#[test]
+fn enter_commits_the_top_complete_result_ahead_of_partial_rows() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("我们", "women", 100),
+        DictionaryEntry::new("我", "wo", 90),
+        DictionaryEntry::new("去", "qu", 80),
+        DictionaryEntry::new("我们去", "womenqu", 1_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").unwrap();
+    type_code(&mut session, "womenqu");
+    assert_eq!(
+        session.snapshot().candidates[0].kind,
+        CandidateKind::Sentence
+    );
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.kind == CandidateKind::Word));
+
+    let result = session.handle(Action::Commit).unwrap();
+    assert_eq!(result.committed.unwrap().text, "我们去");
+    assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
+}
+
+#[test]
+fn full_span_single_character_candidates_are_characters_and_enter_still_commits_them() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
+        "你", "ni", 100,
+    )]));
+    let mut session = engine.new_session("pinyin").unwrap();
+    type_code(&mut session, "ni");
+
+    assert_eq!(session.snapshot().candidates.len(), 1);
+    assert_eq!(
+        session.snapshot().candidates[0].kind,
+        CandidateKind::Character
+    );
+    assert_eq!(
+        session.snapshot().candidates[0].consumed_code_len,
+        session.input.len() as u16
+    );
+
+    let committed = session.handle(Action::Commit).unwrap();
+    assert_eq!(committed.committed.unwrap().text, "你");
+    assert_eq!(committed.snapshot.status, SnapshotStatus::Idle);
+}
+
+#[test]
+fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
+    let sink = Arc::new(RecordingSink::default());
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("我们", "women", 100),
+        DictionaryEntry::new("我", "wo", 90),
+        DictionaryEntry::new("去", "qu", 80),
+        DictionaryEntry::new("你", "ni", 70),
+        DictionaryEntry::new("我们去你", "womenquni", 1_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "womenquni");
+
+    let candidates = &session.snapshot().candidates;
+    assert!(candidates.len() <= 64);
+    assert!(
+        candidates
+            .iter()
+            .take_while(|candidate| candidate.kind == CandidateKind::Sentence)
+            .count()
+            <= yivacy_model::MAX_SENTENCE_CANDIDATES
+    );
+    assert!(candidates
+        .windows(2)
+        .all(|pair| pair[0].kind <= pair[1].kind));
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们"));
+    assert!(candidates.iter().any(|candidate| {
+        candidate.kind == CandidateKind::Character && candidate.text == "我"
+    }));
+
+    let word_id = candidates
+        .iter()
+        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们")
+        .unwrap()
+        .id;
+    let word = session
+        .commit_candidate(word_id)
+        .expect("word selection should advance");
+    assert_eq!(word.committed, None);
+    assert_eq!(word.snapshot.preedit, "我们quni");
+    assert_eq!(word.snapshot.cursor_utf16, 6);
+    assert_eq!(word.snapshot.segments[0].start, 2);
+    assert_eq!(word.snapshot.segments[0].end, 4);
+    assert_eq!(word.snapshot.status, SnapshotStatus::CandidateVisible);
+    assert!(sink.0.lock().unwrap().is_empty());
+
+    let character_id = word
+        .snapshot
+        .candidates
+        .iter()
+        .find(|candidate| candidate.kind == CandidateKind::Character && candidate.text == "去")
+        .expect("the suffix should have a character choice")
+        .id;
+    let character = session
+        .commit_candidate(character_id)
+        .expect("character selection should advance");
+    assert_eq!(character.committed, None);
+    assert_eq!(character.snapshot.preedit, "我们去ni");
+    assert_eq!(character.snapshot.cursor_utf16, 5);
+    assert!(sink.0.lock().unwrap().is_empty());
+
+    let sentence_id = character
+        .snapshot
+        .candidates
+        .iter()
+        .find(|candidate| candidate.kind == CandidateKind::Character && candidate.text == "你")
+        .expect("the remaining input should have a full-span result")
+        .id;
+    let committed = session
+        .commit_candidate(sentence_id)
+        .expect("full-span selection should finish the composition");
+    assert_eq!(committed.committed.as_ref().unwrap().text, "我们去你");
+    assert_eq!(committed.snapshot.status, SnapshotStatus::Idle);
+    assert_eq!(committed.snapshot.preedit, "");
+    let events = sink.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].code, "womenquni");
+    assert_eq!(events[0].text, "我们去你");
+}
+
+#[test]
+fn backspace_at_residual_start_restores_the_latest_partial_selection() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("我们", "women", 100),
+        DictionaryEntry::new("我", "wo", 90),
+        DictionaryEntry::new("你", "ni", 80),
+    ]));
+    let mut session = engine.new_session("pinyin").unwrap();
+    type_code(&mut session, "womenni");
+    let word_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们")
+        .unwrap()
+        .id;
+    session.commit_candidate(word_id).unwrap();
+    assert_eq!(session.snapshot().preedit, "我们ni");
+
+    session.handle(Action::MoveCursor { delta: -2 }).unwrap();
+    assert_eq!(session.snapshot().cursor_utf16, 2);
+    let restored = session.handle(Action::Backspace).unwrap();
+    assert_eq!(restored.snapshot.preedit, "womenni");
+    assert_eq!(restored.snapshot.cursor_utf16, 5);
+    assert!(session.candidates_current());
+
+    let word_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们")
+        .unwrap()
+        .id;
+    session.commit_candidate(word_id).unwrap();
+    let cancelled = session.handle(Action::Cancel).unwrap();
+    assert_eq!(cancelled.snapshot.preedit, "");
+    assert_eq!(cancelled.snapshot.status, SnapshotStatus::Idle);
+    assert!(cancelled.snapshot.candidates.is_empty());
 }
 
 #[test]
@@ -538,7 +918,7 @@ fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
 }
 
 #[test]
-fn partial_prefix_candidates_are_displayed_but_commit_keeps_raw_code() {
+fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("书", "shu", 10),
         DictionaryEntry::new("数", "shua", 20),
@@ -553,8 +933,8 @@ fn partial_prefix_candidates_are_displayed_but_commit_keeps_raw_code() {
     );
     let result = session
         .handle(Action::Commit)
-        .expect("partial input should fall back on commit");
-    assert_eq!(result.committed.expect("commit result").text, "sh");
+        .expect("a full-span prefix recall should commit on Enter");
+    assert_eq!(result.committed.expect("commit result").text, "数");
     assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
 }
 
@@ -607,7 +987,13 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
         assert_eq!(
             candidates
                 .iter()
-                .map(|candidate| candidate.text.as_str())
+                .map(|candidate| {
+                    (
+                        candidate.kind,
+                        candidate.consumed_code_len,
+                        candidate.text.as_str(),
+                    )
+                })
                 .collect::<BTreeSet<_>>()
                 .len(),
             candidates.len(),

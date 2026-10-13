@@ -81,6 +81,10 @@
           "action": {
             "type": "key",
             "virtual_key": 85,
+            "scan_code": 0,
+            "extended": false,
+            "repeat": false,
+            "caps_lock": false,
             "unicode": "u",
             "modifiers": 0,
             "timestamp_ms": 12345
@@ -98,18 +102,58 @@
           "view": {
             "composing": true,
             "preedit_utf16": [
-              115,
+              122,
               104,
-              117
+              111,
+              110,
+              103,
+              103,
+              117,
+              111,
+              114,
+              101,
+              110,
+              109,
+              105,
+              110
             ],
-            "cursor_utf16": 3,
+            "cursor_utf16": 14,
             "commit_utf16": null,
             "end_composition": false,
             "candidates": [
               {
                 "id": 1,
                 "ordinal": 1,
-                "text": "书",
+                "kind": "sentence",
+                "text": "中国人民",
+                "annotation": null
+              },
+              {
+                "id": 2,
+                "ordinal": 2,
+                "kind": "sentence",
+                "text": "中华文化",
+                "annotation": null
+              },
+              {
+                "id": 3,
+                "ordinal": 3,
+                "kind": "sentence",
+                "text": "中国发展",
+                "annotation": null
+              },
+              {
+                "id": 4,
+                "ordinal": 4,
+                "kind": "word",
+                "text": "中国",
+                "annotation": null
+              },
+              {
+                "id": 5,
+                "ordinal": 5,
+                "kind": "character",
+                "text": "中",
                 "annotation": null
               }
             ],
@@ -337,6 +381,7 @@
               {
                 "id": 1,
                 "ordinal": 1,
+                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -476,6 +521,10 @@
           "action": {
             "type": "key",
             "virtual_key": 85,
+            "scan_code": 0,
+            "extended": false,
+            "repeat": false,
+            "caps_lock": false,
             "unicode": "u",
             "modifiers": 0,
             "timestamp_ms": 12345
@@ -505,6 +554,7 @@
               {
                 "id": 1,
                 "ordinal": 1,
+                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -543,6 +593,7 @@
               {
                 "id": 1,
                 "ordinal": 1,
+                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -572,6 +623,7 @@
               {
                 "id": 1,
                 "ordinal": 1,
+                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -746,6 +798,7 @@
           {
             "id": 1,
             "ordinal": 1,
+            "kind": "character",
             "text": "书",
             "annotation": null
           }

@@ -240,6 +240,104 @@ impl InputProfile {
         split_from(code, 0, &mut memo)
     }
 
+    /// Normalizes supported legacy spellings to the dictionary's canonical codes.
+    /// Apostrophes remain hard boundaries, so `lu'e` is never rewritten as `lve`.
+    pub fn canonicalize_code(&self, code: &str) -> String {
+        if self.id != "pinyin" {
+            return code.to_owned();
+        }
+        let mut normalized = String::with_capacity(code.len());
+        let mut sections = code.split('\'').peekable();
+        while let Some(section) = sections.next() {
+            if let Some(syllables) = self.split_pinyin(section) {
+                for syllable in syllables {
+                    normalized.push_str(match syllable.as_str() {
+                        "lue" => "lve",
+                        "nue" => "nve",
+                        other => other,
+                    });
+                }
+            } else {
+                normalized.push_str(section);
+            }
+            if sections.peek().is_some() {
+                normalized.push('\'');
+            }
+        }
+        normalized
+    }
+
+    /// Returns the former dictionary spelling for a code that uses a supported alias.
+    pub fn legacy_alias_code(&self, code: &str) -> Option<String> {
+        if self.id != "pinyin" {
+            return None;
+        }
+        let mut legacy = String::with_capacity(code.len());
+        let mut changed = false;
+        let mut sections = code.split('\'').peekable();
+        while let Some(section) = sections.next() {
+            if let Some(syllables) = self.split_pinyin(section) {
+                for syllable in syllables {
+                    match syllable.as_str() {
+                        "lve" => {
+                            legacy.push_str("lue");
+                            changed = true;
+                        }
+                        "nve" => {
+                            legacy.push_str("nue");
+                            changed = true;
+                        }
+                        other => legacy.push_str(other),
+                    }
+                }
+            } else {
+                legacy.push_str(section);
+            }
+            if sections.peek().is_some() {
+                legacy.push('\'');
+            }
+        }
+        changed.then_some(legacy)
+    }
+
+    /// Returns whether a valid full syllable has exactly one written vowel final.
+    pub fn is_single_vowel_syllable(&self, syllable: &str) -> bool {
+        if self.id != "pinyin" || !PINYIN_SYLLABLES.contains(syllable) {
+            return false;
+        }
+        const INITIALS: &[&str] = &[
+            "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x",
+            "r", "z", "c", "s", "y", "w",
+        ];
+        let final_part = INITIALS
+            .iter()
+            .find_map(|initial| syllable.strip_prefix(initial))
+            .unwrap_or(syllable);
+        matches!(final_part, "a" | "o" | "e" | "i" | "u" | "v")
+    }
+
+    /// Returns whether the input has a complete path containing multiple syllables.
+    pub fn has_multi_syllable_path(&self, code: &str) -> bool {
+        if self.id != "pinyin" || code.is_empty() {
+            return false;
+        }
+        let graph = PinyinGraph::new(self, code, 0);
+        let mut reachable = vec![[false; 3]; graph.input_len() + 1];
+        reachable[0][0] = true;
+        for position in 0..graph.input_len() {
+            for edge in graph.edges_from(position) {
+                let increment = usize::from(edge.syllable.is_some());
+                for syllable_count in 0..3 {
+                    if reachable[position][syllable_count] {
+                        let next_count = (syllable_count + increment).min(2);
+                        reachable[edge.end][next_count] = true;
+                    }
+                }
+            }
+        }
+        reachable[graph.input_len()][2]
+    }
+
     /// Returns bounded abbreviation forms: initials and initial-plus-tail hybrids.
     pub fn abbreviation_forms(&self, code: &str) -> Vec<String> {
         let Some(syllables) = self.split_pinyin(code) else {
@@ -291,24 +389,25 @@ static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "ke", "ken", "keng", "kong", "kou", "ku", "kua", "kuai", "kuan", "kuang", "kui", "kun",
         "kuo", "la", "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian",
         "liang", "liao", "lie", "lin", "ling", "liu", "long", "lou", "lu", "luan", "lue", "lun",
-        "luo", "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao",
-        "mie", "min", "ming", "miu", "mo", "mou", "mu", "na", "nai", "nan", "nang", "nao", "ne",
-        "nei", "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning", "niu", "nong",
-        "nou", "nu", "nuan", "nue", "nuo", "o", "ou", "pa", "pai", "pan", "pang", "pao", "pei",
-        "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping", "po", "pou", "pu", "qi", "qia",
-        "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun",
-        "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong", "rou", "ru", "ruan", "rui", "run",
-        "ruo", "sa", "sai", "san", "sang", "sao", "se", "sen", "seng", "sha", "shai", "shan",
-        "shang", "shao", "she", "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan",
-        "shuang", "shui", "shun", "shuo", "si", "song", "sou", "su", "suan", "sui", "sun", "suo",
-        "ta", "tai", "tan", "tang", "tao", "te", "teng", "ti", "tian", "tiao", "tie", "ting",
-        "tong", "tou", "tu", "tuan", "tui", "tun", "tuo", "wa", "wai", "wan", "wang", "wei", "wen",
-        "weng", "wo", "wu", "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong",
-        "xiu", "xu", "xuan", "xue", "xun", "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying",
-        "yo", "yong", "you", "yu", "yuan", "yue", "yun", "za", "zai", "zan", "zang", "zao", "ze",
-        "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe", "zhen", "zheng",
-        "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun", "zhuo",
-        "zi", "zong", "zou", "zu", "zuan", "zui", "zun", "zuo",
+        "luo", "lv", "lve", "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi",
+        "mian", "miao", "mie", "min", "ming", "miu", "mo", "mou", "mu", "na", "nai", "nan", "nang",
+        "nao", "ne", "nei", "nen", "neng", "ni", "nian", "niang", "niao", "nie", "nin", "ning",
+        "niu", "nong", "nou", "nu", "nuan", "nue", "nuo", "nv", "nve", "o", "ou", "pa", "pai",
+        "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping",
+        "po", "pou", "pu", "qi", "qia", "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong",
+        "qiu", "qu", "quan", "que", "qun", "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong",
+        "rou", "ru", "ruan", "rui", "run", "ruo", "sa", "sai", "san", "sang", "sao", "se", "sen",
+        "seng", "sha", "shai", "shan", "shang", "shao", "she", "shen", "sheng", "shi", "shou",
+        "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun", "shuo", "si", "song", "sou",
+        "su", "suan", "sui", "sun", "suo", "ta", "tai", "tan", "tang", "tao", "te", "teng", "ti",
+        "tian", "tiao", "tie", "ting", "tong", "tou", "tu", "tuan", "tui", "tun", "tuo", "wa",
+        "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu", "xi", "xia", "xian", "xiang",
+        "xiao", "xie", "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun", "ya", "yan",
+        "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue", "yun",
+        "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan",
+        "zhang", "zhao", "zhe", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai",
+        "zhuan", "zhuang", "zhui", "zhun", "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui", "zun",
+        "zuo",
     ]
     .into_iter()
     .collect()

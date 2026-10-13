@@ -100,3 +100,34 @@ fn pinyin_graph_limits_syllables_to_six_letters() {
     let longer = PinyinGraph::new(&profile, "zhuangn", 0);
     assert!(!longer.edges_from(0).iter().any(|edge| edge.end == 7));
 }
+
+#[test]
+fn pinyin_aliases_are_canonicalized_without_crossing_apostrophes() {
+    let profile = InputProfile::pinyin();
+    assert_eq!(profile.canonicalize_code("lue"), "lve");
+    assert_eq!(profile.canonicalize_code("nue"), "nve");
+    assert_eq!(profile.canonicalize_code("luehao"), "lvehao");
+    assert_eq!(profile.canonicalize_code("lu'e"), "lu'e");
+    assert_eq!(profile.legacy_alias_code("lve"), Some("lue".to_owned()));
+    assert_eq!(
+        profile.legacy_alias_code("nvehao"),
+        Some("nuehao".to_owned())
+    );
+    assert_eq!(profile.legacy_alias_code("lu'e"), None);
+    assert_eq!(profile.split_pinyin("lve"), Some(vec!["lve".to_owned()]));
+    assert_eq!(profile.split_pinyin("nve"), Some(vec!["nve".to_owned()]));
+}
+
+#[test]
+fn pinyin_queries_distinguish_single_vowel_and_multi_syllable_paths() {
+    let profile = InputProfile::pinyin();
+    for syllable in ["a", "de", "shi", "ju", "wo", "lv", "nv"] {
+        assert!(profile.is_single_vowel_syllable(syllable), "{syllable}");
+    }
+    for syllable in ["ai", "xian", "lve", "er"] {
+        assert!(!profile.is_single_vowel_syllable(syllable), "{syllable}");
+    }
+    assert!(!profile.has_multi_syllable_path("de"));
+    assert!(profile.has_multi_syllable_path("xian"));
+    assert!(profile.has_multi_syllable_path("xi'an"));
+}

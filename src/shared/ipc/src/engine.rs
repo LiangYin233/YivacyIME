@@ -82,6 +82,18 @@ pub struct KeyStrokeView {
     /// Native virtual-key code when available.
     #[serde(default)]
     pub virtual_key: u16,
+    /// Hardware scan code from the key message's lParam.
+    #[serde(default)]
+    pub scan_code: u16,
+    /// Extended-key bit from the key message's lParam.
+    #[serde(default)]
+    pub extended: bool,
+    /// True when Windows marked this key-down as an autorepeat.
+    #[serde(default)]
+    pub repeat: bool,
+    /// CapsLock toggle state observed for this key-down.
+    #[serde(default)]
+    pub caps_lock: bool,
     /// Unicode scalar associated with this key, if it is printable text.
     #[serde(default)]
     pub unicode: Option<char>,
@@ -98,6 +110,10 @@ impl KeyStrokeView {
     pub const fn text(unicode: char) -> Self {
         Self {
             virtual_key: 0,
+            scan_code: 0,
+            extended: false,
+            repeat: false,
+            caps_lock: false,
             unicode: Some(unicode),
             modifiers: KeyModifiers(0),
             timestamp_ms: 0,

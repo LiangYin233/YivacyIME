@@ -26,6 +26,24 @@ impl InputBuffer {
         self.symbols.len()
     }
 
+    /// Removes and returns a leading run of raw code scalars.
+    pub fn consume_prefix(&mut self, count: usize) -> Option<String> {
+        if count > self.symbols.len() {
+            return None;
+        }
+        let consumed = self.symbols.drain(..count).collect::<String>();
+        self.cursor = self.cursor.saturating_sub(count);
+        Some(consumed)
+    }
+
+    /// Restores raw code before the current buffer and shifts the cursor with it.
+    pub fn prepend(&mut self, prefix: &str) {
+        let chars = prefix.chars().collect::<Vec<_>>();
+        let count = chars.len();
+        self.symbols.splice(0..0, chars);
+        self.cursor = self.cursor.saturating_add(count);
+    }
+
     /// Returns true when the buffer has no input.
     pub fn is_empty(&self) -> bool {
         self.symbols.is_empty()

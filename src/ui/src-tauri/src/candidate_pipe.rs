@@ -275,8 +275,7 @@ fn serve_peer(
         stream.shutdown();
         return;
     };
-    let Ok(UiMessage::Hello { client_id }) = decode_ui_message(&hello_frame)
-    else {
+    let Ok(UiMessage::Hello { client_id }) = decode_ui_message(&hello_frame) else {
         stream.shutdown();
         return;
     };

@@ -500,6 +500,10 @@ fn route_text_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
             }
             KeyRoute::Action(TsfAction::Key(KeyStrokeView {
                 virtual_key: event.virtual_key,
+                scan_code: 0,
+                extended: false,
+                repeat: false,
+                caps_lock: event.caps_lock,
                 unicode: Some(character.to_ascii_lowercase()),
                 modifiers: event.modifiers,
                 timestamp_ms: event.timestamp_ms,

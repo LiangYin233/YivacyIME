@@ -53,7 +53,7 @@ macro_rules! yivacy_tests {
             CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
-        use yivacy_ipc::{CandidateItem, CandidateNav, CandidateViewport, ScreenRect};
+        use yivacy_ipc::{CandidateItem, CandidateKind, CandidateNav, CandidateViewport, ScreenRect};
         use std::time::{Duration, Instant};
 
         #[test]
@@ -113,7 +113,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn navigation_waits_for_the_new_page_before_resolving_enter_or_digits() {
             let view = view(true, (1..=12).map(|id| CandidateItem {
-                id, ordinal: id as u16, text: id.to_string(), annotation: None,
+                id, ordinal: id as u16, kind: CandidateKind::Character,
+                text: id.to_string(), annotation: None,
             }).collect());
             let old = CandidateViewport {
                 navigation_id: 0, page_index: 0, page_count: 2,
@@ -258,6 +259,11 @@ macro_rules! yivacy_tests {
             CandidateItem {
                 id,
                 ordinal,
+                kind: if text.chars().count() == 1 {
+                    CandidateKind::Character
+                } else {
+                    CandidateKind::Word
+                },
                 text: text.to_owned(),
                 annotation: None,
             }
@@ -497,7 +503,10 @@ macro_rules! yivacy_tests {
             for event in [caps_locked('A'), caps_locked('a')] {
                 assert_eq!(
                     route_for_key(event, composing(9)),
-                    KeyRoute::Action(TsfAction::Key(KeyStrokeView::text('a'))),
+                    KeyRoute::Action(TsfAction::Key(KeyStrokeView {
+                        caps_lock: true,
+                        ..KeyStrokeView::text('a')
+                    })),
                     "{event:?}"
                 );
             }
@@ -1104,6 +1113,7 @@ macro_rules! yivacy_tests {
                 candidates: vec![yivacy_ipc::CandidateItem {
                     id: 4,
                     ordinal: 1,
+                    kind: yivacy_ipc::CandidateKind::Character,
                     text: "书".to_owned(),
                     annotation: None,
                 }],
@@ -1241,6 +1251,7 @@ macro_rules! yivacy_tests {
                 .map(|index| yivacy_ipc::CandidateItem {
                     id: index + 1,
                     ordinal: (index + 1) as u16,
+                    kind: yivacy_ipc::CandidateKind::Character,
                     text: "x".repeat(900),
                     annotation: None,
                 })

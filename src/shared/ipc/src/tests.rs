@@ -15,6 +15,7 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: 42,
                     ordinal: 1,
+                    kind: CandidateKind::Character,
                     text: "书".to_owned(),
                     annotation: Some("user".to_owned()),
                 }],
@@ -48,10 +49,72 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn single_character_results_must_use_the_character_kind() {
+            let mut candidate = snapshot().candidates.remove(0);
+            candidate.kind = CandidateKind::Sentence;
+            assert_eq!(
+                validate_candidates(&[candidate.clone()]),
+                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
+            );
+            candidate.kind = CandidateKind::Word;
+            assert_eq!(
+                validate_candidates(&[candidate.clone()]),
+                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
+            );
+            candidate.kind = CandidateKind::Character;
+            assert_eq!(validate_candidates(&[candidate]), Ok(()));
+        }
+
+        #[test]
+        fn candidate_protocol_limits_and_orders_cascade_groups() {
+            let mut candidates = (0..=MAX_SENTENCE_CANDIDATES)
+                .map(|index| CandidateItem {
+                    id: u32::try_from(index + 1).unwrap(),
+                    ordinal: u16::try_from(index + 1).unwrap(),
+                    kind: crate::CandidateKind::Sentence,
+                    text: format!("句{index}"),
+                    annotation: None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                validate_candidates(&candidates),
+                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
+            );
+            candidates.pop();
+            assert_eq!(validate_candidates(&candidates), Ok(()));
+
+            candidates.truncate(1);
+            candidates.push(CandidateItem {
+                id: 2,
+                ordinal: 2,
+                kind: CandidateKind::Character,
+                text: "字".to_owned(),
+                annotation: None,
+            });
+            candidates.push(CandidateItem {
+                id: 3,
+                ordinal: 3,
+                kind: CandidateKind::Word,
+                text: "词语".to_owned(),
+                annotation: None,
+            });
+            assert_eq!(
+                validate_candidates(&candidates),
+                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
+            );
+            candidates[1].kind = CandidateKind::Word;
+            candidates[1].text = "词语".to_owned();
+            candidates[2].kind = CandidateKind::Character;
+            candidates[2].text = "字".to_owned();
+            assert_eq!(validate_candidates(&candidates), Ok(()));
+        }
+
+        #[test]
         fn candidate_page_rejects_control_text_and_oversized_annotation() {
             let mut candidates = vec![CandidateItem {
                 id: 1,
                 ordinal: 1,
+                kind: CandidateKind::Character,
                 text: "书".to_owned(),
                 annotation: None,
             }];
@@ -165,6 +228,7 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: 4,
                     ordinal: 1,
+                    kind: crate::CandidateKind::Character,
                     text: "书".to_owned(),
                     annotation: None,
                 }],

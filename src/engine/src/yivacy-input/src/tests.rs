@@ -67,3 +67,21 @@ fn pinyin_profile_accepts_64_characters_and_rejects_the_65th() {
         .is_err());
     assert_eq!(input.as_string().chars().count(), 64);
 }
+
+#[test]
+fn prefix_consumption_and_undo_preserve_the_raw_cursor() {
+    let profile = InputProfile::pinyin();
+    let mut input = InputBuffer::new();
+    for key in "womenni".chars() {
+        input
+            .apply(&profile, &Action::Key(KeyStroke::text(key)))
+            .expect("key should be accepted");
+    }
+    input.move_cursor(-2);
+    assert_eq!(input.consume_prefix(5).as_deref(), Some("women"));
+    assert_eq!(input.as_string(), "ni");
+    assert_eq!(input.cursor(), 0);
+    input.prepend("women");
+    assert_eq!(input.as_string(), "womenni");
+    assert_eq!(input.cursor(), 5);
+}

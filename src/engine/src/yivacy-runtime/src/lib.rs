@@ -8,13 +8,14 @@ use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_input::InputBuffer;
 use yivacy_profile::InputProfile;
 use yivacy_types::{
-    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningSink, Snapshot, SnapshotStatus, YivacyError,
+    Action, Candidate, CandidateKind, CandidateSource, CommitResult, ErrorCode, HandleResult,
+    LearningEvent, LearningSink, Snapshot, SnapshotStatus, YivacyError,
 };
 
 const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
 const CORRECTION_ANNOTATION: &str = "纠错";
+const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
 
 /// Process-shared immutable dictionary and built-in profile registry.
 #[derive(Clone)]
@@ -73,6 +74,9 @@ impl Engine {
             profile,
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
+            selected_text: String::new(),
+            selected_code: String::new(),
+            selection_history: Vec::new(),
             timestamp_bucket: 0,
             next_candidate_id: 1,
             candidates_current: true,
@@ -108,10 +112,21 @@ pub struct Session {
     profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
+    selected_text: String,
+    selected_code: String,
+    selection_history: Vec<PartialSelection>,
     timestamp_bucket: i64,
     next_candidate_id: u32,
     candidates_current: bool,
     snapshot: Snapshot,
+}
+
+#[derive(Clone, Debug)]
+struct PartialSelection {
+    text: String,
+    code: String,
+    source: CandidateSource,
+    candidate_id: u32,
 }
 
 impl Session {
@@ -132,7 +147,7 @@ impl Session {
 
     /// Applies one action to the current session state.
     pub fn handle(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
-        self.handle_with_candidate(action, None, true)
+        self.handle_with_candidate(action, true)
     }
 
     /// Applies a composition edit while retaining the previous candidate list.
@@ -141,31 +156,39 @@ impl Session {
         if !matches!(action, Action::Key(_) | Action::Backspace | Action::Delete) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        self.handle_with_candidate(action, None, false)
+        self.handle_with_candidate(action, false)
     }
 
     /// Recomputes the candidate list for the current input.
     pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
-        if self.input.is_empty() {
-            return Ok(HandleResult {
-                snapshot: self.snapshot.clone(),
-                committed: None,
-            });
-        }
-
         let code = self.input.as_string();
-        let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
-        let (candidates, next_candidate_id) =
-            self.rank_candidates(&code, self.timestamp_bucket, self.next_candidate_id)?;
-        let snapshot = Snapshot {
-            preedit: code,
-            cursor_utf16: self.input.cursor_utf16(),
+        let (segments, candidates, next_candidate_id) = if code.is_empty() {
+            (Vec::new(), Vec::new(), self.next_candidate_id)
+        } else {
+            let canonical_code = self.profile.canonicalize_code(&code);
+            let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
+            let (candidates, next_candidate_id) =
+                self.rank_candidates(&code, self.timestamp_bucket, self.next_candidate_id)?;
+            (segments, candidates, next_candidate_id)
+        };
+        let status = if code.is_empty() {
+            if self.selected_text.is_empty() {
+                SnapshotStatus::Idle
+            } else {
+                SnapshotStatus::Composing
+            }
+        } else {
+            SnapshotStatus::CandidateVisible
+        };
+        let snapshot = make_snapshot(
+            &self.selected_text,
+            &self.input,
             segments,
             candidates,
-            status: SnapshotStatus::CandidateVisible,
-            committed: None,
-        };
+            status,
+            None,
+        );
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = true;
         self.snapshot = snapshot.clone();
@@ -179,7 +202,6 @@ impl Session {
     fn handle_with_candidate(
         &mut self,
         action: Action,
-        forced_candidate_id: Option<u32>,
         refresh_candidates: bool,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
@@ -188,10 +210,13 @@ impl Session {
         }
 
         let mut draft_input = self.input.clone();
+        let mut selected_text = self.selected_text.clone();
+        let mut selected_code = self.selected_code.clone();
+        let mut selection_history = self.selection_history.clone();
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let mut committed_is_correction = false;
-        let code_before_action = self.snapshot.preedit.clone();
+        let code_before_action = format!("{}{}", selected_code, draft_input.as_string());
         let mut timestamp_bucket = self.timestamp_bucket;
 
         match action {
@@ -202,46 +227,64 @@ impl Session {
                         i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
                 }
             }
-            Action::Backspace | Action::Delete | Action::MoveCursor { .. } => {
+            Action::Backspace => {
+                if draft_input.cursor() == 0 && !selection_history.is_empty() {
+                    if let Some(selection) = selection_history.pop() {
+                        if selected_text.ends_with(&selection.text)
+                            && selected_code.ends_with(&selection.code)
+                        {
+                            selected_text
+                                .truncate(selected_text.len().saturating_sub(selection.text.len()));
+                            selected_code
+                                .truncate(selected_code.len().saturating_sub(selection.code.len()));
+                            draft_input.prepend(&selection.code);
+                        }
+                    }
+                } else {
+                    draft_input.apply(&self.profile, &Action::Backspace)?;
+                }
+            }
+            Action::Delete | Action::MoveCursor { .. } => {
                 draft_input.apply(&self.profile, &action)?;
             }
             Action::Cancel | Action::Reset => {
                 draft_input.clear();
+                selected_text.clear();
+                selected_code.clear();
+                selection_history.clear();
             }
             Action::Commit => {
-                if draft_input.is_empty() {
+                if draft_input.is_empty() && selected_text.is_empty() {
                     return Err(YivacyError::new(ErrorCode::NoComposition));
                 }
                 let input_code = draft_input.as_string();
-                // The window owns the highlight, so a plain commit falls back to
-                // the top-ranked candidate for the code; a click-commit arrives
-                // as `forced_candidate_id`.
-                let selected = forced_candidate_id
-                    .and_then(|candidate_id| {
-                        self.snapshot.candidates.iter().find(|candidate| {
-                            candidate.id == candidate_id
-                                && (candidate.code == input_code
-                                    || has_annotation(candidate.annotation.as_deref(), "abbrev"))
-                        })
-                    })
-                    .or_else(|| {
-                        self.snapshot.candidates.iter().find(|candidate| {
-                            !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
-                                && (candidate.code == input_code
-                                    || has_annotation(candidate.annotation.as_deref(), "abbrev"))
-                        })
-                    });
+                // Candidate ordering puts sentence rows before partial word and
+                // character rows. Enter picks the first non-correction result
+                // that covers all remaining input, including a single character.
+                let selected = self.snapshot.candidates.iter().find(|candidate| {
+                    usize::from(candidate.consumed_code_len) == draft_input.len()
+                        && !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+                });
                 if let Some(selected) = selected {
                     committed_is_correction =
                         has_annotation(selected.annotation.as_deref(), CORRECTION_ANNOTATION);
                     committed = Some(CommitResult {
-                        text: selected.text.clone(),
+                        text: format!("{}{}", selected_text, selected.text),
                         source: selected.source,
                         candidate_id: selected.id,
                     });
+                } else if input_code.is_empty() {
+                    let last_selection = selection_history.last();
+                    committed = Some(CommitResult {
+                        text: selected_text.clone(),
+                        source: last_selection
+                            .map_or(CandidateSource::Fallback, |step| step.source),
+                        candidate_id: last_selection
+                            .map_or(next_candidate_id, |step| step.candidate_id),
+                    });
                 } else {
                     committed = Some(CommitResult {
-                        text: input_code,
+                        text: format!("{}{}", selected_text, input_code),
                         source: CandidateSource::Fallback,
                         candidate_id: next_candidate_id,
                     });
@@ -250,47 +293,59 @@ impl Session {
                         .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
                 }
                 draft_input.clear();
+                selected_text.clear();
+                selected_code.clear();
+                selection_history.clear();
             }
         }
 
         let code = draft_input.as_string();
-        let (segments, candidates, candidates_current) = if !refresh_candidates && !code.is_empty()
-        {
-            (
-                self.snapshot.segments.clone(),
-                self.snapshot.candidates.clone(),
-                false,
-            )
+        let canonical_code = self.profile.canonicalize_code(&code);
+        let composing = !code.is_empty() || !selected_text.is_empty();
+        let (segments, candidates, candidates_current) = if !composing {
+            (Vec::new(), Vec::new(), true)
+        } else if !refresh_candidates {
+            let segments = if code.is_empty() {
+                Vec::new()
+            } else {
+                yivacy_model::best_segments(&self.dictionary, &canonical_code)?
+            };
+            (segments, self.snapshot.candidates.clone(), false)
         } else if code.is_empty() {
             (Vec::new(), Vec::new(), true)
-        } else if code == self.snapshot.preedit && self.candidates_current {
-            (
-                self.snapshot.segments.clone(),
-                self.snapshot.candidates.clone(),
-                true,
-            )
+        } else if code == self.input.as_string()
+            && selected_text == self.selected_text
+            && self.candidates_current
+        {
+            let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
+            (segments, self.snapshot.candidates.clone(), true)
         } else {
-            let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
+            let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
             let (candidates, next_id) =
                 self.rank_candidates(&code, timestamp_bucket, next_candidate_id)?;
             next_candidate_id = next_id;
             (segments, candidates, true)
         };
-        let status = if draft_input.is_empty() {
+        let status = if !composing {
             SnapshotStatus::Idle
+        } else if code.is_empty() {
+            SnapshotStatus::Composing
         } else {
             SnapshotStatus::CandidateVisible
         };
-        let snapshot = Snapshot {
-            preedit: code,
-            cursor_utf16: draft_input.cursor_utf16(),
+        let snapshot = make_snapshot(
+            &selected_text,
+            &draft_input,
             segments,
             candidates,
             status,
-            committed: committed.clone(),
-        };
+            committed.clone(),
+        );
 
         self.input = draft_input;
+        self.selected_text = selected_text;
+        self.selected_code = selected_code;
+        self.selection_history = selection_history;
         self.timestamp_bucket = timestamp_bucket;
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = candidates_current;
@@ -319,80 +374,203 @@ impl Session {
         timestamp_bucket: i64,
         mut next_candidate_id: u32,
     ) -> Result<(Vec<Candidate>, u32), YivacyError> {
-        let mut ranked =
-            yivacy_model::exact_candidates(&self.dictionary, code, MAX_CANDIDATES_PER_SNAPSHOT);
-        ranked.extend(yivacy_model::beam_candidates_with_octagram(
+        let canonical_code = self.profile.canonicalize_code(code);
+        let legacy_code = self.profile.legacy_alias_code(&canonical_code);
+        let single_final_query = !code.contains('\'')
+            && self
+                .profile
+                .split_pinyin(&canonical_code)
+                .is_some_and(|syllables| {
+                    syllables.len() == 1 && self.profile.is_single_vowel_syllable(&syllables[0])
+                });
+        let multi_syllable_query =
+            code.contains('\'') || self.profile.has_multi_syllable_path(&canonical_code);
+        let exact = yivacy_model::exact_candidates(
             &self.dictionary,
-            code,
+            &canonical_code,
+            MAX_CANDIDATES_PER_SNAPSHOT,
+        );
+        let exact_characters: Vec<_> = exact
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Character)
+            .map(|candidate| candidate.text.clone())
+            .collect();
+        let exact_phrases: Vec<_> = exact
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
+            .map(|candidate| candidate.text.clone())
+            .collect();
+        let mut sentences = exact;
+        sentences.extend(yivacy_model::beam_candidates_with_octagram(
+            &self.dictionary,
+            &canonical_code,
             64,
             MAX_CANDIDATES_PER_SNAPSHOT,
             self.octagram_model.as_deref(),
         ));
-        ranked.extend(yivacy_model::abbreviation_candidates(
+        sentences.extend(yivacy_model::abbreviation_candidates(
             &self.dictionary,
-            code,
+            &canonical_code,
             yivacy_model::MAX_PREFIX_ENTRIES,
         ));
         let mut prefixes = yivacy_model::prefix_candidates(
             &self.dictionary,
-            code,
+            &canonical_code,
             yivacy_model::MAX_PREFIX_ENTRIES,
         );
-        let complete_code_exists = !self.dictionary.lookup(code, 1).is_empty();
+        let complete_code_exists = !self.dictionary.lookup(&canonical_code, 1).is_empty();
         for candidate in &mut prefixes {
             candidate.score_q16 = candidate
                 .score_q16
                 .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
-            if complete_code_exists && candidate.code != code {
+            if complete_code_exists && candidate.code != canonical_code {
                 candidate.score_q16 = candidate
                     .score_q16
                     .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
             }
         }
-        ranked.extend(prefixes);
-        for candidate in &mut ranked {
-            if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION) {
-                if let Some(sink) = &self.learning_sink {
-                    let bonus = sink.rank_bonus_q16(
-                        &self.profile.id,
-                        &candidate.code,
-                        &candidate.text,
-                        timestamp_bucket,
-                    );
-                    candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-                    if bonus > 0
-                        && (candidate.annotation.is_none()
-                            || has_annotation(
-                                candidate.annotation.as_deref(),
-                                yivacy_model::OCTAGRAM_ANNOTATION,
-                            ))
-                    {
-                        candidate.annotation =
-                            append_annotation(candidate.annotation.as_deref(), "user");
-                    }
-                }
+        if multi_syllable_query {
+            for candidate in sentences.iter_mut().chain(prefixes.iter_mut()) {
+                apply_multi_syllable_length_discount(candidate);
             }
         }
-        ranked = merge_candidates(ranked, code, MAX_CANDIDATES_PER_SNAPSHOT);
-        let corrections = yivacy_model::correction_candidates_with_context(
-            &self.dictionary,
-            code,
-            64,
-            RESERVED_CORRECTION_CANDIDATE_SLOTS,
-            self.max_correction_edits,
-            None,
-        );
-        if ranked.is_empty() {
-            ranked.push(Candidate {
+        sentences.extend(prefixes);
+        for candidate in &mut sentences {
+            self.apply_learning_bonus(
+                candidate,
+                code,
+                &canonical_code,
+                legacy_code.as_deref(),
+                timestamp_bucket,
+            );
+        }
+        sentences = merge_candidates(sentences, &canonical_code, MAX_CANDIDATES_PER_SNAPSHOT);
+        if single_final_query {
+            let has_exact_character = !exact_characters.is_empty();
+            sentences.retain(|candidate| {
+                let exact_single = candidate.kind == CandidateKind::Character
+                    && exact_characters.iter().any(|text| text == &candidate.text);
+                let exact_fallback = !has_exact_character
+                    && candidate.kind == CandidateKind::Sentence
+                    && exact_phrases.iter().any(|text| text == &candidate.text);
+                exact_single
+                    || exact_fallback
+                    || has_annotation(candidate.annotation.as_deref(), "user")
+            });
+        }
+        let mut corrections = if single_final_query {
+            Vec::new()
+        } else {
+            yivacy_model::correction_candidates_with_context(
+                &self.dictionary,
+                &canonical_code,
+                64,
+                RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                self.max_correction_edits,
+                None,
+            )
+        };
+        if multi_syllable_query {
+            for candidate in &mut corrections {
+                apply_multi_syllable_length_discount(candidate);
+            }
+        }
+        for candidate in sentences.iter_mut().chain(corrections.iter_mut()) {
+            if candidate.text.chars().count() == 1 {
+                candidate.kind = CandidateKind::Character;
+            }
+        }
+        if sentences.is_empty() {
+            sentences.push(Candidate {
                 id: 0,
                 text: code.to_owned(),
+                kind: if code.chars().count() == 1 {
+                    CandidateKind::Character
+                } else {
+                    CandidateKind::Sentence
+                },
+                consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: code.to_owned(),
                 source: CandidateSource::Fallback,
                 score_q16: i32::MIN,
                 annotation: None,
             });
         }
-        ranked = append_correction_candidates(ranked, corrections, MAX_CANDIDATES_PER_SNAPSHOT);
+
+        let mut full_span_characters = Vec::new();
+        sentences.retain(|candidate| {
+            if candidate.kind == CandidateKind::Character {
+                full_span_characters.push(candidate.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let mut correction_characters = Vec::new();
+        corrections.retain(|candidate| {
+            if candidate.kind == CandidateKind::Character {
+                correction_characters.push(candidate.clone());
+                false
+            } else {
+                true
+            }
+        });
+        correction_characters.retain(|candidate| {
+            !full_span_characters
+                .iter()
+                .any(|existing| existing.text == candidate.text)
+        });
+        sentences = append_correction_candidates(
+            sentences,
+            corrections,
+            yivacy_model::MAX_SENTENCE_CANDIDATES,
+        );
+
+        let mut words = yivacy_model::prefix_unit_candidates(
+            &self.dictionary,
+            &canonical_code,
+            CandidateKind::Word,
+            if single_final_query {
+                0
+            } else {
+                yivacy_model::MAX_WORD_CANDIDATES
+            },
+        );
+        let mut characters = yivacy_model::prefix_unit_candidates(
+            &self.dictionary,
+            &canonical_code,
+            CandidateKind::Character,
+            if single_final_query {
+                0
+            } else {
+                yivacy_model::MAX_CHARACTER_CANDIDATES
+            },
+        );
+        for candidate in words.iter_mut().chain(characters.iter_mut()) {
+            if multi_syllable_query {
+                apply_multi_syllable_length_discount(candidate);
+            }
+            self.apply_learning_bonus(
+                candidate,
+                code,
+                &canonical_code,
+                legacy_code.as_deref(),
+                timestamp_bucket,
+            );
+        }
+        words.sort_by(candidate_order);
+        characters.extend(full_span_characters);
+        characters.extend(correction_characters);
+        characters.sort_by(candidate_order);
+        let word_capacity = MAX_CANDIDATES_PER_SNAPSHOT.saturating_sub(sentences.len());
+        words.truncate(word_capacity.min(yivacy_model::MAX_WORD_CANDIDATES));
+        let character_capacity = MAX_CANDIDATES_PER_SNAPSHOT
+            .saturating_sub(sentences.len())
+            .saturating_sub(words.len());
+        characters.truncate(character_capacity.min(yivacy_model::MAX_CHARACTER_CANDIDATES));
+        let mut ranked = sentences;
+        ranked.extend(words);
+        ranked.extend(characters);
         for candidate in &mut ranked {
             candidate.id = next_candidate_id;
             next_candidate_id = next_candidate_id
@@ -402,21 +580,162 @@ impl Session {
         Ok((ranked, next_candidate_id))
     }
 
-    /// Commits a candidate only when it is in the current selectable list.
+    fn apply_learning_bonus(
+        &self,
+        candidate: &mut Candidate,
+        raw_code: &str,
+        canonical_code: &str,
+        legacy_code: Option<&str>,
+        timestamp_bucket: i64,
+    ) {
+        let Some(sink) = &self.learning_sink else {
+            return;
+        };
+        let mut bonus = sink.rank_bonus_q16(
+            &self.profile.id,
+            &candidate.code,
+            &candidate.text,
+            timestamp_bucket,
+        );
+        if raw_code != candidate.code {
+            bonus = bonus.max(sink.rank_bonus_q16(
+                &self.profile.id,
+                raw_code,
+                &candidate.text,
+                timestamp_bucket,
+            ));
+        }
+        if canonical_code != candidate.code && canonical_code != raw_code {
+            bonus = bonus.max(sink.rank_bonus_q16(
+                &self.profile.id,
+                canonical_code,
+                &candidate.text,
+                timestamp_bucket,
+            ));
+        }
+        if let Some(legacy_code) = legacy_code {
+            bonus = bonus.max(sink.rank_bonus_q16(
+                &self.profile.id,
+                legacy_code,
+                &candidate.text,
+                timestamp_bucket,
+            ));
+        }
+        if bonus > 0 {
+            candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
+            candidate.annotation = append_annotation(candidate.annotation.as_deref(), "user");
+        }
+    }
+
+    /// Selects a candidate only when it is in the current selectable list.
+    /// Partial selections stay in the composition; full-span selections commit.
     pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
-        if !self
+        let candidate = self
             .snapshot
             .candidates
             .iter()
-            .any(|candidate| candidate.id == candidate_id)
+            .find(|candidate| candidate.id == candidate_id)
+            .cloned()
+            .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let remaining_len = self.input.len();
+        let consumed_len = usize::from(candidate.consumed_code_len);
+        if consumed_len == 0
+            || consumed_len > remaining_len
+            || (candidate.kind == CandidateKind::Sentence && consumed_len != remaining_len)
         {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
-        self.handle_with_candidate(Action::Commit, Some(candidate_id), true)
+
+        let mut draft_input = self.input.clone();
+        let consumed_code = draft_input
+            .consume_prefix(consumed_len)
+            .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let original_code = format!("{}{}", self.selected_code, self.input.as_string());
+        let mut next_candidate_id = self.next_candidate_id;
+        let (selected_text, selected_code, selection_history, segments, candidates, status, commit) =
+            if consumed_len == remaining_len {
+                let commit = CommitResult {
+                    text: format!("{}{}", self.selected_text, candidate.text),
+                    source: candidate.source,
+                    candidate_id: candidate.id,
+                };
+                (
+                    String::new(),
+                    String::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    SnapshotStatus::Idle,
+                    Some(commit),
+                )
+            } else {
+                if candidate.kind == CandidateKind::Sentence {
+                    return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+                }
+                let mut selected_text = self.selected_text.clone();
+                selected_text.push_str(&candidate.text);
+                let mut selected_code = self.selected_code.clone();
+                selected_code.push_str(&consumed_code);
+                let mut selection_history = self.selection_history.clone();
+                selection_history.push(PartialSelection {
+                    text: candidate.text.clone(),
+                    code: consumed_code,
+                    source: candidate.source,
+                    candidate_id: candidate.id,
+                });
+                let suffix = draft_input.as_string();
+                let canonical_suffix = self.profile.canonicalize_code(&suffix);
+                let segments = yivacy_model::best_segments(&self.dictionary, &canonical_suffix)?;
+                let (candidates, next_id) =
+                    self.rank_candidates(&suffix, self.timestamp_bucket, next_candidate_id)?;
+                next_candidate_id = next_id;
+                (
+                    selected_text,
+                    selected_code,
+                    selection_history,
+                    segments,
+                    candidates,
+                    SnapshotStatus::CandidateVisible,
+                    None,
+                )
+            };
+        let snapshot = make_snapshot(
+            &selected_text,
+            &draft_input,
+            segments,
+            candidates,
+            status,
+            commit.clone(),
+        );
+        self.input = draft_input;
+        self.selected_text = selected_text;
+        self.selected_code = selected_code;
+        self.selection_history = selection_history;
+        self.next_candidate_id = next_candidate_id;
+        self.candidates_current = true;
+        self.snapshot = snapshot.clone();
+
+        if let Some(commit) = &commit {
+            if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION) {
+                if let Some(sink) = &self.learning_sink {
+                    let _ = sink.record(LearningEvent::from_commit(
+                        &self.profile.id,
+                        original_code,
+                        commit,
+                        self.timestamp_bucket,
+                    ));
+                }
+            }
+        }
+
+        Ok(HandleResult {
+            snapshot,
+            committed: commit,
+        })
     }
 
     fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
@@ -428,11 +747,17 @@ impl Session {
 }
 
 fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {
-    let mut merged = BTreeMap::<String, (Candidate, bool, Option<i32>)>::new();
+    let mut merged =
+        BTreeMap::<(CandidateKind, u16, String), (Candidate, bool, Option<i32>)>::new();
     for candidate in candidates {
         let committable = candidate.code == input_code
             || has_annotation(candidate.annotation.as_deref(), "abbrev");
-        match merged.entry(candidate.text.clone()) {
+        let identity = (
+            candidate.kind,
+            candidate.consumed_code_len,
+            candidate.text.clone(),
+        );
+        match merged.entry(identity) {
             Entry::Occupied(mut entry) => {
                 let (current, can_commit, gram_score) = entry.get_mut();
                 *can_commit |= committable;
@@ -480,8 +805,40 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
     result
 }
 
+fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
+    let extra_characters = candidate.text.chars().count().saturating_sub(1).min(8);
+    let penalty = i32::try_from(extra_characters)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16);
+    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
+}
+
 fn has_annotation(annotation: Option<&str>, label: &str) -> bool {
     annotation.is_some_and(|annotation| annotation.split(" · ").any(|item| item == label))
+}
+
+fn make_snapshot(
+    selected_text: &str,
+    input: &InputBuffer,
+    mut segments: Vec<yivacy_types::Segment>,
+    candidates: Vec<Candidate>,
+    status: SnapshotStatus,
+    committed: Option<CommitResult>,
+) -> Snapshot {
+    let selected_utf16 = u32::try_from(selected_text.encode_utf16().count()).unwrap_or(u32::MAX);
+    let segment_offset = u16::try_from(selected_text.chars().count()).unwrap_or(u16::MAX);
+    for segment in &mut segments {
+        segment.start = segment.start.saturating_add(segment_offset);
+        segment.end = segment.end.saturating_add(segment_offset);
+    }
+    Snapshot {
+        preedit: format!("{}{}", selected_text, input.as_string()),
+        cursor_utf16: selected_utf16.saturating_add(input.cursor_utf16()),
+        segments,
+        candidates,
+        status,
+        committed,
+    }
 }
 
 fn append_annotation(annotation: Option<&str>, label: &str) -> Option<String> {
@@ -502,7 +859,9 @@ fn append_correction_candidates(
     corrections: Vec<Candidate>,
     limit: usize,
 ) -> Vec<Candidate> {
-    let reservation = limit.min(RESERVED_CORRECTION_CANDIDATE_SLOTS);
+    let reservation = limit
+        .min(RESERVED_CORRECTION_CANDIDATE_SLOTS)
+        .min(limit.div_ceil(6));
     let corrections: Vec<_> = corrections
         .into_iter()
         .filter(|candidate| {

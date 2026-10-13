@@ -119,7 +119,7 @@ export function OctagramPage() {
         <section className="section-band compact-band">
           <div className="section-copy">
             <h2>Octagram 搭配模型</h2>
-            <p>模型按字符搭配分数重排多词路径候选。导入时会校验 `.gram` 格式、保存模型信息并启用该模型。</p>
+            <p>导入词语搭配模型，让输入法参考词语之间的关系调整词组候选顺序。导入后会自动启用。</p>
           </div>
           {hasTauri ? (
             <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={busyLabel !== null} onClick={() => void chooseAndImport()}>
@@ -158,7 +158,7 @@ export function OctagramPage() {
 
         <section className="callout octagram-callout">
           <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
-          <div><strong>模型分数用于候选重排</strong><p>Octagram 分数会按引擎内固定权重加到候选原分上，不是 KenLM 条件概率。切换或移除模型后，请重启引擎使变更生效。</p></div>
+          <div><strong>Octagram 会帮你调整词组候选顺序</strong><p>输入一串拼音时，它会参考前面词语和候选词之间的搭配，把更连贯的组合排在前面。它只调整候选顺序，不会修改词典内容。切换模型后重启引擎使设置生效；删除模型时引擎会自动重启。</p></div>
         </section>
       </div>
 

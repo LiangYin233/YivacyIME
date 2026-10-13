@@ -25,11 +25,42 @@ export function OverviewPage() {
           </div>
         </section>
         <section className="panel settings-card">
-          <div className="panel-heading">
-            <div><h2>个性化学习</h2></div>
-            <Toggle id="learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
+          <div className="panel-heading"><div><h2>输入行为</h2></div></div>
+          <div className="setting-list">
+            <div className="setting-line">
+              <span><strong>个性化学习</strong><small>仅记录成功提交的候选，不保存未提交的组合串</small></span>
+              <Toggle id="learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
+            </div>
+            <label className="setting-line correction-setting" htmlFor="max-correction-edits">
+              <span><strong>拼音错拼纠正</strong><small>选择允许的同行邻键替换次数；重启引擎后生效</small></span>
+              <div className="correction-control">
+                <div className="correction-slider-row">
+                  <input
+                    id="max-correction-edits"
+                    className="correction-slider"
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={1}
+                    value={settings.max_correction_edits}
+                    aria-label="拼音错拼纠正次数"
+                    aria-valuetext={settings.max_correction_edits === 0 ? "关闭" : `最多替换 ${settings.max_correction_edits} 处`}
+                    onChange={(event) => {
+                      const maxCorrectionEdits = event.currentTarget.valueAsNumber;
+                      if (!Number.isInteger(maxCorrectionEdits) || maxCorrectionEdits < 0 || maxCorrectionEdits > 2) return;
+                      void update("settings_set_max_correction_edits", { maxCorrectionEdits }, (draft) => {
+                        draft.max_correction_edits = maxCorrectionEdits;
+                      }, "拼音错拼纠正设置已保存，重启引擎后生效");
+                    }}
+                  />
+                  <output className="correction-value" htmlFor="max-correction-edits">
+                    {settings.max_correction_edits === 0 ? "关闭" : `${settings.max_correction_edits} 处`}
+                  </output>
+                </div>
+                <div className="correction-scale" aria-hidden="true"><span>关闭</span><span>1 处</span><span>2 处</span></div>
+              </div>
+            </label>
           </div>
-          <p className="panel-note">仅记录成功提交的候选，不保存未提交的组合串。</p>
           <div className="metric-line"><span>用户词条</span><strong>{settings.user_entries.length}</strong><span className="metric-muted">已启用</span></div>
         </section>
         <section className="panel status-panel">

@@ -653,6 +653,27 @@ fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<Setting
 }
 
 #[tauri::command]
+fn settings_open_data_directory() -> Result<String, UiError> {
+    let root = default_data_root();
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+
+    #[cfg(windows)]
+    {
+        Command::new("explorer.exe")
+            .arg(root.path())
+            .spawn()
+            .map_err(|_| UiError::new("open_data_directory_failed"))?;
+        Ok(root.path().to_string_lossy().into_owned())
+    }
+
+    #[cfg(not(windows))]
+    {
+        Err(UiError::new("open_data_directory_unsupported"))
+    }
+}
+
+#[tauri::command]
 async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
     tauri::async_runtime::spawn_blocking(|| query_engine_status().ok())
         .await
@@ -1601,6 +1622,7 @@ fn main() {
             candidate_action,
             candidate_viewport,
             settings_get_state,
+            settings_open_data_directory,
             settings_get_engine_status,
             settings_restart_engine,
             settings_set_learning,

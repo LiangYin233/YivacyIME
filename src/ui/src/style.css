@@ -119,7 +119,7 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .callout .text-button { margin-left: auto; white-space: nowrap; }
 .primary-button, .secondary-button, .danger-button { min-height: 34px; border-radius: 8px; padding: 0 13px; font-size: 11px; }
 .primary-button { border: 1px solid #168251; color: #fff; background: #168b55; box-shadow: 0 3px 6px rgba(22, 139, 85, .16); }
-.file-picker-button { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.file-picker-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
 .file-picker-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .primary-button:hover { background: #0e7545; }
 .secondary-button { border: 1px solid #d3e4da; color: #4e6b5d; background: #fff; }
@@ -200,6 +200,12 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .setting-line small { margin-top: 4px; overflow: hidden; max-width: 300px; color: #9aaea3; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .setting-line select { width: 92px; height: 29px; padding: 0 7px; font-size: 10px; }
 .setting-line input[type="number"] { width: 64px; height: 29px; padding: 0 7px; font-size: 10px; }
+.correction-setting { min-height: 72px; }
+.correction-control { flex: 0 1 218px; min-width: 166px; }
+.correction-slider-row { display: flex; align-items: center; gap: 9px; }
+.correction-slider { width: 100%; min-width: 0; margin: 0; accent-color: #168b55; cursor: pointer; }
+.correction-value { flex: 0 0 43px; color: #2f6948; font-size: 10px; font-variant-numeric: tabular-nums; text-align: right; }
+.correction-scale { display: flex; justify-content: space-between; width: calc(100% - 52px); margin-top: 2px; color: #91a79b; font-size: 8px; }
 .danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; border-color: #f0dfdc; background: #fffafa; }
 .danger-zone h2 { color: #8b554d; font-size: 13px; }
 .danger-zone p { color: #aa817b; }

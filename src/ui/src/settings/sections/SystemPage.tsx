@@ -1,25 +1,21 @@
-import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
+import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
+import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
-import { Toggle } from "../components/Toggle";
 
 export function SystemPage() {
   const { settings, update, clearUserData, showToast } = useSettings();
 
-  const copyDataDirectory = async () => {
-    try {
-      await navigator.clipboard.writeText(settings.data_dir);
-      showToast("数据目录已复制");
-    } catch {
-      const input = document.createElement("textarea");
-      input.value = settings.data_dir;
-      input.style.position = "fixed";
-      input.style.opacity = "0";
-      document.body.append(input);
-      input.select();
-      const copied = document.execCommand("copy");
-      input.remove();
-      showToast(copied ? "数据目录已复制" : "无法访问剪贴板，请手动复制数据目录", copied ? "success" : "error");
+  const openDataDirectory = async () => {
+    if (!hasTauri) {
+      showToast("请在桌面应用中打开数据目录", "error");
+      return;
     }
+    const openedPath = await invokeSettings<string>(
+      "settings_open_data_directory",
+      undefined,
+      (message) => showToast(message, "error"),
+    );
+    if (openedPath) showToast("已打开数据目录");
   };
 
   return (
@@ -29,30 +25,8 @@ export function SystemPage() {
         <p className="panel-note">引擎设置保存在本机，重启引擎后生效。</p>
         <div className="setting-list">
           <div className="setting-line">
-            <span><strong>启用个性化学习</strong><small>只记录成功提交的候选</small></span>
-            <Toggle id="system-learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
-          </div>
-          <label className="setting-line" htmlFor="max-correction-edits">
-            <span><strong>拼音错拼纠正</strong><small>0 关闭，默认 1，最多 2 处同行邻键替换；重启引擎生效</small></span>
-            <input
-              id="max-correction-edits"
-              type="number"
-              min={0}
-              max={2}
-              step={1}
-              value={settings.max_correction_edits}
-              onChange={(event) => {
-                const maxCorrectionEdits = event.currentTarget.valueAsNumber;
-                if (!Number.isInteger(maxCorrectionEdits) || maxCorrectionEdits < 0 || maxCorrectionEdits > 2) return;
-                void update("settings_set_max_correction_edits", { maxCorrectionEdits }, (draft) => {
-                  draft.max_correction_edits = maxCorrectionEdits;
-                }, "拼音错拼纠正设置已保存，重启引擎后生效");
-              }}
-            />
-          </label>
-          <div className="setting-line">
-            <span><strong>数据目录</strong><small>{settings.data_dir}</small></span>
-            <button className="row-menu" title="复制数据目录" aria-label="复制数据目录" onClick={() => void copyDataDirectory()}><ContentCopyOutlinedIcon fontSize="inherit" /></button>
+            <span><strong>数据目录</strong><small>{settings.data_dir || "正在获取本机目录…"}</small></span>
+            <button className="row-menu" title="打开数据目录" aria-label="打开数据目录" onClick={() => void openDataDirectory()}><FolderOpenOutlinedIcon fontSize="inherit" /></button>
           </div>
           <label className="setting-line">
             <span><strong>日志级别</strong><small>日志不含输入原文</small></span>

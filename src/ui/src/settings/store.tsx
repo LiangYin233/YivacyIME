@@ -2,11 +2,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { downloadJson, hasTauri, invokeSettings } from "../ipc";
 import type { EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
 
+const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
+  ? ""
+  : __YIVACY_PREVIEW_DATA_DIR__;
+
 const defaultSettings: SettingsState = {
   profile_id: "pinyin",
   learning_enabled: true,
   max_correction_edits: 1,
-  data_dir: "%LOCALAPPDATA%\\YivacyIME",
+  data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [],
   octagram_models: [],
@@ -36,6 +40,9 @@ function loadLocalSettings(): SettingsState {
       delete storedSettings.tsf_status;
       const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
       merged.profile_id = "pinyin";
+      if (!hasTauri || !merged.data_dir || merged.data_dir.includes("%LOCALAPPDATA%")) {
+        merged.data_dir = previewDataDirectory;
+      }
       merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
       merged.user_entries = merged.user_entries.filter((entry) => !isDefaultDemoEntry(entry));
       return merged;

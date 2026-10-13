@@ -72,7 +72,9 @@ impl ThreadWaker {
     pub fn cancel_debounce_timer(&self) {
         // SAFETY: this timer is only managed by the TSF callback on the thread
         // that created the message-only window.
-        unsafe { let _ = KillTimer(Some(self.window), DEBOUNCE_TIMER_ID); }
+        unsafe {
+            let _ = KillTimer(Some(self.window), DEBOUNCE_TIMER_ID);
+        }
     }
 }
 

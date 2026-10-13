@@ -2,7 +2,7 @@ use super::{Action, ErrorCode, KeyStroke, Modifiers};
 
 #[test]
 fn error_codes_remain_stable() {
-    assert_eq!(ErrorCode::StaleSnapshot.as_u32(), 2001);
+    assert_eq!(ErrorCode::NoComposition.as_u32(), 2002);
     assert_eq!(ErrorCode::CorruptPack.as_u32(), 4002);
 }
 

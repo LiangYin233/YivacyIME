@@ -6,7 +6,6 @@ use yivacy_types::{Action, KeyStroke, SnapshotStatus};
 fn key(ch: char) -> ScriptedAction {
     ScriptedAction {
         action: Action::Key(KeyStroke::text(ch)),
-        expected_revision: None,
     }
 }
 
@@ -15,7 +14,6 @@ fn tsf_keys(code: &str) -> Vec<TsfScriptedAction> {
     code.chars()
         .map(|unicode| TsfScriptedAction {
             key: TsfKeyEvent::text(unicode),
-            expected_revision: None,
         })
         .collect()
 }
@@ -25,7 +23,6 @@ fn scripted_key_sequence_matches_golden_candidate_and_commit() {
     let mut actions: Vec<_> = "shurufa".chars().map(key).collect();
     actions.push(ScriptedAction {
         action: Action::Commit,
-        expected_revision: None,
     });
     let report = run(HarnessScript {
         profile: "pinyin".into(),
@@ -53,22 +50,22 @@ fn empty_script_has_a_deterministic_idle_snapshot() {
     .expect("empty harness should run");
     assert_eq!(report.events.len(), 0);
     assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
-    assert_eq!(report.final_snapshot.revision, 0);
+    assert_eq!(report.final_snapshot.preedit, "");
 }
 
 #[test]
-fn structured_actions_can_pin_stale_revisions() {
+fn structured_actions_apply_to_the_current_session_in_order() {
     let report = run(HarnessScript {
         profile: "pinyin".into(),
         actions: vec![
             key('s'),
             ScriptedAction {
                 action: Action::Backspace,
-                expected_revision: Some(0),
             },
         ],
     });
-    assert!(report.is_err());
+    let report = report.expect("ordered actions should be accepted");
+    assert_eq!(report.final_snapshot.preedit, "");
 }
 
 #[test]
@@ -79,7 +76,6 @@ fn tsf_script_puts_a_numbered_candidate_on_screen() {
             virtual_key: b'2' as u16,
             ..TsfKeyEvent::default()
         },
-        expected_revision: None,
     });
     // A digit the page does not number is host text, not a pick.
     actions.push(TsfScriptedAction {
@@ -87,7 +83,6 @@ fn tsf_script_puts_a_numbered_candidate_on_screen() {
             virtual_key: b'0' as u16,
             ..TsfKeyEvent::default()
         },
-        expected_revision: None,
     });
     let report = run_tsf(TsfHarnessScript {
         profile: "pinyin".to_owned(),
@@ -119,14 +114,12 @@ fn tsf_script_commits_the_candidate_the_arrows_pick() {
             virtual_key: virtual_key::DOWN,
             ..TsfKeyEvent::default()
         },
-        expected_revision: None,
     });
     actions.push(TsfScriptedAction {
         key: TsfKeyEvent {
             virtual_key: virtual_key::ENTER,
             ..TsfKeyEvent::default()
         },
-        expected_revision: None,
     });
     let report = run_tsf(TsfHarnessScript {
         profile: "pinyin".to_owned(),
@@ -159,7 +152,6 @@ fn tsf_script_ends_the_composition_for_a_text_key_the_profile_rejects() {
             virtual_key: 0xbb,
             ..TsfKeyEvent::default()
         },
-        expected_revision: None,
     });
     let report = run_tsf(TsfHarnessScript {
         profile: "pinyin".to_owned(),
@@ -203,7 +195,6 @@ fn tsf_script_keeps_letters_of_a_caps_locked_page_in_the_composition() {
             caps_lock: true,
             ..TsfKeyEvent::default()
         },
-        expected_revision: None,
     });
     let report = run_tsf(TsfHarnessScript {
         profile: "pinyin".to_owned(),
@@ -222,7 +213,6 @@ fn golden_fixture_matches_final_snapshot_contract() {
     #[derive(Deserialize)]
     struct Expected {
         profile: String,
-        revision: u64,
         preedit: String,
         cursor_utf16: u32,
         segments: Vec<yivacy_types::Segment>,
@@ -240,7 +230,6 @@ fn golden_fixture_matches_final_snapshot_contract() {
     let report = run(script).expect("golden script should run");
     let snapshot = report.final_snapshot;
     assert_eq!(report.profile, expected.profile);
-    assert_eq!(snapshot.revision, expected.revision);
     assert_eq!(snapshot.preedit, expected.preedit);
     assert_eq!(snapshot.cursor_utf16, expected.cursor_utf16);
     assert_eq!(snapshot.segments, expected.segments);

@@ -72,8 +72,8 @@ impl OutboundQueue {
         }
 
         // Coalesce only the most recent snapshot in the trailing run. An
-        // intent is an ordering boundary. Visibility changes and revision
-        // resets are state boundaries too, so they must reach UI.
+        // intent is an ordering boundary. Visibility changes are state
+        // boundaries too, so they must reach UI.
         let trailing_start = state
             .messages
             .iter()
@@ -90,7 +90,7 @@ impl OutboundQueue {
             })
             .next_back()
         {
-            if queued.visible == snapshot.visible && queued.revision <= snapshot.revision {
+            if queued.visible == snapshot.visible {
                 state.messages.remove(index);
             }
         }
@@ -405,17 +405,17 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
                 wake_owner(&shared);
             }
             UiMessage::Candidate(CandidateMessage::Viewport { viewport }) => {
-                let mut inserted = false;
-                if let Ok(mut queue) = shared.viewports.lock() {
-                    if queue.back().is_none_or(|current| {
-                        (current.revision, current.navigation_id)
-                            <= (viewport.revision, viewport.navigation_id)
-                    }) {
-                        queue.clear();
-                        queue.push_back(viewport);
-                        inserted = true;
-                    }
-                }
+                let inserted = if let Ok(mut queue) = shared.viewports.lock() {
+                    // Navigation IDs restart with each candidate view. The
+                    // pipe preserves message order, so the latest viewport
+                    // wins and the TSF thread validates its ID against its
+                    // current navigation state before accepting it.
+                    queue.clear();
+                    queue.push_back(viewport);
+                    true
+                } else {
+                    false
+                };
                 if inserted {
                     wake_owner(&shared);
                 }

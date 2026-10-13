@@ -36,10 +36,9 @@ macro_rules! yivacy_tests {
             stream
         }
 
-        fn snapshot(revision: u64, candidate_id: u32, visible: bool) -> CandidateSnapshot {
+        fn snapshot(candidate_id: u32, visible: bool) -> CandidateSnapshot {
             CandidateSnapshot {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                revision,
                 visible,
                 selectable: visible,
                 anchor: ScreenRect {
@@ -106,7 +105,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn two_hosts_route_only_to_the_visible_snapshot_owner() {
+        fn two_hosts_route_in_arrival_order_to_the_current_connection_owner() {
             let name = pipe_name();
             let (event_tx, event_rx) = mpsc::channel();
             let _listener = start_listener(name.clone(), move |event| {
@@ -122,8 +121,8 @@ macro_rules! yivacy_tests {
             let peer_b = receive_connected(&event_rx);
             assert!(!routing.connected(&peer_b));
 
-            let snapshot_a = snapshot(7, 11, true);
-            let snapshot_b = snapshot(7, 11, true);
+            let snapshot_a = snapshot(11, true);
+            let snapshot_b = snapshot(11, true);
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Snapshot {
@@ -142,7 +141,6 @@ macro_rules! yivacy_tests {
             assert!(routing
                 .apply_snapshot(&received_peer_a, received_a)
                 .unwrap());
-            let display_a = routing.snapshot().unwrap().revision;
 
             send_candidate(
                 &mut host_b,
@@ -162,10 +160,7 @@ macro_rules! yivacy_tests {
             assert!(routing
                 .apply_snapshot(&received_peer_b, received_b)
                 .unwrap());
-            let display_b = routing.snapshot().unwrap().revision;
-            assert!(display_b > display_a);
-
-            let intent_a = CandidateIntent::new(7, 1, CandidateNav::Move { delta: 1 });
+            let intent_a = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Intent {
@@ -178,7 +173,7 @@ macro_rules! yivacy_tests {
             };
             assert!(routing.route_intent(&intent_peer_a, &intent).is_none());
 
-            let intent_b = CandidateIntent::new(7, 1, CandidateNav::Move { delta: 1 });
+            let intent_b = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_b,
                 CandidateMessage::Intent {
@@ -190,8 +185,8 @@ macro_rules! yivacy_tests {
                 panic!("host B should send an intent");
             };
             assert_eq!(
-                routing.route_intent(&intent_peer_b, &intent).unwrap().revision,
-                display_b
+                routing.route_intent(&intent_peer_b, &intent).unwrap().navigation_id,
+                1
             );
 
             send_candidate(&mut host_a, CandidateMessage::SettingsOpen);
@@ -202,7 +197,7 @@ macro_rules! yivacy_tests {
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot(2, 11, false),
+                    snapshot: snapshot(11, false),
                 },
             );
             let (hidden_peer, message) = receive_message(&event_rx);
@@ -210,10 +205,9 @@ macro_rules! yivacy_tests {
                 panic!("host A should send a hidden snapshot");
             };
             assert!(!routing.apply_snapshot(&hidden_peer, snapshot).unwrap());
-            assert_eq!(routing.snapshot().unwrap().revision, display_b);
+            assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
 
             let mut waiting = snapshot_b.clone();
-            waiting.revision = 8;
             waiting.selectable = false;
             send_candidate(
                 &mut host_b,
@@ -224,19 +218,14 @@ macro_rules! yivacy_tests {
                 panic!("host B should publish a pending snapshot");
             };
             assert!(routing.apply_snapshot(&waiting_peer, waiting).unwrap());
-            let waiting_display_revision = routing.snapshot().unwrap().revision;
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
-                    action: CandidateAction::Select {
-                        revision: waiting_display_revision,
-                        candidate_id: 11,
-                    },
+                    action: CandidateAction::Select { candidate_id: 11 },
                 }),
                 Err(RoutingError::Stale)
             );
 
-            let mut ready = snapshot_b.clone();
-            ready.revision = 9;
+            let ready = snapshot_b.clone();
             send_candidate(
                 &mut host_b,
                 CandidateMessage::Snapshot { snapshot: ready },
@@ -246,23 +235,16 @@ macro_rules! yivacy_tests {
                 panic!("host B should publish refreshed candidates");
             };
             assert!(routing.apply_snapshot(&ready_peer, ready).unwrap());
-            let display_b = routing.snapshot().unwrap().revision;
-
+            assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
-                    action: CandidateAction::Select {
-                        revision: display_a,
-                        candidate_id: 11,
-                    },
+                    action: CandidateAction::Select { candidate_id: 999 },
                 }),
-                Err(RoutingError::Stale)
+                Err(RoutingError::Invalid)
             );
             routing
                 .send_candidate_message(CandidateMessage::Action {
-                    action: CandidateAction::Select {
-                        revision: display_b,
-                        candidate_id: 11,
-                    },
+                    action: CandidateAction::Select { candidate_id: 11 },
                 })
                 .expect("send action to host B");
             let action_frame = read_frame_timeout(&mut host_b, Duration::from_secs(1))
@@ -271,18 +253,29 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 decode_ui_message(&action_frame).unwrap(),
                 UiMessage::Candidate(CandidateMessage::Action {
-                    action: CandidateAction::Select {
-                        revision: 9,
-                        candidate_id: 11,
-                    },
+                    action: CandidateAction::Select { candidate_id: 11 },
+                })
+            );
+
+            routing
+                .send_candidate_message(CandidateMessage::Action {
+                    action: CandidateAction::Cancel,
+                })
+                .expect("late cancel applies to the current visible composition");
+            let cancel_frame = read_frame_timeout(&mut host_b, Duration::from_secs(1))
+                .expect("read routed cancel")
+                .expect("cancel frame");
+            assert_eq!(
+                decode_ui_message(&cancel_frame).unwrap(),
+                UiMessage::Candidate(CandidateMessage::Action {
+                    action: CandidateAction::Cancel,
                 })
             );
 
             routing
                 .send_candidate_message(CandidateMessage::Viewport {
                     viewport: yivacy_ipc::CandidateViewport {
-                        revision: display_b,
-                navigation_id: 0,
+                        navigation_id: 4,
                         page_index: 0,
                         page_count: 1,
                         visible_ids: vec![11],
@@ -296,7 +289,7 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 decode_ui_message(&frame).unwrap(),
                 UiMessage::Candidate(CandidateMessage::Viewport { viewport })
-                    if viewport.revision == 9 && viewport.visible_ids == vec![11]
+                    if viewport.navigation_id == 4 && viewport.visible_ids == vec![11]
             ));
 
             assert!(matches!(
@@ -308,7 +301,7 @@ macro_rules! yivacy_tests {
             assert_eq!(disconnected, peer_a.connection);
             assert_eq!(client_id, "host-a");
             assert!(!routing.disconnected(disconnected, &client_id));
-            assert_eq!(routing.snapshot().unwrap().revision, display_b);
+            assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
 
             host_b.shutdown();
             drop(host_b);
@@ -332,7 +325,7 @@ macro_rules! yivacy_tests {
             routing.connected(&peer);
 
             for visible in [true, false] {
-                let value = snapshot(1, 11, visible);
+                let value = snapshot(11, visible);
                 send_candidate(
                     &mut host,
                     CandidateMessage::Snapshot {
@@ -367,7 +360,7 @@ macro_rules! yivacy_tests {
             send_candidate(
                 &mut old_stream,
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot(1, 1, true),
+                    snapshot: snapshot(1, true),
                 },
             );
             let (peer, message) = receive_message(&event_rx);
@@ -395,7 +388,7 @@ macro_rules! yivacy_tests {
             send_candidate(
                 &mut new_stream,
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot(3, 2, true),
+                    snapshot: snapshot(2, true),
                 },
             );
             let (peer, message) = receive_message(&event_rx);
@@ -409,7 +402,7 @@ macro_rules! yivacy_tests {
                     }
                 )
                 .unwrap());
-            assert_eq!(routing.snapshot().unwrap().revision, 2);
+            assert_eq!(routing.snapshot().unwrap().candidates[0].id, 2);
 
             new_stream.shutdown();
             drop(new_stream);

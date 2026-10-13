@@ -284,7 +284,7 @@ fn validate_response(
         (EngineRequest::Attach(_), EngineResponse::Update(_))
         | (EngineRequest::Input(_), EngineResponse::Update(_))
         | (EngineRequest::Edit(_), EngineResponse::Update(_))
-        | (EngineRequest::RefreshCandidates(_), EngineResponse::Update(_))
+        | (EngineRequest::RefreshCandidates, EngineResponse::Update(_))
         | (EngineRequest::Detach, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })

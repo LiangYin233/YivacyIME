@@ -16,8 +16,8 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
-pub const ENGINE_PROTOCOL_VERSION: u16 = 5;
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v5";
+pub const ENGINE_PROTOCOL_VERSION: u16 = 6;
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v6";
 /// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
 /// Maximum length of a client identifier or build string.
@@ -34,8 +34,6 @@ pub const MAX_COMMIT_UTF16: usize = 1024;
 /// The values mirror `yivacy_types::ErrorCode::as_u32()` for the codes the
 /// backend forwards; `yivacy-engine` asserts that mapping in a unit test.
 pub mod error_code {
-    /// The action refers to a revision the backend session no longer holds.
-    pub const STALE_REVISION: u32 = 2001;
     /// There is no active composition to commit.
     pub const NO_COMPOSITION: u32 = 2002;
     /// The requested profile is unknown or unsupported.
@@ -141,7 +139,7 @@ pub enum EngineRequest {
     Detach,
     Input(InputRequest),
     Edit(EditRequest),
-    RefreshCandidates(RevisionRequest),
+    RefreshCandidates,
     Apply(RuntimeConfig),
     Status,
     Shutdown,
@@ -188,19 +186,12 @@ pub struct AttachRequest {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputRequest {
-    pub revision: u64,
     pub action: EngineAction,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EditRequest {
-    pub revision: u64,
     pub action: EditAction,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct RevisionRequest {
-    pub revision: u64,
 }
 
 /// One response for exactly one request on the same connection.
@@ -242,7 +233,7 @@ pub struct StatusResponse {
     pub status: EngineStatus,
 }
 
-/// Immutable projection of one backend session revision.
+/// Immutable projection of the current backend session state.
 ///
 /// The bridge consumes this directly: it supplies the UTF-16 composition units
 /// for the TSF edit session and the candidate page for the candidate window, so
@@ -250,19 +241,18 @@ pub struct StatusResponse {
 /// state.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SessionView {
-    pub revision: u64,
     /// True while the session holds an uncommitted code buffer.
     pub composing: bool,
     /// Pre-edit text as UTF-16 code units.
     pub preedit_utf16: Vec<u16>,
     /// Caret offset inside the pre-edit, in UTF-16 code units.
     pub cursor_utf16: u32,
-    /// Text to insert when this revision committed, as UTF-16 code units.
+    /// Text to insert when this action committed, as UTF-16 code units.
     #[serde(default)]
     pub commit_utf16: Option<Vec<u16>>,
     /// True when the host composition must be ended by this update.
     pub end_composition: bool,
-    /// False while candidates describe an earlier composition revision.
+    /// False while candidates describe an earlier composition state.
     pub candidates_selectable: bool,
     /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<CandidateItem>,
@@ -342,7 +332,7 @@ impl EngineRequest {
                 }
                 Ok(())
             }
-            Self::RefreshCandidates(_) => Ok(()),
+            Self::RefreshCandidates => Ok(()),
             Self::Apply(config) => config.validate(),
             Self::Detach | Self::Status | Self::Shutdown => Ok(()),
         }

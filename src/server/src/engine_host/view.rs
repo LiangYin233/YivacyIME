@@ -11,7 +11,6 @@ use yivacy_ipc::engine::{EditAction, EngineAction, KeyStrokeView, SessionView};
 /// Immutable view of one internal snapshot.
 pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
     SessionView {
-        revision: snapshot.revision,
         composing: !snapshot.preedit.is_empty(),
         preedit_utf16: snapshot.preedit.encode_utf16().collect(),
         cursor_utf16: snapshot.cursor_utf16,

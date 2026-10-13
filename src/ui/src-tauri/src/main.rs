@@ -1664,7 +1664,6 @@ fn main() {
                     let _ = preview_app.run_on_main_thread(move || {
                         let preview = CandidateSnapshot {
                             protocol_version: yivacy_ipc::CANDIDATE_PROTOCOL_VERSION,
-                            revision: 1,
                             visible: true,
                             selectable: true,
                             anchor: ScreenRect {

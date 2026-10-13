@@ -23,42 +23,35 @@ use yivacy_ipc::{
     CANDIDATE_PROTOCOL_VERSION,
 };
 
-/// Quiet interval before the newest composition revision is ranked.
+/// Quiet interval before the latest composition input is ranked.
 pub(crate) const CANDIDATE_REFRESH_DEBOUNCE_MS: u32 = 150;
 
-/// Revision-bound trailing-edge debounce state for candidate refreshes.
+/// Trailing-edge debounce state for candidate refreshes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct CandidateDebounce {
-    revision: Option<u64>,
     deadline: Option<Instant>,
 }
 
 impl CandidateDebounce {
-    pub(crate) fn schedule(&mut self, revision: u64, now: Instant) {
-        self.revision = Some(revision);
-        self.deadline = Some(
-            now + Duration::from_millis(u64::from(CANDIDATE_REFRESH_DEBOUNCE_MS)),
-        );
+    pub(crate) fn schedule(&mut self, now: Instant) {
+        self.deadline = Some(now + Duration::from_millis(u64::from(CANDIDATE_REFRESH_DEBOUNCE_MS)));
     }
 
     pub(crate) fn cancel(&mut self) {
-        self.revision = None;
         self.deadline = None;
     }
 
     pub(crate) fn pending(&self) -> bool {
-        self.revision.is_some() && self.deadline.is_some()
+        self.deadline.is_some()
     }
 
-    pub(crate) fn due_deadline(&self, revision: u64, now: Instant) -> Option<Instant> {
-        let (Some(current), Some(deadline)) = (self.revision, self.deadline) else {
-            return None;
-        };
-        (current == revision && deadline <= now).then_some(deadline)
+    pub(crate) fn due_deadline(&self, now: Instant) -> Option<Instant> {
+        let deadline = self.deadline?;
+        (deadline <= now).then_some(deadline)
     }
 
-    pub(crate) fn matches(&self, revision: u64, deadline: Instant) -> bool {
-        self.revision == Some(revision) && self.deadline == Some(deadline)
+    pub(crate) fn matches(&self, deadline: Instant) -> bool {
+        self.deadline == Some(deadline)
     }
 }
 
@@ -73,20 +66,14 @@ pub(crate) struct CandidateNavigation {
 impl CandidateNavigation {
     pub(crate) fn current_viewport<'a>(
         &self,
-        revision: u64,
         viewport: Option<&'a CandidateViewport>,
     ) -> Option<&'a CandidateViewport> {
-        viewport.filter(|viewport| {
-            !self.pending()
-                && viewport.revision == revision
-                && viewport.navigation_id == self.navigation_id
-        })
+        viewport.filter(|viewport| !self.pending() && viewport.navigation_id == self.navigation_id)
     }
 
     pub(crate) fn key_state(
         &self,
         view: &SessionView,
-        revision: u64,
         viewport: Option<&CandidateViewport>,
     ) -> CompositionState {
         if self.pending() {
@@ -97,7 +84,7 @@ impl CandidateNavigation {
                 candidates_selectable: view.candidates_selectable,
             };
         }
-        let viewport = self.current_viewport(revision, viewport);
+        let viewport = self.current_viewport(viewport);
         CompositionState {
             composing: view.composing,
             page_ordinals: viewport.map_or(view.candidates.len() as u16, |viewport| {
@@ -117,7 +104,6 @@ impl CandidateNavigation {
     pub(crate) fn candidate_id(
         &self,
         view: &SessionView,
-        revision: u64,
         viewport: Option<&CandidateViewport>,
         ordinal: u16,
     ) -> Option<u32> {
@@ -125,7 +111,7 @@ impl CandidateNavigation {
             return None;
         }
         let index = usize::from(ordinal).checked_sub(1)?;
-        match self.current_viewport(revision, viewport) {
+        match self.current_viewport(viewport) {
             Some(viewport) => viewport.visible_ids.get(index).copied(),
             None => view.candidates.get(index).map(|candidate| candidate.id),
         }
@@ -614,11 +600,9 @@ pub const fn connection_changed(
 ///
 /// A key the profile cannot accept must never discard what the user typed, so
 /// the bridge writes the pre-edit into the document and ends the composition in
-/// one edit session, exactly as the backend-loss path does. The revision is not
-/// backend state: this update carries none.
+/// one edit session, exactly as the backend-loss path does.
 pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> SessionView {
     SessionView {
-        revision: 0,
         composing: false,
         cursor_utf16: cursor_utf16.min(preedit_utf16.len() as u32),
         commit_utf16: Some(preedit_utf16.clone()),
@@ -635,9 +619,8 @@ pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> Sessio
 /// The window layer hides the candidate surface from `visible`, so every path
 /// that ends a composition publishes this: a window whose session is over must
 /// not stay on screen with candidates nobody can still commit.
-pub fn ended_view(revision: u64) -> SessionView {
+pub fn ended_view() -> SessionView {
     SessionView {
-        revision,
         composing: false,
         preedit_utf16: Vec::new(),
         cursor_utf16: 0,
@@ -650,19 +633,16 @@ pub fn ended_view(revision: u64) -> SessionView {
 
 /// Adapts one immutable backend view to the candidate-window wire value.
 ///
-/// The window receives the current page and the revision needed for stale-action
-/// checks; the anchor comes from the TSF text extent. `visible` initially tracks
+/// The window receives the current page; the anchor comes from the TSF text extent. `visible` initially tracks
 /// the live composition rather than the page, so an empty candidate page still
 /// shows the surface. TSF focus callbacks may later override visibility without
 /// changing the cached view.
 pub fn candidate_snapshot(
     view: &SessionView,
-    revision: u64,
     anchor: ScreenRect,
 ) -> Result<CandidateSnapshot, ProtocolErrorCode> {
     let snapshot = CandidateSnapshot {
         protocol_version: CANDIDATE_PROTOCOL_VERSION,
-        revision,
         visible: view.composing,
         selectable: view.candidates_selectable,
         anchor,

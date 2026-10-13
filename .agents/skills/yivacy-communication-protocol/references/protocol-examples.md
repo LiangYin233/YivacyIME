@@ -10,9 +10,9 @@
 
 ## 引擎通道
 
-`\\.\pipe\YivacyIme.Engine.v5` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 用 Edit 即时更新预编辑但保留旧候选，停键后再用 RefreshCandidates 排序最新候选。
+`\\.\pipe\YivacyIme.Engine.v6` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 用 Edit 即时更新预编辑但保留旧候选，停键后再用 RefreshCandidates 排序最新候选。
 
-Attach 创建唯一活动 session，并返回 revision=0 的 Update。Input 的 revision 必须对应上一份 Update；编辑或提交成功后收到新的 Update。Revision 用于拒绝基于旧状态的延迟输入。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
+Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 
 Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello 并 Attach。Status 也用于存活探测。Detach 返回 Ack，Shutdown 的确认在进程退出前发送。
 
@@ -22,7 +22,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 5,
+    "protocol_version": 6,
     "client_id": "tsf-2a-1",
     "client_build": "0.1.0"
   }
@@ -35,7 +35,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 5,
+    "protocol_version": 6,
     "client_id": "settings-ui",
     "client_build": "0.1.0"
   }
@@ -48,7 +48,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 5,
+    "protocol_version": 6,
     "engine_build": "0.1.0",
     "started_ms": 1791799200000
   }
@@ -73,7 +73,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   "kind": "update",
   "payload": {
     "view": {
-      "revision": 0,
       "composing": false,
       "preedit_utf16": [],
       "cursor_utf16": 0,
@@ -92,7 +91,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "revision": 2,
     "action": {
       "type": "key",
       "virtual_key": 85,
@@ -110,7 +108,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "edit",
   "payload": {
-    "revision": 3,
     "action": {
       "type": "key",
       "virtual_key": 85,
@@ -129,7 +126,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   "kind": "update",
   "payload": {
     "view": {
-      "revision": 3,
       "composing": true,
       "preedit_utf16": [
         115,
@@ -160,7 +156,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   "kind": "update",
   "payload": {
     "view": {
-      "revision": 4,
       "composing": true,
       "preedit_utf16": [
         115,
@@ -188,10 +183,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ```json
 {
-  "kind": "refresh_candidates",
-  "payload": {
-    "revision": 4
-  }
+  "kind": "refresh_candidates"
 }
 ```
 
@@ -202,7 +194,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   "kind": "update",
   "payload": {
     "view": {
-      "revision": 5,
       "composing": true,
       "preedit_utf16": [
         115,
@@ -232,7 +223,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "revision": 3,
     "action": {
       "type": "backspace"
     }
@@ -246,7 +236,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "revision": 3,
     "action": {
       "type": "delete"
     }
@@ -260,7 +249,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "revision": 3,
     "action": {
       "type": "cancel"
     }
@@ -274,7 +262,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "revision": 3,
     "action": {
       "type": "commit"
     }
@@ -288,7 +275,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "input",
   "payload": {
-    "revision": 3,
     "action": {
       "type": "commit_candidate_id",
       "candidate_id": 1
@@ -304,7 +290,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   "kind": "update",
   "payload": {
     "view": {
-      "revision": 4,
       "composing": false,
       "preedit_utf16": [],
       "cursor_utf16": 0,
@@ -377,7 +362,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
     "status": {
       "engine_build": "0.1.0",
       "started_ms": 1791799200000,
-      "protocol_version": 5,
+      "protocol_version": 6,
       "config_generation": 7,
       "profile_id": "pinyin",
       "pack_id": "example",
@@ -390,17 +375,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
         }
       ]
     }
-  }
-}
-```
-
-### error-stale-revision — server -> client
-
-```json
-{
-  "kind": "error",
-  "payload": {
-    "code": 2001
   }
 }
 ```
@@ -434,11 +408,11 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ## 候选通道
 
-`\\.\pipe\YivacyIme.Ui.v5` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
+`\\.\pipe\YivacyIme.Ui.v6` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
-Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否对应最新预编辑。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由和 TSF 也拒绝旧候选提交。UI 将 Action 和 Viewport 发送给当前快照的来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。Named Pipe 的 revision 在每个 TSF 实例内单调递增。UI 为接受的快照分配跨连接递增的显示 revision，使不同实例重复的来源 revision 不会让旧界面操作作用于新实例。
+Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否对应最新预编辑。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
 
-每份 Snapshot 的初始 viewport 使用 `navigation_id=0`。TSF 给导航分配递增的 `navigation_id`，viewport 回传最后应用的编号。TSF 暂存导航之后的按键，直到同一 revision 和 navigation_id 的报告到达；旧编号报告不能恢复旧页缓存。即使导航被页边界夹住，UI 也必须报告其编号。等待超过 500 ms 时，下一次键回调将结束组合并保留原始预编辑及暂存的输入文本。
+每份 Snapshot 的初始 viewport 使用 `navigation_id=0`。TSF 给导航分配递增的 `navigation_id`，viewport 回传最后应用的编号。TSF 暂存导航之后的按键，直到匹配 `navigation_id` 的报告到达；旧编号报告不能恢复旧页缓存。即使导航被页边界夹住，UI 也必须报告其编号。等待超过 500 ms 时，下一次键回调将结束组合并保留原始预编辑及暂存的输入文本。
 
 导航枚举的 JSON 形状是 `{"move":{"delta":1}}` 或 `{"page":{"delta":1}}`；SettingsOpen 只触发设置窗口显示。
 
@@ -448,7 +422,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 {
   "channel": "hello",
   "payload": {
-    "protocol_version": 5,
+    "protocol_version": 6,
     "client_id": "tsf-2a-1"
   }
 }
@@ -462,8 +436,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 5,
-      "revision": 3,
+      "protocol_version": 6,
       "visible": true,
       "selectable": true,
       "anchor": {
@@ -493,8 +466,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 5,
-      "revision": 4,
+      "protocol_version": 6,
       "visible": false,
       "selectable": false,
       "anchor": {
@@ -517,8 +489,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 5,
-      "revision": 4,
+      "protocol_version": 6,
       "visible": true,
       "selectable": false,
       "anchor": {
@@ -548,7 +519,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "intent",
     "intent": {
-      "revision": 3,
       "navigation_id": 1,
       "nav": {
         "move": {
@@ -568,7 +538,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "intent",
     "intent": {
-      "revision": 3,
       "navigation_id": 1,
       "nav": {
         "page": {
@@ -600,7 +569,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
     "type": "action",
     "action": {
       "type": "select",
-      "revision": 3,
       "candidate_id": 1
     }
   }
@@ -615,8 +583,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "action",
     "action": {
-      "type": "cancel",
-      "revision": 3
+      "type": "cancel"
     }
   }
 }
@@ -630,7 +597,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "viewport",
     "viewport": {
-      "revision": 3,
       "navigation_id": 1,
       "page_index": 0,
       "page_count": 1,
@@ -645,8 +611,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 
 ## WebView 与 Rust
 
-这一层使用 Tauri 的 `invoke(command, arguments)` 和命名事件。下面是应用命令的参数/返回值或事件 payload；Tauri 负责自己的传输封装。候选快照、导航、操作和 viewport 使用 UI 分配的显示 revision；Rust 校验当前显示快照后，转发到来源 TSF 时映射回 Named Pipe revision，并使用上面的 kind/channel 包装。以下示例将来源 revision=3 映射为显示 revision=103。
-
+这一层使用 Tauri 的 `invoke(command, arguments)` 和命名事件。下面是应用命令的参数/返回值或事件 payload；Tauri 负责自己的传输封装。候选快照、导航、操作和 viewport 按接收顺序处理，并沿当前候选窗口连接路由至其来源 TSF。
 ### settings_get_state — WebView invoke -> Rust
 
 参数为空，成功返回完整 `SettingsState`。Octagram 模型在 `octagram_models` 中单独列出；`enabled` 至多有一个为 true。
@@ -739,7 +704,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 {
   "action": {
     "type": "select",
-    "revision": 103,
     "candidate_id": 1
   }
 }
@@ -758,7 +722,6 @@ null
 ```json
 {
   "viewport": {
-    "revision": 103,
     "navigation_id": 1,
     "page_index": 0,
     "page_count": 1,
@@ -782,8 +745,7 @@ null
 
 ```json
 {
-  "protocol_version": 5,
-  "revision": 103,
+  "protocol_version": 6,
   "visible": true,
   "selectable": true,
   "anchor": {
@@ -809,7 +771,6 @@ null
 
 ```json
 {
-  "revision": 103,
   "navigation_id": 1,
   "nav": {
     "move": {

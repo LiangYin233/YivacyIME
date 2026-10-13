@@ -25,16 +25,12 @@ pub struct PeerSender {
 #[derive(Clone)]
 pub struct CandidatePeer {
     pub connection: u64,
-    /// Revision supplied by the owning TSF instance.
-    pub revision: u64,
     sender: PeerSender,
 }
 
 #[derive(Default)]
 pub struct CandidateRouting {
     snapshot: Option<CandidateSnapshot>,
-    /// Display revisions remain unique across peer switches and reconnects.
-    display_revision: u64,
     snapshot_owner: Option<u64>,
     active_peer: Option<CandidatePeer>,
     current_connections: HashMap<String, u64>,
@@ -59,24 +55,15 @@ impl CandidateRouting {
         snapshot: CandidateSnapshot,
     ) -> Result<CandidateSnapshot, RoutingError> {
         snapshot.validate().map_err(|_| RoutingError::Invalid)?;
-        let snapshot = self.publish_snapshot(snapshot)?;
+        let snapshot = self.publish_snapshot(snapshot);
         self.snapshot_owner = None;
         self.active_peer = None;
         Ok(snapshot)
     }
 
-    fn publish_snapshot(
-        &mut self,
-        mut snapshot: CandidateSnapshot,
-    ) -> Result<CandidateSnapshot, RoutingError> {
-        let revision = self
-            .display_revision
-            .checked_add(1)
-            .ok_or(RoutingError::Invalid)?;
-        snapshot.revision = revision;
-        self.display_revision = revision;
+    fn publish_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
         self.snapshot = Some(snapshot.clone());
-        Ok(snapshot)
+        snapshot
     }
 
     /// Records the live connection for a stable TSF client identity. A reconnect
@@ -99,7 +86,8 @@ impl CandidateRouting {
 
     /// Applies an inbound snapshot and updates the candidate owner atomically.
     /// A hidden snapshot is accepted only from the peer that owns the visible
-    /// candidate surface and does not describe an older composition revision.
+    /// candidate surface. Snapshots from the current connection are processed
+    /// in pipe arrival order.
     pub fn apply_snapshot(
         &mut self,
         peer: &PeerSender,
@@ -110,12 +98,10 @@ impl CandidateRouting {
             return Ok(false);
         }
         if snapshot.visible {
-            let source_revision = snapshot.revision;
-            self.publish_snapshot(snapshot)?;
+            self.publish_snapshot(snapshot);
             self.snapshot_owner = Some(peer.connection);
             self.active_peer = Some(CandidatePeer {
                 connection: peer.connection,
-                revision: source_revision,
                 sender: peer.clone(),
             });
             return Ok(true);
@@ -124,10 +110,10 @@ impl CandidateRouting {
         let Some(active) = self.active_peer.as_ref() else {
             return Ok(false);
         };
-        if active.connection != peer.connection || snapshot.revision < active.revision {
+        if active.connection != peer.connection {
             return Ok(false);
         }
-        self.publish_snapshot(snapshot)?;
+        self.publish_snapshot(snapshot);
         self.snapshot_owner = Some(peer.connection);
         self.active_peer = None;
         Ok(true)
@@ -143,25 +129,17 @@ impl CandidateRouting {
         }
         let active = self.active_peer.as_ref()?;
         let snapshot = self.snapshot.as_ref()?;
-        if active.connection != peer.connection
-            || active.revision != intent.revision
-            || !snapshot.visible
-        {
+        if active.connection != peer.connection || !snapshot.visible {
             return None;
         }
-        let mut intent = intent.clone();
-        intent.revision = snapshot.revision;
-        Some(intent)
+        Some(intent.clone())
     }
 
     /// Sends a candidate action or viewport only to the current snapshot owner.
-    pub fn send_candidate_message(
-        &self,
-        mut message: CandidateMessage,
-    ) -> Result<(), RoutingError> {
-        let revision = match &message {
+    pub fn send_candidate_message(&self, message: CandidateMessage) -> Result<(), RoutingError> {
+        match &message {
             CandidateMessage::Action { action } => {
-                if let CandidateAction::Select { candidate_id, .. } = action {
+                if let CandidateAction::Select { candidate_id } = action {
                     let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
                     if !snapshot.selectable {
                         return Err(RoutingError::Stale);
@@ -174,18 +152,16 @@ impl CandidateRouting {
                         return Err(RoutingError::Invalid);
                     }
                 }
-                match action {
-                    CandidateAction::Select { revision, .. }
-                    | CandidateAction::Cancel { revision } => *revision,
-                }
             }
-            CandidateMessage::Viewport { viewport } => viewport.revision,
+            CandidateMessage::Viewport { .. } => {}
             _ => return Err(RoutingError::Invalid),
-        };
+        }
         message.validate().map_err(|_| RoutingError::Invalid)?;
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
         let active = self.active_peer.as_ref().ok_or(RoutingError::Unavailable)?;
-        if !snapshot.visible || snapshot.revision != revision {
+        if !snapshot.visible
+            || self.current_connections.get(&active.sender.client_id) != Some(&active.connection)
+        {
             return Err(RoutingError::Stale);
         }
         if let CandidateMessage::Viewport { viewport } = &message {
@@ -200,17 +176,6 @@ impl CandidateRouting {
             {
                 return Err(RoutingError::Invalid);
             }
-        }
-        // WebView operations name a display revision. Only after validating it
-        // against the current snapshot do we translate to the owning TSF view.
-        match &mut message {
-            CandidateMessage::Action { action } => match action {
-                CandidateAction::Select { revision, .. } | CandidateAction::Cancel { revision } => {
-                    *revision = active.revision;
-                }
-            },
-            CandidateMessage::Viewport { viewport } => viewport.revision = active.revision,
-            _ => return Err(RoutingError::Invalid),
         }
         match active.sender.sender.try_send(UiMessage::Candidate(message)) {
             Ok(()) => Ok(()),

@@ -77,7 +77,6 @@ impl Engine {
             next_candidate_id: 1,
             candidates_current: true,
             snapshot: Snapshot {
-                revision: 0,
                 preedit: String::new(),
                 cursor_utf16: 0,
                 segments: Vec::new(),
@@ -131,37 +130,23 @@ impl Session {
         self.candidates_current
     }
 
-    /// Applies one action. Stale revisions leave the session unchanged.
-    pub fn handle(
-        &mut self,
-        expected_revision: u64,
-        action: Action,
-    ) -> Result<HandleResult, YivacyError> {
-        self.handle_with_candidate(expected_revision, action, None, true)
+    /// Applies one action to the current session state.
+    pub fn handle(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
+        self.handle_with_candidate(action, None, true)
     }
 
     /// Applies a composition edit while retaining the previous candidate list.
     /// Candidate ranking is deferred until [`Session::refresh_candidates`].
-    pub fn edit(
-        &mut self,
-        expected_revision: u64,
-        action: Action,
-    ) -> Result<HandleResult, YivacyError> {
+    pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
         if !matches!(action, Action::Key(_) | Action::Backspace | Action::Delete) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        self.handle_with_candidate(expected_revision, action, None, false)
+        self.handle_with_candidate(action, None, false)
     }
 
-    /// Recomputes the candidate list for the current input revision.
-    pub fn refresh_candidates(
-        &mut self,
-        expected_revision: u64,
-    ) -> Result<HandleResult, YivacyError> {
+    /// Recomputes the candidate list for the current input.
+    pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
-        if expected_revision != self.snapshot.revision {
-            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
-        }
         if self.input.is_empty() {
             return Ok(HandleResult {
                 snapshot: self.snapshot.clone(),
@@ -171,18 +156,9 @@ impl Session {
 
         let code = self.input.as_string();
         let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
-        let (candidates, next_candidate_id) = self.rank_candidates(
-            &code,
-            self.timestamp_bucket,
-            self.next_candidate_id,
-        )?;
-        let next_revision = self
-            .snapshot
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let (candidates, next_candidate_id) =
+            self.rank_candidates(&code, self.timestamp_bucket, self.next_candidate_id)?;
         let snapshot = Snapshot {
-            revision: next_revision,
             preedit: code,
             cursor_utf16: self.input.cursor_utf16(),
             segments,
@@ -202,17 +178,13 @@ impl Session {
     /// Applies a candidate commit as one state transition.
     fn handle_with_candidate(
         &mut self,
-        expected_revision: u64,
         action: Action,
         forced_candidate_id: Option<u32>,
         refresh_candidates: bool,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
-        if expected_revision != self.snapshot.revision {
-            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
-        }
         if matches!(action, Action::Commit) && !self.candidates_current {
-            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
 
         let mut draft_input = self.input.clone();
@@ -282,7 +254,8 @@ impl Session {
         }
 
         let code = draft_input.as_string();
-        let (segments, candidates, candidates_current) = if !refresh_candidates && !code.is_empty() {
+        let (segments, candidates, candidates_current) = if !refresh_candidates && !code.is_empty()
+        {
             (
                 self.snapshot.segments.clone(),
                 self.snapshot.candidates.clone(),
@@ -303,18 +276,12 @@ impl Session {
             next_candidate_id = next_id;
             (segments, candidates, true)
         };
-        let next_revision = self
-            .snapshot
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
         let status = if draft_input.is_empty() {
             SnapshotStatus::Idle
         } else {
             SnapshotStatus::CandidateVisible
         };
         let snapshot = Snapshot {
-            revision: next_revision,
             preedit: code,
             cursor_utf16: draft_input.cursor_utf16(),
             segments,
@@ -352,11 +319,8 @@ impl Session {
         timestamp_bucket: i64,
         mut next_candidate_id: u32,
     ) -> Result<(Vec<Candidate>, u32), YivacyError> {
-        let mut ranked = yivacy_model::exact_candidates(
-            &self.dictionary,
-            code,
-            MAX_CANDIDATES_PER_SNAPSHOT,
-        );
+        let mut ranked =
+            yivacy_model::exact_candidates(&self.dictionary, code, MAX_CANDIDATES_PER_SNAPSHOT);
         ranked.extend(yivacy_model::beam_candidates_with_octagram(
             &self.dictionary,
             code,
@@ -438,18 +402,11 @@ impl Session {
         Ok((ranked, next_candidate_id))
     }
 
-    /// Commits a candidate only when both the observed revision and candidate id are current.
-    pub fn commit_candidate(
-        &mut self,
-        expected_revision: u64,
-        candidate_id: u32,
-    ) -> Result<HandleResult, YivacyError> {
+    /// Commits a candidate only when it is in the current selectable list.
+    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
-        if expected_revision != self.snapshot.revision {
-            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
-        }
         if !self.candidates_current {
-            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
         if !self
             .snapshot
@@ -457,9 +414,9 @@ impl Session {
             .iter()
             .any(|candidate| candidate.id == candidate_id)
         {
-            return Err(YivacyError::new(ErrorCode::StaleSnapshot));
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
-        self.handle_with_candidate(expected_revision, Action::Commit, Some(candidate_id), true)
+        self.handle_with_candidate(Action::Commit, Some(candidate_id), true)
     }
 
     fn ensure_owner_thread(&self) -> Result<(), YivacyError> {

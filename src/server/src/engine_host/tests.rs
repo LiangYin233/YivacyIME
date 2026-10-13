@@ -14,7 +14,7 @@ use yivacy_engine::{
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
     EngineResponse, ErrorResponse, HelloRequest, InputRequest, KeyModifiers, KeyStrokeView,
-    RevisionRequest, SessionView, ENGINE_PROTOCOL_VERSION,
+    SessionView, ENGINE_PROTOCOL_VERSION,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -173,11 +173,10 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
     ));
     assert!(!attached.composing);
     let mut view = attached;
-    for (revision, key) in ['s', 'h', 'u'].into_iter().enumerate() {
+    for key in ['s', 'h', 'u'] {
         view = update(backend.handle(
             1,
             EngineRequest::Input(InputRequest {
-                revision: revision as u64,
                 action: EngineAction::Key(KeyStrokeView::text(key)),
             }),
         ));
@@ -287,16 +286,16 @@ fn attach() -> EngineRequest {
     })
 }
 
-fn input(revision: u64, action: EngineAction) -> EngineRequest {
-    EngineRequest::Input(InputRequest { revision, action })
+fn input(action: EngineAction) -> EngineRequest {
+    EngineRequest::Input(InputRequest { action })
 }
 
-fn edit(revision: u64, action: EditAction) -> EngineRequest {
-    EngineRequest::Edit(EditRequest { revision, action })
+fn edit(action: EditAction) -> EngineRequest {
+    EngineRequest::Edit(EditRequest { action })
 }
 
-fn refresh(revision: u64) -> EngineRequest {
-    EngineRequest::RefreshCandidates(RevisionRequest { revision })
+fn refresh() -> EngineRequest {
+    EngineRequest::RefreshCandidates
 }
 
 fn view_of(response: EngineResponse) -> SessionView {
@@ -332,38 +331,35 @@ fn hello_registers_the_client_and_reports_identity() {
 }
 
 #[test]
-fn edit_retains_disabled_candidates_until_latest_revision_refreshes() {
+fn edit_retains_disabled_candidates_until_current_input_refreshes() {
     let mut host = host();
     host.handle(1, hello());
     let attached = update(host.handle(1, attach()));
     assert!(attached.candidates_selectable);
-    let first = update(host.handle(
-        1,
-        edit(0, EditAction::Key(KeyStrokeView::text('s'))),
-    ));
+    let first = update(host.handle(1, edit(EditAction::Key(KeyStrokeView::text('s')))));
     assert_eq!(first.preedit_utf16, vec![u16::from(b's')]);
     assert!(!first.candidates_selectable);
 
-    let ranked = update(host.handle(
-        1,
-        input(1, EngineAction::Key(KeyStrokeView::text('h'))),
-    ));
+    let ranked = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text('h')))));
     assert!(ranked.candidates_selectable);
-    let stale_rows = update(host.handle(
-        1,
-        edit(2, EditAction::Key(KeyStrokeView::text('u'))),
-    ));
-    assert_eq!(stale_rows.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
+    let stale_rows = update(host.handle(1, edit(EditAction::Key(KeyStrokeView::text('u')))));
+    assert_eq!(
+        stale_rows.preedit_utf16,
+        "shu".encode_utf16().collect::<Vec<_>>()
+    );
     assert_eq!(stale_rows.candidates, ranked.candidates);
     assert!(!stale_rows.candidates_selectable);
     assert_eq!(
-        code_of(host.handle(1, input(3, EngineAction::Commit))),
-        error_code::STALE_REVISION
+        code_of(host.handle(1, input(EngineAction::Commit))),
+        error_code::CANDIDATE_OUT_OF_RANGE
     );
 
-    let fresh = update(host.handle(1, refresh(3)));
+    let fresh = update(host.handle(1, refresh()));
     assert!(fresh.candidates_selectable);
-    assert_eq!(fresh.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
+    assert_eq!(
+        fresh.preedit_utf16,
+        "shu".encode_utf16().collect::<Vec<_>>()
+    );
     assert_eq!(fresh.candidates[0].text, "书");
 }
 
@@ -373,7 +369,7 @@ fn mismatched_protocol_version_is_rejected_without_registering() {
     let response = host.handle(
         1,
         EngineRequest::Hello(HelloRequest {
-            protocol_version: ENGINE_PROTOCOL_VERSION + 1,
+            protocol_version: 5,
             client_id: "client-1".to_owned(),
             client_build: "test".to_owned(),
         }),
@@ -383,24 +379,18 @@ fn mismatched_protocol_version_is_rejected_without_registering() {
 }
 
 #[test]
-fn attach_then_input_advances_the_session_revision() {
+fn attach_then_input_updates_the_current_session() {
     let mut host = host();
     host.handle(1, hello());
     let attached = view_of(host.handle(1, attach()));
-    assert_eq!(attached.revision, 0);
     assert!(!attached.composing);
     assert_eq!(host.session_count(), 1);
 
-    let mut revision = attached.revision;
     for ch in ['s', 'h', 'u'] {
-        let update = view_of(host.handle(
-            1,
-            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
-        ));
-        revision = update.revision;
+        let update = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
         assert!(update.composing);
     }
-    let view = view_of(host.handle(1, input(revision, EngineAction::Commit)));
+    let view = view_of(host.handle(1, input(EngineAction::Commit)));
     assert!(view.end_composition);
     assert_eq!(
         view.commit_utf16,
@@ -409,22 +399,22 @@ fn attach_then_input_advances_the_session_revision() {
 }
 
 #[test]
-fn stale_revision_missing_session_and_unknown_connection_are_reported() {
+fn session_ownership_and_missing_composition_are_reported() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(1, attach());
 
     assert_eq!(
-        code_of(host.handle(3, input(0, EngineAction::Commit))),
+        code_of(host.handle(3, input(EngineAction::Commit))),
         error_code::HELLO_REQUIRED
     );
     assert_eq!(
-        code_of(host.handle(1, input(99, EngineAction::Commit))),
-        error_code::STALE_REVISION
+        code_of(host.handle(1, input(EngineAction::Commit))),
+        error_code::NO_COMPOSITION
     );
     assert_eq!(host.handle(1, EngineRequest::Detach), EngineResponse::Ack);
     assert_eq!(
-        code_of(host.handle(1, input(0, EngineAction::Commit))),
+        code_of(host.handle(1, input(EngineAction::Commit))),
         error_code::NO_ACTIVE_SESSION
     );
 }
@@ -434,17 +424,10 @@ fn reattaching_resets_the_single_active_session() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(1, attach());
-    let mut revision = 0;
     for ch in ['s', 'h', 'u'] {
-        revision = view_of(host.handle(
-            1,
-            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
-        ))
-        .revision;
+        let _ = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
     }
-    assert_eq!(revision, 3);
     let reattached = view_of(host.handle(1, attach()));
-    assert_eq!(reattached.revision, 0);
     assert!(!reattached.composing);
     assert_eq!(host.session_count(), 1);
 }
@@ -454,46 +437,31 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(1, attach());
-    let mut revision = 0;
     for ch in ['s', 'h', 'u'] {
-        revision = view_of(host.handle(
-            1,
-            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
-        ))
-        .revision;
+        let _ = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
     }
-    let cancelled = view_of(host.handle(1, input(revision, EngineAction::Cancel)));
+    let cancelled = view_of(host.handle(1, input(EngineAction::Cancel)));
     assert!(!cancelled.composing);
 
-    revision = cancelled.revision;
     let mut candidates = Vec::new();
     for ch in ['s', 'h', 'u'] {
-        let view = view_of(host.handle(
-            1,
-            input(revision, EngineAction::Key(KeyStrokeView::text(ch))),
-        ));
-        revision = view.revision;
+        let view = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
         candidates = view.candidates;
     }
     // The window resolves the highlighted row to a candidate id, and the
     // bridge forwards that id; the engine accepts any candidate in the list.
     let candidate_id = candidates.first().expect("candidate list").id;
-    let committed = view_of(host.handle(
-        1,
-        input(revision, EngineAction::CommitCandidateId { candidate_id }),
-    ));
+    let committed =
+        view_of(host.handle(1, input(EngineAction::CommitCandidateId { candidate_id })));
     assert!(committed.end_composition);
     assert_eq!(
         code_of(host.handle(
             1,
-            input(
-                committed.revision,
-                EngineAction::CommitCandidateId {
-                    candidate_id: 9_999
-                }
-            )
+            input(EngineAction::CommitCandidateId {
+                candidate_id: 9_999
+            })
         )),
-        error_code::STALE_REVISION
+        error_code::CANDIDATE_OUT_OF_RANGE
     );
 }
 
@@ -511,12 +479,11 @@ fn repeating_hello_releases_only_the_callers_active_session() {
     host.handle(1, hello());
     assert_eq!(host.session_count(), 1);
     assert_eq!(
-        code_of(host.handle(1, input(0, EngineAction::Commit))),
+        code_of(host.handle(1, input(EngineAction::Commit))),
         error_code::NO_ACTIVE_SESSION
     );
-    let revision =
-        view_of(host.handle(2, input(0, EngineAction::Key(KeyStrokeView::text('a'))))).revision;
-    assert_eq!(revision, 1);
+    let view = view_of(host.handle(2, input(EngineAction::Key(KeyStrokeView::text('a')))));
+    assert_eq!(view.preedit_utf16, vec![u16::from(b'a')]);
     assert_eq!(host.status().clients.len(), 2);
 }
 
@@ -535,11 +502,11 @@ fn attaching_from_another_connection_takes_over_the_single_session() {
     ));
     assert_eq!(host.session_count(), 1);
     assert_eq!(
-        code_of(host.handle(1, input(0, EngineAction::Commit))),
+        code_of(host.handle(1, input(EngineAction::Commit))),
         error_code::NO_ACTIVE_SESSION
     );
     assert!(matches!(
-        host.handle(2, input(0, EngineAction::Key(KeyStrokeView::text('s')))),
+        host.handle(2, input(EngineAction::Key(KeyStrokeView::text('s')))),
         EngineResponse::Update(_)
     ));
 }
@@ -604,7 +571,7 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     backend.handle(1, hello());
     backend.handle(2, hello());
     update(backend.handle(1, attach()));
-    update(backend.handle(1, input(0, EngineAction::Key(KeyStrokeView::text('s')))));
+    update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s')))));
     let config = yivacy_ipc::engine::RuntimeConfig {
         max_correction_edits: 2,
         ..runtime_config(&["custom"])
@@ -631,10 +598,7 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     backend.handle(2, hello());
     let mut view = update(backend.handle(2, attach()));
     for ch in "dji".chars() {
-        view = update(backend.handle(
-            2,
-            input(view.revision, EngineAction::Key(KeyStrokeView::text(ch))),
-        ));
+        view = update(backend.handle(2, input(EngineAction::Key(KeyStrokeView::text(ch)))));
     }
     let candidate_id = view
         .candidates
@@ -642,13 +606,8 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
         .find(|candidate| candidate.annotation.as_deref() == Some("纠错"))
         .map(|candidate| candidate.id)
         .expect("applied correction setting should publish a corrected candidate");
-    let corrected = update(backend.handle(
-        2,
-        input(
-            view.revision,
-            EngineAction::CommitCandidateId { candidate_id },
-        ),
-    ));
+    let corrected =
+        update(backend.handle(2, input(EngineAction::CommitCandidateId { candidate_id })));
     assert_eq!(corrected.commit_utf16, Some("是".encode_utf16().collect()));
     backend.handle(2, EngineRequest::Detach);
     backend.handle(2, hello());
@@ -678,7 +637,7 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
     assert_eq!(backend.status().session_count, 1);
     assert!(root.read_runtime_config().unwrap().is_none());
     assert!(
-        update(backend.handle(1, input(0, EngineAction::Key(KeyStrokeView::text('s'))))).composing
+        update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s'))))).composing
     );
     backend.handle(2, hello());
     assert_eq!(
@@ -722,10 +681,6 @@ fn test_engine() -> Engine {
 #[test]
 fn internal_error_codes_match_the_wire_mirror() {
     assert_eq!(
-        ErrorCode::StaleSnapshot.as_u32(),
-        error_code::STALE_REVISION
-    );
-    assert_eq!(
         ErrorCode::NoComposition.as_u32(),
         error_code::NO_COMPOSITION
     );
@@ -767,9 +722,8 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
     let engine = test_engine();
     let mut session = engine.new_session("pinyin").expect("profile exists");
     for ch in ['s', 'h', 'u'] {
-        let revision = session.snapshot().revision;
         session
-            .handle(revision, Action::Key(KeyStroke::text(ch)))
+            .handle(Action::Key(KeyStroke::text(ch)))
             .expect("key should be accepted");
     }
     let view = session_view(session.snapshot(), session.candidates_current());
@@ -777,7 +731,6 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
     assert!(view.composing);
     assert_eq!(view.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
     assert_eq!(view.cursor_utf16, 3);
-    assert_eq!(view.revision, 3);
     assert!(!view.end_composition);
     assert!(!view.candidates.is_empty());
     assert_eq!(view.candidates[0].ordinal, 1);
@@ -788,14 +741,12 @@ fn commit_projects_utf16_and_ends_the_composition() {
     let engine = test_engine();
     let mut session = engine.new_session("pinyin").expect("profile exists");
     for ch in ['s', 'h', 'u'] {
-        let revision = session.snapshot().revision;
         session
-            .handle(revision, Action::Key(KeyStroke::text(ch)))
+            .handle(Action::Key(KeyStroke::text(ch)))
             .expect("key should be accepted");
     }
-    let revision = session.snapshot().revision;
     let result = session
-        .handle(revision, Action::Commit)
+        .handle(Action::Commit)
         .expect("commit should be accepted");
     let view = session_view(&result.snapshot, session.candidates_current());
     assert!(view.validate().is_ok());
@@ -813,7 +764,7 @@ fn emoji_preedit_uses_utf16_code_units() {
     let engine = test_engine();
     let mut session = engine.new_session("pinyin").expect("profile exists");
     session
-        .handle(0, Action::Key(KeyStroke::text('😀')))
+        .handle(Action::Key(KeyStroke::text('😀')))
         .expect("emoji should be accepted");
     let view = session_view(session.snapshot(), session.candidates_current());
     assert_eq!(view.preedit_utf16, vec![0xd83d, 0xde00]);

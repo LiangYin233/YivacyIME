@@ -19,9 +19,8 @@ impl LearningSink for RecordingSink {
 
 fn type_code(session: &mut super::Session, code: &str) {
     for key in code.chars() {
-        let expected = session.snapshot().revision;
         session
-            .handle(expected, Action::Key(KeyStroke::text(key)))
+            .handle(Action::Key(KeyStroke::text(key)))
             .expect("key should be accepted");
     }
 }
@@ -45,27 +44,25 @@ fn edits_keep_previous_candidates_until_the_requested_refresh() {
         .id;
 
     let edited = session
-        .edit(
-            session.snapshot().revision,
-            Action::Key(KeyStroke::text('a')),
-        )
+        .edit(Action::Key(KeyStroke::text('a')))
         .expect("edit should update preedit");
     assert_eq!(edited.snapshot.preedit, "shua");
     assert_eq!(edited.snapshot.candidates, previous_candidates);
     assert!(!session.candidates_current());
     assert_eq!(
-        session.handle(edited.snapshot.revision, Action::Commit),
-        Err(yivacy_types::YivacyError::new(ErrorCode::StaleSnapshot))
-    );
-    assert_eq!(
-        session.refresh_candidates(edited.snapshot.revision - 1),
-        Err(yivacy_types::YivacyError::new(ErrorCode::StaleSnapshot))
+        session.handle(Action::Commit).unwrap_err().code(),
+        ErrorCode::CandidateOutOfRange
     );
 
+    session
+        .edit(Action::Key(KeyStroke::text('b')))
+        .expect("the next edit should update the same current session");
+    assert_eq!(session.snapshot().preedit, "shuab");
+
     let refreshed = session
-        .refresh_candidates(edited.snapshot.revision)
-        .expect("latest input should refresh");
-    assert_eq!(refreshed.snapshot.preedit, "shua");
+        .refresh_candidates()
+        .expect("refresh should rank the current input");
+    assert_eq!(refreshed.snapshot.preedit, "shuab");
     assert!(session.candidates_current());
     assert!(refreshed
         .snapshot
@@ -96,7 +93,7 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let correction_id = candidates[correction_index].id;
 
     let corrected = explicit
-        .commit_candidate(explicit.snapshot().revision, correction_id)
+        .commit_candidate(correction_id)
         .expect("explicit correction selection should commit");
     assert_eq!(corrected.committed.unwrap().text, "是");
     assert!(sink.0.lock().expect("sink lock should work").is_empty());
@@ -104,7 +101,7 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let mut plain_enter = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut plain_enter, "sji");
     let committed = plain_enter
-        .handle(plain_enter.snapshot().revision, Action::Commit)
+        .handle(Action::Commit)
         .expect("plain Enter should commit the raw input");
     assert_eq!(committed.committed.unwrap().text, "sji");
 }
@@ -138,9 +135,7 @@ fn session_runs_candidate_fallback_commit_and_returns_to_idle() {
         yivacy_types::SegmentKind::Exact
     );
 
-    let result = session
-        .handle(session.snapshot().revision, Action::Commit)
-        .expect("commit should work");
+    let result = session.handle(Action::Commit).expect("commit should work");
     assert_eq!(
         result.committed.as_ref().map(|commit| commit.text.as_str()),
         Some("书")
@@ -155,39 +150,31 @@ fn empty_input_cancel_and_repeated_reset_are_deterministic() {
     let engine = dictionary_engine();
     let mut session = engine.new_session("pinyin").expect("profile should exist");
     let empty = session
-        .handle(0, Action::Backspace)
+        .handle(Action::Backspace)
         .expect("empty backspace is a no-op");
     assert_eq!(empty.snapshot.preedit, "");
-    let reset = session
-        .handle(1, Action::Reset)
-        .expect("reset is idempotent");
-    assert_eq!(reset.snapshot.revision, 2);
+    let reset = session.handle(Action::Reset).expect("reset is idempotent");
     assert_eq!(reset.snapshot.status, SnapshotStatus::Idle);
     let cancelled = session
-        .handle(2, Action::Cancel)
+        .handle(Action::Cancel)
         .expect("cancel on idle is safe");
-    assert_eq!(cancelled.snapshot.revision, 3);
+    assert_eq!(cancelled.snapshot.status, SnapshotStatus::Idle);
 }
 
 #[test]
-fn raw_input_fallback_and_stale_actions_are_explicit() {
+fn raw_input_fallback_and_late_actions_use_current_session_state() {
     let engine = dictionary_engine();
     let mut session = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut session, "zzq");
-    let current_revision = session.snapshot().revision;
     assert_eq!(
         session.snapshot().candidates[0].source,
         CandidateSource::Fallback
     );
     assert_eq!(session.snapshot().candidates[0].text, "zzq");
-    assert_eq!(
-        session
-            .handle(current_revision - 1, Action::Backspace)
-            .err()
-            .map(|e| e.code()),
-        Some(ErrorCode::StaleSnapshot)
-    );
-    assert_eq!(session.snapshot().revision, current_revision);
+    session
+        .handle(Action::Backspace)
+        .expect("a late key action applies to the current session");
+    assert_eq!(session.snapshot().preedit, "zz");
 }
 
 #[test]
@@ -197,10 +184,7 @@ fn candidates_refresh_when_an_edit_changes_the_code() {
     type_code(&mut session, "shu");
     assert_eq!(session.snapshot().candidates[0].text, "书");
     session
-        .handle(
-            session.snapshot().revision,
-            Action::Key(KeyStroke::text('r')),
-        )
+        .handle(Action::Key(KeyStroke::text('r')))
         .expect("key can be appended");
     assert_eq!(session.snapshot().preedit, "shur");
     assert_eq!(session.snapshot().status, SnapshotStatus::CandidateVisible);
@@ -225,47 +209,28 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
     };
 
     assert_eq!(
-        session
-            .handle(snapshot.revision - 1, Action::Backspace)
-            .unwrap_err()
-            .code(),
-        ErrorCode::StaleSnapshot
-    );
-    unchanged(&session);
-    assert_eq!(
-        session
-            .commit_candidate(snapshot.revision, u32::MAX)
-            .unwrap_err()
-            .code(),
-        ErrorCode::StaleSnapshot
+        session.commit_candidate(u32::MAX).unwrap_err().code(),
+        ErrorCode::CandidateOutOfRange
     );
     unchanged(&session);
     let mut stroke = KeyStroke::text('r');
     stroke.timestamp_ms = 60_000;
     assert_eq!(
-        session
-            .handle(snapshot.revision, Action::Key(stroke))
-            .unwrap_err()
-            .code(),
+        session.handle(Action::Key(stroke)).unwrap_err().code(),
         ErrorCode::InputTooLong
     );
     unchanged(&session);
 
     session.next_candidate_id = u32::MAX - 1;
     assert_eq!(
-        session
-            .handle(snapshot.revision, Action::Backspace)
-            .unwrap_err()
-            .code(),
+        session.handle(Action::Backspace).unwrap_err().code(),
         ErrorCode::ResourceLimit
     );
     assert_eq!(session.next_candidate_id, u32::MAX - 1);
     session.next_candidate_id = next_id;
     unchanged(&session);
 
-    let committed = session
-        .commit_candidate(snapshot.revision, snapshot.candidates[0].id)
-        .unwrap();
+    let committed = session.commit_candidate(snapshot.candidates[0].id).unwrap();
     assert_eq!(committed.committed.unwrap().text, "书");
     assert_eq!(sink.0.lock().unwrap().len(), 1);
 }
@@ -275,47 +240,14 @@ fn cursor_moves_reuse_candidates_and_return_independent_snapshots() {
     let mut session = dictionary_engine().new_session("pinyin").unwrap();
     type_code(&mut session, "shu");
     let before = session.snapshot().clone();
-    let mut moved = session
-        .handle(before.revision, Action::MoveCursor { delta: -1 })
-        .unwrap();
+    let mut moved = session.handle(Action::MoveCursor { delta: -1 }).unwrap();
     assert_eq!(moved.snapshot.candidates, before.candidates);
     assert_eq!(moved.snapshot.cursor_utf16, 2);
-    assert_eq!(moved.snapshot.revision, before.revision + 1);
     let current = session.snapshot().clone();
     moved.snapshot.candidates.clear();
     assert_eq!(session.snapshot(), &current);
-    assert_eq!(
-        session
-            .commit_candidate(before.revision, before.candidates[0].id)
-            .unwrap_err()
-            .code(),
-        ErrorCode::StaleSnapshot
-    );
-    assert_eq!(session.snapshot(), &current);
-    let committed = session
-        .commit_candidate(current.revision, before.candidates[0].id)
-        .unwrap();
+    let committed = session.commit_candidate(before.candidates[0].id).unwrap();
     assert_eq!(committed.committed.unwrap().text, "书");
-}
-
-#[test]
-fn revision_exhaustion_preserves_the_composition() {
-    let mut session = dictionary_engine().new_session("pinyin").unwrap();
-    type_code(&mut session, "shu");
-    session.snapshot.revision = u64::MAX;
-    let before = session.snapshot().clone();
-    let input = session.input.clone();
-    let next_id = session.next_candidate_id;
-    assert_eq!(
-        session
-            .handle(u64::MAX, Action::Backspace)
-            .unwrap_err()
-            .code(),
-        ErrorCode::ResourceLimit
-    );
-    assert_eq!(session.snapshot(), &before);
-    assert_eq!(session.input, input);
-    assert_eq!(session.next_candidate_id, next_id);
 }
 
 #[test]
@@ -448,7 +380,7 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
 }
 
 #[test]
-fn candidate_ids_are_monotonic_across_snapshot_revisions() {
+fn candidate_ids_are_monotonic_across_state_updates() {
     let engine = dictionary_engine();
     let mut session = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut session, "shu");
@@ -459,7 +391,7 @@ fn candidate_ids_are_monotonic_across_snapshot_revisions() {
         .map(|candidate| candidate.id)
         .collect();
     session
-        .handle(session.snapshot().revision, Action::Backspace)
+        .handle(Action::Backspace)
         .expect("backspace should update code");
     let new_ids: Vec<_> = session
         .snapshot()
@@ -484,7 +416,7 @@ fn full_candidate_list_is_returned_without_paging() {
     assert_eq!(session.snapshot().candidates.len(), 11);
     let candidate_id = session.snapshot().candidates[10].id;
     let committed = session
-        .commit_candidate(session.snapshot().revision, candidate_id)
+        .commit_candidate(candidate_id)
         .expect("any candidate in the full list should commit");
     assert_eq!(
         committed
@@ -502,9 +434,7 @@ fn learning_sink_receives_only_successful_commit_events() {
     let mut session = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut session, "shu");
     assert!(sink.0.lock().expect("sink lock should work").is_empty());
-    session
-        .handle(session.snapshot().revision, Action::Commit)
-        .expect("commit should work");
+    session.handle(Action::Commit).expect("commit should work");
     let events = sink.0.lock().expect("sink lock should work");
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].profile_id, "pinyin");
@@ -524,12 +454,10 @@ fn learning_event_uses_key_timestamp_bucket() {
             ..KeyStroke::default()
         };
         session
-            .handle(session.snapshot().revision, Action::Key(stroke))
+            .handle(Action::Key(stroke))
             .expect("key should be accepted");
     }
-    session
-        .handle(session.snapshot().revision, Action::Commit)
-        .expect("commit should work");
+    session.handle(Action::Commit).expect("commit should work");
     let events = sink.0.lock().expect("sink lock should work");
     assert_eq!(events[0].timestamp_bucket, 2);
 }
@@ -569,7 +497,7 @@ fn learning_bonus_reorders_equal_code_candidates() {
 }
 
 #[test]
-fn sessions_share_dictionary_but_isolate_input_and_revision() {
+fn sessions_share_dictionary_but_isolate_input_state() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::new("树", "shu", 80),
         DictionaryEntry::new("字", "ci", 80),
@@ -578,9 +506,7 @@ fn sessions_share_dictionary_but_isolate_input_and_revision() {
     let mut second = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut first, "shu");
     assert_eq!(first.snapshot().preedit, "shu");
-    assert_eq!(first.snapshot().revision, 3);
     assert_eq!(second.snapshot().preedit, "");
-    assert_eq!(second.snapshot().revision, 0);
     type_code(&mut second, "ci");
     assert_eq!(second.snapshot().preedit, "ci");
     assert_eq!(second.snapshot().candidates[0].text, "字");
@@ -626,7 +552,7 @@ fn partial_prefix_candidates_are_displayed_but_commit_keeps_raw_code() {
         yivacy_types::SegmentKind::Partial
     );
     let result = session
-        .handle(session.snapshot().revision, Action::Commit)
+        .handle(Action::Commit)
         .expect("partial input should fall back on commit");
     assert_eq!(result.committed.expect("commit result").text, "sh");
     assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
@@ -645,7 +571,7 @@ fn abbreviation_inputs_recall_and_commit_hello() {
             Some("abbrev")
         );
         let result = session
-            .handle(session.snapshot().revision, Action::Commit)
+            .handle(Action::Commit)
             .expect("abbreviation candidate should commit");
         assert_eq!(result.committed.expect("commit result").text, "你好");
     }
@@ -770,7 +696,7 @@ fn runtime_uses_beam_for_complete_multi_entry_input() {
         CandidateSource::Dictionary
     );
     let result = session
-        .handle(session.snapshot().revision, Action::Commit)
+        .handle(Action::Commit)
         .expect("beam candidate should commit");
     assert_eq!(result.committed.expect("commit event").text, "词界");
 }

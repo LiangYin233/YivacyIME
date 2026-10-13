@@ -3,12 +3,11 @@ export type ScreenRect = { left: number; top: number; right: number; bottom: num
 export type CandidateItem = { id: number; ordinal: number; text: string; annotation?: string | null };
 
 /**
- * One composition revision. `candidates` is the full ordered result set: the
+ * Current composition. `candidates` is the full ordered result set: the
  * window measures the rows and decides the page breaks and the highlight.
  */
 export type CandidateSnapshot = {
   protocol_version: number;
-  revision: number;
   visible: boolean;
   selectable: boolean;
   anchor: ScreenRect;
@@ -19,14 +18,12 @@ export type CandidateSnapshot = {
 export type CandidateNav = { move: { delta: number } } | { page: { delta: number } };
 
 export type CandidateIntent = {
-  revision: number;
   navigation_id: number;
   nav: CandidateNav;
 };
 
 /** The page and highlight the window currently shows, reported for key routing. */
 export type CandidateViewport = {
-  revision: number;
   navigation_id: number;
   page_index: number;
   page_count: number;

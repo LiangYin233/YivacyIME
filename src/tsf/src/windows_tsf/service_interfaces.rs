@@ -18,7 +18,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.generation.set(0);
         self.thread_id.set(thread_id);
         self.busy.set(false);
-        self.candidate_revision.set(0);
         self.candidate_visibility
             .set(CandidateVisibility::default());
         self.thread_manager_event_cookie.set(None);

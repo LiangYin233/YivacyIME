@@ -4,7 +4,7 @@ import { applyCandidateIntent, computePageStarts, pageRange } from "./layout.ts"
 
 const items = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
 const initial = { pageIndex: 0, selectedId: null, navigationId: 0 };
-const intent = (navigation_id, nav) => ({ revision: 7, navigation_id, nav });
+const intent = (navigation_id, nav) => ({ navigation_id, nav });
 
 test("consecutive navigation is applied in order before the viewport is reported", () => {
   const starts = [0, 9, 18, 20];

@@ -12,7 +12,7 @@ use yivacy_types::{ErrorCode, ABI_VERSION};
 fn abi_version_and_stale_abi_are_stable() {
     assert_eq!(yivacy_abi_version(), ABI_VERSION);
     let mut engine: *mut YivacyEngine = std::ptr::null_mut();
-    let status = unsafe { yivacy_engine_load(ABI_VERSION + 1, &mut engine) };
+    let status = unsafe { yivacy_engine_load(ABI_VERSION - 1, &mut engine) };
     assert_eq!(
         status,
         YivacyStatus {
@@ -46,14 +46,7 @@ fn ffi_session_exports_utf16_candidates_and_segments() {
     let mut storage: *mut YivacySnapshotStorage = std::ptr::null_mut();
     let mut snapshot: YivacySnapshot = unsafe { std::mem::zeroed() };
     let status = unsafe {
-        yivacy_session_handle(
-            ABI_VERSION,
-            session,
-            0,
-            &action,
-            &mut storage,
-            &mut snapshot,
-        )
+        yivacy_session_handle(ABI_VERSION, session, &action, &mut storage, &mut snapshot)
     };
     assert_eq!(status.code, 0);
     assert!(!storage.is_null());
@@ -109,7 +102,6 @@ fn host_can_commit_a_candidate_by_snapshot_id() {
     unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) };
     // The session owns the shared resources it needs after the engine handle closes.
     unsafe { yivacy_engine_free(engine) };
-    let mut revision = 0;
     let mut storage = std::ptr::null_mut();
     let mut snapshot: YivacySnapshot = unsafe { std::mem::zeroed() };
     for ch in "shu".chars() {
@@ -119,17 +111,9 @@ fn host_can_commit_a_candidate_by_snapshot_id() {
             ..YivacyAction::default()
         };
         let status = unsafe {
-            yivacy_session_handle(
-                ABI_VERSION,
-                session,
-                revision,
-                &action,
-                &mut storage,
-                &mut snapshot,
-            )
+            yivacy_session_handle(ABI_VERSION, session, &action, &mut storage, &mut snapshot)
         };
         assert_eq!(status.code, 0);
-        revision = snapshot.revision;
         // The candidate and its id are borrowed from this storage. Keep the
         // allocation alive until after the next operation has consumed the
         // snapshot-local id.
@@ -139,16 +123,8 @@ fn host_can_commit_a_candidate_by_snapshot_id() {
         }
     }
     let id = unsafe { (*snapshot.candidates).id };
-    let status = unsafe {
-        yivacy_session_commit(
-            ABI_VERSION,
-            session,
-            revision,
-            id,
-            &mut storage,
-            &mut snapshot,
-        )
-    };
+    let status =
+        unsafe { yivacy_session_commit(ABI_VERSION, session, id, &mut storage, &mut snapshot) };
     assert_eq!(status.code, 0);
     assert_eq!(snapshot.status, 0);
     assert_eq!(snapshot.preedit_len, 0);
@@ -179,7 +155,6 @@ fn host_can_load_a_verified_pack_through_the_abi() {
         unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) }.code,
         ErrorCode::Ok.as_u32()
     );
-    let mut revision = 0;
     let mut storage = std::ptr::null_mut();
     let mut snapshot: YivacySnapshot = unsafe { std::mem::zeroed() };
     for ch in ['c', 'i'] {
@@ -189,17 +164,9 @@ fn host_can_load_a_verified_pack_through_the_abi() {
             ..YivacyAction::default()
         };
         let status = unsafe {
-            yivacy_session_handle(
-                ABI_VERSION,
-                session,
-                revision,
-                &action,
-                &mut storage,
-                &mut snapshot,
-            )
+            yivacy_session_handle(ABI_VERSION, session, &action, &mut storage, &mut snapshot)
         };
         assert_eq!(status.code, ErrorCode::Ok.as_u32());
-        revision = snapshot.revision;
         unsafe { yivacy_snapshot_storage_free(storage) };
         storage = std::ptr::null_mut();
     }

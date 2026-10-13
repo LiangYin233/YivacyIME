@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Current version of the public C ABI.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -22,8 +22,6 @@ pub enum ErrorCode {
     InputTooLong = 1004,
     /// The candidate ordinal or id does not exist in this snapshot.
     CandidateOutOfRange = 1005,
-    /// The action refers to a snapshot revision that is no longer current.
-    StaleSnapshot = 2001,
     /// There is no active composition to commit.
     NoComposition = 2002,
     /// The caller and library use different ABI versions.
@@ -61,7 +59,7 @@ impl ErrorCode {
             | Self::UnsupportedProfile
             | Self::InputTooLong
             | Self::CandidateOutOfRange => ErrorClass::Input,
-            Self::StaleSnapshot | Self::NoComposition => ErrorClass::StaleSnapshot,
+            Self::NoComposition => ErrorClass::State,
             Self::AbiMismatch | Self::InvalidHandle | Self::BufferTooSmall => ErrorClass::Platform,
             Self::ResourceLimit | Self::Io => ErrorClass::Resource,
             Self::CorruptPack | Self::UnsupportedPack | Self::Parse => ErrorClass::Data,
@@ -84,8 +82,8 @@ pub enum ErrorClass {
     Platform,
     /// Resource exhaustion or filesystem failure.
     Resource,
-    /// Stale snapshot or session state.
-    StaleSnapshot,
+    /// Invalid or unavailable session state.
+    State,
     /// Unexpected implementation failure.
     Internal,
 }
@@ -307,11 +305,9 @@ pub trait LearningSink: Send + Sync {
     }
 }
 
-/// Immutable output of a single session revision.
+/// Immutable output of the current session state.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Snapshot {
-    /// Monotonically increasing revision within one session.
-    pub revision: u64,
     /// Current uncommitted code, never dictionary text.
     pub preedit: String,
     /// Cursor offset in UTF-16 code units.
@@ -322,7 +318,7 @@ pub struct Snapshot {
     pub candidates: Vec<Candidate>,
     /// State-machine state derived from the buffer.
     pub status: SnapshotStatus,
-    /// Commit produced by this revision, if this action committed a candidate.
+    /// Commit produced by this action, if it committed a candidate.
     pub committed: Option<CommitResult>,
 }
 

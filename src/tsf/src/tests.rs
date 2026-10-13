@@ -59,26 +59,22 @@ macro_rules! yivacy_tests {
         fn candidate_refresh_debounce_resets_from_the_latest_edit() {
             let started = Instant::now();
             let mut debounce = CandidateDebounce::default();
-            debounce.schedule(4, started);
+            debounce.schedule(started);
             assert!(debounce.pending());
             assert_eq!(
-                debounce.due_deadline(4, started + Duration::from_millis(149)),
+                debounce.due_deadline(started + Duration::from_millis(149)),
                 None
             );
 
             let latest_edit = started + Duration::from_millis(100);
-            debounce.schedule(5, latest_edit);
+            debounce.schedule(latest_edit);
             assert_eq!(
-                debounce.due_deadline(4, started + Duration::from_millis(300)),
-                None
-            );
-            assert_eq!(
-                debounce.due_deadline(5, latest_edit + Duration::from_millis(149)),
+                debounce.due_deadline(latest_edit + Duration::from_millis(149)),
                 None
             );
             let deadline = latest_edit + Duration::from_millis(150);
-            assert_eq!(debounce.due_deadline(5, deadline), Some(deadline));
-            assert!(debounce.matches(5, deadline));
+            assert_eq!(debounce.due_deadline(deadline), Some(deadline));
+            assert!(debounce.matches(deadline));
             debounce.cancel();
             assert!(!debounce.pending());
         }
@@ -89,7 +85,7 @@ macro_rules! yivacy_tests {
                 id, ordinal: id as u16, text: id.to_string(), annotation: None,
             }).collect());
             let old = CandidateViewport {
-                revision: 7, navigation_id: 0, page_index: 0, page_count: 2,
+                navigation_id: 0, page_index: 0, page_count: 2,
                 visible_ids: vec![1, 2], selected_id: Some(2),
             };
             let mut navigation = CandidateNavigation::default();
@@ -99,7 +95,7 @@ macro_rules! yivacy_tests {
             assert!(navigation.push(TsfKeyEvent::text('1')));
             assert!(!navigation.acknowledge(old.navigation_id));
             assert!(navigation.take_ready_keys().is_empty());
-            assert_eq!(navigation.candidate_id(&view, 7, Some(&old), 1), None);
+            assert_eq!(navigation.candidate_id(&view, Some(&old), 1), None);
 
             let new = CandidateViewport {
                 navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
@@ -108,14 +104,14 @@ macro_rules! yivacy_tests {
             assert!(navigation.acknowledge(new.navigation_id));
             let keys = navigation.take_ready_keys();
             assert_eq!(keys, vec![enter, TsfKeyEvent::text('1')]);
-            assert_eq!(route_for_key(keys[0], navigation.key_state(&view, 7, Some(&new))),
+            assert_eq!(route_for_key(keys[0], navigation.key_state(&view, Some(&new))),
                 KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 2 }));
-            assert_eq!(navigation.candidate_id(&view, 7, Some(&new), 2), Some(11));
-            assert_eq!(navigation.candidate_id(&view, 7, Some(&new), 1), Some(10));
+            assert_eq!(navigation.candidate_id(&view, Some(&new), 2), Some(11));
+            assert_eq!(navigation.candidate_id(&view, Some(&new), 1), Some(10));
 
             navigation.begin(2);
             assert!(!navigation.acknowledge(new.navigation_id));
-            assert_eq!(navigation.candidate_id(&view, 7, Some(&new), 1), None);
+            assert_eq!(navigation.candidate_id(&view, Some(&new), 1), None);
             assert!(navigation.acknowledge(2));
         }
 
@@ -213,7 +209,6 @@ macro_rules! yivacy_tests {
 
         fn view(composing: bool, candidates: Vec<CandidateItem>) -> SessionView {
             SessionView {
-                revision: 7,
                 composing,
                 preedit_utf16: if composing {
                     "shu".encode_utf16().collect()
@@ -454,7 +449,7 @@ macro_rules! yivacy_tests {
             assert_eq!(view.cursor_utf16, 3);
             // The document write is the same pre-edit, so ending a composition never
             // loses what the user typed, and the surface hides with it.
-            let snapshot = candidate_snapshot(&view, view.revision, ScreenRect::default())
+            let snapshot = candidate_snapshot(&view, ScreenRect::default())
                 .expect("a literal commit publishes");
             assert!(!snapshot.visible);
 
@@ -507,20 +502,18 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn an_ended_view_hides_the_candidate_surface() {
-            let view = ended_view(4);
+            let view = ended_view();
             assert!(view.validate().is_ok());
             let snapshot =
-                candidate_snapshot(&view, view.revision, ScreenRect::default()).expect("an ended view publishes");
+                candidate_snapshot(&view, ScreenRect::default()).expect("an ended view publishes");
             assert!(!snapshot.visible);
             assert!(snapshot.candidates.is_empty());
-            assert_eq!(snapshot.revision, 4);
         }
 
         #[test]
-        fn candidate_snapshot_preserves_revision_ids_anchor_and_visibility() {
+        fn candidate_snapshot_preserves_candidate_ids_anchor_and_visibility() {
             let snapshot = candidate_snapshot(
                 &view(true, vec![candidate(4, 1, "书"), candidate(5, 2, "数")]),
-                7,
                 ScreenRect {
                     left: 10,
                     top: 20,
@@ -529,12 +522,11 @@ macro_rules! yivacy_tests {
                 },
             )
             .expect("candidate snapshot should validate");
-            assert_eq!(snapshot.revision, 7);
             assert!(snapshot.visible);
             assert_eq!(snapshot.candidates[0].id, 4);
             assert_eq!(snapshot.anchor.bottom, 40);
 
-            let empty_page = candidate_snapshot(&view(true, Vec::new()), 7, ScreenRect::default())
+            let empty_page = candidate_snapshot(&view(true, Vec::new()), ScreenRect::default())
                 .expect("empty page should validate");
             assert!(empty_page.visible, "an empty page still shows the surface");
             assert!(empty_page.candidates.is_empty());
@@ -544,12 +536,12 @@ macro_rules! yivacy_tests {
                 candidates_selectable: false,
                 ..view(true, vec![candidate(4, 1, "旧候选")])
             };
-            let waiting = candidate_snapshot(&waiting_view, 8, ScreenRect::default())
+            let waiting = candidate_snapshot(&waiting_view, ScreenRect::default())
                 .expect("retained rows should validate");
             assert!(waiting.visible);
             assert!(!waiting.selectable);
 
-            let ended = candidate_snapshot(&view(false, Vec::new()), 7, ScreenRect::default())
+            let ended = candidate_snapshot(&view(false, Vec::new()), ScreenRect::default())
                 .expect("ended composition should validate");
             assert!(!ended.visible);
         }
@@ -666,7 +658,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn mismatched_response_type_is_rejected() {
             let input = EngineRequest::Input(yivacy_ipc::engine::InputRequest {
-                revision: 1,
                 action: yivacy_ipc::engine::EngineAction::Backspace,
             });
             assert!(matches!(
@@ -1077,10 +1068,9 @@ macro_rules! yivacy_tests {
             )
         }
 
-        fn snapshot(revision: u64) -> CandidateSnapshot {
+        fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                revision,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect {
@@ -1118,13 +1108,13 @@ macro_rules! yivacy_tests {
             let mut ui = listener.accept();
             let client_id = ui.client_id.clone();
 
-            assert!(transport.send_snapshot(snapshot(2)));
+            assert!(transport.send_snapshot(snapshot()));
             match ui.receive() {
-                CandidateMessage::Snapshot { snapshot } => assert_eq!(snapshot.revision, 2),
+                CandidateMessage::Snapshot { snapshot } => assert!(snapshot.visible),
                 other => panic!("unexpected frame {other:?}"),
             }
 
-            let intent = CandidateIntent::new(2, 1, CandidateNav::Move { delta: 1 });
+            let intent = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             assert!(transport.send_intent(intent.clone()));
             assert_eq!(
                 ui.receive(),
@@ -1139,7 +1129,6 @@ macro_rules! yivacy_tests {
                 counter.fetch_add(1, Ordering::SeqCst);
             });
             let action = CandidateAction::Select {
-                revision: 2,
                 candidate_id: 4,
             };
             ui.send(CandidateMessage::Action {
@@ -1151,7 +1140,6 @@ macro_rules! yivacy_tests {
             assert!(transport.drain_actions().is_empty());
 
             let viewport = CandidateViewport {
-                revision: 2,
                 navigation_id: 0,
                 page_index: 0,
                 page_count: 1,
@@ -1183,22 +1171,22 @@ macro_rules! yivacy_tests {
             let (transport, _) = CandidateTransport::start_at(&name).expect("client starts");
 
             let mut first = listener.accept();
-            assert!(transport.send_snapshot(snapshot(1)));
+            assert!(transport.send_snapshot(snapshot()));
             assert!(matches!(
                 first.receive(),
-                CandidateMessage::Snapshot { snapshot } if snapshot.revision == 1
+                CandidateMessage::Snapshot { snapshot } if snapshot.visible
             ));
             let first_client_id = first.client_id.clone();
             let disconnected_at = Instant::now();
             drop(first);
 
-            assert!(transport.send_snapshot(snapshot(2)));
+            assert!(transport.send_snapshot(snapshot()));
             let mut second = listener.accept();
             assert!(disconnected_at.elapsed() >= Duration::from_millis(100));
             assert_eq!(first_client_id, second.client_id);
             assert!(matches!(
                 second.receive(),
-                CandidateMessage::Snapshot { snapshot } if snapshot.revision == 2
+                CandidateMessage::Snapshot { snapshot } if snapshot.visible
             ));
         }
 
@@ -1236,8 +1224,8 @@ macro_rules! yivacy_tests {
                 })
                 .collect::<Vec<_>>();
             let started = Instant::now();
-            for index in 0..64 {
-                let mut value = snapshot(index + 1);
+            for _ in 0..64 {
+                let mut value = snapshot();
                 value.candidates = large_candidates.clone();
                 let _ = transport.send_snapshot(value);
             }
@@ -1258,7 +1246,6 @@ macro_rules! yivacy_tests {
 
             for candidate_id in 0..33 {
                 let action = CandidateAction::Select {
-                    revision: 1,
                     candidate_id,
                 };
                 let _ = ui.send(CandidateMessage::Action { action });
@@ -1285,54 +1272,56 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn viewport_updates_merge_to_the_latest_revision() {
+        fn viewport_updates_keep_latest_arrival_across_navigation_reset() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());
             let (transport, _) = CandidateTransport::start_at(&name).expect("client starts");
             let mut ui = listener.accept();
 
-            for revision in 1..=3 {
+            for navigation_id in 0..=2 {
                 ui.send(CandidateMessage::Viewport {
                     viewport: CandidateViewport {
-                        revision,
-                        navigation_id: 0,
+                        navigation_id,
                         page_index: 0,
                         page_count: 1,
-                        visible_ids: vec![revision as u32],
-                        selected_id: Some(revision as u32),
+                        visible_ids: vec![1],
+                        selected_id: Some(1),
                     },
                 })
                 .unwrap();
             }
-            for navigation_id in [2, 1, 0] {
-                ui.send(CandidateMessage::Viewport {
-                    viewport: CandidateViewport {
-                        revision: 3, navigation_id, page_index: 0, page_count: 1,
-                        visible_ids: vec![3], selected_id: Some(3),
-                    },
-                }).unwrap();
-            }
+            // A new candidate view restarts navigation at zero. Its viewport
+            // must replace a delayed viewport from the previous view.
+            ui.send(CandidateMessage::Viewport {
+                viewport: CandidateViewport {
+                    navigation_id: 0,
+                    page_index: 0,
+                    page_count: 1,
+                    visible_ids: vec![1],
+                    selected_id: Some(1),
+                },
+            })
+            .unwrap();
             thread::sleep(Duration::from_millis(100));
             let received = transport.drain_viewports();
             assert_eq!(received.len(), 1);
-            assert_eq!(received[0].revision, 3);
-            assert_eq!(received[0].navigation_id, 2);
-            assert_eq!(received[0].selected_id, Some(3));
+            assert_eq!(received[0].navigation_id, 0);
+            assert_eq!(received[0].selected_id, Some(1));
         }
 
         #[test]
         fn snapshot_coalescing_preserves_intent_order_and_visibility_boundaries() {
             let queue = OutboundQueue::new();
-            let first = snapshot(3);
+            let first = snapshot();
             assert_eq!(
                 queue.push_snapshot(Arc::new(first.clone())),
                 QueuePush::Accepted
             );
 
-            let intent = CandidateIntent::new(3, 1, CandidateNav::Move { delta: 1 });
+            let intent = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             assert_eq!(queue.push_intent(intent.clone()), QueuePush::Accepted);
 
-            // Same revision geometry changes after an intent must remain after it.
+            // Geometry changes after an intent must remain after it.
             let mut geometry_update = first.clone();
             geometry_update.anchor.left = 99;
             assert_eq!(
@@ -1357,11 +1346,11 @@ macro_rules! yivacy_tests {
 
             // Visibility transitions remain ordering boundaries rather than being
             // folded into the newest visible snapshot.
-            let mut hidden = snapshot(4);
+            let mut hidden = snapshot();
             hidden.visible = false;
-            let resumed = snapshot(5);
+            let resumed = snapshot();
             assert_eq!(
-                queue.push_snapshot(Arc::new(snapshot(4))),
+                queue.push_snapshot(Arc::new(snapshot())),
                 QueuePush::Accepted
             );
             assert_eq!(
@@ -1374,7 +1363,7 @@ macro_rules! yivacy_tests {
             );
             assert!(matches!(
                 queue.pop(&stop, &disconnected),
-                Some(OutboundMessage::Snapshot(value)) if value.visible && value.revision == 4
+                Some(OutboundMessage::Snapshot(value)) if value.visible
             ));
             assert!(matches!(
                 queue.pop(&stop, &disconnected),
@@ -1389,18 +1378,17 @@ macro_rules! yivacy_tests {
         #[test]
         fn outbound_overflow_keeps_queued_intents_for_reconnect_to_discard() {
             let queue = OutboundQueue::new();
-            for revision in 1..=32 {
+            for navigation_id in 1..=32 {
                 assert_eq!(
                     queue.push_intent(CandidateIntent::new(
-                        revision,
-                        1,
+                        navigation_id,
                         CandidateNav::Move { delta: 1 },
                     )),
                     QueuePush::Accepted
                 );
             }
             assert_eq!(
-                queue.push_snapshot(Arc::new(snapshot(40))),
+                queue.push_snapshot(Arc::new(snapshot())),
                 QueuePush::Overflow
             );
             assert_eq!(queue.state.lock().unwrap().messages.len(), 32);

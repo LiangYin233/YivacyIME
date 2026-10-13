@@ -78,10 +78,8 @@ export function syncCandidateContentSize(width: number, height: number) {
  * preview. Returns an unsubscribe function.
  *
  * Every snapshot is delivered as it arrives. The channel is one ordered
- * connection with a single writer, so a late snapshot cannot overtake a newer
- * one, and the revision is only an ordering within one composition: a new
- * session restarts it at zero. Reporting every snapshot is what keeps a fresh
- * session's page visible.
+ * connection with a single writer, so snapshots are applied in arrival order.
+ * Reporting every snapshot is what keeps a fresh session's page visible.
  */
 export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => void): () => void {
   let unlisten: (() => void) | undefined;

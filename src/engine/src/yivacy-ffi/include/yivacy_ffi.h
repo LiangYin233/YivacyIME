@@ -44,7 +44,6 @@ typedef struct YivacySegmentView {
 } YivacySegmentView;
 
 typedef struct YivacySnapshot {
-    uint64_t revision;
     const uint16_t *preedit_utf16;
     uint32_t preedit_len;
     uint32_t cursor_utf16;
@@ -80,11 +79,11 @@ YivacyStatus yivacy_engine_load_pack(uint32_t abi_version, const char *pack_path
 YivacyStatus yivacy_session_new(uint32_t abi_version, YivacyEngine *engine,
                                 const char *profile_utf8, YivacySession **out_session);
 YivacyStatus yivacy_session_handle(uint32_t abi_version, YivacySession *session,
-                                   uint64_t expected_revision, const YivacyAction *action,
+                                   const YivacyAction *action,
                                    YivacySnapshotStorage **out_storage,
                                    YivacySnapshot *out_snapshot);
 YivacyStatus yivacy_session_commit(uint32_t abi_version, YivacySession *session,
-                                   uint64_t expected_revision, uint32_t candidate_id,
+                                   uint32_t candidate_id,
                                    YivacySnapshotStorage **out_storage,
                                    YivacySnapshot *out_snapshot);
 YivacyStatus yivacy_snapshot_copy_utf16(uint32_t abi_version,

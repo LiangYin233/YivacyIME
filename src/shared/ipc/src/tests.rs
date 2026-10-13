@@ -2,10 +2,9 @@ macro_rules! yivacy_tests {
     (candidate) => {
         use super::*;
 
-        fn snapshot(revision: u64) -> CandidateSnapshot {
+        fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
                 protocol_version: CANDIDATE_PROTOCOL_VERSION,
-                revision,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect {
@@ -24,32 +23,34 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_snapshot_and_action_round_trip_with_revision() {
-            let snapshot = snapshot(7);
+        fn candidate_snapshot_and_action_round_trip_without_snapshot_version_fields() {
+            let snapshot = snapshot();
             let encoded = encode_candidate_snapshot(&snapshot).expect("snapshot should encode");
             assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), snapshot);
             let mut waiting = snapshot.clone();
             waiting.selectable = false;
             let encoded = encode_candidate_snapshot(&waiting).expect("stale rows should encode");
             assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), waiting);
-            let action = CandidateAction::Select {
-                revision: 7,
-                candidate_id: 42,
-            };
+            let action = CandidateAction::Select { candidate_id: 42 };
             let encoded = encode_candidate_action(&action).expect("action should encode");
             assert_eq!(decode_candidate_action(&encoded).unwrap(), action);
         }
 
         #[test]
-        fn candidate_protocol_rejects_bad_ordinals_and_zero_revisions() {
-            let action = CandidateAction::Cancel {
-                revision: 0,
-            };
+        fn candidate_protocol_rejects_the_previous_wire_version() {
+            let mut snapshot = snapshot();
+            snapshot.protocol_version = 5;
             assert_eq!(
-                action.validate(),
-                Err(ProtocolErrorCode::InvalidCandidateAction)
+                snapshot.validate(),
+                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
             );
-            let mut bad = snapshot(1);
+        }
+
+        #[test]
+        fn candidate_protocol_rejects_bad_ordinals() {
+            let action = CandidateAction::Cancel;
+            assert_eq!(action.validate(), Ok(()));
+            let mut bad = snapshot();
             bad.candidates[0].ordinal = 2;
             assert_eq!(
                 bad.validate(),
@@ -82,7 +83,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn viewport_requires_a_numbered_page_and_a_visible_selection() {
             let good = CandidateViewport {
-                revision: 3,
                 navigation_id: 0,
                 page_index: 0,
                 page_count: 1,
@@ -118,21 +118,18 @@ macro_rules! yivacy_tests {
         fn messages_round_trip_through_length_prefixed_frames() {
             let messages = [
                 CandidateMessage::Snapshot {
-                    snapshot: snapshot(2),
+                snapshot: snapshot(),
                 },
                 CandidateMessage::Intent {
-                    intent: CandidateIntent::new(2, 1, CandidateNav::Move { delta: 1 }),
+                    intent: CandidateIntent::new(1, CandidateNav::Move { delta: 1 }),
                 },
                 CandidateMessage::SettingsOpen,
                 CandidateMessage::Action {
-                    action: CandidateAction::Cancel {
-                        revision: 2,
-                    },
+                    action: CandidateAction::Cancel,
                 },
                 CandidateMessage::Viewport {
                     viewport: CandidateViewport {
-                        revision: 2,
-                navigation_id: 0,
+                        navigation_id: 0,
                         page_index: 0,
                         page_count: 1,
                         visible_ids: vec![42],
@@ -157,7 +154,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn an_intent_without_movement_is_rejected() {
             let message = CandidateMessage::Intent {
-                intent: CandidateIntent::new(2, 1, CandidateNav::Move { delta: 0 }),
+                intent: CandidateIntent::new(1, CandidateNav::Move { delta: 0 }),
             };
             assert_eq!(
                 message.validate(),
@@ -170,7 +167,6 @@ macro_rules! yivacy_tests {
 
         fn view() -> SessionView {
             SessionView {
-                revision: 3,
                 composing: true,
                 preedit_utf16: "shu".encode_utf16().collect(),
                 cursor_utf16: 3,
@@ -189,7 +185,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn request_and_response_frames_round_trip() {
             let request = EngineRequest::Input(InputRequest {
-                revision: 3,
                 action: EngineAction::Key(KeyStrokeView::text('s')),
             });
             let encoded = encode_engine_request(&request).expect("request should encode");
@@ -201,10 +196,9 @@ macro_rules! yivacy_tests {
 
             for request in [
                 EngineRequest::Edit(EditRequest {
-                    revision: 3,
                     action: EditAction::Key(KeyStrokeView::text('s')),
                 }),
-                EngineRequest::RefreshCandidates(RevisionRequest { revision: 4 }),
+                EngineRequest::RefreshCandidates,
             ] {
                 let encoded = encode_engine_request(&request).expect("deferred request encodes");
                 assert_eq!(decode_engine_request(&encoded).unwrap(), request);
@@ -313,7 +307,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn invalid_actions_and_views_are_rejected() {
             let request = EngineRequest::Input(InputRequest {
-                revision: 1,
                 action: EngineAction::Key(KeyStrokeView {
                     modifiers: KeyModifiers(1 << 15),
                     ..KeyStrokeView::text('s')
@@ -325,7 +318,6 @@ macro_rules! yivacy_tests {
             );
 
             let invalid_edit = EngineRequest::Edit(EditRequest {
-                revision: 1,
                 action: EditAction::Key(KeyStrokeView {
                     modifiers: KeyModifiers(1 << 15),
                     ..KeyStrokeView::text('s')
@@ -405,7 +397,7 @@ macro_rules! yivacy_tests {
             let bytes = encode_ui_message(&message).unwrap();
             assert_eq!(decode_ui_message(&bytes).unwrap(), message);
             assert!(encode_ui_message(&UiMessage::Hello {
-                protocol_version: UI_PROTOCOL_VERSION + 1,
+                protocol_version: UI_PROTOCOL_VERSION - 1,
                 client_id: "settings-ui".to_owned(),
             })
             .is_err());

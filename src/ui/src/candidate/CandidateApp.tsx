@@ -13,8 +13,7 @@ import type { CandidateIntent, CandidateSnapshot } from "../types";
 // The window only renders content. Hiding and showing belong to the window
 // layer, so this surface never toggles its own display state.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
-  protocol_version: 5,
-  revision: 1,
+  protocol_version: 6,
   visible: false,
   selectable: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },
@@ -31,7 +30,7 @@ const INITIAL_SNAPSHOT: CandidateSnapshot = {
  */
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
-  const [pageLayout, setPageLayout] = useState<{ key: string; starts: number[] } | null>(null);
+  const [pageLayout, setPageLayout] = useState<{ snapshot: CandidateSnapshot; starts: number[] } | null>(null);
   const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
   const { pageIndex, selectedId, navigationId } = navigation;
   const pendingIntents = useRef<CandidateIntent[]>([]);
@@ -39,8 +38,7 @@ export function CandidateApp() {
   const frameRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const lockedHeightRef = useRef<number | null>(null);
-  const snapshotLayoutKey = String(snapshot.revision);
-  const pageStarts = pageLayout?.key === snapshotLayoutKey ? pageLayout.starts : [];
+  const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
 
   // The latest view state for the intent listener, which is subscribed once.
   const stateRef = useRef({ snapshot, pageStarts, pageIndex, selectedId });
@@ -48,7 +46,6 @@ export function CandidateApp() {
 
   useEffect(() => subscribeCandidate((next) => {
     stateRef.current = { ...stateRef.current, snapshot: next };
-    pendingIntents.current = pendingIntents.current.filter((intent) => intent.revision === next.revision);
     setSnapshot(next);
   }), []);
 
@@ -61,14 +58,14 @@ export function CandidateApp() {
     const starts = snapshot.candidates.length === 0
       ? []
       : computePageStarts(measureRowWidths(measureRef.current));
-    setPageLayout({ key: snapshotLayoutKey, starts });
+    setPageLayout({ snapshot, starts });
     setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
-  }, [snapshot.revision, snapshot.visible, snapshot.candidates, snapshotLayoutKey]);
+  }, [snapshot]);
 
   // Lock the first height only after the page layout for this snapshot has
   // committed, so the first measurement includes the rendered candidate row.
   useLayoutEffect(() => {
-    if (!hasTauri || !snapshot.visible || pageLayout?.key !== snapshotLayoutKey) return;
+    if (!hasTauri || !snapshot.visible || pageLayout?.snapshot !== snapshot) return;
     const frame = frameRef.current;
     if (!frame) return;
     const sync = () => {
@@ -81,7 +78,7 @@ export function CandidateApp() {
     observer.observe(frame);
     sync();
     return () => observer.disconnect();
-  }, [snapshot.visible, snapshotLayoutKey, pageLayout]);
+  }, [snapshot, pageLayout]);
 
   const pageCount = Math.max(pageStarts.length - 1, 0);
   const [pageStart, pageEnd] = pageRange(pageStarts, pageIndex);
@@ -94,7 +91,6 @@ export function CandidateApp() {
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
     sendViewport({
-      revision: snapshot.revision,
       navigation_id: navigationId,
       page_index: pageIndex,
       page_count: pageCount,
@@ -103,16 +99,13 @@ export function CandidateApp() {
     });
     // `visibleIds` is derived from the listed values, so it is not listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.revision, snapshot.visible, pageIndex, pageCount, pageStart, pageEnd, selectedId, navigationId]);
+  }, [snapshot, pageIndex, pageCount, pageStart, pageEnd, selectedId, navigationId]);
 
   useEffect(
     () =>
       subscribeCandidateIntent((intent: CandidateIntent) => {
         const current = stateRef.current;
-        if (
-          !current.snapshot.visible
-          || intent.revision !== current.snapshot.revision
-        ) {
+        if (!current.snapshot.visible) {
           return;
         }
         pendingIntents.current.push(intent);
@@ -123,12 +116,12 @@ export function CandidateApp() {
 
   useLayoutEffect(() => {
     if (!snapshot.visible || pageStarts.length < 2) return;
-    const intents = pendingIntents.current.splice(0).filter((intent) => intent.revision === snapshot.revision);
+    const intents = pendingIntents.current.splice(0);
     if (intents.length === 0) return;
     setNavigation((current) => intents.reduce(
       (next, intent) => applyCandidateIntent(next, pageStarts, snapshot.candidates, intent), current,
     ));
-  }, [intentEpoch, snapshot.revision, snapshot.visible, snapshot.candidates, pageStarts]);
+  }, [intentEpoch, snapshot, pageStarts]);
 
   if (!snapshot.visible) return null;
 
@@ -146,7 +139,7 @@ export function CandidateApp() {
                   onMouseDown={(event) => {
                     event.preventDefault();
                     if (!snapshot.selectable) return;
-                    sendCandidate({ type: "select", revision: snapshot.revision, candidate_id: item.id });
+                    sendCandidate({ type: "select", candidate_id: item.id });
                   }}
                 >
                   <span className="ordinal">{index + 1}.</span>

@@ -187,7 +187,6 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         let response = exchange(
             &mut fresh,
             EngineRequest::Input(InputRequest {
-                revision: view.revision,
                 action: EngineAction::Key(KeyStrokeView::text(ch)),
             }),
         );
@@ -205,7 +204,6 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     let committed = exchange(
         &mut fresh,
         EngineRequest::Input(InputRequest {
-            revision: view.revision,
             action: EngineAction::CommitCandidateId {
                 candidate_id: correction_id,
             },

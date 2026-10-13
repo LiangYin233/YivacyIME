@@ -127,8 +127,6 @@ pub struct YivacySession {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct YivacySnapshot {
-    /// Monotonically increasing revision.
-    pub revision: u64,
     /// Borrowed snapshot preedit pointer; valid until snapshot storage is freed.
     pub preedit_utf16: *const u16,
     /// Number of preedit UTF-16 code units, excluding the terminator.
@@ -267,7 +265,6 @@ impl OwnedSnapshot {
 
     fn as_abi_snapshot(&self, snapshot: &Snapshot) -> Result<YivacySnapshot, ErrorCode> {
         Ok(YivacySnapshot {
-            revision: snapshot.revision,
             preedit_utf16: self.preedit.as_ptr(),
             preedit_len: checked_u32(self.preedit.len().saturating_sub(1))?,
             cursor_utf16: snapshot.cursor_utf16,
@@ -466,7 +463,6 @@ pub unsafe extern "C" fn yivacy_session_new(
 pub unsafe extern "C" fn yivacy_session_handle(
     abi_version: u32,
     session: *mut YivacySession,
-    expected_revision: u64,
     action: *const YivacyAction,
     out_storage: *mut *mut YivacySnapshotStorage,
     out_snapshot: *mut YivacySnapshot,
@@ -483,7 +479,7 @@ pub unsafe extern "C" fn yivacy_session_handle(
         let session = unsafe { &mut *session };
         session
             .session
-            .handle(expected_revision, action)
+            .handle(action)
             .map_err(|error| error.code())?;
         let (storage, snapshot) = create_snapshot_storage(session.session.snapshot())?;
         *snapshot_output = snapshot;
@@ -496,7 +492,7 @@ pub unsafe extern "C" fn yivacy_session_handle(
     }
 }
 
-/// Commits the selected visible candidate if both revision and candidate id are current.
+/// Commits the selected candidate when it belongs to the current selectable list.
 ///
 /// # Safety
 /// `session` must be a live handle used only on its creating thread; both output pointers
@@ -505,7 +501,6 @@ pub unsafe extern "C" fn yivacy_session_handle(
 pub unsafe extern "C" fn yivacy_session_commit(
     abi_version: u32,
     session: *mut YivacySession,
-    expected_revision: u64,
     candidate_id: u32,
     out_storage: *mut *mut YivacySnapshotStorage,
     out_snapshot: *mut YivacySnapshot,
@@ -521,7 +516,7 @@ pub unsafe extern "C" fn yivacy_session_commit(
         let session = unsafe { &mut *session };
         session
             .session
-            .commit_candidate(expected_revision, candidate_id)
+            .commit_candidate(candidate_id)
             .map_err(|error| error.code())?;
         let (storage, snapshot) = create_snapshot_storage(session.session.snapshot())?;
         *snapshot_output = snapshot;

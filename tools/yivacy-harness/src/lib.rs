@@ -6,7 +6,7 @@ use yivacy_runtime::{Engine, Session};
 use yivacy_tsf::{route_for_key, CandidateNav, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
 use yivacy_types::{Action, ErrorCode, HandleResult, Snapshot, YivacyError};
 
-/// Versioned fixture script. Each action may include the revision it observed.
+/// Versioned fixture script containing actions in processing order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HarnessScript {
     /// Built-in profile id.
@@ -16,14 +16,11 @@ pub struct HarnessScript {
     pub actions: Vec<ScriptedAction>,
 }
 
-/// One structured action and optional explicit snapshot revision.
+/// One structured action applied to the current session state.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ScriptedAction {
     /// Action applied to the session.
     pub action: Action,
-    /// Optional fixed revision used to exercise stale-snapshot behavior.
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
 }
 
 /// Per-action event emitted by a script run.
@@ -57,8 +54,6 @@ pub struct TsfHarnessScript {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TsfScriptedAction {
     pub key: TsfKeyEvent,
-    #[serde(default)]
-    pub expected_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -91,13 +86,10 @@ pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
     let profile = script.profile;
     let mut events = Vec::with_capacity(script.actions.len());
     for scripted_action in script.actions {
-        let expected_revision = scripted_action
-            .expected_revision
-            .unwrap_or(session.snapshot().revision);
         let HandleResult {
             snapshot,
             committed,
-        } = session.handle(expected_revision, scripted_action.action)?;
+        } = session.handle(scripted_action.action)?;
         events.push(HarnessEvent {
             snapshot,
             committed,
@@ -135,9 +127,6 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
             selected_ordinal = 0;
             last_preedit = current.preedit.clone();
         }
-        let expected_revision = scripted_action
-            .expected_revision
-            .unwrap_or(current.revision);
         let page_ordinals = page_ordinals(&current);
         let route = route_for_key(
             scripted_action.key,
@@ -145,30 +134,30 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
                 composing: !current.preedit.is_empty(),
                 page_ordinals,
                 selected_ordinal,
+                candidates_selectable: true,
             },
         );
         let (consumed, snapshot, committed) = match route {
             KeyRoute::PassThrough => (false, current, None),
             KeyRoute::ToggleMode => (true, current, None),
+            KeyRoute::Drop => (true, current, None),
             KeyRoute::EndComposition => {
                 // The sink inserts the pending pre-edit verbatim into the host
                 // document (a TSF edit session this runner cannot model) and
                 // leaves the key to the host. What is modelled here is the
                 // session state that follows: the composition is over either
                 // way, and the pre-edit is never part of the next code.
-                let result = session.handle(expected_revision, Action::Cancel)?;
+                let result = session.handle(Action::Cancel)?;
                 (false, result.snapshot, result.committed)
             }
             KeyRoute::Action(TsfAction::Navigate { nav }) => {
                 selected_ordinal = next_selection(selected_ordinal, page_ordinals, nav);
                 (true, current, None)
             }
-            KeyRoute::Action(action) => {
-                match apply_host_action(&mut session, expected_revision, action, &current)? {
-                    Some(result) => (true, result.snapshot, result.committed),
-                    None => (true, current, None),
-                }
-            }
+            KeyRoute::Action(action) => match apply_host_action(&mut session, action, &current)? {
+                Some(result) => (true, result.snapshot, result.committed),
+                None => (true, current, None),
+            },
         };
         events.push(TsfHarnessEvent {
             consumed,
@@ -223,7 +212,6 @@ fn next_selection(selected: u16, page_ordinals: u16, nav: CandidateNav) -> u16 {
 /// window, so it yields no session change.
 fn apply_host_action(
     session: &mut Session,
-    expected_revision: u64,
     action: TsfAction,
     page: &Snapshot,
 ) -> Result<Option<HandleResult>, YivacyError> {
@@ -237,9 +225,7 @@ fn apply_host_action(
                 .find(|(index, _)| ordinal_of(*index) == ordinal)
                 .map(|(_, candidate)| candidate.id)
                 .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-            return session
-                .commit_candidate(expected_revision, candidate_id)
-                .map(Some);
+            return session.commit_candidate(candidate_id).map(Some);
         }
         TsfAction::Key(stroke) => Action::Key(yivacy_types::KeyStroke {
             virtual_key: stroke.virtual_key,
@@ -252,7 +238,7 @@ fn apply_host_action(
         TsfAction::Commit => Action::Commit,
         TsfAction::Cancel => Action::Cancel,
     };
-    session.handle(expected_revision, runtime_action).map(Some)
+    session.handle(runtime_action).map(Some)
 }
 
 pub fn run_tsf_file(path: &Path) -> Result<TsfHarnessReport, Box<dyn std::error::Error>> {

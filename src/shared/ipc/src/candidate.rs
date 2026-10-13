@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 /// Wire version of the candidate channel.
-pub const CANDIDATE_PROTOCOL_VERSION: u16 = 5;
+pub const CANDIDATE_PROTOCOL_VERSION: u16 = 6;
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v5";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v6";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and
@@ -49,14 +49,13 @@ pub struct CandidateItem {
     pub annotation: Option<String>,
 }
 
-/// Immutable candidate state for one composition revision.
+/// Immutable candidate state for the current composition.
 ///
 /// `candidates` is the full ordered result set, not a page: the window decides
 /// how many of them share a row and which one is highlighted.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
     pub protocol_version: u16,
-    pub revision: u64,
     /// Window-layer instruction to show the candidate surface.
     ///
     /// Content updates set this from composition state, so a composing session
@@ -83,10 +82,9 @@ pub enum CandidateNav {
     Page { delta: i8 },
 }
 
-/// One navigation intent bound to the composition revision it belongs to.
+/// One navigation intent for the current candidate viewport.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateIntent {
-    pub revision: u64,
     /// Sequence within this snapshot; the viewport echoes the applied intent.
     pub navigation_id: u32,
     pub nav: CandidateNav,
@@ -95,8 +93,7 @@ pub struct CandidateIntent {
 /// The viewport the window currently shows, reported back for key resolution.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateViewport {
-    pub revision: u64,
-    /// Last navigation applied to this snapshot, or zero for its initial page.
+    /// Last navigation applied to this candidate state, or zero for its initial page.
     pub navigation_id: u32,
     pub page_index: u16,
     pub page_count: u16,
@@ -110,8 +107,8 @@ pub struct CandidateViewport {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CandidateAction {
-    Select { revision: u64, candidate_id: u32 },
-    Cancel { revision: u64 },
+    Select { candidate_id: u32 },
+    Cancel,
 }
 
 /// One frame on the candidate channel.
@@ -132,12 +129,8 @@ pub enum CandidateMessage {
 
 impl CandidateIntent {
     /// Builds one intent.
-    pub fn new(revision: u64, navigation_id: u32, nav: CandidateNav) -> Self {
-        Self {
-            revision,
-            navigation_id,
-            nav,
-        }
+    pub fn new(navigation_id: u32, nav: CandidateNav) -> Self {
+        Self { navigation_id, nav }
     }
 }
 
@@ -185,8 +178,7 @@ impl CandidateNav {
 
 impl CandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.revision == 0
-            || self.visible_ids.len() > MAX_CANDIDATES
+        if self.visible_ids.len() > MAX_CANDIDATES
             || (self.page_count == 0) != self.visible_ids.is_empty()
             || (self.page_count != 0 && self.page_index >= self.page_count)
             || self
@@ -201,12 +193,6 @@ impl CandidateViewport {
 
 impl CandidateAction {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        let revision = match self {
-            Self::Select { revision, .. } | Self::Cancel { revision } => revision,
-        };
-        if *revision == 0 {
-            return Err(ProtocolErrorCode::InvalidCandidateAction);
-        }
         Ok(())
     }
 }
@@ -216,7 +202,7 @@ impl CandidateMessage {
         match self {
             Self::Snapshot { snapshot } => snapshot.validate(),
             Self::Intent { intent } => {
-                if intent.revision == 0 || intent.navigation_id == 0 || !intent.nav.is_valid() {
+                if intent.navigation_id == 0 || !intent.nav.is_valid() {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);
                 }
                 Ok(())

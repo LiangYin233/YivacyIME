@@ -442,7 +442,7 @@ macro_rules! yivacy_tests {
             assert_eq!(scored[0].text, "甲乙丙丁");
             assert_eq!(
                 scored[0].score_q16,
-                baseline[0].score_q16 + 1_024,
+                baseline[0].score_q16 + 4_096,
                 "three default -12 scores and a +28 match net +4 points"
             );
         }
@@ -450,9 +450,9 @@ macro_rules! yivacy_tests {
         #[test]
         fn octagram_q16_conversion_rounds_and_saturates() {
             let convert = super::super::octagram_score_q16;
-            assert_eq!(convert(1.5), 384);
-            assert_eq!(convert(-1.5), -384);
-            assert_eq!(convert(0.5), 128);
+            assert_eq!(convert(1.5), 1_536);
+            assert_eq!(convert(-1.5), -1_536);
+            assert_eq!(convert(0.5), 512);
             assert_eq!(convert(f64::NAN), 0);
             assert_eq!(convert(f64::INFINITY), i32::MAX);
             assert_eq!(convert(f64::NEG_INFINITY), i32::MIN);

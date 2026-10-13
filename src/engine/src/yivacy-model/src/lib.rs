@@ -42,7 +42,7 @@ const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 /// Maximum number of context entries retained by one immutable model snapshot.
 pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
 /// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
-const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 256.0;
+const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 1_024.0;
 /// Missing-context penalty used after unigram fallback.
 const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
 

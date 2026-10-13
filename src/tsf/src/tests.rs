@@ -49,7 +49,8 @@ macro_rules! yivacy_tests {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
-            CandidateDebounce, CandidateNavigation, CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+            should_refresh_candidates_immediately, CandidateDebounce, CandidateNavigation,
+            CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
         use yivacy_ipc::{CandidateItem, CandidateNav, CandidateViewport, ScreenRect};
@@ -77,6 +78,36 @@ macro_rules! yivacy_tests {
             assert!(debounce.matches(deadline));
             debounce.cancel();
             assert!(!debounce.pending());
+        }
+
+        #[test]
+        fn first_letter_refreshes_immediately_once_per_new_composition() {
+            assert!(should_refresh_candidates_immediately(false, true, false));
+            assert!(!should_refresh_candidates_immediately(true, true, false));
+            assert!(!should_refresh_candidates_immediately(false, true, true));
+            assert!(!should_refresh_candidates_immediately(false, false, false));
+
+            // Once the composition ends, the next one gets the same first-letter behavior.
+            assert!(should_refresh_candidates_immediately(false, true, false));
+        }
+
+        #[test]
+        fn immediate_first_letter_refresh_leaves_later_edits_debounced() {
+            let started = Instant::now();
+            let mut debounce = CandidateDebounce::default();
+            debounce.schedule_immediately(started);
+            assert_eq!(debounce.due_deadline(started), Some(started));
+
+            let later_edit = started + Duration::from_millis(10);
+            debounce.schedule(later_edit);
+            assert_eq!(
+                debounce.due_deadline(later_edit + Duration::from_millis(149)),
+                None
+            );
+            assert_eq!(
+                debounce.due_deadline(later_edit + Duration::from_millis(150)),
+                Some(later_edit + Duration::from_millis(150))
+            );
         }
 
         #[test]

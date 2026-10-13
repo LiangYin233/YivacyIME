@@ -733,9 +733,16 @@ impl SharedState {
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
                 return false;
             };
-            (state._context.clone(), Rc::clone(&state.composition))
+            (
+                state._context.clone(),
+                Rc::clone(&state.composition),
+                state
+                    .view
+                    .as_ref()
+                    .is_some_and(|previous| previous.composing),
+            )
         };
-        let (context, composition) = prepared;
+        let (context, composition, was_composing) = prepared;
         let anchor = match edit_session::request_update(
             &context,
             self.thread_id.get(),
@@ -763,6 +770,11 @@ impl SharedState {
         };
         let composing = view.composing;
         let candidate_refresh_pending = composing && !view.candidates_selectable;
+        let refresh_immediately = super::bridge::should_refresh_candidates_immediately(
+            was_composing,
+            composing,
+            view.candidates_selectable,
+        );
         let snapshot = candidate_snapshot(&view, anchor).ok();
         self.store_view(key, view);
         if let Some(state) = self
@@ -772,14 +784,21 @@ impl SharedState {
             .filter(|state| state.key == key)
         {
             if candidate_refresh_pending {
-                state.candidate_refresh.schedule(Instant::now());
+                let now = Instant::now();
+                if refresh_immediately {
+                    state.candidate_refresh.schedule_immediately(now);
+                } else {
+                    state.candidate_refresh.schedule(now);
+                }
             } else {
                 state.candidate_refresh.cancel();
             }
         }
         if let Some(waker) = self.debounce_waker.get() {
             if candidate_refresh_pending {
-                if !waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS) {
+                if refresh_immediately {
+                    waker.cancel_debounce_timer();
+                } else if !waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS) {
                     tsf_debug("candidate debounce timer could not be armed");
                 }
             } else {
@@ -791,6 +810,9 @@ impl SharedState {
             snapshot.visible = visibility.on_view_update(composing);
             self.candidate_visibility.set(visibility);
             self.send_candidate_snapshot(snapshot);
+        }
+        if refresh_immediately {
+            self.apply_debounced_candidate_refresh();
         }
         true
     }

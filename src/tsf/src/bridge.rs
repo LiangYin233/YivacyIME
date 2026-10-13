@@ -36,6 +36,10 @@ impl CandidateDebounce {
         self.deadline = Some(now + Duration::from_millis(u64::from(CANDIDATE_REFRESH_DEBOUNCE_MS)));
     }
 
+    pub(crate) fn schedule_immediately(&mut self, now: Instant) {
+        self.deadline = Some(now);
+    }
+
     pub(crate) fn cancel(&mut self) {
         self.deadline = None;
     }
@@ -52,6 +56,14 @@ impl CandidateDebounce {
     pub(crate) fn matches(&self, deadline: Instant) -> bool {
         self.deadline == Some(deadline)
     }
+}
+
+pub(crate) const fn should_refresh_candidates_immediately(
+    was_composing: bool,
+    composing: bool,
+    candidates_selectable: bool,
+) -> bool {
+    !was_composing && composing && !candidates_selectable
 }
 
 /// Orders host keys behind a navigation report without waiting on the key thread.

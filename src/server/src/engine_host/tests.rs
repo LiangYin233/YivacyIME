@@ -60,6 +60,21 @@ fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
     path
 }
 
+fn write_octagram_fixture(root: &DataRoot, model_id: &str) {
+    let path = root
+        .octagram_model(model_id)
+        .expect("model id should be valid");
+    std::fs::create_dir_all(path.parent().expect("model path has a parent"))
+        .expect("model directory should exist");
+    let mut bytes = vec![0u8; 52];
+    const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+    bytes[..FORMAT.len()].copy_from_slice(FORMAT);
+    bytes[36..40].copy_from_slice(&2u32.to_le_bytes());
+    bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+    bytes[48..52].copy_from_slice(&1u32.to_le_bytes());
+    std::fs::write(path, bytes).expect("Octagram fixture should be written");
+}
+
 fn update(response: EngineResponse) -> SessionView {
     match response {
         EngineResponse::Update(update) => update.view,
@@ -90,6 +105,35 @@ fn default_options_open_the_builtin_dictionary() {
     assert_eq!(reported.started_ms, status.started_ms);
     assert_eq!(reported.dictionary_size, status.dictionary_size);
     assert_eq!(reported.protocol_version, status.protocol_version);
+}
+
+#[test]
+fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() {
+    let path = temp_root("octagram");
+    let root = DataRoot::from_path(&path).unwrap();
+    root.ensure_layout().unwrap();
+    write_octagram_fixture(&root, "import-1");
+    let mut backend = Backend::open(BackendOptions {
+        octagram_model_id: Some("import-1".to_owned()),
+        learning_enabled: false,
+        ..BackendOptions::new(path)
+    })
+    .expect("the selected model should load through the engine facade");
+
+    backend.handle(1, hello());
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
+        EngineResponse::Applied { generation: 1 }
+    );
+    assert_eq!(
+        root.read_runtime_config()
+            .unwrap()
+            .unwrap()
+            .octagram_model_id
+            .as_deref(),
+        Some("import-1"),
+        "the unchanged Named Pipe apply shape must preserve the loaded Octagram selection"
+    );
 }
 
 #[test]

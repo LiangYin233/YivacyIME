@@ -502,7 +502,105 @@
   ],
   "tauri_examples": [
     {
-      "name": "settings_apply_runtime",
+      "name": "settings_get_state",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {},
+      "result": {
+        "profile_id": "pinyin",
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+        "log_level": "warn",
+        "dictionaries": [],
+        "octagram_models": [
+          {
+            "id": "import-1",
+            "name": "基础搭配",
+            "bytes": 2048,
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "enabled": true
+          }
+        ],
+        "user_entries": []
+      }
+    },
+    {
+      "name": "settings_import_octagram_model",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "path": "C:\\Models\\basic.gram"
+      },
+      "result": {
+        "profile_id": "pinyin",
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+        "log_level": "warn",
+        "dictionaries": [],
+        "octagram_models": [
+          {
+            "id": "import-1",
+            "name": "basic",
+            "bytes": 2048,
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "enabled": true
+          }
+        ],
+        "user_entries": []
+      }
+    },
+    {
+      "name": "settings_set_octagram_model_enabled",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "id": "import-1",
+        "enabled": true
+      },
+      "result": {
+        "profile_id": "pinyin",
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+        "log_level": "warn",
+        "dictionaries": [],
+        "octagram_models": [
+          {
+            "id": "import-1",
+            "name": "basic",
+            "bytes": 2048,
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "enabled": true
+          },
+          {
+            "id": "import-2",
+            "name": "custom",
+            "bytes": 4096,
+            "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            "enabled": false
+          }
+        ],
+        "user_entries": []
+      }
+    },
+    {
+      "name": "settings_remove_octagram_model",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "id": "import-1"
+      },
+      "result": {
+        "profile_id": "pinyin",
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+        "log_level": "warn",
+        "dictionaries": [],
+        "octagram_models": [],
+        "user_entries": []
+      }
+    },
+    {
+      "name": "settings_restart_engine",
       "direction": "WebView invoke -> Rust",
       "arguments": {
         "request": {
@@ -510,13 +608,20 @@
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
-          "log_level": "warn"
+          "log_level": "warn",
+          "octagram_model_id": "import-1"
         }
       },
       "result": {
-        "accepted": true,
-        "generation": 8,
-        "status": "ready"
+        "engine_build": "0.1.0",
+        "started_ms": 1791799200000,
+        "protocol_version": 4,
+        "config_generation": 8,
+        "profile_id": "pinyin",
+        "pack_id": null,
+        "dictionary_size": 123,
+        "session_count": 0,
+        "clients": []
       }
     },
     {

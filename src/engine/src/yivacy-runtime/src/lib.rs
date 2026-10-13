@@ -20,6 +20,7 @@ const CORRECTION_ANNOTATION: &str = "纠错";
 #[derive(Clone)]
 pub struct Engine {
     dictionary: Arc<MemoryDictionary>,
+    octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     learning_sink: Option<Arc<dyn LearningSink>>,
     max_correction_edits: u8,
 }
@@ -34,6 +35,7 @@ impl Engine {
     pub fn with_dictionary(dictionary: MemoryDictionary) -> Self {
         Self {
             dictionary: Arc::new(dictionary),
+            octagram_model: None,
             learning_sink: None,
             max_correction_edits: 1,
         }
@@ -42,6 +44,12 @@ impl Engine {
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
         self.max_correction_edits = max_correction_edits.min(2);
+        self
+    }
+
+    /// Attaches an immutable Octagram model used to rerank multi-word paths.
+    pub fn with_octagram_model(mut self, model: Arc<yivacy_model::OctagramModel>) -> Self {
+        self.octagram_model = Some(model);
         self
     }
 
@@ -59,6 +67,7 @@ impl Engine {
         let profile = InputProfile::builtin(profile_id)?;
         Ok(Session {
             dictionary: Arc::clone(&self.dictionary),
+            octagram_model: self.octagram_model.clone(),
             learning_sink: self.learning_sink.clone(),
             max_correction_edits: self.max_correction_edits,
             profile,
@@ -93,6 +102,7 @@ impl Default for Engine {
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
     dictionary: Arc<MemoryDictionary>,
+    octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     learning_sink: Option<Arc<dyn LearningSink>>,
     max_correction_edits: u8,
     profile: InputProfile,
@@ -212,11 +222,12 @@ impl Session {
                 &code,
                 MAX_CANDIDATES_PER_SNAPSHOT,
             );
-            ranked.extend(yivacy_model::beam_candidates(
+            ranked.extend(yivacy_model::beam_candidates_with_octagram(
                 &self.dictionary,
                 &code,
                 64,
                 MAX_CANDIDATES_PER_SNAPSHOT,
+                self.octagram_model.as_deref(),
             ));
             ranked.extend(yivacy_model::abbreviation_candidates(
                 &self.dictionary,

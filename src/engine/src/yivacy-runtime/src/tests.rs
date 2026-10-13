@@ -699,3 +699,84 @@ fn runtime_uses_beam_for_complete_multi_entry_input() {
         .expect("beam candidate should commit");
     assert_eq!(result.committed.expect("commit event").text, "词界");
 }
+
+#[test]
+fn attached_octagram_model_reranks_multi_entry_paths() {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_GRAM: AtomicU64 = AtomicU64::new(1);
+
+    struct TemporaryGrammar(PathBuf);
+
+    impl Drop for TemporaryGrammar {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn grammar_for_甲乙() -> Vec<u8> {
+        // Octagram encodes these two CJK characters as [b5, 32, 8e, 59].
+        // A one-key Darts trie with offset 1 at each node stores a 30.0
+        // collocation value for 甲乙.
+        let key = [0xb5u8, 0x32, 0x8e, 0x59];
+        let mut array = vec![1u32 << 10];
+        let mut base = 0u32;
+        for (index, byte) in key.iter().copied().enumerate() {
+            let transition_base = if index == 0 { base ^ 1 } else { base };
+            let target = transition_base ^ u32::from(byte);
+            let next_base = target ^ 1;
+            let required = usize::try_from(target.max(next_base)).unwrap();
+            if array.len() <= required {
+                array.resize(required + 1, 0);
+            }
+            array[target as usize] =
+                (1 << 10) | u32::from(byte) | if index + 1 == key.len() { 1 << 8 } else { 0 };
+            base = next_base;
+        }
+        let required = usize::try_from(base).unwrap();
+        if array.len() <= required {
+            array.resize(required + 1, 0);
+        }
+        array[required] = 300_000;
+
+        let mut bytes = vec![0u8; 44];
+        const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+        bytes[..FORMAT.len()].copy_from_slice(FORMAT);
+        bytes[36..40].copy_from_slice(&(array.len() as u32).to_le_bytes());
+        bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+        for unit in array {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
+    }
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("甲", "a", 100),
+        DictionaryEntry::new("乙", "b", 100),
+        DictionaryEntry::new("丙", "b", 150),
+    ]);
+    let mut baseline = Engine::with_dictionary(dictionary.clone())
+        .new_session("pinyin")
+        .expect("profile should exist");
+    type_code(&mut baseline, "ab");
+    assert_eq!(baseline.snapshot().candidates[0].text, "甲丙");
+
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-runtime-octagram-{}-{}.gram",
+        std::process::id(),
+        NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _temporary = TemporaryGrammar(path.clone());
+    std::fs::write(&path, grammar_for_甲乙()).expect("grammar fixture should be written");
+    let model = Arc::new(
+        yivacy_model::OctagramModel::open(&path).expect("grammar fixture should validate"),
+    );
+    let mut ranked = Engine::with_dictionary(dictionary)
+        .with_octagram_model(model)
+        .new_session("pinyin")
+        .expect("profile should exist");
+    type_code(&mut ranked, "ab");
+
+    assert_eq!(ranked.snapshot().candidates[0].text, "甲乙");
+}

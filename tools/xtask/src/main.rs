@@ -640,6 +640,7 @@ const SERVER_ALLOWED: &[&str] = &["yivacy-engine", "yivacy-ipc"];
 const CORE_ALLOWED: &[&str] = &[
     "yivacy-data",
     "yivacy-dict",
+    "yivacy-model",
     "yivacy-pack",
     "yivacy-runtime",
     "yivacy-types",

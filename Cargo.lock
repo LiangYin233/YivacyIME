@@ -647,6 +647,7 @@ version = "0.1.0"
 dependencies = [
  "yivacy-data",
  "yivacy-dict",
+ "yivacy-model",
  "yivacy-pack",
  "yivacy-runtime",
  "yivacy-types",
@@ -704,6 +705,7 @@ dependencies = [
 name = "yivacy-model"
 version = "0.1.0"
 dependencies = [
+ "memmap2",
  "yivacy-dict",
  "yivacy-profile",
  "yivacy-types",

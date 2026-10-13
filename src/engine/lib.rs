@@ -7,6 +7,7 @@
 
 pub use yivacy_data::{DataRoot, RuntimeConfig, RUNTIME_CONFIG_VERSION};
 pub use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
+pub use yivacy_model::{validate_octagram_file, OctagramModel};
 pub use yivacy_pack::load_file_for_profile as load_dictionary_pack_for_profile;
 pub use yivacy_runtime::{Engine, Session};
 pub use yivacy_types::{

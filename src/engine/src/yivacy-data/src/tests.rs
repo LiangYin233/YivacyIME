@@ -13,7 +13,7 @@ fn layout_and_config_are_idempotent() {
     let root = DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
     assert_eq!(root.desired_config_path(), path.join("config.json"));
-    for name in ["profiles", "dictionaries", "logs", "tmp"] {
+    for name in ["profiles", "dictionaries", "octagram", "logs", "tmp"] {
         assert!(path.join(name).is_dir());
     }
     assert!(!path.join("runtime").exists());
@@ -29,6 +29,14 @@ fn layout_and_config_are_idempotent() {
     assert!(!path.join("runtime").exists());
     assert!(!path.join("config").exists());
     let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn runtime_config_defaults_missing_octagram_model_to_disabled() {
+    let mut value = serde_json::to_value(RuntimeConfig::default()).unwrap();
+    value.as_object_mut().unwrap().remove("octagram_model_id");
+    let config: RuntimeConfig = serde_json::from_value(value).unwrap();
+    assert_eq!(config.octagram_model_id, None);
 }
 
 #[test]
@@ -77,4 +85,16 @@ fn identifiers_cannot_escape_layout() {
     assert!(root.dictionary_pack("../outside").is_err());
     assert!(root.dictionary_pack("UPPER").is_err());
     assert!(root.dictionary_pack("custom-1").is_ok());
+    assert!(root.octagram_model("custom-1").is_ok());
+    assert!(root.octagram_model("../outside").is_err());
+    assert!(root.octagram_model("UPPER").is_err());
+}
+
+#[test]
+fn runtime_config_rejects_invalid_octagram_model_id() {
+    let invalid_config = RuntimeConfig {
+        octagram_model_id: Some("../outside".to_owned()),
+        ..RuntimeConfig::default()
+    };
+    assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
 }

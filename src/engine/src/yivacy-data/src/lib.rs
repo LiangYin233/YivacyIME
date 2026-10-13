@@ -21,6 +21,9 @@ pub struct RuntimeConfig {
     pub generation: u64,
     pub profile_id: String,
     pub dictionary_ids: Vec<String>,
+    /// Optional Octagram `.gram` model selected for candidate reranking.
+    #[serde(default)]
+    pub octagram_model_id: Option<String>,
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
     pub log_level: String,
@@ -33,6 +36,7 @@ impl Default for RuntimeConfig {
             generation: 0,
             profile_id: "pinyin".to_owned(),
             dictionary_ids: Vec::new(),
+            octagram_model_id: None,
             learning_enabled: true,
             max_correction_edits: 1,
             log_level: "warn".to_owned(),
@@ -51,6 +55,10 @@ impl RuntimeConfig {
                 .dictionary_ids
                 .iter()
                 .any(|id| !validate_identifier(id))
+            || self
+                .octagram_model_id
+                .as_deref()
+                .is_some_and(|id| !validate_identifier(id))
         {
             return Err(DataError::InvalidConfig);
         }
@@ -86,6 +94,7 @@ impl DataRoot {
         for directory in [
             self.profiles_dir(),
             self.dictionaries_dir(),
+            self.octagram_models_dir(),
             self.logs_dir(),
             self.tmp_dir(),
         ] {
@@ -99,6 +108,9 @@ impl DataRoot {
     }
     pub fn dictionaries_dir(&self) -> PathBuf {
         self.path.join("dictionaries")
+    }
+    pub fn octagram_models_dir(&self) -> PathBuf {
+        self.path.join("octagram")
     }
     pub fn logs_dir(&self) -> PathBuf {
         self.path.join("logs")
@@ -118,6 +130,16 @@ impl DataRoot {
     pub fn dictionary_pack(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {
         self.checked_child(&self.dictionaries_dir(), dictionary_id)
             .map(|path| path.join("pack.yvp"))
+    }
+
+    pub fn octagram_model(&self, model_id: &str) -> Result<PathBuf, DataError> {
+        self.checked_child(&self.octagram_models_dir(), model_id)
+            .map(|path| path.join("model.gram"))
+    }
+
+    pub fn octagram_model_metadata(&self, model_id: &str) -> Result<PathBuf, DataError> {
+        self.checked_child(&self.octagram_models_dir(), model_id)
+            .map(|path| path.join("metadata.json"))
     }
 
     pub fn write_runtime_config(&self, config: &RuntimeConfig) -> Result<(), DataError> {

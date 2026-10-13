@@ -1,6 +1,7 @@
 import { useEffect, type ComponentType } from "react";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
 import HomeOutlinedIcon from "@mui/icons-material/HomeOutlined";
+import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
@@ -12,12 +13,14 @@ import { useSettings } from "./store";
 import { Toast } from "./components/Toast";
 import { OverviewPage } from "./sections/OverviewPage";
 import { DictionariesPage } from "./sections/DictionariesPage";
+import { OctagramPage } from "./sections/OctagramPage";
 import { UserPage } from "./sections/UserPage";
 import { SystemPage } from "./sections/SystemPage";
 
 const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label: string }[] = [
   { section: "overview", Icon: HomeOutlinedIcon, label: "输入配置" },
   { section: "dictionaries", Icon: LibraryBooksOutlinedIcon, label: "词典管理" },
+  { section: "octagram", Icon: HubOutlinedIcon, label: "搭配模型" },
   { section: "user", Icon: PersonOutlinedIcon, label: "用户词典" },
   { section: "system", Icon: SettingsOutlinedIcon, label: "系统设置" },
 ];
@@ -94,6 +97,7 @@ export function SettingsApp() {
 
 function renderSection(section: SettingsSection) {
   if (section === "dictionaries") return <DictionariesPage />;
+  if (section === "octagram") return <OctagramPage />;
   if (section === "user") return <UserPage />;
   if (section === "system") return <SystemPage />;
   return <OverviewPage />;

@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
+//! yivacy-server --validate-octagram <path.gram> [path.gram...]
 //! ```
 //!
 //! This process parses its command line, opens the engine service through
@@ -33,6 +34,8 @@ const EXIT_USAGE: u8 = 2;
 const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
+/// An Octagram grammar could not be validated.
+const EXIT_OCTAGRAM: u8 = 6;
 /// Stable per-user process mutex: all launch paths share one engine server.
 const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v4";
 
@@ -47,7 +50,14 @@ struct Options {
 }
 
 fn main() -> ExitCode {
-    let options = match parse(std::env::args().skip(1).collect()) {
+    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--validate-octagram")
+    {
+        return validate_octagram_arguments(&arguments[1..]);
+    }
+    let options = match parse(arguments) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{}", log_timestamp::timestamped(&message));
@@ -55,6 +65,29 @@ fn main() -> ExitCode {
         }
     };
     run(options)
+}
+
+fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
+    if paths.is_empty() {
+        eprintln!(
+            "{}",
+            log_timestamp::timestamped("--validate-octagram needs at least one .gram path")
+        );
+        return ExitCode::from(EXIT_USAGE);
+    }
+    for path in paths {
+        if let Err(error) = yivacy_engine::validate_octagram_file(path) {
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped(&format!(
+                    "Octagram model validation failed for {path} ({})",
+                    error.code().as_u32()
+                ))
+            );
+            return ExitCode::from(EXIT_OCTAGRAM);
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn parse(args: Vec<String>) -> Result<Options, String> {
@@ -186,6 +219,7 @@ fn run(options: Options) -> ExitCode {
                 server_options.log_level = config.log_level.clone();
                 backend_options.profile_id = config.profile_id;
                 backend_options.dictionary_ids = config.dictionary_ids;
+                backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.config_generation = config.generation;
                 backend_options.learning_enabled = config.learning_enabled;
                 backend_options.max_correction_edits = config.max_correction_edits;
@@ -250,4 +284,42 @@ fn run(_options: Options) -> ExitCode {
         log_timestamp::timestamped("yivacy-server: the engine listener requires a Windows host")
     );
     ExitCode::from(EXIT_USAGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE};
+    use std::process::ExitCode;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_GRAM: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn octagram_validation_mode_uses_engine_facade_and_rejects_bad_files() {
+        let path = std::env::temp_dir().join(format!(
+            "yivacy-server-validation-{}-{}.gram",
+            std::process::id(),
+            NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut valid = vec![0u8; 52];
+        const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+        valid[..FORMAT.len()].copy_from_slice(FORMAT);
+        valid[36..40].copy_from_slice(&2u32.to_le_bytes());
+        valid[40..44].copy_from_slice(&4i32.to_le_bytes());
+        valid[48..52].copy_from_slice(&1u32.to_le_bytes());
+        std::fs::write(&path, valid).expect("valid fixture should be written");
+
+        assert_eq!(
+            validate_octagram_arguments(&[path.to_string_lossy().into_owned()]),
+            ExitCode::SUCCESS
+        );
+
+        std::fs::write(&path, b"invalid grammar").expect("invalid fixture should be written");
+        assert_eq!(
+            validate_octagram_arguments(&[path.to_string_lossy().into_owned()]),
+            ExitCode::from(EXIT_OCTAGRAM)
+        );
+        assert_eq!(validate_octagram_arguments(&[]), ExitCode::from(EXIT_USAGE));
+        let _ = std::fs::remove_file(path);
+    }
 }

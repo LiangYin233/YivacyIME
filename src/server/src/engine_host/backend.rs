@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use yivacy_engine::{
     built_in_entries, load_dictionary_pack_for_profile, DataRoot, Engine, ErrorCode,
-    LearningSinkAdapter, LearningStore, MemoryDictionary, RuntimeConfig as StoredConfig,
-    YivacyError, RUNTIME_CONFIG_VERSION,
+    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
+    RuntimeConfig as StoredConfig, YivacyError, RUNTIME_CONFIG_VERSION,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
@@ -40,6 +40,8 @@ pub struct BackendOptions {
     pub data_dir: PathBuf,
     /// Installed dictionary ids to load on top of the built-in entries.
     pub dictionary_ids: Vec<String>,
+    /// Optional Octagram `.gram` model used for multi-word candidate reranking.
+    pub octagram_model_id: Option<String>,
     /// Generation of the settings runtime configuration this backend serves.
     pub config_generation: u64,
     pub learning_enabled: bool,
@@ -57,6 +59,7 @@ impl BackendOptions {
             pack: None,
             data_dir,
             dictionary_ids: Vec::new(),
+            octagram_model_id: None,
             config_generation: 0,
             learning_enabled: true,
             max_correction_edits: 1,
@@ -74,6 +77,8 @@ pub enum BackendError {
     DataLayout,
     /// A dictionary could not be verified and loaded; carries the stable code.
     Dictionary(u32),
+    /// An Octagram model could not be verified and loaded.
+    Octagram(u32),
 }
 
 impl fmt::Display for BackendError {
@@ -82,6 +87,7 @@ impl fmt::Display for BackendError {
             Self::DataRoot => write!(f, "the data directory is not usable"),
             Self::DataLayout => write!(f, "the data directory layout could not be created"),
             Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
+            Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
         }
     }
 }
@@ -109,8 +115,12 @@ impl Backend {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
         root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
         let dictionary = load_dictionary(&options, &root)?;
+        let octagram_model = load_octagram_model(&options, &root)?;
         let mut engine = Engine::with_dictionary(dictionary)
             .with_max_correction_edits(options.max_correction_edits);
+        if let Some(model) = octagram_model {
+            engine = engine.with_octagram_model(Arc::new(model));
+        }
         // The state keeps its own handle on the sink, so teardown can drain it.
         let learning = options
             .learning_enabled
@@ -171,11 +181,17 @@ impl Backend {
             Err(BackendError::Dictionary(code)) => return failure(code),
             Err(_) => return failure(error_code::INTERNAL),
         };
+        let octagram_model = match load_octagram_model(&options, &self.root) {
+            Ok(model) => model,
+            Err(BackendError::Octagram(code)) => return failure(code),
+            Err(_) => return failure(error_code::INTERNAL),
+        };
         let stored = StoredConfig {
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation,
-            profile_id: config.profile_id,
-            dictionary_ids: config.dictionary_ids,
+            profile_id: options.profile_id.clone(),
+            dictionary_ids: options.dictionary_ids.clone(),
+            octagram_model_id: options.octagram_model_id.clone(),
             learning_enabled: config.learning_enabled,
             max_correction_edits: config.max_correction_edits,
             log_level: config.log_level,
@@ -188,6 +204,9 @@ impl Backend {
         }
         let mut engine = Engine::with_dictionary(dictionary)
             .with_max_correction_edits(options.max_correction_edits);
+        if let Some(model) = octagram_model {
+            engine = engine.with_octagram_model(Arc::new(model));
+        }
         if options.learning_enabled {
             if let Some(sink) = &self.learning {
                 engine = engine.with_learning_sink(Arc::clone(sink));
@@ -295,6 +314,21 @@ fn load_dictionary(
 
 fn dictionary_error(failure: YivacyError) -> BackendError {
     BackendError::Dictionary(failure.code().as_u32())
+}
+
+fn load_octagram_model(
+    options: &BackendOptions,
+    root: &DataRoot,
+) -> Result<Option<OctagramModel>, BackendError> {
+    let Some(model_id) = &options.octagram_model_id else {
+        return Ok(None);
+    };
+    let path = root
+        .octagram_model(model_id)
+        .map_err(|_| BackendError::Octagram(ErrorCode::InvalidInput.as_u32()))?;
+    OctagramModel::open(path)
+        .map(Some)
+        .map_err(|failure| BackendError::Octagram(failure.code().as_u32()))
 }
 
 /// Opens the asynchronous learning store, or `None` when it is unavailable.

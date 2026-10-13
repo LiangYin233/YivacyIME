@@ -520,7 +520,63 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 
 这一层使用 Tauri 的 `invoke(command, arguments)` 和命名事件。下面是应用命令的参数/返回值或事件 payload；Tauri 负责自己的传输封装。候选快照、导航、操作和 viewport 使用 UI 分配的显示 revision；Rust 校验当前显示快照后，转发到来源 TSF 时映射回 Named Pipe revision，并使用上面的 kind/channel 包装。以下示例将来源 revision=3 映射为显示 revision=103。
 
-### settings_apply_runtime — WebView invoke -> Rust
+### settings_get_state — WebView invoke -> Rust
+
+参数为空，成功返回完整 `SettingsState`。Octagram 模型在 `octagram_models` 中单独列出；`enabled` 至多有一个为 true。
+
+```json
+{
+  "profile_id": "pinyin",
+  "learning_enabled": true,
+  "max_correction_edits": 1,
+  "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+  "log_level": "warn",
+  "dictionaries": [],
+  "octagram_models": [
+    {
+      "id": "import-1",
+      "name": "基础搭配",
+      "bytes": 2048,
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "enabled": true
+    }
+  ],
+  "user_entries": []
+}
+```
+
+### settings_import_octagram_model — WebView invoke -> Rust
+
+```json
+{
+  "path": "C:\\Models\\basic.gram"
+}
+```
+
+成功返回完整 `SettingsState`，新模型作为唯一活动模型，并记录名称、字节数和 SHA-256。
+
+### settings_set_octagram_model_enabled — WebView invoke -> Rust
+
+```json
+{
+  "id": "import-1",
+  "enabled": true
+}
+```
+
+成功返回完整 `SettingsState`；启用其他模型会切换活动模型，停用活动模型会清空选择。
+
+### settings_remove_octagram_model — WebView invoke -> Rust
+
+```json
+{
+  "id": "import-1"
+}
+```
+
+成功返回完整 `SettingsState`；移除活动模型会清空选择。若引擎正在运行，Rust 会先暂停引擎释放 mmap，再删除文件并恢复引擎。
+
+### settings_restart_engine — WebView invoke -> Rust
 
 参数：
 
@@ -530,7 +586,9 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
     "profile_id": "pinyin",
     "dictionary_ids": [],
     "learning_enabled": true,
-    "log_level": "warn"
+    "max_correction_edits": 1,
+    "log_level": "warn",
+    "octagram_model_id": "import-1"
   }
 }
 ```
@@ -539,9 +597,10 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 
 ```json
 {
-  "accepted": true,
-  "generation": 8,
-  "status": "ready"
+  "engine_build": "0.1.0",
+  "config_generation": 8,
+  "dictionary_size": 123,
+  "session_count": 0
 }
 ```
 

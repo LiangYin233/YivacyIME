@@ -43,6 +43,14 @@ export type DictionaryItem = {
   source: string;
 };
 
+export type OctagramModelItem = {
+  id: string;
+  name: string;
+  bytes: number;
+  sha256: string;
+  enabled: boolean;
+};
+
 export type UserEntry = { id: string; text: string; code: string; frequency: number; updated: string };
 
 export type EngineRuntimeStatus = {
@@ -59,7 +67,8 @@ export type SettingsState = {
   data_dir: string;
   log_level: string;
   dictionaries: DictionaryItem[];
+  octagram_models: OctagramModelItem[];
   user_entries: UserEntry[];
 };
 
-export type SettingsSection = "overview" | "dictionaries" | "user" | "system";
+export type SettingsSection = "overview" | "dictionaries" | "octagram" | "user" | "system";

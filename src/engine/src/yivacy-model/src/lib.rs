@@ -7,6 +7,9 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_profile::{InputProfile, PinyinGraph};
 use yivacy_types::{Candidate, CandidateSource, Segment, SegmentKind, YivacyError};
 
+mod octagram;
+pub use octagram::{validate_octagram_file, OctagramModel};
+
 /// Hard limit for the segmentation DAG emitted for one input.
 pub const MAX_SEGMENT_EDGES: usize = 256;
 /// Hard limit for exact entries expanded from one dictionary edge.
@@ -38,6 +41,8 @@ const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 
 /// Maximum number of context entries retained by one immutable model snapshot.
 pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
+/// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
+const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 256.0;
 /// Missing-context penalty used after unigram fallback.
 const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
 
@@ -453,6 +458,31 @@ pub fn beam_candidates_with_context(
     limit: usize,
     context: Option<&ContextModel>,
 ) -> Vec<Candidate> {
+    beam_candidates_with_models(dictionary, code, beam_width, limit, context, None)
+}
+
+/// Finds complete paths with Octagram collocation scores added during path expansion.
+///
+/// The model reranks multi-entry paths only. A single edge spanning the entire
+/// input remains a direct dictionary lookup and does not receive an Octagram score.
+pub fn beam_candidates_with_octagram(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    octagram: Option<&OctagramModel>,
+) -> Vec<Candidate> {
+    beam_candidates_with_models(dictionary, code, beam_width, limit, None, octagram)
+}
+
+fn beam_candidates_with_models(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    context: Option<&ContextModel>,
+    octagram: Option<&OctagramModel>,
+) -> Vec<Candidate> {
     if code.is_empty() || beam_width == 0 || limit == 0 {
         return Vec::new();
     }
@@ -487,6 +517,24 @@ pub fn beam_candidates_with_context(
                     let end = edge.end;
                     let mut text = path.text.clone();
                     text.push_str(&entry.text);
+                    let octagram_score = octagram
+                        .filter(|_| !(path.edge_count == 0 && end == chars.len()))
+                        .map_or(0, |model| {
+                            let context =
+                                match (path.previous_word.is_empty(), path.last_word.is_empty()) {
+                                    (true, true) => String::new(),
+                                    (true, false) => path.last_word.clone(),
+                                    (false, true) => path.previous_word.clone(),
+                                    (false, false) => {
+                                        format!("{}{}", path.previous_word, path.last_word)
+                                    }
+                                };
+                            octagram_score_q16(model.score(
+                                &context,
+                                &entry.text,
+                                end == chars.len(),
+                            ))
+                        });
                     beams[end].push(PartialPath {
                         text,
                         score_q16: path
@@ -495,6 +543,7 @@ pub fn beam_candidates_with_context(
                             .saturating_add(context.map_or(0, |model| {
                                 model.score_q16(&path.previous_word, &path.last_word, &entry.text)
                             }))
+                            .saturating_add(octagram_score)
                             .saturating_sub(if path.edge_count == 0 {
                                 0
                             } else {
@@ -534,6 +583,20 @@ pub fn beam_candidates_with_context(
         });
     }
     candidates
+}
+
+fn octagram_score_q16(score: f64) -> i32 {
+    let scaled = score * OCTAGRAM_Q16_PER_SCORE_POINT;
+    if scaled.is_nan() {
+        return 0;
+    }
+    if scaled >= f64::from(i32::MAX) {
+        return i32::MAX;
+    }
+    if scaled <= f64::from(i32::MIN) {
+        return i32::MIN;
+    }
+    scaled.round() as i32
 }
 
 /// Finds dictionary paths that use at least one configured adjacent-key correction.
@@ -742,4 +805,7 @@ fn weight_q16(weight: i32) -> i32 {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(model);
+}

@@ -9,6 +9,7 @@ const defaultSettings: SettingsState = {
   data_dir: "%LOCALAPPDATA%\\YivacyIME",
   log_level: "warn",
   dictionaries: [],
+  octagram_models: [],
   user_entries: [],
 };
 
@@ -140,6 +141,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             learning_enabled: settings.learning_enabled,
             max_correction_edits: settings.max_correction_edits,
             log_level: settings.log_level,
+            octagram_model_id: settings.octagram_models.find((item) => item.enabled)?.id ?? null,
           },
         },
         (message) => showToast(message, "error"),
@@ -152,7 +154,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [settings.profile_id, settings.dictionaries, settings.learning_enabled, settings.max_correction_edits, settings.log_level, refresh, showToast]);
+  }, [settings.profile_id, settings.dictionaries, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {

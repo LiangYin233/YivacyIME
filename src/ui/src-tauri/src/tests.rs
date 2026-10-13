@@ -440,6 +440,7 @@ macro_rules! yivacy_tests {
                 data_dir: "test-data".to_owned(),
                 log_level: "warn".to_owned(),
                 dictionaries: Vec::new(),
+                octagram_models: Vec::new(),
                 user_entries: Vec::new(),
             }))))
         }
@@ -537,6 +538,7 @@ macro_rules! yivacy_tests {
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
                         .map(|index| format!("import-{index}"))
                         .collect(),
+                    octagram_model_id: None,
                     learning_enabled: true,
                     max_correction_edits: 1,
                     log_level: "warn".to_owned(),
@@ -579,6 +581,167 @@ macro_rules! yivacy_tests {
             assert!(config.dictionary_ids.is_empty());
         }
     };
+    (octagram_management) => {
+        fn valid_octagram_gram() -> Vec<u8> {
+            let mut bytes = vec![0u8; 52];
+            const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+            bytes[..FORMAT.len()].copy_from_slice(FORMAT);
+            bytes[36..40].copy_from_slice(&2u32.to_le_bytes());
+            bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+            bytes[44..48].copy_from_slice(&0u32.to_le_bytes());
+            bytes[48..52].copy_from_slice(&1u32.to_le_bytes());
+            bytes
+        }
+
+        fn import_test_gram(
+            temporary: &TemporaryDataRoot,
+            settings: &SettingsStateStore,
+            name: &str,
+        ) -> SettingsState {
+            let source = temporary.path.join(name);
+            std::fs::write(&source, valid_octagram_gram())
+                .expect("test grammar should be written");
+            import_octagram_model_from_path(&temporary.root, settings, &source)
+                .expect("valid grammar should import")
+        }
+
+        #[test]
+        fn importing_octagram_validates_then_saves_metadata_and_enables_atomically() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("sample.gram");
+            let contents = valid_octagram_gram();
+            std::fs::write(&source, &contents).expect("source grammar should be written");
+
+            let updated = import_octagram_model_from_path(&temporary.root, &settings, &source)
+                .expect("valid grammar should import");
+
+            assert_eq!(updated.octagram_models.len(), 1);
+            let model = &updated.octagram_models[0];
+            assert_eq!(model.id, "import-1");
+            assert_eq!(model.name, "sample");
+            assert_eq!(model.bytes, contents.len() as u64);
+            assert!(model.enabled);
+            assert_eq!(model.sha256, format!("{:x}", Sha256::digest(&contents)));
+            let installed = temporary.root.octagram_model(&model.id).unwrap();
+            assert_eq!(std::fs::read(&installed).unwrap(), contents);
+            let config = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(config.octagram_model_id.as_deref(), Some("import-1"));
+            let restored =
+                discover_octagram_models(&temporary.root, config.octagram_model_id.as_deref());
+            assert_eq!(restored, updated.octagram_models);
+        }
+
+        #[test]
+        fn importing_invalid_octagram_keeps_state_and_disk_unchanged() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("invalid.gram");
+            std::fs::write(&source, b"not a grammar").expect("invalid source should be written");
+            let before = settings.get().unwrap();
+
+            assert!(import_octagram_model_from_path(&temporary.root, &settings, &source).is_err());
+
+            assert_eq!(
+                serde_json::to_value(settings.get().unwrap()).unwrap(),
+                serde_json::to_value(before).unwrap()
+            );
+            assert!(temporary.root.read_runtime_config().unwrap().is_none());
+            assert!(std::fs::read_dir(temporary.root.octagram_models_dir())
+                .unwrap()
+                .next()
+                .is_none());
+        }
+
+        #[test]
+        fn enabling_is_exclusive_disabling_clears_selection_and_delete_removes_active_model() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let first = import_test_gram(&temporary, &settings, "first.gram");
+            assert_eq!(first.octagram_models[0].id, "import-1");
+            let second = import_test_gram(&temporary, &settings, "second.gram");
+            assert_eq!(second.octagram_models.len(), 2);
+            assert!(second
+                .octagram_models
+                .iter()
+                .any(|model| model.id == "import-2" && model.enabled));
+            assert!(!second
+                .octagram_models
+                .iter()
+                .any(|model| model.id == "import-1" && model.enabled));
+
+            let enabled =
+                set_octagram_model_enabled_at(&temporary.root, &settings, "import-1", true)
+                    .expect("another model should become active");
+            assert_eq!(
+                enabled
+                    .octagram_models
+                    .iter()
+                    .filter(|model| model.enabled)
+                    .map(|model| model.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["import-1"]
+            );
+            assert_eq!(
+                temporary
+                    .root
+                    .read_runtime_config()
+                    .unwrap()
+                    .unwrap()
+                    .octagram_model_id
+                    .as_deref(),
+                Some("import-1")
+            );
+
+            let disabled =
+                set_octagram_model_enabled_at(&temporary.root, &settings, "import-1", false)
+                    .expect("active model should disable");
+            assert!(disabled.octagram_models.iter().all(|model| !model.enabled));
+            assert_eq!(
+                temporary
+                    .root
+                    .read_runtime_config()
+                    .unwrap()
+                    .unwrap()
+                    .octagram_model_id,
+                None
+            );
+
+            set_octagram_model_enabled_at(&temporary.root, &settings, "import-2", true)
+                .expect("second model should enable");
+            let target = temporary.root.octagram_model("import-2").unwrap();
+            let removed = remove_octagram_model(&temporary.root, &settings, "import-2")
+                .expect("active model should delete");
+            assert!(!target.parent().unwrap().exists());
+            assert_eq!(
+                temporary
+                    .root
+                    .read_runtime_config()
+                    .unwrap()
+                    .unwrap()
+                    .octagram_model_id,
+                None
+            );
+            assert_eq!(removed.octagram_models.len(), 1);
+            assert!(!removed.octagram_models[0].enabled);
+        }
+
+        #[test]
+        fn failed_octagram_config_write_rolls_back_installed_model() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("rollback.gram");
+            std::fs::write(&source, valid_octagram_gram())
+                .expect("source grammar should be written");
+            std::fs::create_dir(temporary.path.join("config.json"))
+                .expect("configuration target should block the atomic replacement");
+
+            assert!(import_octagram_model_from_path(&temporary.root, &settings, &source).is_err());
+
+            assert!(!temporary.root.octagram_models_dir().join("import-1").exists());
+            assert!(settings.get().unwrap().octagram_models.is_empty());
+        }
+    };
     (system_settings) => {
         #[test]
         fn system_settings_persist_learning_log_correction_and_dictionary_config() {
@@ -598,6 +761,7 @@ macro_rules! yivacy_tests {
                     enabled: false,
                     source: "test".to_owned(),
                 }],
+                octagram_models: Vec::new(),
                 user_entries: Vec::new(),
             };
 

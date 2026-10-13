@@ -1,212 +1,511 @@
-use super::{
-    abbreviation_candidates, beam_candidates, best_segments, correction_candidates_with_context,
-    exact_candidates, prefix_candidates, segment_edges, ContextModel, CORRECTION_EDIT_PENALTY_Q16,
-    MAX_CORRECTION_CANDIDATES,
-};
-use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-use yivacy_types::SegmentKind;
+macro_rules! yivacy_tests {
+    (model) => {
+        use super::{
+            abbreviation_candidates, beam_candidates, best_segments,
+            correction_candidates_with_context, exact_candidates, prefix_candidates, segment_edges,
+            ContextModel, CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES,
+        };
+        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_types::SegmentKind;
 
-#[test]
-fn candidate_order_and_scores_are_independent_of_insertion_order() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 10),
-        DictionaryEntry::new("树", "shu", 20),
-    ]);
-    let candidates = exact_candidates(&dictionary, "shu", 9);
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|value| value.text.as_str())
-            .collect::<Vec<_>>(),
-        ["树", "书"]
-    );
-    assert!(candidates[0].score_q16 > candidates[1].score_q16);
-    assert!(candidates[0].score_q16 < i32::MAX);
-}
+        #[test]
+        fn candidate_order_and_scores_are_independent_of_insertion_order() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("书", "shu", 10),
+                DictionaryEntry::new("树", "shu", 20),
+            ]);
+            let candidates = exact_candidates(&dictionary, "shu", 9);
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|value| value.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["树", "书"]
+            );
+            assert!(candidates[0].score_q16 > candidates[1].score_q16);
+            assert!(candidates[0].score_q16 < i32::MAX);
+        }
 
-#[test]
-fn abbreviation_lookup_returns_complete_dictionary_text() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
-    let candidates = abbreviation_candidates(&dictionary, "nh", 16);
-    assert_eq!(candidates[0].text, "你好");
-    assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
-    assert!(candidates[0].score_q16 < i32::MAX);
-}
+        #[test]
+        fn abbreviation_lookup_returns_complete_dictionary_text() {
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
+            let candidates = abbreviation_candidates(&dictionary, "nh", 16);
+            assert_eq!(candidates[0].text, "你好");
+            assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
+            assert!(candidates[0].score_q16 < i32::MAX);
+        }
 
-#[test]
-fn abbreviation_candidates_cover_mixed_and_pure_initial_paths_with_penalties() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天吃什么", "jintianchishenme", 100_000),
-        DictionaryEntry::new("当年也是", "dangnianyeshi", 100_000),
-    ]);
+        #[test]
+        fn abbreviation_candidates_cover_mixed_and_pure_initial_paths_with_penalties() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("今天吃什么", "jintianchishenme", 100_000),
+                DictionaryEntry::new("当年也是", "dangnianyeshi", 100_000),
+            ]);
 
-    let mixed = abbreviation_candidates(&dictionary, "jtchishenme", 16);
-    let mixed_candidate = mixed
-        .iter()
-        .find(|candidate| candidate.text == "今天吃什么")
-        .expect("mixed spelling should recall the sentence");
-    assert_eq!(mixed_candidate.code, "jtchishenme");
-    assert_eq!(mixed_candidate.annotation.as_deref(), Some("abbrev"));
+            let mixed = abbreviation_candidates(&dictionary, "jtchishenme", 16);
+            let mixed_candidate = mixed
+                .iter()
+                .find(|candidate| candidate.text == "今天吃什么")
+                .expect("mixed spelling should recall the sentence");
+            assert_eq!(mixed_candidate.code, "jtchishenme");
+            assert_eq!(mixed_candidate.annotation.as_deref(), Some("abbrev"));
 
-    let initials = abbreviation_candidates(&dictionary, "dnys", 16);
-    assert_eq!(initials[0].text, "当年也是");
-    assert_eq!(
-        initials[0].score_q16,
-        super::entry_score_q16(100_000, "当年也是") - 9 * super::SPELLING_OMISSION_PENALTY_Q16
-    );
-}
+            let initials = abbreviation_candidates(&dictionary, "dnys", 16);
+            assert_eq!(initials[0].text, "当年也是");
+            assert_eq!(
+                initials[0].score_q16,
+                super::entry_score_q16(100_000, "当年也是")
+                    - 9 * super::SPELLING_OMISSION_PENALTY_Q16
+            );
+        }
 
-#[test]
-fn unfinished_code_uses_bounded_prefix_recall_and_partial_segment() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 10),
-        DictionaryEntry::new("数", "shua", 20),
-    ]);
-    let candidates = prefix_candidates(&dictionary, "sh", 16);
-    assert_eq!(candidates[0].text, "数");
-    assert!(segment_edges(&dictionary, "sh")
-        .iter()
-        .any(|edge| { edge.kind == SegmentKind::Partial && edge.start == 0 && edge.end == 2 }));
-    assert_eq!(
-        best_segments(&dictionary, "sh").unwrap()[0].kind,
-        SegmentKind::Partial
-    );
-}
+        #[test]
+        fn unfinished_code_uses_bounded_prefix_recall_and_partial_segment() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("书", "shu", 10),
+                DictionaryEntry::new("数", "shua", 20),
+            ]);
+            let candidates = prefix_candidates(&dictionary, "sh", 16);
+            assert_eq!(candidates[0].text, "数");
+            assert!(segment_edges(&dictionary, "sh").iter().any(|edge| {
+                edge.kind == SegmentKind::Partial && edge.start == 0 && edge.end == 2
+            }));
+            assert_eq!(
+                best_segments(&dictionary, "sh").unwrap()[0].kind,
+                SegmentKind::Partial
+            );
+        }
 
-#[test]
-fn one_letter_initial_recall_only_returns_single_character_entries() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("我", "wo", 10),
-        DictionaryEntry::new("我们", "women", 100_000),
-        DictionaryEntry::new("哇", "wa", 20),
-        DictionaryEntry::new("哇的一声", "wadeyisheng", 200_000),
-    ]);
+        #[test]
+        fn one_letter_initial_recall_only_returns_single_character_entries() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("我", "wo", 10),
+                DictionaryEntry::new("我们", "women", 100_000),
+                DictionaryEntry::new("哇", "wa", 20),
+                DictionaryEntry::new("哇的一声", "wadeyisheng", 200_000),
+            ]);
 
-    let abbreviations = abbreviation_candidates(&dictionary, "w", 16);
-    assert!(abbreviations.iter().any(|candidate| candidate.text == "我"));
-    assert!(abbreviations
-        .iter()
-        .all(|candidate| candidate.text.chars().count() == 1));
+            let abbreviations = abbreviation_candidates(&dictionary, "w", 16);
+            assert!(abbreviations.iter().any(|candidate| candidate.text == "我"));
+            assert!(abbreviations
+                .iter()
+                .all(|candidate| candidate.text.chars().count() == 1));
 
-    let prefixes = prefix_candidates(&dictionary, "w", 16);
-    assert!(!prefixes.is_empty());
-    assert!(prefixes.iter().any(|candidate| candidate.text == "我"));
-    assert!(prefixes
-        .iter()
-        .all(|candidate| candidate.text.chars().count() == 1));
-}
+            let prefixes = prefix_candidates(&dictionary, "w", 16);
+            assert!(!prefixes.is_empty());
+            assert!(prefixes.iter().any(|candidate| candidate.text == "我"));
+            assert!(prefixes
+                .iter()
+                .all(|candidate| candidate.text.chars().count() == 1));
+        }
 
-#[test]
-fn beam_composes_complete_multi_entry_paths_with_stable_ties() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("词", "ci", 10),
-        DictionaryEntry::new("界", "jie", 20),
-        DictionaryEntry::new("借", "jie", 5),
-    ]);
-    let candidates = beam_candidates(&dictionary, "cijie", 8, 8);
-    assert_eq!(candidates[0].text, "词界");
-    assert!(candidates[0].score_q16 < i32::MAX);
-    assert!(candidates[0].score_q16 > i32::MIN);
-    assert_eq!(candidates[0].code, "cijie");
-    assert!(beam_candidates(&dictionary, "cij", 8, 8).is_empty());
-}
+        #[test]
+        fn beam_composes_complete_multi_entry_paths_with_stable_ties() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("词", "ci", 10),
+                DictionaryEntry::new("界", "jie", 20),
+                DictionaryEntry::new("借", "jie", 5),
+            ]);
+            let candidates = beam_candidates(&dictionary, "cijie", 8, 8);
+            assert_eq!(candidates[0].text, "词界");
+            assert!(candidates[0].score_q16 < i32::MAX);
+            assert!(candidates[0].score_q16 > i32::MIN);
+            assert_eq!(candidates[0].code, "cijie");
+            assert!(beam_candidates(&dictionary, "cij", 8, 8).is_empty());
+        }
 
-#[test]
-fn long_sentence_prefers_semantic_phrase_path_over_single_character_frequency() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天", "jintian", 501_272),
-        DictionaryEntry::new("今天是", "jintianshi", 208_995),
-        DictionaryEntry::new("是", "shi", 31_422_712),
-        DictionaryEntry::new("你", "ni", 1_422_192),
-        DictionaryEntry::new("你的", "nide", 502_307),
-        DictionaryEntry::new("的", "de", 76_938_354),
-        DictionaryEntry::new("进", "jin", 2_706_350),
-        DictionaryEntry::new("天", "tian", 6_797_499),
-    ]);
-    let candidates = beam_candidates(&dictionary, "jintianshinide", 64, 8);
-    assert_eq!(candidates[0].text, "今天是你的");
-}
+        #[test]
+        fn long_sentence_prefers_semantic_phrase_path_over_single_character_frequency() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("今天", "jintian", 501_272),
+                DictionaryEntry::new("今天是", "jintianshi", 208_995),
+                DictionaryEntry::new("是", "shi", 31_422_712),
+                DictionaryEntry::new("你", "ni", 1_422_192),
+                DictionaryEntry::new("你的", "nide", 502_307),
+                DictionaryEntry::new("的", "de", 76_938_354),
+                DictionaryEntry::new("进", "jin", 2_706_350),
+                DictionaryEntry::new("天", "tian", 6_797_499),
+            ]);
+            let candidates = beam_candidates(&dictionary, "jintianshinide", 64, 8);
+            assert_eq!(candidates[0].text, "今天是你的");
+        }
 
-#[test]
-fn context_model_falls_back_from_trigram_to_unknown() {
-    let model = ContextModel::new(
-        [("的".to_owned(), 12_000)],
-        [(("是".to_owned(), "你的".to_owned()), 24_000)],
-        [(
-            ("今天".to_owned(), "是".to_owned(), "你的".to_owned()),
-            48_000,
-        )],
-    );
-    assert_eq!(model.score_q16("今天", "是", "你的"), 48_000);
-    assert_eq!(model.score_q16("别的", "是", "你的"), 24_000);
-    assert_eq!(model.score_q16("别的", "别的", "的"), 12_000);
-    assert!(model.score_q16("别的", "别的", "未知") < 0);
-}
+        #[test]
+        fn context_model_falls_back_from_trigram_to_unknown() {
+            let model = ContextModel::new(
+                [("的".to_owned(), 12_000)],
+                [(("是".to_owned(), "你的".to_owned()), 24_000)],
+                [(
+                    ("今天".to_owned(), "是".to_owned(), "你的".to_owned()),
+                    48_000,
+                )],
+            );
+            assert_eq!(model.score_q16("今天", "是", "你的"), 48_000);
+            assert_eq!(model.score_q16("别的", "是", "你的"), 24_000);
+            assert_eq!(model.score_q16("别的", "别的", "的"), 12_000);
+            assert!(model.score_q16("别的", "别的", "未知") < 0);
+        }
 
-#[test]
-fn best_segments_prefers_exact_edges_and_keeps_raw_tail() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("词", "ci", 10),
-        DictionaryEntry::new("界", "jie", 10),
-    ]);
-    let segments = best_segments(&dictionary, "cijiex").unwrap();
-    assert_eq!(
-        segments
-            .iter()
-            .map(|segment| (segment.code.as_str(), segment.kind))
-            .collect::<Vec<_>>(),
-        vec![
-            ("ci", SegmentKind::Exact),
-            ("jie", SegmentKind::Exact),
-            ("x", SegmentKind::Raw)
-        ]
-    );
-}
+        #[test]
+        fn best_segments_prefers_exact_edges_and_keeps_raw_tail() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("词", "ci", 10),
+                DictionaryEntry::new("界", "jie", 10),
+            ]);
+            let segments = best_segments(&dictionary, "cijiex").unwrap();
+            assert_eq!(
+                segments
+                    .iter()
+                    .map(|segment| (segment.code.as_str(), segment.kind))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("ci", SegmentKind::Exact),
+                    ("jie", SegmentKind::Exact),
+                    ("x", SegmentKind::Raw)
+                ]
+            );
+        }
 
-#[test]
-fn correction_paths_obey_the_whole_input_edit_budget_and_fixed_penalty() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
+        #[test]
+        fn correction_paths_obey_the_whole_input_edit_budget_and_fixed_penalty() {
+            let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
 
-    assert!(correction_candidates_with_context(&dictionary, "dji", 64, 8, 0, None).is_empty());
-    assert!(correction_candidates_with_context(&dictionary, "dji", 64, 8, 1, None).is_empty());
-    let two_edits = correction_candidates_with_context(&dictionary, "dji", 64, 8, 2, None);
-    assert_eq!(two_edits.len(), 1);
-    assert_eq!(two_edits[0].text, "是");
-    assert_eq!(two_edits[0].annotation.as_deref(), Some("纠错"));
-    assert_eq!(two_edits[0].code, "dji");
-    assert_eq!(
-        two_edits[0].score_q16,
-        super::entry_score_q16(100, "是") - 2 * CORRECTION_EDIT_PENALTY_Q16
-    );
+            assert!(
+                correction_candidates_with_context(&dictionary, "dji", 64, 8, 0, None).is_empty()
+            );
+            assert!(
+                correction_candidates_with_context(&dictionary, "dji", 64, 8, 1, None).is_empty()
+            );
+            let two_edits = correction_candidates_with_context(&dictionary, "dji", 64, 8, 2, None);
+            assert_eq!(two_edits.len(), 1);
+            assert_eq!(two_edits[0].text, "是");
+            assert_eq!(two_edits[0].annotation.as_deref(), Some("纠错"));
+            assert_eq!(two_edits[0].code, "dji");
+            assert_eq!(
+                two_edits[0].score_q16,
+                super::entry_score_q16(100, "是") - 2 * CORRECTION_EDIT_PENALTY_Q16
+            );
 
-    let two_syllables = correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 2, None);
-    assert!(two_syllables
-        .iter()
-        .any(|candidate| candidate.text == "是是"));
-    assert!(
-        !correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 1, None)
-            .iter()
-            .any(|candidate| candidate.text == "是是")
-    );
-}
+            let two_syllables =
+                correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 2, None);
+            assert!(two_syllables
+                .iter()
+                .any(|candidate| candidate.text == "是是"));
+            assert!(
+                !correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 1, None)
+                    .iter()
+                    .any(|candidate| candidate.text == "是是")
+            );
+        }
 
-#[test]
-fn correction_candidate_limit_is_eight_and_exact_beam_order_stays_separate() {
-    let dictionary = MemoryDictionary::new(
-        (0..12).map(|index| DictionaryEntry::new(format!("候选{index}"), "shi", 100 - index)),
-    );
-    let exact = beam_candidates(&dictionary, "shi", 64, 64);
-    let corrected = correction_candidates_with_context(&dictionary, "sji", 64, 64, 1, None);
-    assert_eq!(exact[0].code, "shi");
-    assert_eq!(corrected.len(), MAX_CORRECTION_CANDIDATES);
-    assert!(corrected
-        .iter()
-        .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
-}
+        #[test]
+        fn correction_candidate_limit_is_eight_and_exact_beam_order_stays_separate() {
+            let dictionary = MemoryDictionary::new(
+                (0..12)
+                    .map(|index| DictionaryEntry::new(format!("候选{index}"), "shi", 100 - index)),
+            );
+            let exact = beam_candidates(&dictionary, "shi", 64, 64);
+            let corrected = correction_candidates_with_context(&dictionary, "sji", 64, 64, 1, None);
+            assert_eq!(exact[0].code, "shi");
+            assert_eq!(corrected.len(), MAX_CORRECTION_CANDIDATES);
+            assert!(corrected
+                .iter()
+                .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
+        }
 
-#[test]
-fn apostrophe_pinyin_paths_reach_the_canonical_dictionary_code() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
-    let candidates = beam_candidates(&dictionary, "xi'an", 64, 8);
-    assert_eq!(candidates[0].text, "西安");
+        #[test]
+        fn apostrophe_pinyin_paths_reach_the_canonical_dictionary_code() {
+            let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
+            let candidates = beam_candidates(&dictionary, "xi'an", 64, 8);
+            assert_eq!(candidates[0].text, "西安");
+        }
+    };
+    (octagram) => {
+        use super::super::{validate_octagram_file, OctagramModel};
+        use std::collections::{BTreeMap, HashSet, VecDeque};
+        use std::fs;
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+
+        static NEXT_GRAM_FILE: AtomicU64 = AtomicU64::new(0);
+
+        struct TempGram(PathBuf);
+
+        impl TempGram {
+            fn new(bytes: &[u8]) -> Self {
+                let id = NEXT_GRAM_FILE.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir()
+                    .join(format!("yivacy-octagram-{}-{id}.gram", std::process::id()));
+                fs::write(&path, bytes).expect("write temporary grammar fixture");
+                Self(path)
+            }
+
+            fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl Drop for TempGram {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+
+        #[derive(Default)]
+        struct TrieNode {
+            children: BTreeMap<u8, usize>,
+            value: Option<u32>,
+        }
+
+        fn fixture_model(entries: &[(&str, &str, u32)]) -> (TempGram, OctagramModel) {
+            let bytes = grammar_bytes(entries);
+            let file = TempGram::new(&bytes);
+            let model = OctagramModel::open(file.path()).expect("valid grammar fixture");
+            (file, model)
+        }
+
+        fn grammar_bytes(entries: &[(&str, &str, u32)]) -> Vec<u8> {
+            let encoded_entries = entries
+                .iter()
+                .map(|(context, word, value)| {
+                    let mut key = super::encode_unicode(context);
+                    key.extend(super::encode_unicode(word));
+                    (key, *value)
+                })
+                .collect::<Vec<_>>();
+            grammar_bytes_from_encoded(&encoded_entries)
+        }
+
+        fn grammar_bytes_from_encoded(entries: &[(Vec<u8>, u32)]) -> Vec<u8> {
+            let array = build_darts(entries);
+            let mut bytes = vec![0u8; 44];
+            const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+            bytes[..FORMAT.len()].copy_from_slice(FORMAT);
+            bytes[36..40].copy_from_slice(&(array.len() as u32).to_le_bytes());
+            bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+            for unit in array {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes
+        }
+
+        fn build_darts(entries: &[(Vec<u8>, u32)]) -> Vec<u32> {
+            let mut trie = vec![TrieNode::default()];
+            for (key, value) in entries {
+                let mut node = 0usize;
+                for &byte in key {
+                    let child = if let Some(child) = trie[node].children.get(&byte).copied() {
+                        child
+                    } else {
+                        let child = trie.len();
+                        trie.push(TrieNode::default());
+                        trie[node].children.insert(byte, child);
+                        child
+                    };
+                    node = child;
+                }
+                trie[node].value = Some(*value);
+            }
+
+            const MAX_TEST_UNITS: u32 = 1 << 20;
+            let mut array = vec![0u32; 1];
+            let mut occupied = HashSet::from([0u32]);
+            let mut queue = VecDeque::from([(0usize, 0u32, 0u8)]);
+            while let Some((trie_id, unit_id, label)) = queue.pop_front() {
+                let children = trie[trie_id]
+                    .children
+                    .iter()
+                    .map(|(byte, child)| (*byte, *child))
+                    .collect::<Vec<_>>();
+                let has_leaf = trie[trie_id].value.is_some();
+                let offset = (1..MAX_TEST_UNITS)
+                    .find(|offset| {
+                        let base = unit_id ^ offset;
+                        let mut targets =
+                            Vec::with_capacity(children.len() + usize::from(has_leaf));
+                        if has_leaf {
+                            targets.push(base);
+                        }
+                        targets.extend(children.iter().map(|(byte, _)| base ^ u32::from(*byte)));
+                        targets.iter().all(|target| {
+                            *target > 0 && *target < MAX_TEST_UNITS && !occupied.contains(target)
+                        })
+                    })
+                    .expect("choose non-colliding test double-array offset");
+                let base = unit_id ^ offset;
+                for (byte, child_id) in children {
+                    let child_unit_id = base ^ u32::from(byte);
+                    occupied.insert(child_unit_id);
+                    queue.push_back((child_id, child_unit_id, byte));
+                }
+                if has_leaf {
+                    occupied.insert(base);
+                }
+                let required = if has_leaf {
+                    base
+                } else {
+                    children_max_target(unit_id, offset, &trie[trie_id].children)
+                };
+                let required = usize::try_from(required).expect("test unit index fits usize");
+                if array.len() <= required {
+                    array.resize(required + 1, 0);
+                }
+                let unit = (offset << 10) | (u32::from(has_leaf) << 8) | u32::from(label);
+                array[unit_id as usize] = unit;
+                if let Some(value) = trie[trie_id].value {
+                    array[base as usize] = value & 0x7fff_ffff;
+                }
+                for (byte, child_id) in &trie[trie_id].children {
+                    let child_unit_id = base ^ u32::from(*byte);
+                    let required =
+                        usize::try_from(child_unit_id).expect("test unit index fits usize");
+                    if array.len() <= required {
+                        array.resize(required + 1, 0);
+                    }
+                    let _ = child_id;
+                }
+            }
+            array
+        }
+
+        fn children_max_target(unit_id: u32, offset: u32, children: &BTreeMap<u8, usize>) -> u32 {
+            children
+                .keys()
+                .map(|byte| unit_id ^ offset ^ u32::from(*byte))
+                .max()
+                .unwrap_or(unit_id)
+        }
+
+        #[test]
+        fn octagram_encoding_covers_ascii_nul_cjk_escape_and_general_unicode() {
+            assert_eq!(super::encode_unicode("abc"), b"abc");
+            assert_eq!(super::encode_unicode("\0"), [0xe0]);
+            assert_eq!(super::encode_unicode("中"), [0x8e, 0x2d]);
+            assert_eq!(super::encode_unicode("一"), [0xe1, 0x8e]);
+            assert_eq!(super::encode_unicode("Ā"), [0xe2, 0x90, 0x80]);
+            assert_eq!(super::encode_unicode("😀"), [0xe3, 0xbe, 0xe0, 0x80]);
+        }
+
+        #[test]
+        fn darts_query_scores_strong_weak_missing_and_whole_query_collocations() {
+            let (_file, strong) = fixture_model(&[("甲", "乙丙", 300_000)]);
+            assert_eq!(strong.score("甲", "乙丙", false), 18.0);
+
+            let (_file, weak) = fixture_model(&[("乙", "丙", 300_000)]);
+            assert_eq!(weak.score("甲乙", "丙", false), 6.0);
+
+            let (_file, whole) = fixture_model(&[("甲", "乙", 200_000)]);
+            assert_eq!(whole.score("甲", "乙", false), 8.0);
+
+            let (_file, missing) = fixture_model(&[("甲", "乙", 1_000)]);
+            assert_eq!(missing.score("别", "乙", false), -12.0);
+        }
+
+        #[test]
+        fn query_uses_context_suffix_candidate_prefix_and_highest_score() {
+            let (_file, model) = fixture_model(&[("乙丙", "丁", 300_000), ("丙", "丁", 300_000)]);
+            // The full two-character context suffix has a normal -12 penalty;
+            // the shorter suffix is weak and cannot replace the higher score.
+            assert_eq!(model.score("甲乙丙", "丁戊己", false), 18.0);
+
+            let (_file, prefix) = fixture_model(&[("甲", "乙丙", 70_000)]);
+            assert_eq!(prefix.score("甲", "乙丙丁", false), -5.0);
+        }
+
+        #[test]
+        fn rear_marker_adds_its_penalty_and_empty_context_keeps_default_score() {
+            let (_file, model) = fixture_model(&[("乙", "$", 300_000)]);
+            assert_eq!(model.score("甲", "乙", true), 12.0);
+            assert_eq!(model.score("", "乙", true), -12.0);
+            assert_eq!(model.score("甲", "乙丙丁戊", true), -12.0);
+        }
+
+        #[test]
+        fn multi_entry_paths_use_two_prior_words_and_add_fixed_q16_scores() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲", "a", 100),
+                DictionaryEntry::new("乙", "b", 100),
+                DictionaryEntry::new("丙", "c", 100),
+                DictionaryEntry::new("丁", "d", 100),
+            ]);
+            let (_file, model) = fixture_model(&[("乙丙", "丁", 520_000)]);
+            let baseline = super::super::beam_candidates(&dictionary, "abcd", 8, 8);
+            let scored = super::super::beam_candidates_with_octagram(
+                &dictionary,
+                "abcd",
+                8,
+                8,
+                Some(&model),
+            );
+            assert_eq!(scored[0].text, "甲乙丙丁");
+            assert_eq!(
+                scored[0].score_q16,
+                baseline[0].score_q16 + 1_024,
+                "three default -12 scores and a +28 match net +4 points"
+            );
+        }
+
+        #[test]
+        fn octagram_q16_conversion_rounds_and_saturates() {
+            let convert = super::super::octagram_score_q16;
+            assert_eq!(convert(1.5), 384);
+            assert_eq!(convert(-1.5), -384);
+            assert_eq!(convert(0.5), 128);
+            assert_eq!(convert(f64::NAN), 0);
+            assert_eq!(convert(f64::INFINITY), i32::MAX);
+            assert_eq!(convert(f64::NEG_INFINITY), i32::MIN);
+        }
+
+        #[test]
+        fn invalid_metadata_truncation_offsets_and_darts_reads_are_rejected_or_bounded() {
+            let truncated = TempGram::new(b"Rime::Grammar/1.0");
+            assert_eq!(
+                OctagramModel::open(truncated.path()).unwrap_err().code(),
+                yivacy_types::ErrorCode::CorruptPack
+            );
+
+            let mut invalid_format = grammar_bytes(&[("甲", "乙", 100_000)]);
+            const FORMAT_V2: &[u8] = b"Rime::Grammar/2.0";
+            invalid_format[..FORMAT_V2.len()].copy_from_slice(FORMAT_V2);
+            let invalid_format = TempGram::new(&invalid_format);
+            assert_eq!(
+                validate_octagram_file(invalid_format.path())
+                    .unwrap_err()
+                    .code(),
+                yivacy_types::ErrorCode::UnsupportedPack
+            );
+
+            let mut bad_offset = grammar_bytes(&[("甲", "乙", 100_000)]);
+            bad_offset[40..44].copy_from_slice(&i32::MAX.to_le_bytes());
+            let bad_offset = TempGram::new(&bad_offset);
+            assert_eq!(
+                OctagramModel::open(bad_offset.path()).unwrap_err().code(),
+                yivacy_types::ErrorCode::CorruptPack
+            );
+
+            let mut bad_size = grammar_bytes(&[("甲", "乙", 100_000)]);
+            bad_size[36..40].copy_from_slice(&u32::MAX.to_le_bytes());
+            let bad_size = TempGram::new(&bad_size);
+            assert_eq!(
+                OctagramModel::open(bad_size.path()).unwrap_err().code(),
+                yivacy_types::ErrorCode::CorruptPack
+            );
+
+            let mut damaged_array = grammar_bytes_from_encoded(&[]);
+            let mut units = vec![0u32; 181];
+            units[0] = 1 << 10;
+            units[180] = (0x1f_ffff << 10) | 0xb5;
+            damaged_array[36..40].copy_from_slice(&(units.len() as u32).to_le_bytes());
+            damaged_array.truncate(44);
+            for unit in units {
+                damaged_array.extend_from_slice(&unit.to_le_bytes());
+            }
+            let damaged_array = TempGram::new(&damaged_array);
+            let model =
+                OctagramModel::open(damaged_array.path()).expect("root transition is valid");
+            assert_eq!(model.score("甲", "乙", false), -12.0);
+        }
+    };
 }

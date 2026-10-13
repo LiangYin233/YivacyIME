@@ -102,6 +102,20 @@ struct DictionaryItem {
     source: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct OctagramModelItem {
+    id: String,
+    name: String,
+    bytes: u64,
+    sha256: String,
+    enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct OctagramMetadata {
+    name: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct UserEntry {
     id: String,
@@ -119,7 +133,32 @@ struct SettingsState {
     data_dir: String,
     log_level: String,
     dictionaries: Vec<DictionaryItem>,
+    octagram_models: Vec<OctagramModelItem>,
     user_entries: Vec<UserEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct SettingsRuntimeRequest {
+    profile_id: String,
+    dictionary_ids: Vec<String>,
+    #[serde(default)]
+    octagram_model_id: Option<String>,
+    learning_enabled: bool,
+    max_correction_edits: u8,
+    log_level: String,
+}
+
+impl SettingsRuntimeRequest {
+    fn validate(&self) -> Result<(), yivacy_ipc::ProtocolErrorCode> {
+        RuntimeConfig {
+            profile_id: self.profile_id.clone(),
+            dictionary_ids: self.dictionary_ids.clone(),
+            learning_enabled: self.learning_enabled,
+            max_correction_edits: self.max_correction_edits,
+            log_level: self.log_level.clone(),
+        }
+        .validate()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -165,6 +204,7 @@ fn default_settings() -> SettingsState {
         .flatten()
         .unwrap_or_default();
     let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
+    let octagram_models = discover_octagram_models(&root, config.octagram_model_id.as_deref());
     SettingsState {
         profile_id: config.profile_id,
         learning_enabled: config.learning_enabled,
@@ -172,6 +212,7 @@ fn default_settings() -> SettingsState {
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level,
         dictionaries,
+        octagram_models,
         user_entries: Vec::new(),
     }
 }
@@ -223,6 +264,115 @@ fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Ve
     }
     dictionaries.sort_by(|left, right| left.id.cmp(&right.id));
     dictionaries
+}
+
+fn discover_octagram_models(root: &DataRoot, active_id: Option<&str>) -> Vec<OctagramModelItem> {
+    let Ok(entries) = std::fs::read_dir(root.octagram_models_dir()) else {
+        return Vec::new();
+    };
+    let mut models = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !id.starts_with("import-") {
+            continue;
+        }
+        let Ok(model_path) = root.octagram_model(id) else {
+            continue;
+        };
+        if validate_octagram_file(&model_path).is_err() {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&model_path) else {
+            continue;
+        };
+        let name = root
+            .octagram_model_metadata(id)
+            .ok()
+            .and_then(|metadata_path| std::fs::read(metadata_path).ok())
+            .and_then(|bytes| serde_json::from_slice::<OctagramMetadata>(&bytes).ok())
+            .map(|metadata| metadata.name)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.trim_start_matches("import-").to_owned());
+        let Ok(sha256) = sha256_file_hex(&model_path) else {
+            continue;
+        };
+        models.push(OctagramModelItem {
+            id: id.to_owned(),
+            name,
+            bytes: metadata.len(),
+            sha256,
+            enabled: active_id == Some(id),
+        });
+    }
+    models.sort_by(|left, right| left.id.cmp(&right.id));
+    models
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+#[cfg(not(test))]
+fn validate_octagram_file(path: &Path) -> Result<(), UiError> {
+    let server_path = engine_server_path()?;
+    let mut command = std::process::Command::new(server_path);
+    command.arg("--validate-octagram").arg(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command
+        .output()
+        .map_err(|_| UiError::new("octagram_validator_unavailable"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(UiError::new("invalid_octagram_model"))
+    }
+}
+
+#[cfg(test)]
+fn validate_octagram_file(path: &Path) -> Result<(), UiError> {
+    // Settings tests use a small fixture check so the candidate-window test
+    // binary does not link the engine. Production validation runs in
+    // yivacy-server through the engine facade.
+    let bytes = std::fs::read(path).map_err(|_| UiError::new("invalid_octagram_model"))?;
+    const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+    if bytes.len() == 52
+        && bytes.get(..FORMAT.len()) == Some(FORMAT)
+        && bytes.get(36..40) == Some(&2u32.to_le_bytes())
+        && bytes.get(40..44) == Some(&4i32.to_le_bytes())
+        && bytes.get(44..48) == Some(&0u32.to_le_bytes())
+        && bytes.get(48..52) == Some(&1u32.to_le_bytes())
+    {
+        Ok(())
+    } else {
+        Err(UiError::new("invalid_octagram_model"))
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -383,7 +533,7 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
 
 fn restart_engine(
     settings: &SettingsStateStore,
-    request: RuntimeConfig,
+    request: SettingsRuntimeRequest,
 ) -> Result<EngineStatus, UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
@@ -402,6 +552,12 @@ fn restart_engine(
             .any(|dictionary| dictionary.id == id.as_str())
     }) {
         return Err(UiError::new("runtime_dictionary_unavailable"));
+    }
+    if let Some(id) = request.octagram_model_id.as_deref() {
+        let model = root
+            .octagram_model(id)
+            .map_err(|_| UiError::new("runtime_octagram_unavailable"))?;
+        validate_octagram_file(&model).map_err(|_| UiError::new("runtime_octagram_unavailable"))?;
     }
     let engine_status = match query_engine_status() {
         Ok(status) => Some(status),
@@ -424,6 +580,7 @@ fn restart_engine(
         generation,
         profile_id: request.profile_id.clone(),
         dictionary_ids: request.dictionary_ids.clone(),
+        octagram_model_id: request.octagram_model_id.clone(),
         learning_enabled: request.learning_enabled,
         max_correction_edits: request.max_correction_edits,
         log_level: request.log_level.clone(),
@@ -435,6 +592,9 @@ fn restart_engine(
         state.learning_enabled = request.learning_enabled;
         state.max_correction_edits = request.max_correction_edits;
         state.log_level = request.log_level;
+        for model in &mut state.octagram_models {
+            model.enabled = request.octagram_model_id.as_deref() == Some(model.id.as_str());
+        }
         for dictionary in &mut state.dictionaries {
             dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id);
         }
@@ -506,7 +666,7 @@ async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
 #[tauri::command]
 async fn settings_restart_engine(
     settings: State<'_, SettingsStateStore>,
-    request: RuntimeConfig,
+    request: SettingsRuntimeRequest,
 ) -> Result<EngineStatus, UiError> {
     let settings = settings.inner().clone();
     tauri::async_runtime::spawn_blocking(move || restart_engine(&settings, request))
@@ -525,6 +685,15 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         .generation
         .checked_add(1)
         .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
+    let enabled_octagram_models = state
+        .octagram_models
+        .iter()
+        .filter(|model| model.enabled)
+        .map(|model| model.id.clone())
+        .collect::<Vec<_>>();
+    if enabled_octagram_models.len() > 1 {
+        return Err(UiError::new("multiple_octagram_models_enabled"));
+    }
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
@@ -535,6 +704,7 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
             .filter(|dictionary| dictionary.enabled && dictionary.id.starts_with("import-"))
             .map(|dictionary| dictionary.id.clone())
             .collect(),
+        octagram_model_id: enabled_octagram_models.into_iter().next(),
         learning_enabled: state.learning_enabled,
         max_correction_edits: state.max_correction_edits,
         log_level: state.log_level.clone(),
@@ -620,6 +790,280 @@ fn settings_set_dictionary_enabled(
         dictionary.enabled = enabled;
         Ok(())
     })
+}
+
+#[tauri::command]
+async fn settings_set_octagram_model_enabled(
+    settings: State<'_, SettingsStateStore>,
+    id: String,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || {
+        set_octagram_model_enabled_at(&root, &settings, &id, enabled)
+    })
+    .await
+    .map_err(|_| UiError::new("octagram_enable_task_failed"))?
+}
+
+fn set_octagram_model_enabled_at(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+    id: &str,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    settings.update_runtime(root, |state| {
+        if !state.octagram_models.iter().any(|model| model.id == id) {
+            return Err(UiError::new("octagram_model_not_found"));
+        }
+        if enabled {
+            let model_path = root
+                .octagram_model(id)
+                .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
+            validate_octagram_file(&model_path)?;
+            for model in &mut state.octagram_models {
+                model.enabled = model.id == id;
+            }
+        } else if let Some(model) = state
+            .octagram_models
+            .iter_mut()
+            .find(|model| model.id == id)
+        {
+            model.enabled = false;
+        }
+        Ok(())
+    })
+}
+
+const MAX_OCTAGRAM_GRAM_BYTES: u64 = u32::MAX as u64;
+
+#[tauri::command]
+async fn settings_import_octagram_model(
+    settings: State<'_, SettingsStateStore>,
+    path: String,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || {
+        import_octagram_model_from_path(&root, &settings, Path::new(&path))
+    })
+    .await
+    .map_err(|_| UiError::new("octagram_import_task_failed"))?
+}
+
+fn import_octagram_model_from_path(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+    source_path: &Path,
+) -> Result<SettingsState, UiError> {
+    let source_file_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|_| {
+            source_path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("gram"))
+        })
+        .ok_or_else(|| UiError::new("invalid_octagram_file"))?
+        .to_owned();
+    let metadata =
+        std::fs::metadata(source_path).map_err(|_| UiError::new("octagram_file_unavailable"))?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_OCTAGRAM_GRAM_BYTES {
+        return Err(UiError::new("octagram_file_too_large"));
+    }
+    validate_octagram_file(source_path)?;
+    let name = Path::new(&source_file_name)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("Octagram")
+        .to_owned();
+
+    let _operation = ENGINE_LIFECYCLE_LOCK
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    let mut settings_state = settings.0.lock().map_err(|_| UiError::new("state_lock"))?;
+    let original_state = settings_state.get_or_insert_with(default_settings).clone();
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    let mut runtime_config = root
+        .read_runtime_config()
+        .map_err(|_| UiError::new("octagram_config_read_failed"))?
+        .unwrap_or_default();
+
+    let mut serial = 1u64;
+    let (id, target) = loop {
+        let candidate_id = format!("import-{serial}");
+        let candidate_target = root
+            .octagram_model(&candidate_id)
+            .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
+        if !candidate_target
+            .parent()
+            .is_some_and(|directory| directory.exists())
+            && runtime_config.octagram_model_id.as_deref() != Some(candidate_id.as_str())
+        {
+            break (candidate_id, candidate_target);
+        }
+        serial = serial.saturating_add(1);
+        if serial > 1_000_000 {
+            return Err(UiError::new("octagram_model_limit_reached"));
+        }
+    };
+
+    let install_result = (|| {
+        copy_file_atomic(source_path, &target)
+            .map_err(|_| UiError::new("octagram_write_failed"))?;
+        validate_octagram_file(&target)?;
+        let installed_metadata =
+            std::fs::metadata(&target).map_err(|_| UiError::new("octagram_write_failed"))?;
+        let sha256 = sha256_file_hex(&target).map_err(|_| UiError::new("octagram_hash_failed"))?;
+        let metadata_path = root
+            .octagram_model_metadata(&id)
+            .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
+        let metadata_bytes = serde_json::to_vec(&OctagramMetadata { name: name.clone() })
+            .map_err(|_| UiError::new("octagram_metadata_failed"))?;
+        host_file::write_atomic(&metadata_path, &metadata_bytes)
+            .map_err(|_| UiError::new("octagram_metadata_failed"))?;
+
+        runtime_config.octagram_model_id = Some(id.clone());
+        root.write_runtime_config(&runtime_config)
+            .map_err(|_| UiError::new("octagram_config_write_failed"))?;
+
+        let mut next_state = original_state.clone();
+        for model in &mut next_state.octagram_models {
+            model.enabled = false;
+        }
+        let item = OctagramModelItem {
+            id: id.clone(),
+            name: name.clone(),
+            bytes: installed_metadata.len(),
+            sha256,
+            enabled: true,
+        };
+        if let Some(existing) = next_state
+            .octagram_models
+            .iter_mut()
+            .find(|model| model.id == id)
+        {
+            *existing = item;
+        } else {
+            next_state.octagram_models.push(item);
+        }
+        *settings_state = Some(next_state.clone());
+        Ok(next_state)
+    })();
+
+    match install_result {
+        Ok(updated) => Ok(updated),
+        Err(error) => {
+            if let Some(directory) = target.parent() {
+                let _ = std::fs::remove_dir_all(directory);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn copy_file_atomic(source: &Path, target: &Path) -> Result<(), std::io::Error> {
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing target parent")
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(
+        ".model.gram.{}.{}.tmp",
+        std::process::id(),
+        sequence
+    ));
+    let result = (|| {
+        let mut input = std::fs::File::open(source)?;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.flush()?;
+        output.sync_all()?;
+        drop(output);
+        std::fs::rename(&temporary, target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[tauri::command]
+async fn settings_remove_octagram_model(
+    settings: State<'_, SettingsStateStore>,
+    id: String,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || remove_octagram_model(&root, &settings, &id))
+        .await
+        .map_err(|_| UiError::new("octagram_remove_task_failed"))?
+}
+
+fn remove_octagram_model(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+    id: &str,
+) -> Result<SettingsState, UiError> {
+    if !id.starts_with("import-") {
+        return Err(UiError::new("invalid_octagram_model_id"));
+    }
+    with_engine_paused(root, |root| {
+        remove_octagram_model_paused(root, settings, id)
+    })
+}
+
+fn remove_octagram_model_paused(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+    id: &str,
+) -> Result<SettingsState, UiError> {
+    let mut settings_state = settings.0.lock().map_err(|_| UiError::new("state_lock"))?;
+    let current_state = settings_state.get_or_insert_with(default_settings);
+    if !current_state
+        .octagram_models
+        .iter()
+        .any(|model| model.id == id)
+    {
+        return Err(UiError::new("octagram_model_not_found"));
+    }
+    let mut next_state = current_state.clone();
+    next_state.octagram_models.retain(|model| model.id != id);
+    let target = root
+        .octagram_model(id)
+        .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
+    let mut runtime_config = root
+        .read_runtime_config()
+        .map_err(|_| UiError::new("octagram_config_read_failed"))?
+        .unwrap_or_default();
+    let original_config = runtime_config.clone();
+    if runtime_config.octagram_model_id.as_deref() == Some(id) {
+        runtime_config.octagram_model_id = None;
+        root.write_runtime_config(&runtime_config)
+            .map_err(|_| UiError::new("octagram_config_write_failed"))?;
+    }
+
+    if let Some(directory) = target.parent().filter(|directory| directory.exists()) {
+        if std::fs::remove_dir_all(directory).is_err() {
+            if runtime_config != original_config {
+                let _ = root.write_runtime_config(&original_config);
+            }
+            return Err(UiError::new("octagram_remove_failed"));
+        }
+    }
+    *settings_state = Some(next_state.clone());
+    Ok(next_state)
 }
 
 const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
@@ -1167,8 +1611,11 @@ fn main() {
             settings_set_max_correction_edits,
             settings_set_log_level,
             settings_set_dictionary_enabled,
+            settings_set_octagram_model_enabled,
             settings_import_dictionary,
+            settings_import_octagram_model,
             settings_remove_dictionary,
+            settings_remove_octagram_model,
             settings_delete_user_entry,
             settings_reset_user_data,
             open_settings
@@ -1279,5 +1726,6 @@ mod tests {
     include!("tests.rs");
     yivacy_tests!(candidate_window);
     yivacy_tests!(dictionary_management);
+    yivacy_tests!(octagram_management);
     yivacy_tests!(system_settings);
 }

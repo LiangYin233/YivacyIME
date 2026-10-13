@@ -1,5 +1,43 @@
 use super::{log_level_value, LogSeverity, Logger, ServerOptions};
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
+
+fn temporary_log_path() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "yivacy-server-log-{}-{}.log",
+        std::process::id(),
+        NEXT_LOG.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[test]
+fn file_logging_emits_one_copy_and_leaves_redirected_stdout_empty() {
+    let path = temporary_log_path();
+    let logger = Logger::new(Some(path.clone()), "info");
+    let mut console = Vec::new();
+    logger.write_line("one event", &mut console);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one event\n");
+    assert!(console.is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn file_logging_falls_back_to_stdout_when_the_file_is_unavailable() {
+    let logger = Logger::new(Some(temporary_log_path().join("server.log")), "info");
+    let mut console = Vec::new();
+    logger.write_line("fallback event", &mut console);
+    assert_eq!(console, b"fallback event\n");
+}
+
+#[test]
+fn console_logging_emits_one_copy_when_no_file_is_configured() {
+    let logger = Logger::new(None, "info");
+    let mut console = Vec::new();
+    logger.write_line("console event", &mut console);
+    assert_eq!(console, b"console event\n");
+}
 
 #[test]
 fn server_options_default_to_the_engine_named_pipe() {

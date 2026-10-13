@@ -414,6 +414,19 @@ macro_rules! yivacy_tests {
         use super::{candidate_window_height, candidate_window_width};
 
         #[test]
+        fn candidate_window_is_not_focusable_and_hidden_settings_do_not_take_initial_focus() {
+            let config: tauri::Config =
+                serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+            let candidate = config.app.windows.iter()
+                .find(|window| window.label == "candidate").unwrap();
+            assert!(!candidate.focus);
+            assert!(!candidate.focusable);
+            let settings = config.app.windows.iter()
+                .find(|window| window.label == "settings").unwrap();
+            assert!(!settings.focus);
+        }
+
+        #[test]
         fn candidate_window_width_includes_shadow_padding_with_both_bounds() {
             assert_eq!(candidate_window_width(0), 320);
             assert_eq!(candidate_window_width(320), 320);

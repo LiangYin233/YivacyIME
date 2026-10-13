@@ -24,6 +24,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "focus": false,
+        "focusable": false,
         "resizable": false,
         "shadow": false
       },
@@ -40,7 +41,7 @@
         "decorations": true,
         "transparent": true,
         "skipTaskbar": false,
-        "focus": true
+        "focus": false
       }
     ],
     "security": {

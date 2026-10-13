@@ -1465,7 +1465,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .unwrap_or(false);
                 if cleared {
                     if let Some(window) = target.get_webview_window("candidate") {
-                        let _ = window.hide();
+                        let _ = set_candidate_window_visible(&window, false);
                     }
                 }
             });
@@ -1535,7 +1535,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .unwrap_or(false);
                 if cleared {
                     if let Some(window) = target.get_webview_window("candidate") {
-                        let _ = window.hide();
+                        let _ = set_candidate_window_visible(&window, false);
                     }
                 }
             });
@@ -1577,6 +1577,37 @@ fn set_candidate_snapshot_inner(
     render_candidate_snapshot(app, &snapshot)
 }
 
+/// Controls the candidate surface while keeping keyboard focus in the host.
+fn set_candidate_window_visible(window: &WebviewWindow, visible: bool) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+
+        let handle = window.hwnd()?;
+        // Use native calls for both transitions: Tao's visibility cache is not
+        // updated by ShowWindow, so mixing a native show with Tauri hide can
+        // leave the surface on screen. Its focus=false flag only covers creation.
+        // SAFETY: Tauri owns this live HWND and visibility changes run on the
+        // window thread. ShowWindow's result reports prior visibility, not failure.
+        unsafe {
+            let _ = ShowWindow(
+                HWND(handle.0),
+                if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
+            );
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        if visible {
+            window.show()
+        } else {
+            window.hide()
+        }
+    }
+}
+
 fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> Result<(), UiError> {
     let window = app
         .get_webview_window("candidate")
@@ -1590,14 +1621,12 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     // Visibility is an explicit surface instruction. Empty candidate pages
     // remain visible while the composition is active.
     if snapshot.visible {
-        window
-            .show()
+        set_candidate_window_visible(&window, true)
             .map_err(|_| UiError::new("candidate_show_failed"))?;
     } else {
         // Ended views may carry an empty screen anchor. Keep the original
         // event-before-hide order while avoiding any relocation of the window.
-        window
-            .hide()
+        set_candidate_window_visible(&window, false)
             .map_err(|_| UiError::new("candidate_hide_failed"))?;
     }
     Ok(())
@@ -1640,13 +1669,14 @@ fn main() {
         ])
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("candidate") {
+                window.set_focusable(preview_mode)?;
                 window.set_decorations(false)?;
                 window.set_always_on_top(true)?;
                 let candidate_window = window.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        let _ = candidate_window.hide();
+                        let _ = set_candidate_window_visible(&candidate_window, false);
                     }
                 });
             }
@@ -1727,7 +1757,7 @@ fn main() {
                     });
                 });
             } else if let Some(window) = app.get_webview_window("candidate") {
-                window.hide()?;
+                set_candidate_window_visible(&window, false)?;
             }
             if !preview_mode {
                 start_candidate_server(app.handle().clone(), state);

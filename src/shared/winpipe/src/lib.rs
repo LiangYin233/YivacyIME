@@ -99,7 +99,8 @@ pub fn write_frame_timeout(
 ///
 /// The deadline covers the length prefix and payload as one operation. A peer
 /// that sends a frame in fragments cannot extend the budget by sending each
-/// fragment just before a fresh timeout.
+/// fragment just before a fresh timeout. A peer close at a frame boundary is
+/// EOF; closing during a header or payload is an invalid frame.
 pub fn read_frame_timeout(
     reader: &mut PipeStream,
     timeout: Duration,
@@ -147,6 +148,12 @@ fn read_exact_until(
             Ok(0) => return Err(PipeError::InvalidFrame),
             Ok(read) => filled += read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe && filled == 0 => {
+                return Ok(false);
+            }
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                return Err(PipeError::InvalidFrame);
+            }
             Err(error) => return Err(PipeError::Io(error)),
         }
     }
@@ -161,6 +168,12 @@ fn read_exact_or_eof<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<bool,
             Ok(0) => return Err(PipeError::InvalidFrame),
             Ok(read) => filled += read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe && filled == 0 => {
+                return Ok(false);
+            }
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                return Err(PipeError::InvalidFrame);
+            }
             Err(error) => return Err(PipeError::Io(error)),
         }
     }
@@ -643,8 +656,42 @@ impl PipeStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_frame, write_frame, MAX_FRAME_BYTES};
-    use std::io::Cursor;
+    use super::{read_frame, write_frame, PipeError, MAX_FRAME_BYTES};
+    use std::io::{self, Cursor, Read};
+
+    struct DisconnectingReader(Cursor<Vec<u8>>);
+
+    impl Read for DisconnectingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let read = self.0.read(buffer)?;
+            if read == 0 {
+                Err(io::Error::from(io::ErrorKind::BrokenPipe))
+            } else {
+                Ok(read)
+            }
+        }
+    }
+
+    #[test]
+    fn peer_close_is_eof_only_at_a_complete_frame_boundary() {
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, b"complete").unwrap();
+        for length in 0..bytes.len() {
+            let mut reader = DisconnectingReader(Cursor::new(bytes[..length].to_vec()));
+            let result = read_frame(&mut reader);
+            if length == 0 {
+                assert!(result.unwrap().is_none());
+            } else {
+                assert!(
+                    matches!(result, Err(PipeError::InvalidFrame)),
+                    "length {length}: {result:?}"
+                );
+            }
+        }
+        let mut reader = DisconnectingReader(Cursor::new(bytes));
+        assert_eq!(read_frame(&mut reader).unwrap(), Some(b"complete".to_vec()));
+        assert!(read_frame(&mut reader).unwrap().is_none());
+    }
 
     #[test]
     fn bounded_frames_round_trip() {
@@ -762,7 +809,25 @@ mod tests {
             let started = Instant::now();
             let result = read_frame_timeout(&mut server, Duration::from_secs(2));
             assert!(started.elapsed() < Duration::from_secs(1));
-            assert!(!timed_out(&result), "disconnect was reported as timeout");
+            assert!(result.unwrap().is_none(), "a peer close is EOF");
+        }
+
+        #[test]
+        fn peer_close_ends_a_pending_read_after_a_complete_frame() {
+            let (mut server, mut client) = pipe_pair();
+            let (received_tx, received_rx) = mpsc::channel();
+            let reader = thread::spawn(move || {
+                assert_eq!(
+                    read_frame(&mut server).unwrap(),
+                    Some(b"status reply".to_vec())
+                );
+                received_tx.send(()).unwrap();
+                read_frame_timeout(&mut server, Duration::from_secs(2))
+            });
+            write_frame_timeout(&mut client, b"status reply", Duration::from_secs(1)).unwrap();
+            received_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            drop(client);
+            assert!(reader.join().unwrap().unwrap().is_none());
         }
 
         #[test]

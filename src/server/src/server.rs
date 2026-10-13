@@ -81,17 +81,26 @@ impl Logger {
             return;
         }
         let line = crate::log_timestamp::timestamped(&format!("Yivacy server {message}"));
-        println!("{line}");
+        self.write_line(&line, &mut std::io::stdout().lock());
+    }
+
+    fn write_line(&self, line: &str, console: &mut impl std::io::Write) {
         if let Some(path) = &self.path {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
+            let written = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
-            {
-                use std::io::Write;
-                let _ = writeln!(file, "{line}");
+                .and_then(|mut file| {
+                    use std::io::Write;
+                    writeln!(file, "{line}")
+                });
+            // Runtime launchers also capture stdout in the log file. Use a
+            // single destination, falling back to stdout if file output fails.
+            if written.is_ok() {
+                return;
             }
         }
+        let _ = writeln!(console, "{line}");
     }
 }
 

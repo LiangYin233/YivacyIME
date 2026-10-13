@@ -272,10 +272,7 @@ impl MemoryDictionary {
     }
 
     /// Returns complete one-syllable codes that begin with one initial letter.
-    pub fn single_syllable_codes_for_initial<'a>(
-        &'a self,
-        initial: char,
-    ) -> impl Iterator<Item = &'a str> {
+    pub fn single_syllable_codes_for_initial(&self, initial: char) -> impl Iterator<Item = &str> {
         self.single_syllable_codes_by_initial
             .get(&initial)
             .into_iter()

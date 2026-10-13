@@ -182,6 +182,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
             }
             KeyRoute::Action(_) => Ok(true.into()),
             KeyRoute::ToggleMode => Ok(true.into()),
+            KeyRoute::EndComposition if self.navigation_pending(key) && self.engine_connected() => {
+                // Re-evaluate this text key against the page that acknowledges navigation.
+                Ok(true.into())
+            }
             KeyRoute::EndComposition => {
                 // A key the profile cannot accept must not leave its
                 // composition behind, and only here is the document still
@@ -219,26 +223,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let event = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
         let key = edit_session::context_key(&context);
-        match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
-            KeyRoute::PassThrough => Ok(false.into()),
-            KeyRoute::ToggleMode => {
-                if let Err(error) = self.mode.toggle() {
-                    tsf_debug(&format!("Shift input mode toggle failed: {error}"));
-                } else {
-                    self.reconcile_input_mode();
-                }
-                Ok(true.into())
-            }
-            KeyRoute::EndComposition => {
-                // Hosts that never call `OnTestKeyDown` (wordpad, for one)
-                // route the key straight here, and a host that does re-ask
-                // after refusing it lands here too; ending an already ended
-                // composition is a no-op.
-                self.end_composition_for_host(key);
-                Ok(false.into())
-            }
-            KeyRoute::Action(action) => Ok(self.apply_host_action(&context, key, action).into()),
-        }
+        Ok(self.apply_host_key(&context, key, event).into())
     }
 
     fn OnKeyUp(

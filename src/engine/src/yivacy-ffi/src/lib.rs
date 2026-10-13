@@ -120,7 +120,6 @@ pub struct YivacyEngine {
 
 /// Opaque session handle bound to its creating thread.
 pub struct YivacySession {
-    _engine: Engine,
     session: Session,
 }
 
@@ -444,14 +443,11 @@ pub unsafe extern "C" fn yivacy_session_new(
             .to_str()
             .map_err(|_| ErrorCode::InvalidProfile)?;
         let engine = unsafe { &*engine };
-        let engine_clone = engine.engine.clone();
-        let session = engine_clone
+        let session = engine
+            .engine
             .new_session(profile_id)
             .map_err(|error| error.code())?;
-        *output = Box::into_raw(Box::new(YivacySession {
-            _engine: engine_clone,
-            session,
-        }));
+        *output = Box::into_raw(Box::new(YivacySession { session }));
         Ok::<_, ErrorCode>(())
     })) {
         Ok(Ok(())) => YivacyStatus::ok(),

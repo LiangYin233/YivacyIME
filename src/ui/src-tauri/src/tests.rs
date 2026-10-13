@@ -164,7 +164,7 @@ macro_rules! yivacy_tests {
             let display_b = routing.snapshot().unwrap().revision;
             assert!(display_b > display_a);
 
-            let intent_a = CandidateIntent::new(7, CandidateNav::Move { delta: 1 });
+            let intent_a = CandidateIntent::new(7, 1, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_a,
                 CandidateMessage::Intent {
@@ -177,7 +177,7 @@ macro_rules! yivacy_tests {
             };
             assert!(routing.route_intent(&intent_peer_a, &intent).is_none());
 
-            let intent_b = CandidateIntent::new(7, CandidateNav::Move { delta: 1 });
+            let intent_b = CandidateIntent::new(7, 1, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_b,
                 CandidateMessage::Intent {
@@ -245,6 +245,7 @@ macro_rules! yivacy_tests {
                 .send_candidate_message(CandidateMessage::Viewport {
                     viewport: yivacy_ipc::CandidateViewport {
                         revision: display_b,
+                navigation_id: 0,
                         page_index: 0,
                         page_count: 1,
                         visible_ids: vec![11],
@@ -459,7 +460,10 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();
             let source = temporary.path.join("sample.yvp");
-            std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
+            let mut contents = valid_dictionary_pack();
+            let manifest_hash = [0x5a; 32];
+            contents[20..52].copy_from_slice(&manifest_hash);
+            std::fs::write(&source, &contents).expect("source pack should be written");
 
             let updated = import_dictionary_from_path(&temporary.root, &settings, &source)
                 .expect("valid pack should import");
@@ -467,11 +471,15 @@ macro_rules! yivacy_tests {
             assert_eq!(updated.dictionaries.len(), 1);
             assert!(updated.dictionaries[0].enabled);
             assert_eq!(updated.dictionaries[0].id, "import-1");
-            assert!(temporary
-                .root
-                .dictionary_pack("import-1")
-                .expect("dictionary id should be valid")
-                .is_file());
+            let installed = std::fs::read(
+                temporary.root.dictionary_pack("import-1")
+                    .expect("dictionary id should be valid"),
+            ).expect("imported pack should be readable");
+            assert_eq!(installed, contents);
+            yivacy_pack::decode_for_profile_with_manifest("pinyin", Some(manifest_hash), &installed)
+                .expect("imported pack should retain its source manifest hash");
+            let hash = format!("{:x}", Sha256::digest(&installed));
+            assert_eq!(updated.dictionaries[0].hash, format!("sha256: {}…", &hash[..12]));
             let config = temporary
                 .root
                 .read_runtime_config()
@@ -575,23 +583,35 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let state = SettingsState {
                 profile_id: "pinyin".to_owned(),
-                learning_enabled: false,
+                learning_enabled: true,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
-                log_level: "info".to_owned(),
+                log_level: "warn".to_owned(),
                 dictionaries: vec![DictionaryItem {
                     id: "import-sample".to_owned(),
                     name: "sample".to_owned(),
                     entries: 1,
                     hash: "sha256: sample".to_owned(),
                     license: "test".to_owned(),
-                    enabled: true,
+                    enabled: false,
                     source: "test".to_owned(),
                 }],
                 user_entries: Vec::new(),
             };
 
-            persist_runtime_settings_at(&temporary.root, &state)
+            let settings = SettingsStateStore(Arc::new(Mutex::new(Some(state))));
+            let updated = settings
+                .update_runtime(&temporary.root, |state| {
+                    state.learning_enabled = false;
+                    state.log_level = "info".to_owned();
+                    state.dictionaries[0].enabled = true;
+                    Ok(())
+                })
                 .expect("system settings should persist");
+
+            assert_eq!(
+                serde_json::to_value(settings.get().expect("settings should be readable")).unwrap(),
+                serde_json::to_value(&updated).unwrap(),
+            );
 
             let stored = temporary
                 .root
@@ -602,6 +622,63 @@ macro_rules! yivacy_tests {
             assert!(!stored.learning_enabled);
             assert_eq!(stored.log_level, "info");
             assert_eq!(stored.dictionary_ids, ["import-sample"]);
+        }
+
+        #[test]
+        fn rejected_runtime_settings_preserve_memory_and_saved_config() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let before = settings.get().expect("settings should be readable");
+            persist_runtime_settings_at(&temporary.root, &before)
+                .expect("initial settings should persist");
+            let saved = std::fs::read(temporary.root.desired_config_path()).unwrap();
+
+            let error = settings
+                .update_runtime(&temporary.root, |state| {
+                    state.learning_enabled = false;
+                    Err(UiError::new("dictionary_not_found"))
+                })
+                .expect_err("rejected edit should fail");
+            assert_eq!(error.code, "dictionary_not_found");
+            assert_eq!(
+                serde_json::to_value(settings.get().unwrap()).unwrap(),
+                serde_json::to_value(&before).unwrap(),
+            );
+
+            let error = settings
+                .update_runtime(&temporary.root, |state| {
+                    state.log_level = "debug".to_owned();
+                    Ok(())
+                })
+                .expect_err("invalid configuration should fail");
+            assert_eq!(error.code, "runtime_config_write_failed");
+            assert_eq!(
+                serde_json::to_value(settings.get().unwrap()).unwrap(),
+                serde_json::to_value(&before).unwrap(),
+            );
+            assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), saved);
+        }
+
+        #[test]
+        fn failed_runtime_settings_write_preserves_memory() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let before = settings.get().expect("settings should be readable");
+            std::fs::create_dir(temporary.root.desired_config_path())
+                .expect("config path should be blocked");
+
+            let error = settings
+                .update_runtime(&temporary.root, |state| {
+                    state.learning_enabled = false;
+                    Ok(())
+                })
+                .expect_err("blocked config path should fail");
+            assert_eq!(error.code, "runtime_config_write_failed");
+            assert_eq!(
+                serde_json::to_value(settings.get().unwrap()).unwrap(),
+                serde_json::to_value(before).unwrap(),
+            );
+            assert!(temporary.root.desired_config_path().is_dir());
         }
 
         #[test]

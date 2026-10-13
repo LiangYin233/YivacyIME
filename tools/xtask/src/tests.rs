@@ -17,7 +17,11 @@ fn protocol_versions_come_from_the_contract_sources() {
     for (channel, source) in super::IPC_CHANNEL_SOURCES {
         let version = protocol_version(&root, channel, source)
             .unwrap_or_else(|error| panic!("{channel}: {error}"));
-        assert_eq!(version, 2, "{channel} protocol version");
+        assert_eq!(
+            version,
+            if *channel == "engine" { 3 } else { 4 },
+            "{channel} protocol version"
+        );
     }
     assert!(protocol_version(&root, "missing", "src/shared/ipc/src/engine.rs").is_err());
 }

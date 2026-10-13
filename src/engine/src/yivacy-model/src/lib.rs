@@ -253,16 +253,13 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
                 continue;
             }
             has_exact_tail |= end == chars.len();
-            push_edge(
-                &mut edges,
-                SegmentEdge {
-                    start,
-                    end,
-                    code: key,
-                    kind: SegmentKind::Exact,
-                    penalty_q16: 0,
-                },
-            );
+            edges.push(SegmentEdge {
+                start,
+                end,
+                code: key,
+                kind: SegmentKind::Exact,
+                penalty_q16: 0,
+            });
         }
 
         // Only the suffix at the current input end may be partial. A complete
@@ -270,30 +267,24 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
         if !has_exact_tail {
             let suffix: String = chars[start..].iter().collect();
             if dictionary.codes_with_prefix(&suffix).next().is_some() {
-                push_edge(
-                    &mut edges,
-                    SegmentEdge {
-                        start,
-                        end: chars.len(),
-                        code: suffix,
-                        kind: SegmentKind::Partial,
-                        penalty_q16: 1 << 12,
-                    },
-                );
+                edges.push(SegmentEdge {
+                    start,
+                    end: chars.len(),
+                    code: suffix,
+                    kind: SegmentKind::Partial,
+                    penalty_q16: 1 << 12,
+                });
             }
         }
 
         // Raw edges preserve coverage and provide the explicit fallback path.
-        push_edge(
-            &mut edges,
-            SegmentEdge {
-                start,
-                end: start + 1,
-                code: chars[start].to_string(),
-                kind: SegmentKind::Raw,
-                penalty_q16: 1 << 16,
-            },
-        );
+        edges.push(SegmentEdge {
+            start,
+            end: start + 1,
+            code: chars[start].to_string(),
+            kind: SegmentKind::Raw,
+            penalty_q16: 1 << 16,
+        });
     }
     edges.sort_by(edge_order);
     let mut raw_edges = Vec::new();
@@ -497,10 +488,6 @@ pub fn beam_candidates_with_context(
         });
     }
     candidates
-}
-
-fn push_edge(edges: &mut Vec<SegmentEdge>, edge: SegmentEdge) {
-    edges.push(edge);
 }
 
 fn kind_rank(kind: SegmentKind) -> u8 {

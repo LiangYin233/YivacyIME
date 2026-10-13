@@ -340,9 +340,11 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ## 候选通道
 
-`\\.\pipe\YivacyIme.Ui.v3` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
+`\\.\pipe\YivacyIme.Ui.v4` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
 Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送给当前快照的来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。Named Pipe 的 revision 在每个 TSF 实例内单调递增。UI 为接受的快照分配跨连接递增的显示 revision，使不同实例重复的来源 revision 不会让旧界面操作作用于新实例。
+
+每份 Snapshot 的初始 viewport 使用 `navigation_id=0`。TSF 给导航分配递增的 `navigation_id`，viewport 回传最后应用的编号。TSF 暂存导航之后的按键，直到同一 revision 和 navigation_id 的报告到达；旧编号报告不能恢复旧页缓存。即使导航被页边界夹住，UI 也必须报告其编号。等待超过 500 ms 时，下一次键回调将结束组合并保留原始预编辑及暂存的输入文本。
 
 导航枚举的 JSON 形状是 `{"move":{"delta":1}}` 或 `{"page":{"delta":1}}`；SettingsOpen 只触发设置窗口显示。
 
@@ -352,7 +354,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
 {
   "channel": "hello",
   "payload": {
-    "protocol_version": 3,
+    "protocol_version": 4,
     "client_id": "tsf-2a-1"
   }
 }
@@ -366,7 +368,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "revision": 3,
       "visible": true,
       "anchor": {
@@ -396,7 +398,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 3,
+      "protocol_version": 4,
       "revision": 4,
       "visible": false,
       "anchor": {
@@ -420,6 +422,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
     "type": "intent",
     "intent": {
       "revision": 3,
+      "navigation_id": 1,
       "nav": {
         "move": {
           "delta": 1
@@ -439,6 +442,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
     "type": "intent",
     "intent": {
       "revision": 3,
+      "navigation_id": 1,
       "nav": {
         "page": {
           "delta": 1
@@ -500,6 +504,7 @@ Snapshot 的 visible 控制显示和隐藏。UI 将 Action 和 Viewport 发送�
     "type": "viewport",
     "viewport": {
       "revision": 3,
+      "navigation_id": 1,
       "page_index": 0,
       "page_count": 1,
       "visible_ids": [
@@ -568,6 +573,7 @@ null
 {
   "viewport": {
     "revision": 103,
+    "navigation_id": 1,
     "page_index": 0,
     "page_count": 1,
     "visible_ids": [
@@ -590,7 +596,7 @@ null
 
 ```json
 {
-  "protocol_version": 3,
+  "protocol_version": 4,
   "revision": 103,
   "visible": true,
   "anchor": {
@@ -617,6 +623,7 @@ null
 ```json
 {
   "revision": 103,
+  "navigation_id": 1,
   "nav": {
     "move": {
       "delta": 1

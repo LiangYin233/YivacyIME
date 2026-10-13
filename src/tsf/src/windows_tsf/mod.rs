@@ -15,8 +15,8 @@ use runtime::{current_module_path, request_settings_window};
 mod language_bar;
 use super::bridge::{
     ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-    letter_from_virtual_key, literal_commit_view, route_for_mode, CandidateVisibility,
-    CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+    letter_from_virtual_key, literal_commit_view, route_for_mode, CandidateNavigation,
+    CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
 };
 use super::debug;
 use super::engine_client::{EngineClient, EngineClientError};
@@ -41,7 +41,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, HKL, VK_CAPITAL, VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT,
+    GetFocus, GetKeyState, MapVirtualKeyW, HKL, MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL, VK_LWIN,
+    VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
@@ -60,6 +61,7 @@ use windows::Win32::UI::TextServices::{
     TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
     TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
 };
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_KEYDOWN, WM_KEYUP};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, AttachRequest, EngineAction, EngineRequest,
     EngineResponse, HelloRequest, InputRequest, KeyModifiers, SessionView, ENGINE_PIPE_NAME,
@@ -204,6 +206,7 @@ struct ContextState {
     /// The window owns the page and the highlight; this is only the cached
     /// copy the key path resolves numbered and Enter commits against.
     viewport: Option<CandidateViewport>,
+    navigation: CandidateNavigation,
     composition: Rc<RefCell<CompositionSlot>>,
 }
 
@@ -253,6 +256,14 @@ impl SharedState {
 
     /// Reconciles cached context state with the backend.
     fn reconcile(&self) {
+        let expired = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.navigation.expired());
+        if expired {
+            self.degrade_all(false);
+        }
         self.reconcile_input_mode();
         let engine = self.engine.borrow();
         let Some(client) = engine.as_ref() else {
@@ -317,8 +328,8 @@ impl SharedState {
     /// insert the same text a second time.
     fn commit_preedit_literally(&self, key: usize) {
         let prepared = {
-            let active = self.active_context.borrow();
-            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
+            let mut active = self.active_context.borrow_mut();
+            let Some(state) = active.as_mut().filter(|state| state.key == key) else {
                 return;
             };
             let Some(view) = state.view.as_ref() else {
@@ -327,10 +338,12 @@ impl SharedState {
             if !view.composing {
                 return;
             }
+            let mut preedit = view.preedit_utf16.clone();
+            state.navigation.append_fallback_text(&mut preedit);
             (
                 state._context.clone(),
                 Rc::clone(&state.composition),
-                view.preedit_utf16.clone(),
+                preedit,
                 view.cursor_utf16,
             )
         };
@@ -434,6 +447,7 @@ impl SharedState {
             state.attached = false;
             state.view = None;
             state.viewport = None;
+            state.navigation.clear();
         }
     }
 
@@ -448,45 +462,26 @@ impl SharedState {
         let Some(state) = active.as_ref().filter(|state| state.key == key) else {
             return CompositionState::default();
         };
-        let composing = state.composing();
-        let view = state.view.as_ref();
-        let viewport = state
-            .viewport
+        state
+            .view
             .as_ref()
-            .filter(|viewport| viewport.revision == state.candidate_revision);
-        match viewport {
-            Some(viewport) => CompositionState {
-                composing,
-                page_ordinals: u16::try_from(viewport.visible_ids.len()).unwrap_or(u16::MAX),
-                selected_ordinal: viewport
-                    .selected_id
-                    .and_then(|selected| viewport.visible_ids.iter().position(|id| *id == selected))
-                    .map_or(0, |index| u16::try_from(index + 1).unwrap_or(u16::MAX)),
-            },
-            None => CompositionState {
-                composing,
-                page_ordinals: view.map_or(0, |view| {
-                    u16::try_from(view.candidates.len()).unwrap_or(u16::MAX)
-                }),
-                selected_ordinal: 0,
-            },
-        }
+            .map_or_else(CompositionState::default, |view| {
+                state
+                    .navigation
+                    .key_state(view, state.candidate_revision, state.viewport.as_ref())
+            })
     }
 
     /// Resolves one numbered candidate against the page the window shows.
     fn candidate_id_at_ordinal(&self, key: usize, ordinal: u16) -> Option<u32> {
         let active = self.active_context.borrow();
         let state = active.as_ref().filter(|state| state.key == key)?;
-        let index = usize::from(ordinal).checked_sub(1)?;
-        let view = state.view.as_ref()?;
-        let viewport = state
-            .viewport
-            .as_ref()
-            .filter(|viewport| viewport.revision == state.candidate_revision);
-        match viewport {
-            Some(viewport) => viewport.visible_ids.get(index).copied(),
-            None => view.candidates.get(index).map(|candidate| candidate.id),
-        }
+        state.navigation.candidate_id(
+            state.view.as_ref()?,
+            state.candidate_revision,
+            state.viewport.as_ref(),
+            ordinal,
+        )
     }
 
     /// Applies one claimed host key.
@@ -518,7 +513,7 @@ impl SharedState {
 
     /// Pushes one navigation intent to the candidate window.
     fn forward_intent(&self, key: usize, nav: CandidateNav) {
-        let revision = {
+        let (revision, navigation_id) = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
                 return;
@@ -526,13 +521,26 @@ impl SharedState {
             if state.view.is_none() {
                 return;
             }
-            state.candidate_revision
+            let Some(navigation_id) = state.navigation.navigation_id.checked_add(1) else {
+                return;
+            };
+            (state.candidate_revision, navigation_id)
         };
         if revision == 0 {
             return;
         }
         if let Some(transport) = self.transport.borrow().as_ref() {
-            let _ = transport.send_intent(CandidateIntent::new(revision, nav));
+            if transport.send_intent(CandidateIntent::new(revision, navigation_id, nav)) {
+                if let Some(state) = self
+                    .active_context
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|state| state.key == key)
+                {
+                    state.viewport = None;
+                    state.navigation.begin(navigation_id);
+                }
+            }
         }
     }
 
@@ -557,6 +565,7 @@ impl SharedState {
             state.attached = false;
             state.view = None;
             state.viewport = None;
+            state.navigation.clear();
         }
     }
 
@@ -613,6 +622,7 @@ impl SharedState {
             attached: false,
             view: None,
             viewport: None,
+            navigation: CandidateNavigation::default(),
             composition: Rc::new(RefCell::new(CompositionSlot::default())),
         };
         self.active_context.borrow_mut().replace(state);
@@ -627,6 +637,8 @@ impl SharedState {
         {
             state.attached = true;
             state.view = Some(view);
+            state.viewport = None;
+            state.navigation.reset_view();
         }
     }
 
@@ -758,6 +770,7 @@ impl SharedState {
         for viewport in viewports {
             self.apply_viewport(viewport);
         }
+        self.apply_deferred_keys();
     }
 
     /// Caches the viewport the window reported for the revision on screen.
@@ -766,8 +779,130 @@ impl SharedState {
     /// page it shows, and only that page can resolve a key.
     fn apply_viewport(&self, viewport: CandidateViewport) {
         if let Some(state) = self.active_context.borrow_mut().as_mut() {
-            if state.candidate_revision == viewport.revision && state.view.is_some() {
+            if state.candidate_revision == viewport.revision
+                && state.view.is_some()
+                && state.navigation.acknowledge(viewport.navigation_id)
+            {
                 state.viewport = Some(viewport);
+            }
+        }
+    }
+
+    fn navigation_pending(&self, key: usize) -> bool {
+        self.active_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.key == key && state.navigation.pending())
+    }
+
+    fn apply_host_key(&self, context: &ITfContext, key: usize, event: TsfKeyEvent) -> bool {
+        if self.navigation_pending(key) {
+            let queued = self
+                .active_context
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|state| state.navigation.push(event));
+            if queued {
+                return true;
+            }
+            self.degrade_all(false);
+        }
+        match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
+            KeyRoute::PassThrough => false,
+            KeyRoute::ToggleMode => {
+                if let Err(error) = self.mode.toggle() {
+                    tsf_error("Shift input mode toggle", &error);
+                } else {
+                    self.reconcile_input_mode();
+                }
+                true
+            }
+            KeyRoute::EndComposition => {
+                self.end_composition_for_host(key);
+                false
+            }
+            KeyRoute::Action(action) => self.apply_host_action(context, key, action),
+        }
+    }
+
+    fn apply_deferred_keys(&self) {
+        let prepared = {
+            let mut active = self.active_context.borrow_mut();
+            active.as_mut().map(|state| {
+                (
+                    state._context.clone(),
+                    state.key,
+                    state.navigation.take_ready_keys(),
+                )
+            })
+        };
+        let Some((context, key, events)) = prepared else {
+            return;
+        };
+        for event in events {
+            if !self.is_active_context(key) {
+                break;
+            }
+            if !self.apply_host_key(&context, key, event) {
+                // A deferred digit may fall outside the newly reported page; its
+                // host text must be inserted here because the key was already claimed.
+                let text = event
+                    .unicode
+                    .or_else(|| ascii_from_virtual_key(event.virtual_key))
+                    .filter(|ch| !ch.is_control());
+                if let Some(ch) = text {
+                    let update = literal_commit_view(ch.encode_utf16(&mut [0; 2]).to_vec(), 0);
+                    let composition = self
+                        .active_context
+                        .borrow()
+                        .as_ref()
+                        .map(|state| Rc::clone(&state.composition));
+                    if let Some(composition) = composition {
+                        if let Err(error) = edit_session::request_update(
+                            &context,
+                            self.thread_id.get(),
+                            &update,
+                            composition,
+                            false,
+                            self.self_weak.clone(),
+                            key,
+                        ) {
+                            tsf_error("deferred host text", &error);
+                        }
+                    }
+                } else if event.virtual_key != 0 {
+                    // These keys now belong to the host (for example Backspace
+                    // after a deferred Enter commit). Dispatch on this thread's
+                    // focused control in order, before replaying the next key.
+                    let window = unsafe { GetFocus() };
+                    if !window.is_invalid() {
+                        let scan = unsafe {
+                            MapVirtualKeyW(u32::from(event.virtual_key), MAPVK_VK_TO_VSC)
+                        };
+                        let extended = u32::from((0x21..=0x2e).contains(&event.virtual_key)) << 24;
+                        let data = 1 | (scan << 16) | extended;
+                        let wparam =
+                            windows::Win32::Foundation::WPARAM(usize::from(event.virtual_key));
+                        // SAFETY: GetFocus identifies a control owned by this TSF
+                        // thread; the messages carry only integer key parameters.
+                        unsafe {
+                            SendMessageW(
+                                window,
+                                WM_KEYDOWN,
+                                Some(wparam),
+                                Some(windows::Win32::Foundation::LPARAM(data as isize)),
+                            );
+                            SendMessageW(
+                                window,
+                                WM_KEYUP,
+                                Some(wparam),
+                                Some(windows::Win32::Foundation::LPARAM(
+                                    (data | 0xc000_0000) as isize,
+                                )),
+                            );
+                        }
+                    }
+                }
             }
         }
     }

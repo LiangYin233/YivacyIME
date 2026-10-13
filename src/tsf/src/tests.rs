@@ -49,10 +49,63 @@ macro_rules! yivacy_tests {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
-            CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+            CandidateNavigation, CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
-        use yivacy_ipc::{CandidateItem, CandidateNav, ScreenRect};
+        use yivacy_ipc::{CandidateItem, CandidateNav, CandidateViewport, ScreenRect};
+
+        #[test]
+        fn navigation_waits_for_the_new_page_before_resolving_enter_or_digits() {
+            let view = view(true, (1..=12).map(|id| CandidateItem {
+                id, ordinal: id as u16, text: id.to_string(), annotation: None,
+            }).collect());
+            let old = CandidateViewport {
+                revision: 7, navigation_id: 0, page_index: 0, page_count: 2,
+                visible_ids: vec![1, 2], selected_id: Some(2),
+            };
+            let mut navigation = CandidateNavigation::default();
+            navigation.begin(1);
+            let enter = TsfKeyEvent { virtual_key: virtual_key::ENTER, ..Default::default() };
+            assert!(navigation.push(enter));
+            assert!(navigation.push(TsfKeyEvent::text('1')));
+            assert!(!navigation.acknowledge(old.navigation_id));
+            assert!(navigation.take_ready_keys().is_empty());
+            assert_eq!(navigation.candidate_id(&view, 7, Some(&old), 1), None);
+
+            let new = CandidateViewport {
+                navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
+                selected_id: Some(11), ..old.clone()
+            };
+            assert!(navigation.acknowledge(new.navigation_id));
+            let keys = navigation.take_ready_keys();
+            assert_eq!(keys, vec![enter, TsfKeyEvent::text('1')]);
+            assert_eq!(route_for_key(keys[0], navigation.key_state(&view, 7, Some(&new))),
+                KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 2 }));
+            assert_eq!(navigation.candidate_id(&view, 7, Some(&new), 2), Some(11));
+            assert_eq!(navigation.candidate_id(&view, 7, Some(&new), 1), Some(10));
+
+            navigation.begin(2);
+            assert!(!navigation.acknowledge(new.navigation_id));
+            assert_eq!(navigation.candidate_id(&view, 7, Some(&new), 1), None);
+            assert!(navigation.acknowledge(2));
+        }
+
+        #[test]
+        fn deferred_keys_stay_ordered_across_view_updates_and_are_bounded() {
+            let mut navigation = CandidateNavigation::default();
+            navigation.begin(1);
+            for _ in 0..64 { assert!(navigation.push(TsfKeyEvent::text('a'))); }
+            assert!(!navigation.push(TsfKeyEvent::text('b')));
+            assert!(navigation.take_ready_keys().is_empty());
+            assert!(navigation.acknowledge(1));
+            navigation.reset_view();
+            assert_eq!(navigation.take_ready_keys(), vec![TsfKeyEvent::text('a'); 64]);
+            navigation.begin(1);
+            assert!(navigation.push(TsfKeyEvent::text('b')));
+            navigation.clear();
+            assert!(navigation.take_ready_keys().is_empty());
+            assert!(!navigation.pending());
+        }
 
         const IDLE: CompositionState = CompositionState {
             composing: false,
@@ -979,7 +1032,7 @@ macro_rules! yivacy_tests {
                 other => panic!("unexpected frame {other:?}"),
             }
 
-            let intent = CandidateIntent::new(2, CandidateNav::Move { delta: 1 });
+            let intent = CandidateIntent::new(2, 1, CandidateNav::Move { delta: 1 });
             assert!(transport.send_intent(intent.clone()));
             assert_eq!(
                 ui.receive(),
@@ -1007,6 +1060,7 @@ macro_rules! yivacy_tests {
 
             let viewport = CandidateViewport {
                 revision: 2,
+                navigation_id: 0,
                 page_index: 0,
                 page_count: 1,
                 visible_ids: vec![4],
@@ -1149,6 +1203,7 @@ macro_rules! yivacy_tests {
                 ui.send(CandidateMessage::Viewport {
                     viewport: CandidateViewport {
                         revision,
+                        navigation_id: 0,
                         page_index: 0,
                         page_count: 1,
                         visible_ids: vec![revision as u32],
@@ -1157,10 +1212,19 @@ macro_rules! yivacy_tests {
                 })
                 .unwrap();
             }
+            for navigation_id in [2, 1, 0] {
+                ui.send(CandidateMessage::Viewport {
+                    viewport: CandidateViewport {
+                        revision: 3, navigation_id, page_index: 0, page_count: 1,
+                        visible_ids: vec![3], selected_id: Some(3),
+                    },
+                }).unwrap();
+            }
             thread::sleep(Duration::from_millis(100));
             let received = transport.drain_viewports();
             assert_eq!(received.len(), 1);
             assert_eq!(received[0].revision, 3);
+            assert_eq!(received[0].navigation_id, 2);
             assert_eq!(received[0].selected_id, Some(3));
         }
 
@@ -1173,7 +1237,7 @@ macro_rules! yivacy_tests {
                 QueuePush::Accepted
             );
 
-            let intent = CandidateIntent::new(3, CandidateNav::Move { delta: 1 });
+            let intent = CandidateIntent::new(3, 1, CandidateNav::Move { delta: 1 });
             assert_eq!(queue.push_intent(intent.clone()), QueuePush::Accepted);
 
             // Same revision geometry changes after an intent must remain after it.
@@ -1237,6 +1301,7 @@ macro_rules! yivacy_tests {
                 assert_eq!(
                     queue.push_intent(CandidateIntent::new(
                         revision,
+                        1,
                         CandidateNav::Move { delta: 1 },
                     )),
                     QueuePush::Accepted

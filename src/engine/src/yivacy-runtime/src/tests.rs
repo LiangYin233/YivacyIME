@@ -1,9 +1,10 @@
-use super::Engine;
+use super::{merge_candidates, Engine};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
-    Action, CandidateSource, ErrorCode, KeyStroke, LearningEvent, LearningSink, SnapshotStatus,
+    Action, Candidate, CandidateSource, ErrorCode, KeyStroke, LearningEvent, LearningSink,
+    SnapshotStatus,
 };
 
 #[derive(Default)]
@@ -112,6 +113,170 @@ fn candidates_refresh_when_an_edit_changes_the_code() {
         .expect("key can be appended");
     assert_eq!(session.snapshot().preedit, "shur");
     assert_eq!(session.snapshot().status, SnapshotStatus::CandidateVisible);
+}
+
+#[test]
+fn rejected_actions_preserve_input_snapshot_and_learning() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session("pinyin").unwrap();
+    session.profile.max_code_length = 3;
+    type_code(&mut session, "shu");
+    let snapshot = session.snapshot().clone();
+    let input = session.input.clone();
+    let next_id = session.next_candidate_id;
+    let unchanged = |session: &super::Session| {
+        assert_eq!(session.snapshot(), &snapshot);
+        assert_eq!(session.input, input);
+        assert_eq!(session.next_candidate_id, next_id);
+        assert_eq!(session.timestamp_bucket, 0);
+        assert!(sink.0.lock().unwrap().is_empty());
+    };
+
+    assert_eq!(
+        session
+            .handle(snapshot.revision - 1, Action::Backspace)
+            .unwrap_err()
+            .code(),
+        ErrorCode::StaleSnapshot
+    );
+    unchanged(&session);
+    assert_eq!(
+        session
+            .commit_candidate(snapshot.revision, u32::MAX)
+            .unwrap_err()
+            .code(),
+        ErrorCode::StaleSnapshot
+    );
+    unchanged(&session);
+    let mut stroke = KeyStroke::text('r');
+    stroke.timestamp_ms = 60_000;
+    assert_eq!(
+        session
+            .handle(snapshot.revision, Action::Key(stroke))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InputTooLong
+    );
+    unchanged(&session);
+
+    session.next_candidate_id = u32::MAX - 1;
+    assert_eq!(
+        session
+            .handle(snapshot.revision, Action::Backspace)
+            .unwrap_err()
+            .code(),
+        ErrorCode::ResourceLimit
+    );
+    assert_eq!(session.next_candidate_id, u32::MAX - 1);
+    session.next_candidate_id = next_id;
+    unchanged(&session);
+
+    let committed = session
+        .commit_candidate(snapshot.revision, snapshot.candidates[0].id)
+        .unwrap();
+    assert_eq!(committed.committed.unwrap().text, "书");
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cursor_moves_reuse_candidates_and_return_independent_snapshots() {
+    let mut session = dictionary_engine().new_session("pinyin").unwrap();
+    type_code(&mut session, "shu");
+    let before = session.snapshot().clone();
+    let mut moved = session
+        .handle(before.revision, Action::MoveCursor { delta: -1 })
+        .unwrap();
+    assert_eq!(moved.snapshot.candidates, before.candidates);
+    assert_eq!(moved.snapshot.cursor_utf16, 2);
+    assert_eq!(moved.snapshot.revision, before.revision + 1);
+    let current = session.snapshot().clone();
+    moved.snapshot.candidates.clear();
+    assert_eq!(session.snapshot(), &current);
+    assert_eq!(
+        session
+            .commit_candidate(before.revision, before.candidates[0].id)
+            .unwrap_err()
+            .code(),
+        ErrorCode::StaleSnapshot
+    );
+    assert_eq!(session.snapshot(), &current);
+    let committed = session
+        .commit_candidate(current.revision, before.candidates[0].id)
+        .unwrap();
+    assert_eq!(committed.committed.unwrap().text, "书");
+}
+
+#[test]
+fn revision_exhaustion_preserves_the_composition() {
+    let mut session = dictionary_engine().new_session("pinyin").unwrap();
+    type_code(&mut session, "shu");
+    session.snapshot.revision = u64::MAX;
+    let before = session.snapshot().clone();
+    let input = session.input.clone();
+    let next_id = session.next_candidate_id;
+    assert_eq!(
+        session
+            .handle(u64::MAX, Action::Backspace)
+            .unwrap_err()
+            .code(),
+        ErrorCode::ResourceLimit
+    );
+    assert_eq!(session.snapshot(), &before);
+    assert_eq!(session.input, input);
+    assert_eq!(session.next_candidate_id, next_id);
+}
+
+#[test]
+fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
+    let exact = Candidate {
+        id: 1,
+        text: "书".to_owned(),
+        code: "shu".to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16: 10,
+        annotation: None,
+    };
+    let prefix = Candidate {
+        id: 2,
+        code: "shuru".to_owned(),
+        score_q16: 30,
+        ..exact.clone()
+    };
+    let abbreviation = Candidate {
+        id: 3,
+        code: "sh".to_owned(),
+        annotation: Some("abbrev".to_owned()),
+        ..exact.clone()
+    };
+    let other_prefix = Candidate {
+        id: 4,
+        text: "输入".to_owned(),
+        score_q16: 40,
+        ..prefix.clone()
+    };
+    for complete in [exact, abbreviation] {
+        for duplicate in [
+            vec![complete.clone(), prefix.clone()],
+            vec![prefix.clone(), complete.clone()],
+        ] {
+            let mut candidates = duplicate;
+            candidates.push(other_prefix.clone());
+            let merged = merge_candidates(candidates, "shu", 2);
+            assert_eq!(merged[0], other_prefix);
+            assert_eq!(
+                merged[1],
+                Candidate {
+                    code: "shu".to_owned(),
+                    ..prefix.clone()
+                }
+            );
+            assert_eq!(
+                merge_candidates(merged, "shu", 1),
+                vec![other_prefix.clone()]
+            );
+        }
+    }
 }
 
 #[test]

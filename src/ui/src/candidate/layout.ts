@@ -4,6 +4,46 @@
  * The window owns pagination: it measures each rendered row and breaks the row
  * into pages that never exceed the surface's maximum width.
  */
+import type { CandidateItem, CandidateIntent } from "../types";
+
+export type CandidateNavigationState = {
+  pageIndex: number;
+  selectedId: number | null;
+  navigationId: number;
+};
+
+/** Apply and acknowledge one ordered intent, including a move at a page boundary. */
+export function applyCandidateIntent(
+  current: CandidateNavigationState,
+  starts: number[],
+  candidates: CandidateItem[],
+  intent: CandidateIntent,
+): CandidateNavigationState {
+  if (intent.navigation_id <= current.navigationId || starts.length < 2) return current;
+  const count = starts.length - 1;
+  const index = Math.min(Math.max(current.pageIndex, 0), count - 1);
+  const [start, end] = pageRange(starts, index);
+  if ("page" in intent.nav) {
+    return {
+      pageIndex: Math.min(Math.max(index + intent.nav.page.delta, 0), count - 1),
+      selectedId: null,
+      navigationId: intent.navigation_id,
+    };
+  }
+  const position = current.selectedId === null ? 0
+    : candidates.findIndex((item) => item.id === current.selectedId) - start + 1;
+  const target = (position > 0 ? position : 1) + intent.nav.move.delta;
+  let pageIndex = index;
+  let candidateIndex = Math.min(Math.max(start + target - 1, start), end - 1);
+  if (target < 1 && index > 0) {
+    pageIndex -= 1;
+    candidateIndex = starts[index] - 1;
+  } else if (target > end - start && index + 1 < count) {
+    pageIndex += 1;
+    candidateIndex = starts[pageIndex];
+  }
+  return { pageIndex, selectedId: candidates[candidateIndex]?.id ?? null, navigationId: intent.navigation_id };
+}
 
 /**
  * Maximum width of the rendered candidate surface, in CSS pixels.

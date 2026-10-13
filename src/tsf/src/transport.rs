@@ -407,9 +407,14 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
             UiMessage::Candidate(CandidateMessage::Viewport { viewport }) => {
                 let mut inserted = false;
                 if let Ok(mut queue) = shared.viewports.lock() {
-                    queue.clear();
-                    queue.push_back(viewport);
-                    inserted = true;
+                    if queue.back().is_none_or(|current| {
+                        (current.revision, current.navigation_id)
+                            <= (viewport.revision, viewport.navigation_id)
+                    }) {
+                        queue.clear();
+                        queue.push_back(viewport);
+                        inserted = true;
+                    }
                 }
                 if inserted {
                     wake_owner(&shared);

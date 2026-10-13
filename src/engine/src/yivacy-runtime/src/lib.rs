@@ -1,7 +1,7 @@
 //! Portable engine/session composition loop.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
@@ -54,10 +54,7 @@ impl Engine {
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
             timestamp_bucket: 0,
-            revision: 0,
             next_candidate_id: 1,
-            candidates: Vec::new(),
-            candidate_code: String::new(),
             snapshot: Snapshot {
                 revision: 0,
                 preedit: String::new(),
@@ -90,10 +87,7 @@ pub struct Session {
     owner_thread: ThreadId,
     input: InputBuffer,
     timestamp_bucket: i64,
-    revision: u64,
     next_candidate_id: u32,
-    candidates: Vec<Candidate>,
-    candidate_code: String,
     snapshot: Snapshot,
 }
 
@@ -125,15 +119,14 @@ impl Session {
         forced_candidate_id: Option<u32>,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
-        if expected_revision != self.revision {
+        if expected_revision != self.snapshot.revision {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
 
         let mut draft_input = self.input.clone();
-        let mut draft_candidates = self.candidates.clone();
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
-        let code_before_action = self.input.as_string();
+        let code_before_action = self.snapshot.preedit.clone();
         let mut timestamp_bucket = self.timestamp_bucket;
 
         match action {
@@ -149,7 +142,6 @@ impl Session {
             }
             Action::Cancel | Action::Reset => {
                 draft_input.clear();
-                draft_candidates.clear();
             }
             Action::Commit => {
                 if draft_input.is_empty() {
@@ -161,14 +153,14 @@ impl Session {
                 // as `forced_candidate_id`.
                 let selected = forced_candidate_id
                     .and_then(|candidate_id| {
-                        draft_candidates.iter().find(|candidate| {
+                        self.snapshot.candidates.iter().find(|candidate| {
                             candidate.id == candidate_id
                                 && (candidate.code == input_code
                                     || candidate.annotation.as_deref() == Some("abbrev"))
                         })
                     })
                     .or_else(|| {
-                        draft_candidates.iter().find(|candidate| {
+                        self.snapshot.candidates.iter().find(|candidate| {
                             candidate.code == input_code
                                 || candidate.annotation.as_deref() == Some("abbrev")
                         })
@@ -190,22 +182,15 @@ impl Session {
                         .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
                 }
                 draft_input.clear();
-                draft_candidates.clear();
             }
         }
 
         let code = draft_input.as_string();
-        if code.is_empty() {
-            draft_candidates.clear();
-        }
-        let mut candidate_code = self.candidate_code.clone();
-        if code.is_empty() {
-            candidate_code.clear();
-        }
         let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
 
-        let candidate_set_matches_code = candidate_code == code;
-        if !code.is_empty() && !candidate_set_matches_code {
+        let candidates = if code.is_empty() {
+            Vec::new()
+        } else if code != self.snapshot.preedit {
             let mut ranked = yivacy_model::exact_candidates(
                 &self.dictionary,
                 &code,
@@ -273,15 +258,12 @@ impl Session {
                     .checked_add(1)
                     .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
             }
-            draft_candidates = ranked;
-            candidate_code = code.clone();
-        }
-
-        if committed.is_some() {
-            draft_candidates.clear();
-            candidate_code.clear();
-        }
+            ranked
+        } else {
+            self.snapshot.candidates.clone()
+        };
         let next_revision = self
+            .snapshot
             .revision
             .checked_add(1)
             .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
@@ -295,27 +277,23 @@ impl Session {
             preedit: code,
             cursor_utf16: draft_input.cursor_utf16(),
             segments,
-            candidates: draft_candidates.clone(),
+            candidates,
             status,
             committed: committed.clone(),
         };
 
         self.input = draft_input;
         self.timestamp_bucket = timestamp_bucket;
-        self.candidates = draft_candidates;
-        self.candidate_code = candidate_code;
         self.next_candidate_id = next_candidate_id;
-        self.revision = next_revision;
         self.snapshot = snapshot.clone();
 
         if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
-            let _ = sink.record(LearningEvent {
-                profile_id: self.profile.id.clone(),
-                code: code_before_action,
-                text: commit.text.clone(),
-                source: commit.source,
+            let _ = sink.record(LearningEvent::from_commit(
+                &self.profile.id,
+                code_before_action,
+                commit,
                 timestamp_bucket,
-            });
+            ));
         }
 
         Ok(HandleResult {
@@ -331,10 +309,11 @@ impl Session {
         candidate_id: u32,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
-        if expected_revision != self.revision {
+        if expected_revision != self.snapshot.revision {
             return Err(YivacyError::new(ErrorCode::StaleSnapshot));
         }
         if !self
+            .snapshot
             .candidates
             .iter()
             .any(|candidate| candidate.id == candidate_id)
@@ -353,35 +332,28 @@ impl Session {
 }
 
 fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {
-    let mut merged = BTreeMap::<String, Candidate>::new();
-    let mut can_commit_without_selection = BTreeMap::<String, bool>::new();
+    let mut merged = BTreeMap::<String, (Candidate, bool)>::new();
     for candidate in candidates {
-        let text = candidate.text.clone();
         let committable =
             candidate.code == input_code || candidate.annotation.as_deref() == Some("abbrev");
-        can_commit_without_selection
-            .entry(text.clone())
-            .and_modify(|value| *value |= committable)
-            .or_insert(committable);
-        match merged.get_mut(&text) {
-            Some(current) if candidate_order(&candidate, current) == Ordering::Less => {
-                *current = candidate;
+        match merged.entry(candidate.text.clone()) {
+            Entry::Occupied(mut entry) => {
+                let (current, can_commit) = entry.get_mut();
+                *can_commit |= committable;
+                if candidate_order(&candidate, current) == Ordering::Less {
+                    *current = candidate;
+                }
             }
-            Some(_) => {}
-            None => {
-                merged.insert(text, candidate);
+            Entry::Vacant(entry) => {
+                entry.insert((candidate, committable));
             }
         }
     }
 
     let mut result: Vec<_> = merged
-        .into_iter()
-        .map(|(text, mut candidate)| {
-            if can_commit_without_selection
-                .get(&text)
-                .copied()
-                .unwrap_or(false)
-            {
+        .into_values()
+        .map(|(mut candidate, committable)| {
+            if committable {
                 candidate.code = input_code.to_owned();
             }
             candidate

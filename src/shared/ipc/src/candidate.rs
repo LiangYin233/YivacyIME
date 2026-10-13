@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
 /// Wire version of the candidate channel.
-pub const CANDIDATE_PROTOCOL_VERSION: u16 = 3;
+pub const CANDIDATE_PROTOCOL_VERSION: u16 = 4;
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v3";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v4";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and
@@ -85,6 +85,8 @@ pub enum CandidateNav {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateIntent {
     pub revision: u64,
+    /// Sequence within this snapshot; the viewport echoes the applied intent.
+    pub navigation_id: u32,
     pub nav: CandidateNav,
 }
 
@@ -92,6 +94,8 @@ pub struct CandidateIntent {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateViewport {
     pub revision: u64,
+    /// Last navigation applied to this snapshot, or zero for its initial page.
+    pub navigation_id: u32,
     pub page_index: u16,
     pub page_count: u16,
     /// Candidate ids on the shown page, in display order.
@@ -126,8 +130,12 @@ pub enum CandidateMessage {
 
 impl CandidateIntent {
     /// Builds one intent.
-    pub fn new(revision: u64, nav: CandidateNav) -> Self {
-        Self { revision, nav }
+    pub fn new(revision: u64, navigation_id: u32, nav: CandidateNav) -> Self {
+        Self {
+            revision,
+            navigation_id,
+            nav,
+        }
     }
 }
 
@@ -206,7 +214,7 @@ impl CandidateMessage {
         match self {
             Self::Snapshot { snapshot } => snapshot.validate(),
             Self::Intent { intent } => {
-                if intent.revision == 0 || !intent.nav.is_valid() {
+                if intent.revision == 0 || intent.navigation_id == 0 || !intent.nav.is_valid() {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);
                 }
                 Ok(())

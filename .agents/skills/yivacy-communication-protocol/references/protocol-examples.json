@@ -6,7 +6,7 @@
     "max_payload_bytes": 65536
   },
   "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine.v3",
-  "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui.v3",
+  "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui.v4",
   "pipe_examples": [
     {
       "label": "hello",
@@ -337,7 +337,7 @@
       "message": {
         "channel": "hello",
         "payload": {
-          "protocol_version": 3,
+          "protocol_version": 4,
           "client_id": "tsf-2a-1"
         }
       }
@@ -351,7 +351,7 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
-            "protocol_version": 3,
+            "protocol_version": 4,
             "revision": 3,
             "visible": true,
             "anchor": {
@@ -381,7 +381,7 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
-            "protocol_version": 3,
+            "protocol_version": 4,
             "revision": 4,
             "visible": false,
             "anchor": {
@@ -409,7 +409,8 @@
               "move": {
                 "delta": 1
               }
-            }
+            },
+            "navigation_id": 1
           }
         }
       }
@@ -428,7 +429,8 @@
               "page": {
                 "delta": 1
               }
-            }
+            },
+            "navigation_id": 1
           }
         }
       }
@@ -490,7 +492,8 @@
             "visible_ids": [
               1
             ],
-            "selected_id": 1
+            "selected_id": 1,
+            "navigation_id": 1
           }
         }
       }
@@ -537,7 +540,8 @@
           "visible_ids": [
             1
           ],
-          "selected_id": 1
+          "selected_id": 1,
+          "navigation_id": 1
         }
       },
       "result": null
@@ -546,7 +550,7 @@
       "name": "candidate-snapshot",
       "direction": "Rust event -> WebView",
       "payload": {
-        "protocol_version": 3,
+        "protocol_version": 4,
         "revision": 103,
         "visible": true,
         "anchor": {
@@ -574,7 +578,8 @@
           "move": {
             "delta": 1
           }
-        }
+        },
+        "navigation_id": 1
       }
     }
   ]

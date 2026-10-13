@@ -13,10 +13,8 @@ use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use yivacy_types::{
-    CandidateSource, CommitResult, ErrorCode, LearningEvent as RuntimeLearningEvent, LearningSink,
-    YivacyError,
-};
+pub use yivacy_types::LearningEvent;
+use yivacy_types::{CandidateSource, ErrorCode, LearningSink, YivacyError};
 
 const SCHEMA_VERSION: i32 = 1;
 pub const USER_DATA_FORMAT_VERSION: u16 = 1;
@@ -70,35 +68,6 @@ impl UserDataExport {
             }
         }
         Ok(())
-    }
-}
-
-/// One successful explicit commit accepted by the learning layer.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LearningEvent {
-    pub profile_id: String,
-    pub code: String,
-    pub text: String,
-    pub source: CandidateSource,
-    pub timestamp_bucket: i64,
-}
-
-impl LearningEvent {
-    /// Creates a learning event from a runtime commit result. Callers must only
-    /// invoke this after the host accepted the commit.
-    pub fn from_commit(
-        profile_id: impl Into<String>,
-        code: impl Into<String>,
-        commit: &CommitResult,
-        timestamp_bucket: i64,
-    ) -> Self {
-        Self {
-            profile_id: profile_id.into(),
-            code: code.into(),
-            text: commit.text.clone(),
-            source: commit.source,
-            timestamp_bucket,
-        }
     }
 }
 
@@ -253,14 +222,7 @@ impl LearningSinkAdapter {
 }
 
 impl LearningSink for LearningSinkAdapter {
-    fn record(&self, event: RuntimeLearningEvent) -> bool {
-        let event = LearningEvent {
-            profile_id: event.profile_id,
-            code: event.code,
-            text: event.text,
-            source: event.source,
-            timestamp_bucket: event.timestamp_bucket,
-        };
+    fn record(&self, event: LearningEvent) -> bool {
         self.store
             .try_lock()
             .map(|mut store| store.record(event))

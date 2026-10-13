@@ -48,7 +48,9 @@ fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = "Local\\YivacyIME-UI-v3\0".encode_utf16().collect();
+    let name: Vec<u16> = format!("Local\\YivacyIME-UI-v{}\0", yivacy_ipc::UI_PROTOCOL_VERSION)
+        .encode_utf16()
+        .collect();
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
     if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
@@ -124,24 +126,31 @@ struct SettingsStateStore(Arc<Mutex<Option<SettingsState>>>);
 
 impl SettingsStateStore {
     fn get(&self) -> Result<SettingsState, UiError> {
-        let mut state = self.0.lock().map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })?;
-        if state.is_none() {
-            *state = Some(default_settings());
-        }
-        Ok(state.clone().expect("settings state initialized"))
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        Ok(state.get_or_insert_with(default_settings).clone())
     }
 
     fn update(&self, update: impl FnOnce(&mut SettingsState)) -> Result<SettingsState, UiError> {
-        let mut state = self.0.lock().map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })?;
-        if state.is_none() {
-            *state = Some(default_settings());
-        }
-        let current = state.as_mut().expect("settings state initialized");
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        let current = state.get_or_insert_with(default_settings);
         update(current);
+        Ok(current.clone())
+    }
+
+    fn update_runtime(
+        &self,
+        root: &DataRoot,
+        update: impl FnOnce(&mut SettingsState) -> Result<(), UiError>,
+    ) -> Result<SettingsState, UiError> {
+        let _operation = ENGINE_LIFECYCLE_LOCK
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        let current = state.get_or_insert_with(default_settings);
+        let mut next = current.clone();
+        update(&mut next)?;
+        persist_runtime_settings_at(root, &next)?;
+        *current = next;
         Ok(current.clone())
     }
 }
@@ -219,38 +228,34 @@ struct UiError {
     code: String,
 }
 
+impl UiError {
+    fn new(code: impl Into<String>) -> Self {
+        Self { code: code.into() }
+    }
+}
+
 fn engine_exchange(
     stream: &mut PipeStream,
     request: &EngineRequest,
     timeout: Duration,
 ) -> Result<EngineResponse, UiError> {
-    let payload = encode_engine_request(request).map_err(|_| UiError {
-        code: "engine_invalid_request".to_owned(),
-    })?;
+    let payload =
+        encode_engine_request(request).map_err(|_| UiError::new("engine_invalid_request"))?;
     let deadline = std::time::Instant::now() + timeout;
-    write_frame_timeout(stream, &payload, timeout).map_err(|_| UiError {
-        code: "engine_write_failed".to_owned(),
-    })?;
+    write_frame_timeout(stream, &payload, timeout)
+        .map_err(|_| UiError::new("engine_write_failed"))?;
     let bytes = read_frame_timeout(
         stream,
         deadline.saturating_duration_since(std::time::Instant::now()),
     )
-    .map_err(|_| UiError {
-        code: "engine_read_failed".to_owned(),
-    })?
-    .ok_or_else(|| UiError {
-        code: "engine_disconnected".to_owned(),
-    })?;
-    decode_engine_response(&bytes).map_err(|_| UiError {
-        code: "engine_invalid_response".to_owned(),
-    })
+    .map_err(|_| UiError::new("engine_read_failed"))?
+    .ok_or_else(|| UiError::new("engine_disconnected"))?;
+    decode_engine_response(&bytes).map_err(|_| UiError::new("engine_invalid_response"))
 }
 
 fn connect_engine(client_id: &str) -> Result<PipeStream, UiError> {
-    let mut stream =
-        PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500)).map_err(|_| UiError {
-            code: "engine_unavailable".to_owned(),
-        })?;
+    let mut stream = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500))
+        .map_err(|_| UiError::new("engine_unavailable"))?;
     let hello = EngineRequest::Hello(HelloRequest {
         protocol_version: ENGINE_PROTOCOL_VERSION,
         client_id: client_id.to_owned(),
@@ -260,9 +265,7 @@ fn connect_engine(client_id: &str) -> Result<PipeStream, UiError> {
         EngineResponse::Hello(response) if response.protocol_version == ENGINE_PROTOCOL_VERSION => {
             Ok(stream)
         }
-        _ => Err(UiError {
-            code: "engine_protocol_mismatch".to_owned(),
-        }),
+        _ => Err(UiError::new("engine_protocol_mismatch")),
     }
 }
 
@@ -270,12 +273,8 @@ fn query_engine_status() -> Result<EngineStatus, UiError> {
     let mut stream = connect_engine("settings-ui-status")?;
     match engine_exchange(&mut stream, &EngineRequest::Status, Duration::from_secs(2))? {
         EngineResponse::Status(response) => Ok(response.status),
-        EngineResponse::Error(error) => Err(UiError {
-            code: format!("engine_status_{}", error.code),
-        }),
-        _ => Err(UiError {
-            code: "engine_status_invalid_response".to_owned(),
-        }),
+        EngineResponse::Error(error) => Err(UiError::new(format!("engine_status_{}", error.code))),
+        _ => Err(UiError::new("engine_status_invalid_response")),
     }
 }
 
@@ -287,19 +286,16 @@ fn request_engine_shutdown() -> Result<(), UiError> {
         Duration::from_secs(15),
     )? {
         EngineResponse::Shutdown => Ok(()),
-        EngineResponse::Error(error) => Err(UiError {
-            code: format!("engine_shutdown_{}", error.code),
-        }),
-        _ => Err(UiError {
-            code: "engine_shutdown_invalid_response".to_owned(),
-        }),
+        EngineResponse::Error(error) => {
+            Err(UiError::new(format!("engine_shutdown_{}", error.code)))
+        }
+        _ => Err(UiError::new("engine_shutdown_invalid_response")),
     }
 }
 
 fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
-    let current = std::env::current_exe().map_err(|_| UiError {
-        code: "engine_restart_path_unavailable".to_owned(),
-    })?;
+    let current =
+        std::env::current_exe().map_err(|_| UiError::new("engine_restart_path_unavailable"))?;
     let sibling = current
         .parent()
         .map(|directory| directory.join("yivacy-server.exe"));
@@ -308,9 +304,7 @@ fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
     sibling
         .filter(|path| path.is_file())
         .or_else(|| development.is_file().then_some(development))
-        .ok_or_else(|| UiError {
-            code: "engine_server_missing".to_owned(),
-        })
+        .ok_or_else(|| UiError::new("engine_server_missing"))
 }
 
 fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiError> {
@@ -319,12 +313,10 @@ fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiE
         .create(true)
         .append(true)
         .open(&log_path)
-        .map_err(|_| UiError {
-            code: "engine_log_unavailable".to_owned(),
-        })?;
-    let stderr = stdout.try_clone().map_err(|_| UiError {
-        code: "engine_log_unavailable".to_owned(),
-    })?;
+        .map_err(|_| UiError::new("engine_log_unavailable"))?;
+    let stderr = stdout
+        .try_clone()
+        .map_err(|_| UiError::new("engine_log_unavailable"))?;
     let mut command = Command::new(server_path);
     command
         .arg("--log")
@@ -340,9 +332,9 @@ fn spawn_engine_server(server_path: &Path, root: &DataRoot) -> Result<Child, UiE
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    command.spawn().map_err(|_| UiError {
-        code: "engine_start_failed".to_owned(),
-    })
+    command
+        .spawn()
+        .map_err(|_| UiError::new("engine_start_failed"))
 }
 
 fn wait_for_engine_stop(timeout: Duration) -> bool {
@@ -371,17 +363,17 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
         if let Ok(status) = query_engine_status() {
             return Ok(status);
         }
-        if let Some(exit) = child.try_wait().map_err(|_| UiError {
-            code: "engine_start_failed".to_owned(),
-        })? {
-            return Err(UiError {
-                code: format!("engine_start_failed_{}", exit.code().unwrap_or_default()),
-            });
+        if let Some(exit) = child
+            .try_wait()
+            .map_err(|_| UiError::new("engine_start_failed"))?
+        {
+            return Err(UiError::new(format!(
+                "engine_start_failed_{}",
+                exit.code().unwrap_or_default()
+            )));
         }
         if Instant::now() >= deadline {
-            return Err(UiError {
-                code: "engine_start_timeout".to_owned(),
-            });
+            return Err(UiError::new("engine_start_timeout"));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -391,26 +383,23 @@ fn restart_engine(
     settings: &SettingsStateStore,
     request: RuntimeConfig,
 ) -> Result<EngineStatus, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
-    request.validate().map_err(|_| UiError {
-        code: "invalid_runtime_config".to_owned(),
-    })?;
+    let _operation = ENGINE_LIFECYCLE_LOCK
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    request
+        .validate()
+        .map_err(|_| UiError::new("invalid_runtime_config"))?;
     let server_path = engine_server_path()?;
     let root = default_data_root();
-    root.ensure_layout().map_err(|_| UiError {
-        code: "data_dir_unavailable".to_owned(),
-    })?;
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
     let available_dictionaries = discover_imported_dictionaries(&root, &[]);
     if request.dictionary_ids.iter().any(|id| {
         !available_dictionaries
             .iter()
             .any(|dictionary| dictionary.id == id.as_str())
     }) {
-        return Err(UiError {
-            code: "runtime_dictionary_unavailable".to_owned(),
-        });
+        return Err(UiError::new("runtime_dictionary_unavailable"));
     }
     let engine_status = match query_engine_status() {
         Ok(status) => Some(status),
@@ -419,9 +408,7 @@ fn restart_engine(
     };
     let existing = root
         .read_runtime_config()
-        .map_err(|_| UiError {
-            code: "runtime_config_read_failed".to_owned(),
-        })?
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?
         .unwrap_or_default();
     let generation = engine_status
         .as_ref()
@@ -429,9 +416,7 @@ fn restart_engine(
         .unwrap_or(existing.generation)
         .max(existing.generation)
         .checked_add(1)
-        .ok_or_else(|| UiError {
-            code: "runtime_config_generation_exhausted".to_owned(),
-        })?;
+        .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
@@ -440,9 +425,8 @@ fn restart_engine(
         learning_enabled: request.learning_enabled,
         log_level: request.log_level.clone(),
     };
-    root.write_runtime_config(&stored).map_err(|_| UiError {
-        code: "runtime_config_write_failed".to_owned(),
-    })?;
+    root.write_runtime_config(&stored)
+        .map_err(|_| UiError::new("runtime_config_write_failed"))?;
     settings.update(|state| {
         state.profile_id = request.profile_id;
         state.learning_enabled = request.learning_enabled;
@@ -459,9 +443,7 @@ fn restart_engine(
             Err(error) => return Err(error),
         }
         if !wait_for_engine_stop(Duration::from_secs(10)) {
-            return Err(UiError {
-                code: "engine_shutdown_timeout".to_owned(),
-            });
+            return Err(UiError::new("engine_shutdown_timeout"));
         }
     }
 
@@ -514,9 +496,7 @@ fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<Setting
 async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
     tauri::async_runtime::spawn_blocking(|| query_engine_status().ok())
         .await
-        .map_err(|_| UiError {
-            code: "engine_status_task_failed".to_owned(),
-        })
+        .map_err(|_| UiError::new("engine_status_task_failed"))
 }
 
 #[tauri::command]
@@ -527,24 +507,20 @@ async fn settings_restart_engine(
     let settings = settings.inner().clone();
     tauri::async_runtime::spawn_blocking(move || restart_engine(&settings, request))
         .await
-        .map_err(|_| UiError {
-            code: "engine_restart_task_failed".to_owned(),
-        })?
+        .map_err(|_| UiError::new("engine_restart_task_failed"))?
 }
 
 fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result<(), UiError> {
-    root.ensure_layout().map_err(|_| UiError {
-        code: "data_dir_unavailable".to_owned(),
-    })?;
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
     let existing = root
         .read_runtime_config()
-        .map_err(|_| UiError {
-            code: "runtime_config_read_failed".to_owned(),
-        })?
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?
         .unwrap_or_default();
-    let generation = existing.generation.checked_add(1).ok_or_else(|| UiError {
-        code: "runtime_config_generation_exhausted".to_owned(),
-    })?;
+    let generation = existing
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
@@ -558,20 +534,14 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         learning_enabled: state.learning_enabled,
         log_level: state.log_level.clone(),
     };
-    root.write_runtime_config(&stored).map_err(|_| UiError {
-        code: "runtime_config_write_failed".to_owned(),
-    })
-}
-
-fn persist_runtime_settings(state: &SettingsState) -> Result<(), UiError> {
-    let root = default_data_root();
-    persist_runtime_settings_at(&root, state)
+    root.write_runtime_config(&stored)
+        .map_err(|_| UiError::new("runtime_config_write_failed"))
 }
 
 fn remove_profile_database_files(root: &DataRoot, profile_id: &str) -> Result<(), UiError> {
-    let database = root.profile_db(profile_id).map_err(|_| UiError {
-        code: "learning_data_path_invalid".to_owned(),
-    })?;
+    let database = root
+        .profile_db(profile_id)
+        .map_err(|_| UiError::new("learning_data_path_invalid"))?;
     let mut paths = vec![database.clone()];
     let mut wal = database.clone();
     wal.set_extension("db-wal");
@@ -584,9 +554,7 @@ fn remove_profile_database_files(root: &DataRoot, profile_id: &str) -> Result<()
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
-                return Err(UiError {
-                    code: "learning_data_reset_failed".to_owned(),
-                });
+                return Err(UiError::new("learning_data_reset_failed"));
             }
         }
     }
@@ -598,13 +566,10 @@ fn settings_set_learning(
     settings: State<'_, SettingsStateStore>,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
-    let mut next = settings.get()?;
-    next.learning_enabled = enabled;
-    persist_runtime_settings(&next)?;
-    settings.update(|state| state.learning_enabled = enabled)
+    settings.update_runtime(&default_data_root(), |state| {
+        state.learning_enabled = enabled;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -612,18 +577,13 @@ fn settings_set_log_level(
     settings: State<'_, SettingsStateStore>,
     level: String,
 ) -> Result<SettingsState, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
-    if !matches!(level.as_str(), "error" | "warn" | "info") {
-        return Err(UiError {
-            code: "invalid_log_level".to_owned(),
-        });
-    }
-    let mut next = settings.get()?;
-    next.log_level = level.clone();
-    persist_runtime_settings(&next)?;
-    settings.update(|state| state.log_level = level)
+    settings.update_runtime(&default_data_root(), |state| {
+        if !matches!(level.as_str(), "error" | "warn" | "info") {
+            return Err(UiError::new("invalid_log_level"));
+        }
+        state.log_level = level;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -632,23 +592,14 @@ fn settings_set_dictionary_enabled(
     id: String,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
-    let mut next = settings.get()?;
-    let Some(dictionary) = next
-        .dictionaries
-        .iter_mut()
-        .find(|dictionary| dictionary.id == id)
-    else {
-        return Err(UiError {
-            code: "dictionary_not_found".to_owned(),
-        });
-    };
-    dictionary.enabled = enabled;
-    persist_runtime_settings(&next)?;
-    settings.update(|state| {
-        state.dictionaries = next.dictionaries;
+    settings.update_runtime(&default_data_root(), |state| {
+        let dictionary = state
+            .dictionaries
+            .iter_mut()
+            .find(|dictionary| dictionary.id == id)
+            .ok_or_else(|| UiError::new("dictionary_not_found"))?;
+        dictionary.enabled = enabled;
+        Ok(())
     })
 }
 
@@ -665,9 +616,7 @@ async fn settings_import_dictionary(
         import_dictionary_from_path(&root, &settings, Path::new(&path))
     })
     .await
-    .map_err(|_| UiError {
-        code: "dictionary_import_task_failed".to_owned(),
-    })?
+    .map_err(|_| UiError::new("dictionary_import_task_failed"))?
 }
 
 fn import_dictionary_from_path(
@@ -684,69 +633,53 @@ fn import_dictionary_from_path(
                 .and_then(|extension| extension.to_str())
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("yvp"))
         })
-        .ok_or_else(|| UiError {
-            code: "invalid_dictionary_file".to_owned(),
-        })?
+        .ok_or_else(|| UiError::new("invalid_dictionary_file"))?
         .to_owned();
 
-    let metadata = std::fs::metadata(source_path).map_err(|_| UiError {
-        code: "dictionary_file_unavailable".to_owned(),
-    })?;
+    let metadata =
+        std::fs::metadata(source_path).map_err(|_| UiError::new("dictionary_file_unavailable"))?;
     if metadata.len() == 0 || metadata.len() > MAX_DICTIONARY_PACK_BYTES {
-        return Err(UiError {
-            code: "dictionary_file_too_large".to_owned(),
-        });
+        return Err(UiError::new("dictionary_file_too_large"));
     }
-    let file = std::fs::File::open(source_path).map_err(|_| UiError {
-        code: "dictionary_file_unavailable".to_owned(),
-    })?;
+    let file = std::fs::File::open(source_path)
+        .map_err(|_| UiError::new("dictionary_file_unavailable"))?;
     let mut contents = Vec::with_capacity(metadata.len() as usize);
     file.take(MAX_DICTIONARY_PACK_BYTES + 1)
         .read_to_end(&mut contents)
-        .map_err(|_| UiError {
-            code: "dictionary_file_read_failed".to_owned(),
-        })?;
+        .map_err(|_| UiError::new("dictionary_file_read_failed"))?;
     if contents.is_empty() || contents.len() as u64 > MAX_DICTIONARY_PACK_BYTES {
-        return Err(UiError {
-            code: "dictionary_file_too_large".to_owned(),
-        });
+        return Err(UiError::new("dictionary_file_too_large"));
     }
 
-    let dictionary = yivacy_pack::decode_for_profile("pinyin", &contents).map_err(|_| UiError {
-        code: "invalid_dictionary_pack".to_owned(),
-    })?;
-    let entries = dictionary.candidate_count();
+    let entries = yivacy_pack::decode_for_profile("pinyin", &contents)
+        .map_err(|_| UiError::new("invalid_dictionary_pack"))?
+        .candidate_count();
     let hash = Sha256::digest(&contents)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     // Pack verification is independent; configuration and store mutations
     // share the same lock as settings changes and engine restarts.
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
-    root.ensure_layout().map_err(|_| UiError {
-        code: "data_dir_unavailable".to_owned(),
-    })?;
+    let _operation = ENGINE_LIFECYCLE_LOCK
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
 
     let mut runtime_config = root
         .read_runtime_config()
-        .map_err(|_| UiError {
-            code: "dictionary_config_read_failed".to_owned(),
-        })?
+        .map_err(|_| UiError::new("dictionary_config_read_failed"))?
         .unwrap_or_default();
     if runtime_config.dictionary_ids.len() >= MAX_DICTIONARY_IDS {
-        return Err(UiError {
-            code: "dictionary_limit_reached".to_owned(),
-        });
+        return Err(UiError::new("dictionary_limit_reached"));
     }
 
     let mut serial = 1u64;
     let (id, target) = loop {
         let candidate_id = format!("import-{serial}");
-        let candidate_target = root.dictionary_pack(&candidate_id).map_err(|_| UiError {
-            code: "invalid_dictionary_id".to_owned(),
-        })?;
+        let candidate_target = root
+            .dictionary_pack(&candidate_id)
+            .map_err(|_| UiError::new("invalid_dictionary_id"))?;
         let directory_exists = candidate_target
             .parent()
             .is_some_and(|directory| directory.exists());
@@ -755,24 +688,12 @@ fn import_dictionary_from_path(
         }
         serial = serial.saturating_add(1);
         if serial > 1_000_000 {
-            return Err(UiError {
-                code: "dictionary_limit_reached".to_owned(),
-            });
+            return Err(UiError::new("dictionary_limit_reached"));
         }
     };
 
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|_| UiError {
-            code: "dictionary_write_failed".to_owned(),
-        })?;
-    }
-    let pack = yivacy_pack::encode_for_profile("pinyin", &dictionary);
-    yivacy_pack::decode_for_profile("pinyin", &pack).map_err(|_| UiError {
-        code: "dictionary_write_failed".to_owned(),
-    })?;
-    host_file::write_atomic(&target, &pack).map_err(|_| UiError {
-        code: "dictionary_write_failed".to_owned(),
-    })?;
+    host_file::write_atomic(&target, &contents)
+        .map_err(|_| UiError::new("dictionary_write_failed"))?;
 
     runtime_config.dictionary_ids.push(id.clone());
     if root.write_runtime_config(&runtime_config).is_err() {
@@ -780,9 +701,7 @@ fn import_dictionary_from_path(
         if let Some(parent) = target.parent() {
             let _ = std::fs::remove_dir(parent);
         }
-        return Err(UiError {
-            code: "dictionary_config_write_failed".to_owned(),
-        });
+        return Err(UiError::new("dictionary_config_write_failed"));
     }
 
     settings.update(|state| {
@@ -816,9 +735,7 @@ async fn settings_remove_dictionary(
     let root = default_data_root();
     tauri::async_runtime::spawn_blocking(move || remove_dictionary(&root, &settings, &id))
         .await
-        .map_err(|_| UiError {
-            code: "dictionary_remove_task_failed".to_owned(),
-        })?
+        .map_err(|_| UiError::new("dictionary_remove_task_failed"))?
 }
 
 fn remove_dictionary(
@@ -826,13 +743,11 @@ fn remove_dictionary(
     settings: &SettingsStateStore,
     id: &str,
 ) -> Result<SettingsState, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
+    let _operation = ENGINE_LIFECYCLE_LOCK
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
     if !id.starts_with("import-") {
-        return Err(UiError {
-            code: "invalid_dictionary_id".to_owned(),
-        });
+        return Err(UiError::new("invalid_dictionary_id"));
     }
     if !settings
         .get()?
@@ -840,18 +755,14 @@ fn remove_dictionary(
         .iter()
         .any(|dictionary| dictionary.id == id)
     {
-        return Err(UiError {
-            code: "dictionary_not_found".to_owned(),
-        });
+        return Err(UiError::new("dictionary_not_found"));
     }
-    let target = root.dictionary_pack(id).map_err(|_| UiError {
-        code: "invalid_dictionary_id".to_owned(),
-    })?;
+    let target = root
+        .dictionary_pack(id)
+        .map_err(|_| UiError::new("invalid_dictionary_id"))?;
     let mut runtime_config = root
         .read_runtime_config()
-        .map_err(|_| UiError {
-            code: "dictionary_config_read_failed".to_owned(),
-        })?
+        .map_err(|_| UiError::new("dictionary_config_read_failed"))?
         .unwrap_or_default();
     let original_config = runtime_config.clone();
     runtime_config
@@ -859,9 +770,7 @@ fn remove_dictionary(
         .retain(|dictionary_id| dictionary_id != id);
     if runtime_config != original_config {
         root.write_runtime_config(&runtime_config)
-            .map_err(|_| UiError {
-                code: "dictionary_config_write_failed".to_owned(),
-            })?;
+            .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
     }
 
     if let Some(directory) = target.parent().filter(|directory| directory.exists()) {
@@ -869,9 +778,7 @@ fn remove_dictionary(
             if runtime_config != original_config {
                 let _ = root.write_runtime_config(&original_config);
             }
-            return Err(UiError {
-                code: "dictionary_remove_failed".to_owned(),
-            });
+            return Err(UiError::new("dictionary_remove_failed"));
         }
     }
 
@@ -882,9 +789,9 @@ fn with_engine_paused<T>(
     root: &DataRoot,
     operation: impl FnOnce(&DataRoot) -> Result<T, UiError>,
 ) -> Result<T, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK.lock().map_err(|_| UiError {
-        code: "state_lock".to_owned(),
-    })?;
+    let _operation = ENGINE_LIFECYCLE_LOCK
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
     let was_running = match query_engine_status() {
         Ok(_) => true,
         Err(error)
@@ -904,9 +811,7 @@ fn with_engine_paused<T>(
             Err(error) => return Err(error),
         }
         if !wait_for_engine_stop(Duration::from_secs(10)) {
-            return Err(UiError {
-                code: "engine_shutdown_timeout".to_owned(),
-            });
+            return Err(UiError::new("engine_shutdown_timeout"));
         }
     }
 
@@ -939,35 +844,30 @@ async fn settings_reset_user_data(
     tauri::async_runtime::spawn_blocking(move || {
         let state = settings.get()?;
         if state.profile_id != profile_id {
-            return Err(UiError {
-                code: "profile_not_found".to_owned(),
-            });
+            return Err(UiError::new("profile_not_found"));
         }
         let root = default_data_root();
-        root.ensure_layout().map_err(|_| UiError {
-            code: "data_dir_unavailable".to_owned(),
-        })?;
+        root.ensure_layout()
+            .map_err(|_| UiError::new("data_dir_unavailable"))?;
         with_engine_paused(&root, |root| {
             remove_profile_database_files(root, &profile_id)
         })?;
         settings.update(|current| current.user_entries.clear())
     })
     .await
-    .map_err(|_| UiError {
-        code: "learning_data_reset_task_failed".to_owned(),
-    })?
+    .map_err(|_| UiError::new("learning_data_reset_task_failed"))?
 }
 
 fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
-    let window = app.get_webview_window("settings").ok_or_else(|| UiError {
-        code: "settings_window_missing".to_owned(),
-    })?;
-    window.show().map_err(|_| UiError {
-        code: "settings_show_failed".to_owned(),
-    })?;
-    window.set_focus().map_err(|_| UiError {
-        code: "settings_focus_failed".to_owned(),
-    })
+    let window = app
+        .get_webview_window("settings")
+        .ok_or_else(|| UiError::new("settings_window_missing"))?;
+    window
+        .show()
+        .map_err(|_| UiError::new("settings_show_failed"))?;
+    window
+        .set_focus()
+        .map_err(|_| UiError::new("settings_focus_failed"))
 }
 
 #[tauri::command]
@@ -982,9 +882,7 @@ fn get_candidate_snapshot(
         .routing
         .lock()
         .map(|routing| routing.snapshot().cloned())
-        .map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })
+        .map_err(|_| UiError::new("state_lock"))
 }
 
 #[tauri::command]
@@ -994,26 +892,22 @@ fn candidate_content_size(
     width: u32,
     height: u32,
 ) -> Result<(), UiError> {
-    let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
-        code: "candidate_window_missing".to_owned(),
-    })?;
+    let window = app
+        .get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
     let width = candidate_window_width(width);
     let requested_height = candidate_window_height(height);
     let height = *metrics
         .0
         .lock()
-        .map_err(|_| UiError {
-            code: "candidate_metrics_lock".to_owned(),
-        })?
+        .map_err(|_| UiError::new("candidate_metrics_lock"))?
         .get_or_insert(requested_height);
     let scale = window.scale_factor().unwrap_or(1.0);
     let physical_width = (f64::from(width) * scale).round() as u32;
     let physical_height = (f64::from(height) * scale).round() as u32;
     window
         .set_size(PhysicalSize::new(physical_width, physical_height))
-        .map_err(|_| UiError {
-            code: "candidate_resize_failed".to_owned(),
-        })
+        .map_err(|_| UiError::new("candidate_resize_failed"))
 }
 
 #[tauri::command]
@@ -1021,9 +915,9 @@ fn candidate_action(
     state: State<'_, CandidateState>,
     action: CandidateAction,
 ) -> Result<(), UiError> {
-    action.validate().map_err(|error| UiError {
-        code: format!("{error:?}"),
-    })?;
+    action
+        .validate()
+        .map_err(|error| UiError::new(format!("{error:?}")))?;
     send_candidate_message(&state, CandidateMessage::Action { action })
 }
 
@@ -1036,9 +930,9 @@ fn candidate_viewport(
     state: State<'_, CandidateState>,
     viewport: CandidateViewport,
 ) -> Result<(), UiError> {
-    viewport.validate().map_err(|error| UiError {
-        code: format!("{error:?}"),
-    })?;
+    viewport
+        .validate()
+        .map_err(|error| UiError::new(format!("{error:?}")))?;
     send_candidate_message(&state, CandidateMessage::Viewport { viewport })
 }
 
@@ -1050,19 +944,16 @@ fn send_candidate_message(
     state
         .routing
         .lock()
-        .map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })?
+        .map_err(|_| UiError::new("state_lock"))?
         .send_candidate_message(message)
-        .map_err(|error| UiError {
-            code: match error {
+        .map_err(|error| {
+            UiError::new(match error {
                 RoutingError::Invalid => "candidate_message_invalid",
                 RoutingError::Unavailable => "candidate_channel_unavailable",
                 RoutingError::Stale => "stale_candidate_action",
                 RoutingError::Full => "candidate_channel_full",
                 RoutingError::Disconnected => "candidate_channel_closed",
-            }
-            .to_owned(),
+            })
         })
 }
 
@@ -1188,9 +1079,7 @@ fn position_window(window: &WebviewWindow, anchor: ScreenRect) -> Result<(), UiE
             x - x_padding,
             y - y_padding,
         )))
-        .map_err(|_| UiError {
-            code: "candidate_position_failed".to_owned(),
-        })?;
+        .map_err(|_| UiError::new("candidate_position_failed"))?;
     Ok(())
 }
 
@@ -1202,40 +1091,34 @@ fn set_candidate_snapshot_inner(
     let snapshot = state
         .routing
         .lock()
-        .map_err(|_| UiError {
-            code: "state_lock".to_owned(),
-        })?
+        .map_err(|_| UiError::new("state_lock"))?
         .set_local_snapshot(snapshot)
-        .map_err(|error| UiError {
-            code: format!("{error:?}"),
-        })?;
+        .map_err(|error| UiError::new(format!("{error:?}")))?;
     render_candidate_snapshot(app, &snapshot)
 }
 
 fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> Result<(), UiError> {
-    let window = app.get_webview_window("candidate").ok_or_else(|| UiError {
-        code: "candidate_window_missing".to_owned(),
-    })?;
+    let window = app
+        .get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
     if snapshot.visible {
         position_window(&window, snapshot.anchor)?;
     }
     window
         .emit("candidate-snapshot", snapshot)
-        .map_err(|_| UiError {
-            code: "snapshot_emit_failed".to_owned(),
-        })?;
+        .map_err(|_| UiError::new("snapshot_emit_failed"))?;
     // Visibility is an explicit surface instruction. Empty candidate pages
     // remain visible while the composition is active.
     if snapshot.visible {
-        window.show().map_err(|_| UiError {
-            code: "candidate_show_failed".to_owned(),
-        })?;
+        window
+            .show()
+            .map_err(|_| UiError::new("candidate_show_failed"))?;
     } else {
         // Ended views may carry an empty screen anchor. Keep the original
         // event-before-hide order while avoiding any relocation of the window.
-        window.hide().map_err(|_| UiError {
-            code: "candidate_hide_failed".to_owned(),
-        })?;
+        window
+            .hide()
+            .map_err(|_| UiError::new("candidate_hide_failed"))?;
     }
     Ok(())
 }

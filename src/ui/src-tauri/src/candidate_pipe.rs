@@ -388,22 +388,15 @@ fn serve_peer(
         old_stream.shutdown();
     }
 
-    loop {
-        let message = match read_frame(&mut stream)
-            .ok()
-            .flatten()
-            .and_then(|frame| decode_ui_message(&frame).ok())
-        {
-            Some(UiMessage::Candidate(
-                message @ (CandidateMessage::Snapshot { .. }
-                | CandidateMessage::Intent { .. }
-                | CandidateMessage::SettingsOpen),
-            )) => message,
-            Some(UiMessage::Candidate(CandidateMessage::Action { .. }))
-            | Some(UiMessage::Candidate(CandidateMessage::Viewport { .. }))
-            | Some(UiMessage::Hello { .. })
-            | None => break,
-        };
+    while let Some(UiMessage::Candidate(
+        message @ (CandidateMessage::Snapshot { .. }
+        | CandidateMessage::Intent { .. }
+        | CandidateMessage::SettingsOpen),
+    )) = read_frame(&mut stream)
+        .ok()
+        .flatten()
+        .and_then(|frame| decode_ui_message(&frame).ok())
+    {
         callback(CandidatePipeEvent::Message {
             peer: peer.clone(),
             message,

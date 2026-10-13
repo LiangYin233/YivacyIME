@@ -15,10 +15,151 @@
 //! and a TSF host restart.
 
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
 use yivacy_ipc::{
-    CandidateNav, CandidateSnapshot, ProtocolErrorCode, ScreenRect, CANDIDATE_PROTOCOL_VERSION,
+    CandidateNav, CandidateSnapshot, CandidateViewport, ProtocolErrorCode, ScreenRect,
+    CANDIDATE_PROTOCOL_VERSION,
 };
+
+/// Orders host keys behind a navigation report without waiting on the key thread.
+#[derive(Default)]
+pub(crate) struct CandidateNavigation {
+    pub(crate) navigation_id: u32,
+    waiting_since: Option<Instant>,
+    keys: VecDeque<TsfKeyEvent>,
+}
+
+impl CandidateNavigation {
+    pub(crate) fn current_viewport<'a>(
+        &self,
+        revision: u64,
+        viewport: Option<&'a CandidateViewport>,
+    ) -> Option<&'a CandidateViewport> {
+        viewport.filter(|viewport| {
+            !self.pending()
+                && viewport.revision == revision
+                && viewport.navigation_id == self.navigation_id
+        })
+    }
+
+    pub(crate) fn key_state(
+        &self,
+        view: &SessionView,
+        revision: u64,
+        viewport: Option<&CandidateViewport>,
+    ) -> CompositionState {
+        if self.pending() {
+            return CompositionState {
+                composing: view.composing,
+                page_ordinals: 9,
+                selected_ordinal: 0,
+            };
+        }
+        let viewport = self.current_viewport(revision, viewport);
+        CompositionState {
+            composing: view.composing,
+            page_ordinals: viewport.map_or(view.candidates.len() as u16, |viewport| {
+                viewport.visible_ids.len() as u16
+            }),
+            selected_ordinal: viewport
+                .and_then(|viewport| {
+                    viewport.selected_id.and_then(|selected| {
+                        viewport.visible_ids.iter().position(|id| *id == selected)
+                    })
+                })
+                .map_or(0, |index| (index + 1) as u16),
+        }
+    }
+
+    pub(crate) fn candidate_id(
+        &self,
+        view: &SessionView,
+        revision: u64,
+        viewport: Option<&CandidateViewport>,
+        ordinal: u16,
+    ) -> Option<u32> {
+        if self.pending() {
+            return None;
+        }
+        let index = usize::from(ordinal).checked_sub(1)?;
+        match self.current_viewport(revision, viewport) {
+            Some(viewport) => viewport.visible_ids.get(index).copied(),
+            None => view.candidates.get(index).map(|candidate| candidate.id),
+        }
+    }
+
+    pub(crate) fn begin(&mut self, navigation_id: u32) {
+        self.navigation_id = navigation_id;
+        self.waiting_since = Some(Instant::now());
+    }
+
+    pub(crate) fn acknowledge(&mut self, navigation_id: u32) -> bool {
+        if navigation_id != self.navigation_id {
+            return false;
+        }
+        self.waiting_since = None;
+        true
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.waiting_since.is_some()
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.waiting_since
+            .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
+    }
+
+    pub(crate) fn push(&mut self, event: TsfKeyEvent) -> bool {
+        if self.keys.len() == 64 {
+            return false;
+        }
+        self.keys.push_back(event);
+        true
+    }
+
+    pub(crate) fn take_ready_keys(&mut self) -> Vec<TsfKeyEvent> {
+        if self.pending() {
+            Vec::new()
+        } else {
+            self.keys.drain(..).collect()
+        }
+    }
+
+    pub(crate) fn reset_view(&mut self) {
+        self.navigation_id = 0;
+        self.waiting_since = None;
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.reset_view();
+        self.keys.clear();
+    }
+
+    /// Preserve typed text when the UI or owning context disappears mid-navigation.
+    pub(crate) fn append_fallback_text(&mut self, text: &mut Vec<u16>) {
+        for event in self.keys.drain(..) {
+            if event.virtual_key == virtual_key::BACKSPACE {
+                if text
+                    .pop()
+                    .is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit))
+                {
+                    text.pop();
+                }
+            } else if let Some(ch) = event
+                .unicode
+                .or_else(|| ascii_from_virtual_key(event.virtual_key))
+            {
+                // Digits and Enter were consumed as selection commands.
+                if !ch.is_control() && !('1'..='9').contains(&ch) {
+                    text.extend(ch.encode_utf16(&mut [0; 2]).iter().copied());
+                }
+            }
+        }
+    }
+}
 
 /// Tracks the candidate surface independently from whether a backend
 /// composition is active. Content updates and document-focus events each own

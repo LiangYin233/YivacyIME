@@ -7,13 +7,13 @@ import {
   subscribeCandidateIntent,
   syncCandidateContentSize,
 } from "../ipc";
-import { computePageStarts, measureRowWidths, pageRange } from "./layout";
+import { applyCandidateIntent, computePageStarts, measureRowWidths, pageRange, type CandidateNavigationState } from "./layout";
 import type { CandidateIntent, CandidateSnapshot } from "../types";
 
 // The window only renders content. Hiding and showing belong to the window
 // layer, so this surface never toggles its own display state.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
-  protocol_version: 3,
+  protocol_version: 4,
   revision: 1,
   visible: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },
@@ -31,8 +31,10 @@ const INITIAL_SNAPSHOT: CandidateSnapshot = {
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
   const [pageLayout, setPageLayout] = useState<{ key: string; starts: number[] } | null>(null);
-  const [pageIndex, setPageIndex] = useState(0);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
+  const { pageIndex, selectedId, navigationId } = navigation;
+  const pendingIntents = useRef<CandidateIntent[]>([]);
+  const [intentEpoch, setIntentEpoch] = useState(0);
   const frameRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const lockedHeightRef = useRef<number | null>(null);
@@ -43,21 +45,23 @@ export function CandidateApp() {
   const stateRef = useRef({ snapshot, pageStarts, pageIndex, selectedId });
   stateRef.current = { snapshot, pageStarts, pageIndex, selectedId };
 
-  useEffect(() => subscribeCandidate(setSnapshot), []);
+  useEffect(() => subscribeCandidate((next) => {
+    stateRef.current = { ...stateRef.current, snapshot: next };
+    pendingIntents.current = pendingIntents.current.filter((intent) => intent.revision === next.revision);
+    setSnapshot(next);
+  }), []);
 
   // Measure every row and break it into pages that never exceed the surface.
   useLayoutEffect(() => {
     if (!snapshot.visible) {
-      setPageIndex(0);
-      setSelectedId(null);
+      setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
     }
     const starts = snapshot.candidates.length === 0
       ? []
       : computePageStarts(measureRowWidths(measureRef.current));
     setPageLayout({ key: snapshotLayoutKey, starts });
-    setPageIndex(0);
-    setSelectedId(null);
+    setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
   }, [snapshot.revision, snapshot.visible, snapshot.candidates, snapshotLayoutKey]);
 
   // Lock the first height only after the page layout for this snapshot has
@@ -90,6 +94,7 @@ export function CandidateApp() {
       .map((item) => item.id);
     sendViewport({
       revision: snapshot.revision,
+      navigation_id: navigationId,
       page_index: pageIndex,
       page_count: pageCount,
       visible_ids: visibleIds,
@@ -97,7 +102,7 @@ export function CandidateApp() {
     });
     // `visibleIds` is derived from the listed values, so it is not listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot.revision, snapshot.visible, pageIndex, pageCount, pageStart, pageEnd, selectedId]);
+  }, [snapshot.revision, snapshot.visible, pageIndex, pageCount, pageStart, pageEnd, selectedId, navigationId]);
 
   useEffect(
     () =>
@@ -109,51 +114,20 @@ export function CandidateApp() {
         ) {
           return;
         }
-        const starts = current.pageStarts;
-        const count = Math.max(starts.length - 1, 0);
-        if (count === 0) return;
-        const index = Math.min(Math.max(current.pageIndex, 0), count - 1);
-        const [start, end] = pageRange(starts, index);
-        const length = end - start;
-        if (length === 0) return;
-
-        if ("page" in intent.nav) {
-          setPageIndex(Math.min(Math.max(index + intent.nav.page.delta, 0), count - 1));
-          setSelectedId(null);
-          return;
-        }
-
-        const selected = current.selectedId;
-        const position = selected === null
-          ? 0
-          : current.snapshot.candidates.findIndex((item) => item.id === selected) - start + 1;
-        const target = (position > 0 ? position : 1) + intent.nav.move.delta;
-        if (target < 1) {
-          // Moving off the top turns to the previous page and lands on its last row.
-          if (index > 0) {
-            const [prevStart, prevEnd] = pageRange(starts, index - 1);
-            setPageIndex(index - 1);
-            setSelectedId(prevEnd > prevStart ? current.snapshot.candidates[prevEnd - 1].id : null);
-          } else {
-            setSelectedId(current.snapshot.candidates[start].id);
-          }
-          return;
-        }
-        if (target > length) {
-          // Moving off the bottom turns to the next page and lands on its first row.
-          if (index + 1 < count) {
-            const [nextStart, nextEnd] = pageRange(starts, index + 1);
-            setPageIndex(index + 1);
-            setSelectedId(nextEnd > nextStart ? current.snapshot.candidates[nextStart].id : null);
-          } else {
-            setSelectedId(current.snapshot.candidates[end - 1].id);
-          }
-          return;
-        }
-        setSelectedId(current.snapshot.candidates[start + target - 1].id);
+        pendingIntents.current.push(intent);
+        setIntentEpoch((epoch) => epoch + 1);
       }),
     [],
   );
+
+  useLayoutEffect(() => {
+    if (!snapshot.visible || pageStarts.length < 2) return;
+    const intents = pendingIntents.current.splice(0).filter((intent) => intent.revision === snapshot.revision);
+    if (intents.length === 0) return;
+    setNavigation((current) => intents.reduce(
+      (next, intent) => applyCandidateIntent(next, pageStarts, snapshot.candidates, intent), current,
+    ));
+  }, [intentEpoch, snapshot.revision, snapshot.visible, snapshot.candidates, pageStarts]);
 
   if (!snapshot.visible) return null;
 

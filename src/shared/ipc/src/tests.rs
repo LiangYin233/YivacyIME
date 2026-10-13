@@ -78,6 +78,7 @@ macro_rules! yivacy_tests {
         fn viewport_requires_a_numbered_page_and_a_visible_selection() {
             let good = CandidateViewport {
                 revision: 3,
+                navigation_id: 0,
                 page_index: 0,
                 page_count: 1,
                 visible_ids: vec![4, 5],
@@ -115,7 +116,7 @@ macro_rules! yivacy_tests {
                     snapshot: snapshot(2),
                 },
                 CandidateMessage::Intent {
-                    intent: CandidateIntent::new(2, CandidateNav::Move { delta: 1 }),
+                    intent: CandidateIntent::new(2, 1, CandidateNav::Move { delta: 1 }),
                 },
                 CandidateMessage::SettingsOpen,
                 CandidateMessage::Action {
@@ -126,6 +127,7 @@ macro_rules! yivacy_tests {
                 CandidateMessage::Viewport {
                     viewport: CandidateViewport {
                         revision: 2,
+                navigation_id: 0,
                         page_index: 0,
                         page_count: 1,
                         visible_ids: vec![42],
@@ -150,7 +152,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn an_intent_without_movement_is_rejected() {
             let message = CandidateMessage::Intent {
-                intent: CandidateIntent::new(2, CandidateNav::Move { delta: 0 }),
+                intent: CandidateIntent::new(2, 1, CandidateNav::Move { delta: 0 }),
             };
             assert_eq!(
                 message.validate(),
@@ -320,6 +322,37 @@ macro_rules! yivacy_tests {
     };
     (ui) => {
         use super::*;
+
+        #[test]
+        fn protocol_reference_examples_match_the_current_encoders() {
+            use crate::engine::{decode_engine_request, decode_engine_response, encode_engine_request, encode_engine_response};
+            let references: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../.agents/skills/yivacy-communication-protocol/references/protocol-examples.json"
+            )).unwrap();
+            assert_eq!(references["ui_pipe"], crate::UI_PIPE_NAME);
+            assert_eq!(references["engine_pipe"], crate::engine::ENGINE_PIPE_NAME);
+            for example in references["pipe_examples"].as_array().unwrap() {
+                let bytes = serde_json::to_vec(&example["message"]).unwrap();
+                let encoded = if example["channel"] == "ui" {
+                    encode_ui_message(&decode_ui_message(&bytes).unwrap()).unwrap()
+                } else if example["direction"] == "server -> client" {
+                    encode_engine_response(&decode_engine_response(&bytes).unwrap()).unwrap()
+                } else {
+                    encode_engine_request(&decode_engine_request(&bytes).unwrap()).unwrap()
+                };
+                assert_eq!(serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(), example["message"], "{}", example["label"]);
+            }
+            for example in references["tauri_examples"].as_array().unwrap() {
+                let name = example["name"].as_str().unwrap();
+                let message = match name {
+                    "candidate-intent" => Some(crate::CandidateMessage::Intent { intent: serde_json::from_value(example["payload"].clone()).unwrap() }),
+                    "candidate-snapshot" => Some(crate::CandidateMessage::Snapshot { snapshot: serde_json::from_value(example["payload"].clone()).unwrap() }),
+                    "candidate_viewport" => Some(crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() }),
+                    _ => None,
+                };
+                if let Some(message) = message { message.validate().unwrap(); }
+            }
+        }
 
         #[test]
         fn ui_hello_round_trips_and_rejects_wrong_version() {

@@ -125,7 +125,9 @@ pub(super) fn runtime_log(message: &str) {
 }
 
 fn candidate_ui_running() -> bool {
-    let mutex_name: Vec<u16> = "Local\\YivacyIME-UI-v3\0".encode_utf16().collect();
+    let mutex_name: Vec<u16> = format!("Local\\YivacyIME-UI-v{UI_PROTOCOL_VERSION}\0")
+        .encode_utf16()
+        .collect();
     let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
     let Ok(mutex) = mutex else {
         return false;

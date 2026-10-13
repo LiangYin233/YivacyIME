@@ -19,12 +19,14 @@ export type CandidateNav = { move: { delta: number } } | { page: { delta: number
 
 export type CandidateIntent = {
   revision: number;
+  navigation_id: number;
   nav: CandidateNav;
 };
 
 /** The page and highlight the window currently shows, reported for key routing. */
 export type CandidateViewport = {
   revision: number;
+  navigation_id: number;
   page_index: number;
   page_count: number;
   visible_ids: number[];

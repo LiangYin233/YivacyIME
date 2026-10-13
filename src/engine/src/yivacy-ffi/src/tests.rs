@@ -107,6 +107,8 @@ fn host_can_commit_a_candidate_by_snapshot_id() {
     let profile = CString::new("pinyin").unwrap();
     let mut session: *mut YivacySession = std::ptr::null_mut();
     unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) };
+    // The session owns the shared resources it needs after the engine handle closes.
+    unsafe { yivacy_engine_free(engine) };
     let mut revision = 0;
     let mut storage = std::ptr::null_mut();
     let mut snapshot: YivacySnapshot = unsafe { std::mem::zeroed() };
@@ -154,7 +156,6 @@ fn host_can_commit_a_candidate_by_snapshot_id() {
     unsafe {
         yivacy_snapshot_storage_free(storage);
         yivacy_session_free(session);
-        yivacy_engine_free(engine);
     }
 }
 

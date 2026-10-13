@@ -272,6 +272,24 @@ pub struct LearningEvent {
     pub timestamp_bucket: i64,
 }
 
+impl LearningEvent {
+    /// Creates an event after the host accepts an explicit commit.
+    pub fn from_commit(
+        profile_id: impl Into<String>,
+        code: impl Into<String>,
+        commit: &CommitResult,
+        timestamp_bucket: i64,
+    ) -> Self {
+        Self {
+            profile_id: profile_id.into(),
+            code: code.into(),
+            text: commit.text.clone(),
+            source: commit.source,
+            timestamp_bucket,
+        }
+    }
+}
+
 /// Thread-safe, non-blocking consumer for successful commit events.
 pub trait LearningSink: Send + Sync {
     fn record(&self, event: LearningEvent) -> bool;

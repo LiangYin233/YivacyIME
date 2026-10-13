@@ -15,13 +15,11 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
-/// Wire version of the candidate channel.
-pub const CANDIDATE_PROTOCOL_VERSION: u16 = 6;
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui.v6";
+pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
 /// Maximum pixel width of the rendered candidate surface.
 ///
 /// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and
@@ -55,7 +53,6 @@ pub struct CandidateItem {
 /// how many of them share a row and which one is highlighted.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
-    pub protocol_version: u16,
     /// Window-layer instruction to show the candidate surface.
     ///
     /// Content updates set this from composition state, so a composing session
@@ -157,9 +154,7 @@ pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolE
 
 impl CandidateSnapshot {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.protocol_version != CANDIDATE_PROTOCOL_VERSION
-            || self.candidates.len() > MAX_CANDIDATES
-        {
+        if self.candidates.len() > MAX_CANDIDATES {
             return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
         }
         validate_candidates(&self.candidates)

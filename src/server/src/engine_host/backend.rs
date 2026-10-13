@@ -47,8 +47,8 @@ pub struct BackendOptions {
     pub learning_enabled: bool,
     /// Maximum adjacent-key corrections allowed for one input.
     pub max_correction_edits: u8,
-    /// Build string this backend reports over the engine protocol.
-    pub engine_build: String,
+    /// Git commit embedded when the engine server was built.
+    pub engine_commit: String,
 }
 
 impl BackendOptions {
@@ -63,7 +63,7 @@ impl BackendOptions {
             config_generation: 0,
             learning_enabled: true,
             max_correction_edits: 1,
-            engine_build: env!("CARGO_PKG_VERSION").to_owned(),
+            engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
         }
     }
 }
@@ -133,7 +133,7 @@ impl Backend {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
         });
-        let host = EngineHost::new(engine, &options.profile_id, pack_id, &options.engine_build);
+        let host = EngineHost::new(engine, &options.profile_id, pack_id, &options.engine_commit);
         Ok(Self {
             host,
             learning,
@@ -212,7 +212,7 @@ impl Backend {
                 engine = engine.with_learning_sink(Arc::clone(sink));
             }
         }
-        self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_build);
+        self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_commit);
         self.options = options;
         self.config_generation = generation;
         // Old connections must greet again. This uses the same reconnection path

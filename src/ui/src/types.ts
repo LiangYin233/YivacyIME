@@ -7,7 +7,6 @@ export type CandidateItem = { id: number; ordinal: number; text: string; annotat
  * window measures the rows and decides the page breaks and the highlight.
  */
 export type CandidateSnapshot = {
-  protocol_version: number;
   visible: boolean;
   selectable: boolean;
   anchor: ScreenRect;
@@ -52,7 +51,7 @@ export type OctagramModelItem = {
 export type UserEntry = { id: string; text: string; code: string; frequency: number; updated: string };
 
 export type EngineRuntimeStatus = {
-  engine_build: string;
+  engine_commit: string;
   config_generation: number;
   dictionary_size: number;
   session_count: number;

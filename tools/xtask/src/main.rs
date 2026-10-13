@@ -142,19 +142,12 @@ const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
 const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
 /// Engine facade manifest: portable runtime and host-facing components.
 const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
-/// Versioned register/install/run script copied into the packaged folder.
+/// Register/install/run script copied into the packaged folder.
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 /// Name the install script gets inside the packaged folder.
 const INSTALL_SCRIPT_NAME: &str = "install.ps1";
 const UNINSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/uninstall.ps1";
 const UNINSTALL_SCRIPT_NAME: &str = "uninstall.ps1";
-/// Contract sources that declare one protocol version per channel.
-const IPC_CHANNEL_SOURCES: &[(&str, &str)] = &[
-    ("candidate", "src/shared/ipc/src/candidate.rs"),
-    ("engine", "src/shared/ipc/src/engine.rs"),
-    ("ui", "src/shared/ipc/src/ui.rs"),
-];
-
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -313,20 +306,10 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
         sha256: sha256_file(&uninstall_path)?,
     });
 
-    let protocols = IPC_CHANNEL_SOURCES
-        .iter()
-        .map(|(channel, source)| {
-            Ok((
-                (*channel).to_owned(),
-                protocol_version(root, channel, source)?,
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
     let manifest = manifest_value(
         profile,
         built_ms,
         &built_utc,
-        &protocols,
         &entries,
         git_head.as_deref(),
         git_dirty,
@@ -476,7 +459,6 @@ fn manifest_value(
     profile: &str,
     built_ms: u64,
     built_utc: &str,
-    protocols: &[(String, u16)],
     entries: &[ArtifactEntry],
     git_head: Option<&str>,
     git_dirty: bool,
@@ -488,10 +470,6 @@ fn manifest_value(
         "built_utc": built_utc,
         "git_head": git_head,
         "git_dirty": git_dirty,
-        "protocols": protocols
-            .iter()
-            .map(|(channel, version)| (channel.clone(), serde_json::Value::from(*version)))
-            .collect::<serde_json::Map<String, serde_json::Value>>(),
         "files": entries
             .iter()
             .map(|entry| serde_json::json!({
@@ -538,37 +516,6 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
         month_prime - 9
     };
     (if month <= 2 { year + 1 } else { year }, month, day)
-}
-
-/// Reads one channel's wire version from the contract source.
-///
-/// Recording the constants instead of restating them keeps the manifest honest:
-/// a renamed or removed constant fails packaging instead of drifting silently.
-fn protocol_version(root: &Path, channel: &str, source: &str) -> Result<u16, String> {
-    let path = root.join(source);
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let constant = format!(
-        "pub const {}_PROTOCOL_VERSION: u16 =",
-        channel.to_uppercase()
-    );
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix(&constant) {
-            let digits: String = rest
-                .trim_start()
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            return digits
-                .parse()
-                .map_err(|_| format!("{source}: could not parse the {channel} protocol version"));
-        }
-    }
-    Err(format!(
-        "{source}: no `pub const {}_PROTOCOL_VERSION` declaration",
-        channel.to_uppercase()
-    ))
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {

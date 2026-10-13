@@ -6,7 +6,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, error_code, AttachRequest, EngineAction,
     EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyStrokeView, RuntimeConfig,
-    ENGINE_PROTOCOL_VERSION,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -66,9 +65,7 @@ fn connect(name: &str) -> PipeStream {
         exchange(
             &mut pipe,
             EngineRequest::Hello(HelloRequest {
-                protocol_version: ENGINE_PROTOCOL_VERSION,
                 client_id: "communication-test".into(),
-                client_build: "test".into(),
             })
         ),
         EngineResponse::Hello(_)

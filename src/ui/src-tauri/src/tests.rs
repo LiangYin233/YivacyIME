@@ -7,7 +7,6 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::candidate::{CandidateItem, CandidateNav, ScreenRect};
         use yivacy_ipc::{
             decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, UiMessage,
-            CANDIDATE_PROTOCOL_VERSION,
         };
         use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError};
 
@@ -24,7 +23,6 @@ macro_rules! yivacy_tests {
         fn connect(name: &str, client_id: &str) -> PipeStream {
             let mut stream = PipeStream::connect(name, Duration::from_secs(2)).expect("connect UI pipe");
             let hello = UiMessage::Hello {
-                protocol_version: UI_PROTOCOL_VERSION,
                 client_id: client_id.to_owned(),
             };
             write_frame_timeout(
@@ -38,7 +36,6 @@ macro_rules! yivacy_tests {
 
         fn snapshot(candidate_id: u32, visible: bool) -> CandidateSnapshot {
             CandidateSnapshot {
-                protocol_version: CANDIDATE_PROTOCOL_VERSION,
                 visible,
                 selectable: visible,
                 anchor: ScreenRect {

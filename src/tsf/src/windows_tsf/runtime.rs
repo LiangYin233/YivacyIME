@@ -5,7 +5,6 @@ pub(super) fn request_settings_window() {
         .ok()
         .and_then(|mut stream| {
             let hello = UiMessage::Hello {
-                protocol_version: UI_PROTOCOL_VERSION,
                 client_id: "tsf-control".to_owned(),
             };
             let payload = encode_ui_message(&hello).ok()?;
@@ -82,9 +81,7 @@ fn engine_pipe_ready() -> bool {
         return false;
     };
     let hello = EngineRequest::Hello(HelloRequest {
-        protocol_version: yivacy_ipc::engine::ENGINE_PROTOCOL_VERSION,
         client_id: "runtime-supervisor".to_owned(),
-        client_build: env!("CARGO_PKG_VERSION").to_owned(),
     });
     let Ok(payload) = encode_engine_request(&hello) else {
         return false;
@@ -95,11 +92,7 @@ fn engine_pipe_ready() -> bool {
     let Ok(Some(frame)) = read_frame_timeout(&mut stream, Duration::from_millis(100)) else {
         return false;
     };
-    matches!(
-        decode_engine_response(&frame),
-        Ok(EngineResponse::Hello(response))
-            if response.protocol_version == yivacy_ipc::engine::ENGINE_PROTOCOL_VERSION
-    )
+    matches!(decode_engine_response(&frame), Ok(EngineResponse::Hello(_)))
 }
 
 fn runtime_pipe_ready(name: &str) -> bool {
@@ -132,9 +125,7 @@ pub(super) fn runtime_log(message: &str) {
 }
 
 fn candidate_ui_running() -> bool {
-    let mutex_name: Vec<u16> = format!("Local\\YivacyIME-UI-v{UI_PROTOCOL_VERSION}\0")
-        .encode_utf16()
-        .collect();
+    let mutex_name: Vec<u16> = "Local\\YivacyIME-UI\0".encode_utf16().collect();
     let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
     let Ok(mutex) = mutex else {
         return false;
@@ -162,13 +153,7 @@ pub(super) fn ensure_runtime_processes() {
         module_path.display(),
         directory.display()
     ));
-    let mutex_name: Vec<u16> = format!(
-        "Local\\YivacyIME-Runtime-Engine-v{}-Ui-v{}\0",
-        yivacy_ipc::engine::ENGINE_PROTOCOL_VERSION,
-        UI_PROTOCOL_VERSION
-    )
-    .encode_utf16()
-    .collect();
+    let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime\0".encode_utf16().collect();
     let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
     let Ok(mutex) = mutex else {
         runtime_log("launch skipped: mutex creation failed");

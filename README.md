@@ -149,7 +149,7 @@ artifacts/
   yivacy-ui.exe    # candidate window (page embedded in release)
   yivacy.exe                 # CLI: tsf register|unregister|activate, engine status|stop, dictionaries
   install.ps1                # generated register/install/run script for exactly this build
-  manifest.json              # profile, build time, git head, per-file size and SHA-256, channel protocol versions
+  manifest.json              # profile, build time, git head, per-file size and SHA-256
 ```
 
 Every package run also writes `install.ps1`, which is the script the folder is meant to be used through:
@@ -172,11 +172,11 @@ For diagnostics, the packaged binaries can still be run directly:
 .\artifacts\yivacy.exe engine status                     # is the server answering?
 ```
 
-The four files are self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the channel protocol versions by reading them from `src/shared/ipc`, so a version bump shows up in the packaged product instead of drifting silently. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
+The four files are self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the Git head, build time, and hashes of packaged files. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
 
 ## Three parts, three restart scopes
 
-The Windows product is three processes and libraries that compile and restart independently. Each one talks to the others only through versioned contracts in `src/shared/ipc`.
+The Windows product is three processes and libraries that compile and restart independently. Each one talks to the others through the shared contracts in `src/shared/ipc` and ships together as one runtime.
 
 | Part | Built from | Change it and restart | Left running |
 | --- | --- | --- | --- |
@@ -190,9 +190,9 @@ The Windows product is three processes and libraries that compile and restart in
 - `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, server pid and start time, the registered bridge DLL, the window process, the Named Pipe endpoints, and the backend's own status response.
 - `cargo run --package yivacy-cli -- engine status|stop` queries or stops the server over the engine Named Pipe.
 
-The TSF bridge starts the packaged engine server and candidate window from the registered DLL directory when the profile is activated. The server listens on `\\.\pipe\YivacyIme.Engine.v6`: TSF clients use it for input, and the settings UI uses it directly to apply configuration. The single-instance UI listens on `\\.\pipe\YivacyIme.Ui.v6`, and each TSF text service connects to it independently. The engine serves one active session globally; a successful attach transfers ownership to that client connection. The UI routes candidate actions and viewport reports to the current owning connection.
+The TSF bridge starts the packaged engine server and candidate window from the registered DLL directory when the profile is activated. The server listens on `\\.\pipe\YivacyIme.Engine`: TSF clients use it for input, and the settings UI uses it directly to apply configuration. The single-instance UI listens on `\\.\pipe\YivacyIme.Ui`, and each TSF text service connects to it independently. The engine serves one active session globally; a successful attach transfers ownership to that client connection. The UI routes candidate actions and viewport reports to the current owning connection.
 
-Both pipes carry bounded length-prefixed JSON. Engine connections start with a versioned greeting and process one request/response at a time. The TSF sends edit requests to update the pre-edit immediately while retaining the previous candidates as disabled; after 150 ms without another edit it requests a candidate refresh for the current session state. Enter, candidate numbers, and clicks cannot commit the retained candidates during that interval. An engine request has one deadline covering lock acquisition, frame writes and frame reads; the default is 1,000 ms and `YIVACY_ENGINE_TIMEOUT_MS` can override it from 1 to 5,000 ms. A timed-out candidate refresh commits the current pre-edit literally and closes the connection before reconnecting. Candidate snapshots are sent on a background writer so a slow UI cannot block a TSF keyboard callback. The candidate window stays hidden until it receives a visible snapshot.
+Both pipes carry bounded length-prefixed JSON. Engine connections start with a greeting and process one request/response at a time. The TSF sends edit requests to update the pre-edit immediately while retaining the previous candidates as disabled; after 150 ms without another edit it requests a candidate refresh for the current session state. Enter, candidate numbers, and clicks cannot commit the retained candidates during that interval. An engine request has one deadline covering lock acquisition, frame writes and frame reads; the default is 1,000 ms and `YIVACY_ENGINE_TIMEOUT_MS` can override it from 1 to 5,000 ms. A timed-out candidate refresh commits the current pre-edit literally and closes the connection before reconnecting. Candidate snapshots are sent on a background writer so a slow UI cannot block a TSF keyboard callback. The candidate window stays hidden until it receives a visible snapshot.
 
 Applying settings validates the requested dictionaries, saves the configuration, and replaces the engine host on its owning thread. The server assigns an increasing configuration generation. Failed validation preserves the running engine and saved settings. After a successful replacement, existing TSF connections must greet the new host and attach fresh sessions, using the same composition fallback as an engine restart. The server loads the saved configuration on startup; TSF launchers only provide its data directory.
 

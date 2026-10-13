@@ -14,7 +14,7 @@ use yivacy_engine::{
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
     EngineResponse, ErrorResponse, HelloRequest, InputRequest, KeyModifiers, KeyStrokeView,
-    SessionView, ENGINE_PROTOCOL_VERSION,
+    SessionView,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -93,8 +93,7 @@ fn default_options_open_the_builtin_dictionary() {
     let status = backend.status();
     assert_eq!(status.profile_id, "pinyin");
     assert_eq!(status.pack_id, None);
-    assert_eq!(status.engine_build, env!("CARGO_PKG_VERSION"));
-    assert_eq!(status.protocol_version, ENGINE_PROTOCOL_VERSION);
+    assert_eq!(status.engine_commit, env!("YIVACY_ENGINE_COMMIT"));
     assert_eq!(status.dictionary_size, built_in_entries().entries().count());
     assert_eq!(status.session_count, 0);
     assert!(status.clients.is_empty());
@@ -105,7 +104,7 @@ fn default_options_open_the_builtin_dictionary() {
     };
     assert_eq!(reported.started_ms, status.started_ms);
     assert_eq!(reported.dictionary_size, status.dictionary_size);
-    assert_eq!(reported.protocol_version, status.protocol_version);
+    assert_eq!(reported.engine_commit, status.engine_commit);
 }
 
 #[test]
@@ -158,9 +157,7 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
         backend.handle(
             1,
             EngineRequest::Hello(HelloRequest {
-                protocol_version: ENGINE_PROTOCOL_VERSION,
                 client_id: "client-1".to_owned(),
-                client_build: "test".to_owned(),
             })
         ),
         EngineResponse::Hello(_)
@@ -269,14 +266,17 @@ fn host() -> EngineHost {
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("树", "shu", 80),
     ]);
-    EngineHost::new(Engine::with_dictionary(dictionary), "pinyin", None, "test")
+    EngineHost::new(
+        Engine::with_dictionary(dictionary),
+        "pinyin",
+        None,
+        "abcdef0",
+    )
 }
 
 fn hello() -> EngineRequest {
     EngineRequest::Hello(HelloRequest {
-        protocol_version: ENGINE_PROTOCOL_VERSION,
         client_id: "client-1".to_owned(),
-        client_build: "test".to_owned(),
     })
 }
 
@@ -316,16 +316,13 @@ fn code_of(response: EngineResponse) -> u32 {
 fn hello_registers_the_client_and_reports_identity() {
     let mut host = host();
     match host.handle(1, hello()) {
-        EngineResponse::Hello(hello) => {
-            assert_eq!(hello.protocol_version, ENGINE_PROTOCOL_VERSION);
-            assert_eq!(hello.engine_build, "test");
-        }
+        EngineResponse::Hello(hello) => assert!(hello.started_ms > 0),
         other => panic!("expected hello, got {other:?}"),
     }
     let status = host.status();
     assert_eq!(status.clients.len(), 1);
     assert_eq!(status.clients[0].client_id, "client-1");
-    assert_eq!(status.protocol_version, ENGINE_PROTOCOL_VERSION);
+    assert_eq!(status.engine_commit, "abcdef0");
     assert_eq!(status.profile_id, "pinyin");
     assert!(status.dictionary_size > 0);
 }
@@ -361,21 +358,6 @@ fn edit_retains_disabled_candidates_until_current_input_refreshes() {
         "shu".encode_utf16().collect::<Vec<_>>()
     );
     assert_eq!(fresh.candidates[0].text, "书");
-}
-
-#[test]
-fn mismatched_protocol_version_is_rejected_without_registering() {
-    let mut host = host();
-    let response = host.handle(
-        1,
-        EngineRequest::Hello(HelloRequest {
-            protocol_version: 5,
-            client_id: "client-1".to_owned(),
-            client_build: "test".to_owned(),
-        }),
-    );
-    assert_eq!(code_of(response), error_code::PROTOCOL_MISMATCH);
-    assert!(host.status().clients.is_empty());
 }
 
 #[test]
@@ -697,10 +679,7 @@ fn internal_error_codes_match_the_wire_mirror() {
         ErrorCode::InvalidHandle.as_u32(),
         error_code::NO_ACTIVE_SESSION
     );
-    assert_eq!(
-        ErrorCode::AbiMismatch.as_u32(),
-        error_code::PROTOCOL_MISMATCH
-    );
+    assert_eq!(ErrorCode::AbiMismatch.as_u32(), error_code::ABI_MISMATCH);
     assert_eq!(
         ErrorCode::ResourceLimit.as_u32(),
         error_code::RESOURCE_LIMIT

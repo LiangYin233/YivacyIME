@@ -626,8 +626,6 @@ macro_rules! yivacy_tests {
             write_response(
                 stream,
                 &EngineResponse::Hello(HelloResponse {
-                    protocol_version: ENGINE_PROTOCOL_VERSION,
-                    engine_build: "test-engine".to_owned(),
                     started_ms: 1,
                 }),
             );
@@ -636,9 +634,8 @@ macro_rules! yivacy_tests {
         fn status(generation: u64) -> EngineResponse {
             EngineResponse::Status(StatusResponse {
                 status: EngineStatus {
-                    engine_build: "test-engine".to_owned(),
+                    engine_commit: "abcdef0".to_owned(),
                     started_ms: 1,
-                    protocol_version: ENGINE_PROTOCOL_VERSION,
                     config_generation: generation,
                     profile_id: "pinyin".to_owned(),
                     pack_id: None,
@@ -959,7 +956,6 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::{
             decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
             CandidateNav, CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage,
-            CANDIDATE_PROTOCOL_VERSION, UI_PROTOCOL_VERSION,
         };
         use yivacy_winpipe::{read_frame, write_frame, PipeError, PipeStream};
 
@@ -1027,11 +1023,7 @@ macro_rules! yivacy_tests {
             fn new(mut stream: PipeStream) -> Self {
                 let hello = read_message(&mut stream);
                 let client_id = match hello {
-                    UiMessage::Hello {
-                        protocol_version,
-                        client_id,
-                    } => {
-                        assert_eq!(protocol_version, UI_PROTOCOL_VERSION);
+                    UiMessage::Hello { client_id } => {
                         assert!(client_id.starts_with("tsf-"));
                         client_id
                     }
@@ -1070,7 +1062,6 @@ macro_rules! yivacy_tests {
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
-                protocol_version: CANDIDATE_PROTOCOL_VERSION,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect {

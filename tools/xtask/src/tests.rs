@@ -1,6 +1,4 @@
-use super::{
-    manifest_value, now_ms, protocol_version, utc_timestamp, workspace_root, ArtifactEntry,
-};
+use super::{manifest_value, now_ms, utc_timestamp, workspace_root, ArtifactEntry};
 
 fn entry(part: &str, name: &str) -> ArtifactEntry {
     ArtifactEntry {
@@ -12,38 +10,24 @@ fn entry(part: &str, name: &str) -> ArtifactEntry {
 }
 
 #[test]
-fn protocol_versions_come_from_the_contract_sources() {
-    let root = workspace_root().expect("repository root is discoverable");
-    for (channel, source) in super::IPC_CHANNEL_SOURCES {
-        let version = protocol_version(&root, channel, source)
-            .unwrap_or_else(|error| panic!("{channel}: {error}"));
-        assert_eq!(version, 6, "{channel} protocol version");
-    }
-    assert!(protocol_version(&root, "missing", "src/shared/ipc/src/engine.rs").is_err());
-}
-
-#[test]
-fn manifest_records_profile_protocols_and_files() {
+fn manifest_records_profile_and_files_without_protocol_versions() {
     let entries = [
         entry("server", "yivacy-server.exe"),
         entry("tsf", "yivacy_tsf.dll"),
         entry("installer", "install.ps1"),
     ];
-    let protocols = vec![("candidate".to_owned(), 2u16), ("engine".to_owned(), 1u16)];
     let built_ms = now_ms();
     let manifest = manifest_value(
         "release",
         built_ms,
         &utc_timestamp(built_ms),
-        &protocols,
         &entries,
         Some("d089394"),
         true,
     );
     assert_eq!(manifest["product"], "Yivacy IME");
     assert_eq!(manifest["profile"], "release");
-    assert_eq!(manifest["protocols"]["engine"], 1);
-    assert_eq!(manifest["protocols"]["candidate"], 2);
+    assert!(manifest.get("protocols").is_none());
     assert_eq!(manifest["files"][1]["path"], "yivacy_tsf.dll");
     assert_eq!(manifest["files"][1]["bytes"], 42);
     assert_eq!(manifest["files"][0]["part"], "server");

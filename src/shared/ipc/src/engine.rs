@@ -3,27 +3,23 @@
 //!
 //! Frames are length-prefixed JSON and bounded by [`MAX_ENGINE_FRAME_BYTES`].
 //! A connection starts with [`EngineRequest::Hello`]; the backend answers with
-//! [`EngineResponse::Hello`] carrying its own build and protocol version. Every
+//! [`EngineResponse::Hello`]. Every
 //! input request is answered by exactly one response on the same connection, so
 //! a client thread can use one blocking round trip per key event.
 //!
 //! The value types here are mirrors of the backend's internal model, not the
-//! model itself. Extending them requires bumping [`ENGINE_PROTOCOL_VERSION`],
-//! while changing internal `yivacy-types` values must not change this module.
+//! model itself. Keep this projection independent from internal
+//! `yivacy-types` values.
 
 use crate::candidate::{validate_candidates, CandidateItem};
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
-/// Wire version of the engine channel.
-pub const ENGINE_PROTOCOL_VERSION: u16 = 6;
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v6";
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
 /// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
-/// Maximum length of a client identifier or build string.
+/// Maximum length of a client identifier.
 pub const MAX_CLIENT_ID_BYTES: usize = 64;
-/// Maximum length of an engine build string.
-pub const MAX_ENGINE_BUILD_BYTES: usize = 64;
 /// Maximum UTF-16 length of one pre-edit string.
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.
@@ -44,8 +40,8 @@ pub mod error_code {
     pub const INVALID_INPUT: u32 = 1001;
     /// This connection does not own the active engine session.
     pub const NO_ACTIVE_SESSION: u32 = 3002;
-    /// The two ends use different engine protocol versions.
-    pub const PROTOCOL_MISMATCH: u32 = 3001;
+    /// The loaded engine library uses a different C ABI.
+    pub const ABI_MISMATCH: u32 = 3001;
     /// This connection must greet the current engine before issuing requests.
     pub const HELLO_REQUIRED: u32 = 3003;
     /// A bounded backend limit was exceeded.
@@ -174,9 +170,7 @@ impl RuntimeConfig {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HelloRequest {
-    pub protocol_version: u16,
     pub client_id: String,
-    pub client_build: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -212,8 +206,6 @@ pub enum EngineResponse {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HelloResponse {
-    pub protocol_version: u16,
-    pub engine_build: String,
     pub started_ms: u64,
 }
 
@@ -261,9 +253,8 @@ pub struct SessionView {
 /// Backend health and identity, returned for [`EngineRequest::Status`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EngineStatus {
-    pub engine_build: String,
+    pub engine_commit: String,
     pub started_ms: u64,
-    pub protocol_version: u16,
     pub config_generation: u64,
     pub profile_id: String,
     #[serde(default)]
@@ -277,7 +268,6 @@ pub struct EngineStatus {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ClientStatus {
     pub client_id: String,
-    pub client_build: String,
 }
 
 impl KeyModifiers {
@@ -308,7 +298,7 @@ impl EngineRequest {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
             Self::Hello(hello) => {
-                if !validate_build(&hello.client_build) || !validate_client_id(&hello.client_id) {
+                if !validate_client_id(&hello.client_id) {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
                 }
                 Ok(())
@@ -337,13 +327,6 @@ impl EngineRequest {
             Self::Detach | Self::Status | Self::Shutdown => Ok(()),
         }
     }
-}
-
-/// Returns true when a client or engine build string is bounded and printable.
-pub fn validate_build(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_ENGINE_BUILD_BYTES
-        && !value.chars().any(char::is_control)
 }
 
 /// Returns true when a client identifier is bounded and path-safe.

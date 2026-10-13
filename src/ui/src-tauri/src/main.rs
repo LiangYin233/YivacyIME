@@ -48,7 +48,7 @@ fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = format!("Local\\YivacyIME-UI-v{}\0", yivacy_ipc::UI_PROTOCOL_VERSION)
+    let name: Vec<u16> = "Local\\YivacyIME-UI\0"
         .encode_utf16()
         .collect();
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
@@ -83,7 +83,7 @@ use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
 use yivacy_data::{DataRoot, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
-    HelloRequest, RuntimeConfig, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
+    HelloRequest, RuntimeConfig, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
@@ -409,15 +409,11 @@ fn connect_engine(client_id: &str) -> Result<PipeStream, UiError> {
     let mut stream = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500))
         .map_err(|_| UiError::new("engine_unavailable"))?;
     let hello = EngineRequest::Hello(HelloRequest {
-        protocol_version: ENGINE_PROTOCOL_VERSION,
         client_id: client_id.to_owned(),
-        client_build: env!("CARGO_PKG_VERSION").to_owned(),
     });
     match engine_exchange(&mut stream, &hello, Duration::from_secs(2))? {
-        EngineResponse::Hello(response) if response.protocol_version == ENGINE_PROTOCOL_VERSION => {
-            Ok(stream)
-        }
-        _ => Err(UiError::new("engine_protocol_mismatch")),
+        EngineResponse::Hello(_) => Ok(stream),
+        _ => Err(UiError::new("engine_handshake_failed")),
     }
 }
 
@@ -1663,7 +1659,6 @@ fn main() {
                     let main_app = preview_app.clone();
                     let _ = preview_app.run_on_main_thread(move || {
                         let preview = CandidateSnapshot {
-                            protocol_version: yivacy_ipc::CANDIDATE_PROTOCOL_VERSION,
                             visible: true,
                             selectable: true,
                             anchor: ScreenRect {

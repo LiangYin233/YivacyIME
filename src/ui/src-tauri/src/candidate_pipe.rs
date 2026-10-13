@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, UiMessage, UI_PROTOCOL_VERSION,
+    CandidateSnapshot, UiMessage,
 };
 use yivacy_winpipe::{read_frame, read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -275,19 +275,11 @@ fn serve_peer(
         stream.shutdown();
         return;
     };
-    let Ok(UiMessage::Hello {
-        protocol_version,
-        client_id,
-    }) = decode_ui_message(&hello_frame)
+    let Ok(UiMessage::Hello { client_id }) = decode_ui_message(&hello_frame)
     else {
         stream.shutdown();
         return;
     };
-    if protocol_version != UI_PROTOCOL_VERSION {
-        stream.shutdown();
-        return;
-    }
-
     let replaced = {
         let Ok(mut peers) = peers.lock() else {
             stream.shutdown();

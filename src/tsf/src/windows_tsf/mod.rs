@@ -70,7 +70,7 @@ use yivacy_ipc::engine::{
 };
 use yivacy_ipc::{
     encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
-    CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage, UI_PROTOCOL_VERSION,
+    CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 

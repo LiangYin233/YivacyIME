@@ -10,7 +10,7 @@
 
 ## 引擎通道
 
-`\\.\pipe\YivacyIme.Engine.v6` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 用 Edit 即时更新预编辑但保留旧候选，停键后再用 RefreshCandidates 排序最新候选。
+`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 用 Edit 即时更新预编辑但保留旧候选，停键后再用 RefreshCandidates 排序最新候选。
 
 Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 
@@ -22,9 +22,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 6,
-    "client_id": "tsf-2a-1",
-    "client_build": "0.1.0"
+    "client_id": "tsf-2a-1"
   }
 }
 ```
@@ -35,9 +33,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 6,
-    "client_id": "settings-ui",
-    "client_build": "0.1.0"
+    "client_id": "settings-ui"
   }
 }
 ```
@@ -48,8 +44,6 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 {
   "kind": "hello",
   "payload": {
-    "protocol_version": 6,
-    "engine_build": "0.1.0",
     "started_ms": 1791799200000
   }
 }
@@ -360,20 +354,18 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   "kind": "status",
   "payload": {
     "status": {
-      "engine_build": "0.1.0",
+        "engine_commit": "abcdef0",
       "started_ms": 1791799200000,
-      "protocol_version": 6,
       "config_generation": 7,
       "profile_id": "pinyin",
       "pack_id": "example",
       "dictionary_size": 2,
       "session_count": 1,
-      "clients": [
+        "clients": [
         {
-          "client_id": "tsf-2a-1",
-          "client_build": "0.1.0"
+          "client_id": "tsf-2a-1"
         }
-      ]
+        ]
     }
   }
 }
@@ -408,7 +400,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ## 候选通道
 
-`\\.\pipe\YivacyIme.Ui.v6` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
+`\\.\pipe\YivacyIme.Ui` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
 Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否对应最新预编辑。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
 
@@ -422,7 +414,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 {
   "channel": "hello",
   "payload": {
-    "protocol_version": 6,
     "client_id": "tsf-2a-1"
   }
 }
@@ -436,7 +427,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 6,
       "visible": true,
       "selectable": true,
       "anchor": {
@@ -466,7 +456,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 6,
       "visible": false,
       "selectable": false,
       "anchor": {
@@ -489,7 +478,6 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "payload": {
     "type": "snapshot",
     "snapshot": {
-      "protocol_version": 6,
       "visible": true,
       "selectable": false,
       "anchor": {
@@ -689,10 +677,14 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 
 ```json
 {
-  "engine_build": "0.1.0",
+  "engine_commit": "abcdef0",
+  "started_ms": 1791799200000,
   "config_generation": 8,
+  "profile_id": "pinyin",
+  "pack_id": null,
   "dictionary_size": 123,
-  "session_count": 0
+  "session_count": 0,
+  "clients": []
 }
 ```
 
@@ -745,7 +737,6 @@ null
 
 ```json
 {
-  "protocol_version": 6,
   "visible": true,
   "selectable": true,
   "anchor": {

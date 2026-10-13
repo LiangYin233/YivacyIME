@@ -4,27 +4,18 @@ use crate::candidate::CandidateMessage;
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
-pub const UI_PROTOCOL_VERSION: u16 = 6;
-
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "channel", content = "payload", rename_all = "snake_case")]
 pub enum UiMessage {
-    Hello {
-        protocol_version: u16,
-        client_id: String,
-    },
+    Hello { client_id: String },
     Candidate(CandidateMessage),
 }
 
 impl UiMessage {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
-            Self::Hello {
-                protocol_version,
-                client_id,
-            } => {
-                if *protocol_version != UI_PROTOCOL_VERSION
-                    || client_id.is_empty()
+            Self::Hello { client_id } => {
+                if client_id.is_empty()
                     || client_id.len() > crate::MAX_REQUEST_ID_BYTES
                     || !crate::validate_identifier(client_id)
                 {

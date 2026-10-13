@@ -257,8 +257,8 @@ fn run(options: Options) -> ExitCode {
     println!(
         "{}",
         log_timestamp::timestamped(&format!(
-            "yivacy-server {} profile {} generation {} dictionary {} pack {}",
-            status.engine_build,
+            "yivacy-server commit {} profile {} generation {} dictionary {} pack {}",
+            status.engine_commit,
             status.profile_id,
             backend.config_generation(),
             status.dictionary_size,

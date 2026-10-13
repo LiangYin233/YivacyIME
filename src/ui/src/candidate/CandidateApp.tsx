@@ -13,7 +13,6 @@ import type { CandidateIntent, CandidateSnapshot } from "../types";
 // The window only renders content. Hiding and showing belong to the window
 // layer, so this surface never toggles its own display state.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
-  protocol_version: 6,
   visible: false,
   selectable: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },

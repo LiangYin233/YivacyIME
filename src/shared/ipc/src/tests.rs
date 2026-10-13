@@ -4,7 +4,6 @@ macro_rules! yivacy_tests {
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
-                protocol_version: CANDIDATE_PROTOCOL_VERSION,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect {
@@ -34,16 +33,6 @@ macro_rules! yivacy_tests {
             let action = CandidateAction::Select { candidate_id: 42 };
             let encoded = encode_candidate_action(&action).expect("action should encode");
             assert_eq!(decode_candidate_action(&encoded).unwrap(), action);
-        }
-
-        #[test]
-        fn candidate_protocol_rejects_the_previous_wire_version() {
-            let mut snapshot = snapshot();
-            snapshot.protocol_version = 5;
-            assert_eq!(
-                snapshot.validate(),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
         }
 
         #[test]
@@ -244,18 +233,17 @@ macro_rules! yivacy_tests {
         #[test]
         fn hello_and_status_frames_round_trip() {
             let hello = EngineRequest::Hello(HelloRequest {
-                protocol_version: ENGINE_PROTOCOL_VERSION,
                 client_id: "3f9a".to_owned(),
-                client_build: "0.1.0".to_owned(),
             });
             let encoded = encode_engine_request(&hello).expect("hello should encode");
+            let hello_json = String::from_utf8(encoded.clone()).unwrap();
+            assert_eq!(hello_json, r#"{"kind":"hello","payload":{"client_id":"3f9a"}}"#);
             assert_eq!(decode_engine_request(&encoded).unwrap(), hello);
 
             let status = EngineResponse::Status(StatusResponse {
                 status: EngineStatus {
-                    engine_build: "0.1.0".to_owned(),
+                    engine_commit: "abcdef0".to_owned(),
                     started_ms: 42,
-                    protocol_version: ENGINE_PROTOCOL_VERSION,
                     config_generation: 0,
                     profile_id: "pinyin".to_owned(),
                     pack_id: None,
@@ -263,11 +251,15 @@ macro_rules! yivacy_tests {
                     session_count: 1,
                     clients: vec![ClientStatus {
                         client_id: "3f9a".to_owned(),
-                        client_build: "0.1.0".to_owned(),
                     }],
                 },
             });
             let encoded = encode_engine_response(&status).expect("status should encode");
+            let status_json = String::from_utf8(encoded.clone()).unwrap();
+            assert!(status_json.contains(r#""engine_commit":"abcdef0""#));
+            assert!(!status_json.contains("protocol_version"));
+            assert!(!status_json.contains("engine_build"));
+            assert!(!status_json.contains("client_build"));
             assert_eq!(decode_engine_response(&encoded).unwrap(), status);
         }
 
@@ -389,18 +381,14 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn ui_hello_round_trips_and_rejects_wrong_version() {
-            let message = UiMessage::Hello {
-                protocol_version: UI_PROTOCOL_VERSION,
-                client_id: "settings-ui".to_owned(),
-            };
+        fn ui_hello_round_trips_without_protocol_version() {
+            let message = UiMessage::Hello { client_id: "settings-ui".to_owned() };
             let bytes = encode_ui_message(&message).unwrap();
             assert_eq!(decode_ui_message(&bytes).unwrap(), message);
-            assert!(encode_ui_message(&UiMessage::Hello {
-                protocol_version: UI_PROTOCOL_VERSION - 1,
-                client_id: "settings-ui".to_owned(),
-            })
-            .is_err());
+            assert_eq!(
+                String::from_utf8(bytes).unwrap(),
+                r#"{"channel":"hello","payload":{"client_id":"settings-ui"}}"#
+            );
         }
     };
     (transport) => {

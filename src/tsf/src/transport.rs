@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, CandidateViewport, UiMessage, UI_PROTOCOL_VERSION,
+    CandidateSnapshot, CandidateViewport, UiMessage,
 };
 use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
@@ -333,7 +333,6 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
     drop(current);
 
     let hello = UiMessage::Hello {
-        protocol_version: UI_PROTOCOL_VERSION,
         client_id: client_id.to_owned(),
     };
     let Ok(hello) = encode_ui_message(&hello) else {

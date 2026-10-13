@@ -38,7 +38,7 @@ export function OverviewPage() {
             <button className="text-button" onClick={() => void refreshEngineStatus()}>刷新状态 <RefreshOutlinedIcon fontSize="inherit" /></button>
           </div>
           <div className="status-grid">
-            <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_build ?? "—"}</strong></div></div>
+            <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_commit ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>配置代次</span><strong>{engineStatus?.config_generation.toLocaleString() ?? "—"}</strong></div></div>
           </div>

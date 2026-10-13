@@ -5,8 +5,8 @@
     "encoding": "UTF-8",
     "max_payload_bytes": 65536
   },
-  "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine.v6",
-  "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui.v6",
+  "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine",
+  "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui",
   "pipe_examples": [
     {
       "label": "hello",
@@ -15,9 +15,7 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "protocol_version": 6,
-          "client_id": "tsf-2a-1",
-          "client_build": "0.1.0"
+          "client_id": "tsf-2a-1"
         }
       }
     },
@@ -28,9 +26,7 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "protocol_version": 6,
-          "client_id": "settings-ui",
-          "client_build": "0.1.0"
+          "client_id": "settings-ui"
         }
       }
     },
@@ -41,8 +37,6 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "protocol_version": 6,
-          "engine_build": "0.1.0",
           "started_ms": 1791799200000
         }
       }
@@ -269,9 +263,8 @@
         "kind": "status",
         "payload": {
           "status": {
-            "engine_build": "0.1.0",
+            "engine_commit": "abcdef0",
             "started_ms": 1791799200000,
-            "protocol_version": 6,
             "config_generation": 7,
             "profile_id": "pinyin",
             "pack_id": "example",
@@ -279,8 +272,7 @@
             "session_count": 1,
             "clients": [
               {
-                "client_id": "tsf-2a-1",
-                "client_build": "0.1.0"
+                "client_id": "tsf-2a-1"
               }
             ]
           }
@@ -321,7 +313,6 @@
       "message": {
         "channel": "hello",
         "payload": {
-          "protocol_version": 6,
           "client_id": "tsf-2a-1"
         }
       }
@@ -335,7 +326,6 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
-            "protocol_version": 6,
             "visible": true,
             "anchor": {
               "left": 240,
@@ -365,7 +355,6 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
-            "protocol_version": 6,
             "visible": false,
             "anchor": {
               "left": 0,
@@ -571,7 +560,6 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
-            "protocol_version": 6,
             "visible": true,
             "selectable": false,
             "anchor": {
@@ -706,9 +694,8 @@
         }
       },
       "result": {
-        "engine_build": "0.1.0",
+        "engine_commit": "abcdef0",
         "started_ms": 1791799200000,
-        "protocol_version": 6,
         "config_generation": 8,
         "profile_id": "pinyin",
         "pack_id": null,
@@ -748,7 +735,6 @@
       "name": "candidate-snapshot",
       "direction": "Rust event -> WebView",
       "payload": {
-        "protocol_version": 6,
         "visible": true,
         "anchor": {
           "left": 240,

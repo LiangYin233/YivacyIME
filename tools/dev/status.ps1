@@ -46,10 +46,6 @@ if (Test-Path $manifestPath) {
             $manifest.product, $manifest.profile, $manifest.git_head, `
             $(if ($manifest.git_dirty) { " (dirty)" } else { "" }), `
             ([datetimeoffset]::FromUnixTimeMilliseconds([int64]$manifest.built_ms).LocalDateTime))
-        if ($manifest.protocols) {
-            Write-Output ("protocols candidate {0}, settings {1}, engine {2}" -f `
-                $manifest.protocols.candidate, $manifest.protocols.settings, $manifest.protocols.engine)
-        }
     } catch {
         Write-Output "manifest.json could not be parsed: $($_.Exception.Message)"
     }
@@ -96,8 +92,8 @@ if ($ui) {
 Write-Output ""
 Write-Output "== named pipe endpoints =="
 $pipes = @(
-    @{ Label = "engine"; Name = "YivacyIme.Engine.v6" },
-    @{ Label = "ui"; Name = "YivacyIme.Ui.v6" }
+    @{ Label = "engine"; Name = "YivacyIme.Engine" },
+    @{ Label = "ui"; Name = "YivacyIme.Ui" }
 )
 foreach ($pipe in $pipes) {
     $path = "\\.\pipe\$($pipe.Name)"

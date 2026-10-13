@@ -11,7 +11,7 @@ use yivacy_engine::{Engine, Session};
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineRequest, EngineResponse,
     EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest, StatusResponse,
-    UpdateResponse, ENGINE_PROTOCOL_VERSION,
+    UpdateResponse,
 };
 
 use super::view;
@@ -22,7 +22,6 @@ pub type ConnectionId = u64;
 
 struct ClientRecord {
     client_id: String,
-    client_build: String,
 }
 
 struct ActiveSession {
@@ -35,7 +34,7 @@ pub struct EngineHost {
     engine: Engine,
     profile_id: String,
     pack_id: Option<String>,
-    engine_build: String,
+    engine_commit: String,
     started_ms: u64,
     session: Option<ActiveSession>,
     clients: HashMap<ConnectionId, ClientRecord>,
@@ -47,13 +46,13 @@ impl EngineHost {
         engine: Engine,
         profile_id: impl Into<String>,
         pack_id: Option<String>,
-        engine_build: impl Into<String>,
+        engine_commit: impl Into<String>,
     ) -> Self {
         Self {
             engine,
             profile_id: profile_id.into(),
             pack_id,
-            engine_build: engine_build.into(),
+            engine_commit: engine_commit.into(),
             started_ms: now_ms(),
             session: None,
             clients: HashMap::new(),
@@ -108,9 +107,8 @@ impl EngineHost {
     /// Reports backend identity and health without exposing user text.
     pub fn status(&self) -> EngineStatus {
         EngineStatus {
-            engine_build: self.engine_build.clone(),
+            engine_commit: self.engine_commit.clone(),
             started_ms: self.started_ms,
-            protocol_version: ENGINE_PROTOCOL_VERSION,
             config_generation: 0,
             profile_id: self.profile_id.clone(),
             pack_id: self.pack_id.clone(),
@@ -121,16 +119,12 @@ impl EngineHost {
                 .values()
                 .map(|record| ClientStatus {
                     client_id: record.client_id.clone(),
-                    client_build: record.client_build.clone(),
                 })
                 .collect(),
         }
     }
 
     fn hello(&mut self, connection: ConnectionId, hello: HelloRequest) -> EngineResponse {
-        if hello.protocol_version != ENGINE_PROTOCOL_VERSION {
-            return error(error_code::PROTOCOL_MISMATCH);
-        }
         // A repeated hello means the connection is reusing its identity after
         // a restart. A session never survives re-registration by its owner.
         self.disconnect(connection);
@@ -138,12 +132,9 @@ impl EngineHost {
             connection,
             ClientRecord {
                 client_id: hello.client_id,
-                client_build: hello.client_build,
             },
         );
         EngineResponse::Hello(HelloResponse {
-            protocol_version: ENGINE_PROTOCOL_VERSION,
-            engine_build: self.engine_build.clone(),
             started_ms: self.started_ms,
         })
     }

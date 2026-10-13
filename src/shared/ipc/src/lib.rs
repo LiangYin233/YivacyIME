@@ -1,10 +1,10 @@
-//! Versioned, bounded cross-process wire contracts.
+//! Bounded cross-process wire contracts.
 //!
 //! This contract is compiled by the Windows TSF bridge (`yivacy-tsf`), the
 //! engine server (`yivacy-server`), and the Tauri candidate window. Transport
 //! implementations live in `yivacy-winpipe`; the optional `transport` feature
 //! re-exports that API to hosts which want one dependency for both. This layer
-//! owns wire values, channel versions, and payload validation.
+//! owns wire values and payload validation.
 //!
 //! Channels:
 //!
@@ -16,9 +16,8 @@
 //!   bridge rebuild: internal model types (`Snapshot`, `Action`) stay inside the
 //!   backend and are projected onto [`engine::SessionView`] by the backend.
 //!
-//! Protocol change procedure: edit the channel module, bump that channel's
-//! version constant, update every producer and consumer of the changed field,
-//! then rebuild and restart only the parts that changed.
+//! Communication endpoints use stable names. Ship producers and consumers as
+//! one coordinated runtime when changing a message shape.
 
 use serde::{Deserialize, Serialize};
 
@@ -33,10 +32,10 @@ pub use candidate::{
     encode_candidate_action, encode_candidate_message, encode_candidate_snapshot,
     read_candidate_frame, validate_candidates, write_candidate_frame, CandidateAction,
     CandidateIntent, CandidateItem, CandidateMessage, CandidateNav, CandidateSnapshot,
-    CandidateViewport, ScreenRect, CANDIDATE_FRAME_HEADER_BYTES, CANDIDATE_PROTOCOL_VERSION,
-    CANDIDATE_SURFACE_MAX_WIDTH_PX, MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, UI_PIPE_NAME,
+    CandidateViewport, ScreenRect, CANDIDATE_FRAME_HEADER_BYTES, CANDIDATE_SURFACE_MAX_WIDTH_PX,
+    MAX_CANDIDATES, MAX_CANDIDATE_TEXT_BYTES, UI_PIPE_NAME,
 };
-pub use ui::{decode_ui_message, encode_ui_message, UiMessage, UI_PROTOCOL_VERSION};
+pub use ui::{decode_ui_message, encode_ui_message, UiMessage};
 
 /// Largest accepted single frame on any Yivacy local channel.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;

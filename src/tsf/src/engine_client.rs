@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, error_code, EngineRequest, EngineResponse,
-    HelloRequest, ENGINE_PIPE_NAME, ENGINE_PROTOCOL_VERSION,
+    HelloRequest, ENGINE_PIPE_NAME,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 
@@ -50,8 +50,6 @@ pub enum EngineClientError {
     NotConnected,
     /// The backend did not answer inside the request timeout.
     Timeout,
-    /// The backend speaks a different engine protocol version.
-    Protocol { bridge: u16, engine: u16 },
     /// The backend answered with a runtime error code.
     Backend(u32),
     /// The connection failed; the monitor thread will reconnect.
@@ -65,10 +63,6 @@ impl std::fmt::Display for EngineClientError {
         match self {
             Self::NotConnected => write!(formatter, "engine is not connected"),
             Self::Timeout => write!(formatter, "engine request timed out"),
-            Self::Protocol { bridge, engine } => write!(
-                formatter,
-                "engine protocol mismatch (bridge {bridge}, engine {engine})"
-            ),
             Self::Backend(code) => write!(formatter, "engine error {code}"),
             Self::Io(error) => write!(formatter, "engine pipe transport failed: {error}"),
             Self::Contract(code) => write!(formatter, "engine response rejected ({code})"),
@@ -86,7 +80,6 @@ struct Connection {
 struct Shared {
     pipe_name: String,
     client_id: String,
-    client_build: String,
     connection: Mutex<Option<Connection>>,
     /// Lets health checks return promptly even while a request or probe owns the pipe.
     connected: AtomicBool,
@@ -131,7 +124,6 @@ impl EngineClient {
         let shared = Arc::new(Shared {
             pipe_name,
             client_id: client_id.into(),
-            client_build: env!("CARGO_PKG_VERSION").to_owned(),
             connection: Mutex::new(None),
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -270,17 +262,7 @@ fn validate_response(
         return Ok(response);
     }
     let valid = match (request, &response) {
-        (EngineRequest::Hello(_), EngineResponse::Hello(hello))
-            if hello.protocol_version == ENGINE_PROTOCOL_VERSION =>
-        {
-            true
-        }
-        (EngineRequest::Hello(_), EngineResponse::Hello(hello)) => {
-            return Err(EngineClientError::Protocol {
-                bridge: ENGINE_PROTOCOL_VERSION,
-                engine: hello.protocol_version,
-            });
-        }
+        (EngineRequest::Hello(_), EngineResponse::Hello(_)) => true,
         (EngineRequest::Attach(_), EngineResponse::Update(_))
         | (EngineRequest::Input(_), EngineResponse::Update(_))
         | (EngineRequest::Edit(_), EngineResponse::Update(_))
@@ -432,9 +414,7 @@ fn greet(shared: &Shared) {
         return;
     }
     let hello = EngineRequest::Hello(HelloRequest {
-        protocol_version: ENGINE_PROTOCOL_VERSION,
         client_id: shared.client_id.clone(),
-        client_build: shared.client_build.clone(),
     });
     let Ok(bytes) = encode_engine_request(&hello) else {
         connection.stream.shutdown();
@@ -447,13 +427,7 @@ fn greet(shared: &Shared) {
         decode_engine_response(&frame).map_err(|error| EngineClientError::Contract(error.as_u32()))
     });
     match greeting {
-        Ok(EngineResponse::Hello(hello)) => {
-            if hello.protocol_version != ENGINE_PROTOCOL_VERSION {
-                connection.stream.shutdown();
-                set_active_stream(shared, None);
-                debug::log("engine", "protocol mismatch; staying disconnected");
-                return;
-            }
+        Ok(EngineResponse::Hello(_)) => {
             if shared.stop.load(Ordering::Acquire) {
                 connection.stream.shutdown();
                 set_active_stream(shared, None);
@@ -474,10 +448,7 @@ fn greet(shared: &Shared) {
             shared.connected.store(true, Ordering::Release);
             debug::log(
                 "engine",
-                &format!(
-                    "pipe connected (generation {generation}, build {})",
-                    hello.engine_build
-                ),
+                &format!("pipe connected (generation {generation})"),
             );
         }
         Ok(EngineResponse::Error(error)) => {

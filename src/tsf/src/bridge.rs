@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
 use yivacy_ipc::{
     CandidateNav, CandidateSnapshot, CandidateViewport, ProtocolErrorCode, ScreenRect,
-    CANDIDATE_PROTOCOL_VERSION,
 };
 
 /// Quiet interval before the latest composition input is ranked.
@@ -642,7 +641,6 @@ pub fn candidate_snapshot(
     anchor: ScreenRect,
 ) -> Result<CandidateSnapshot, ProtocolErrorCode> {
     let snapshot = CandidateSnapshot {
-        protocol_version: CANDIDATE_PROTOCOL_VERSION,
         visible: view.composing,
         selectable: view.candidates_selectable,
         anchor,

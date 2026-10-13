@@ -41,6 +41,11 @@ export function SystemPage() {
           </label>
         </div>
       </section>
+      <section className="panel">
+        <div className="panel-heading"><div><h2>按键映射</h2></div></div>
+        <p className="panel-note">当前配置中的最终映射。配置文件：{settings.data_dir ? `${settings.data_dir}\\config.json` : "config.json"}。直接编辑 JSON 后重启引擎生效。</p>
+        <pre className="key-mapping-json" aria-label="配置文件中的按键映射 JSON">{settings.key_mapping_json || "[]"}</pre>
+      </section>
       <section className="danger-zone">
         <div><h2>重置用户数据</h2><p>删除当前方案的学习词条，操作前建议先导出备份。</p></div>
         <button className="danger-button" onClick={() => void clearUserData()}>重置数据</button>

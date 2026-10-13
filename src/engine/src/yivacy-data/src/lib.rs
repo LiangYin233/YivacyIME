@@ -6,8 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const RUNTIME_CONFIG_VERSION: u16 = 1;
+pub const RUNTIME_CONFIG_VERSION: u16 = 2;
+const PREVIOUS_RUNTIME_CONFIG_VERSION: u16 = 1;
 pub const MAX_DICTIONARY_IDS: usize = 64;
+pub const MAX_KEY_MAPPINGS: usize = 256;
+pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -27,6 +30,63 @@ pub struct RuntimeConfig {
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
     pub log_level: String,
+    /// Expert key mappings loaded from the user-edited runtime JSON.
+    #[serde(default)]
+    pub key_mappings: Vec<KeyMapping>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    Chinese,
+    English,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct KeyModifiers(pub u16);
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyPattern {
+    pub virtual_key: u16,
+    #[serde(default)]
+    pub scan_code: Option<u16>,
+    #[serde(default)]
+    pub extended: Option<bool>,
+    #[serde(default)]
+    pub unicode: Option<char>,
+    #[serde(default)]
+    pub modifiers: KeyModifiers,
+    #[serde(default)]
+    pub input_mode: Option<InputMode>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyMapping {
+    pub key: KeyPattern,
+    pub output: KeyOutput,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KeyOutput {
+    InsertCode { text: String },
+    CommitText { text: String },
+    Backspace,
+    Delete,
+    Cancel,
+    Commit,
+    SelectCandidate,
+    Navigate { nav: CandidateNav },
+    ToggleInputMode,
+    PassThrough,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateNav {
+    Move { delta: i8 },
+    Page { delta: i8 },
 }
 
 impl Default for RuntimeConfig {
@@ -40,6 +100,7 @@ impl Default for RuntimeConfig {
             learning_enabled: true,
             max_correction_edits: 1,
             log_level: "warn".to_owned(),
+            key_mappings: Vec::new(),
         }
     }
 }
@@ -59,6 +120,7 @@ impl RuntimeConfig {
                 .octagram_model_id
                 .as_deref()
                 .is_some_and(|id| !validate_identifier(id))
+            || !validate_key_mappings(&self.key_mappings)
         {
             return Err(DataError::InvalidConfig);
         }
@@ -153,7 +215,15 @@ impl DataRoot {
             return Ok(None);
         }
         let bytes = std::fs::read(path).map_err(|_| DataError::Io)?;
-        let config: RuntimeConfig = serde_json::from_slice(&bytes).map_err(|_| DataError::Parse)?;
+        let mut config: RuntimeConfig =
+            serde_json::from_slice(&bytes).map_err(|_| DataError::Parse)?;
+        if config.protocol_version == PREVIOUS_RUNTIME_CONFIG_VERSION {
+            config.protocol_version = RUNTIME_CONFIG_VERSION;
+            // Validate the migrated value before rewriting the user's file.
+            config.validate()?;
+            self.write_runtime_config(&config)?;
+            return Ok(Some(config));
+        }
         config.validate()?;
         Ok(Some(config))
     }
@@ -164,6 +234,64 @@ impl DataRoot {
         }
         Ok(parent.join(id))
     }
+}
+
+fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
+    const SHIFT: u16 = 1;
+    const CONTROL: u16 = 2;
+    const ALT: u16 = 4;
+    const SUPER: u16 = 8;
+    if mappings.len() > MAX_KEY_MAPPINGS
+        || serde_json::to_vec(mappings)
+            .map_or(true, |bytes| bytes.len() > MAX_KEY_MAPPINGS_JSON_BYTES)
+    {
+        return false;
+    }
+    for (index, mapping) in mappings.iter().enumerate() {
+        let key = mapping.key;
+        if key.virtual_key == 0
+            || key.virtual_key > 0xff
+            || key.scan_code.is_some_and(|scan| scan > 0xff)
+            || key.modifiers.0 & !(SHIFT | CONTROL | ALT | SUPER) != 0
+            || mappings[..index]
+                .iter()
+                .any(|prior| key_patterns_overlap(&prior.key, &key))
+        {
+            return false;
+        }
+        if let KeyOutput::InsertCode { text } | KeyOutput::CommitText { text } = &mapping.output {
+            if text.is_empty() || text.chars().count() > 256 || text.chars().any(char::is_control) {
+                return false;
+            }
+        }
+        if matches!(
+            mapping.output,
+            KeyOutput::Navigate {
+                nav: CandidateNav::Move { delta: 0 } | CandidateNav::Page { delta: 0 }
+            }
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
+    left.virtual_key == right.virtual_key
+        && left.modifiers == right.modifiers
+        && left
+            .scan_code
+            .zip(right.scan_code)
+            .is_none_or(|(a, b)| a == b)
+        && left
+            .extended
+            .zip(right.extended)
+            .is_none_or(|(a, b)| a == b)
+        && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
+        && left
+            .input_mode
+            .zip(right.input_mode)
+            .is_none_or(|(a, b)| a == b)
 }
 
 pub fn validate_identifier(value: &str) -> bool {

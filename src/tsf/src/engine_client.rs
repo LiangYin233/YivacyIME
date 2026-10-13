@@ -22,6 +22,8 @@ use crate::debug;
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
 /// Bounded wait for one key-event round trip.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// Synchronous budget for engine key decisions on the host input callback.
+pub const KEY_ROUTE_TIMEOUT: Duration = Duration::from_millis(150);
 /// Budget for the greeting of a fresh connection.
 ///
 /// This runs on the monitor thread, never in the key path, so it can be more
@@ -166,7 +168,29 @@ impl EngineClient {
 
     /// Performs one request/response round trip on the published connection.
     pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
-        let deadline = Instant::now() + self.request_timeout;
+        self.request_with_timeout(request, self.request_timeout)
+    }
+
+    /// Performs a key decision within the shorter foreground callback budget.
+    pub fn route_key(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
+        self.request_key_path(request)
+    }
+
+    /// Performs another bounded engine exchange needed to resolve one key,
+    /// such as the first Attach or cleanup after a failed route.
+    pub fn request_key_path(
+        &self,
+        request: &EngineRequest,
+    ) -> Result<EngineResponse, EngineClientError> {
+        self.request_with_timeout(request, KEY_ROUTE_TIMEOUT)
+    }
+
+    fn request_with_timeout(
+        &self,
+        request: &EngineRequest,
+        timeout: Duration,
+    ) -> Result<EngineResponse, EngineClientError> {
+        let deadline = Instant::now() + timeout;
         let bytes = encode_engine_request(request)
             .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
         let mut guard = lock_until(&self.shared.connection, deadline)?;
@@ -271,6 +295,10 @@ fn validate_response(
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
         | (EngineRequest::Shutdown, EngineResponse::Shutdown) => true,
+        (EngineRequest::RouteKey(_), EngineResponse::KeyDecision(decision)) => decision
+            .view
+            .as_ref()
+            .is_none_or(|view| view.validate().is_ok()),
         _ => false,
     };
     if valid {

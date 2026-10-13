@@ -44,6 +44,7 @@ impl CandidateDebounce {
         self.deadline = None;
     }
 
+    #[cfg(test)]
     pub(crate) fn pending(&self) -> bool {
         self.deadline.is_some()
     }
@@ -82,6 +83,7 @@ impl CandidateNavigation {
         viewport.filter(|viewport| !self.pending() && viewport.navigation_id == self.navigation_id)
     }
 
+    #[cfg(test)]
     pub(crate) fn key_state(
         &self,
         view: &SessionView,
@@ -112,6 +114,7 @@ impl CandidateNavigation {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn candidate_id(
         &self,
         view: &SessionView,
@@ -262,6 +265,9 @@ pub mod virtual_key {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TsfKeyEvent {
     pub virtual_key: u16,
+    pub scan_code: u16,
+    pub extended: bool,
+    pub repeat: bool,
     pub unicode: Option<char>,
     pub modifiers: KeyModifiers,
     /// CapsLock toggle state: while it is on, a letter key types English text
@@ -275,6 +281,9 @@ impl TsfKeyEvent {
     pub const fn text(unicode: char) -> Self {
         Self {
             virtual_key: 0,
+            scan_code: 0,
+            extended: false,
+            repeat: false,
             unicode: Some(unicode),
             modifiers: KeyModifiers(0),
             caps_lock: false,
@@ -500,9 +509,9 @@ fn route_text_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
             }
             KeyRoute::Action(TsfAction::Key(KeyStrokeView {
                 virtual_key: event.virtual_key,
-                scan_code: 0,
-                extended: false,
-                repeat: false,
+                scan_code: event.scan_code,
+                extended: event.extended,
+                repeat: event.repeat,
                 caps_lock: event.caps_lock,
                 unicode: Some(character.to_ascii_lowercase()),
                 modifiers: event.modifiers,

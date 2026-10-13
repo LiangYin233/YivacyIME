@@ -166,43 +166,16 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        // The answer comes from the cached composition state, never from an
-        // inter-process round trip. The reconciliation pass only reacts to a
-        // backend that went away.
+        // Claim every key for the semantic engine router. The actual decision
+        // is made synchronously in OnKeyDown; this callback must stay local so
+        // TSF can always proceed without waiting for IPC.
         let _busy = self.enter_callback();
         self.reconcile();
-        let Ok(context) = context.ok() else {
+        if context.ok().is_err() {
             return Ok(false.into());
-        };
-        let event = normalize_key(wparam, lparam);
-        let key = edit_session::context_key(context);
-        match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
-            KeyRoute::PassThrough => Ok(false.into()),
-            KeyRoute::Drop => Ok(true.into()),
-            KeyRoute::Action(_) if !self.engine_connected() => {
-                tsf_debug("engine unavailable; key passed through");
-                Ok(false.into())
-            }
-            KeyRoute::Action(_) => Ok(true.into()),
-            KeyRoute::ToggleMode => Ok(true.into()),
-            KeyRoute::EndComposition if self.navigation_pending(key) && self.engine_connected() => {
-                // Re-evaluate this text key against the page that acknowledges navigation.
-                Ok(true.into())
-            }
-            KeyRoute::EndComposition => {
-                // A key the profile cannot accept must not leave its
-                // composition behind, and only here is the document still
-                // ours to end: the TSF contract routes a key refused by
-                // `OnTestKeyDown` straight to the host, so `OnKeyDown` is
-                // not asked again and the host would otherwise type the
-                // character into a live composition. Ending is idempotent -
-                // a second call sees no composition - so a host that does
-                // re-ask (or never asks here at all) lands on the same
-                // state through `OnKeyDown`.
-                self.end_composition_for_host(key);
-                Ok(false.into())
-            }
         }
+        let _ = (wparam, lparam);
+        Ok(true.into())
     }
 
     fn OnTestKeyUp(
@@ -226,7 +199,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let event = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
         let key = edit_session::context_key(&context);
-        Ok(self.apply_host_key(&context, key, event).into())
+        Ok(self.apply_engine_key(&context, key, event).into())
     }
 
     fn OnKeyUp(

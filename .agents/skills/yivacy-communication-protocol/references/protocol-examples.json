@@ -276,6 +276,7 @@
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
+          "key_mappings": [],
           "log_level": "warn"
         }
       }
@@ -631,6 +632,60 @@
           }
         }
       }
+    },
+    {
+      "label": "route-key",
+      "channel": "engine",
+      "direction": "TSF -> server",
+      "message": {
+        "kind": "route_key",
+        "payload": {
+          "stroke": {
+            "virtual_key": 39,
+            "scan_code": 0,
+            "extended": false,
+            "repeat": false,
+            "caps_lock": false,
+            "unicode": null,
+            "modifiers": 0,
+            "timestamp_ms": 12345
+          },
+          "context": {
+            "input_mode": "chinese",
+            "viewport": {
+              "navigation_id": 4,
+              "page_index": 1,
+              "page_count": 2,
+              "visible_ids": [
+                2,
+                3
+              ],
+              "selected_id": 2
+            },
+            "navigation_pending": false
+          }
+        }
+      }
+    },
+    {
+      "label": "key-decision-navigate",
+      "channel": "engine",
+      "direction": "server -> TSF",
+      "message": {
+        "kind": "key_decision",
+        "payload": {
+          "disposition": "consume",
+          "effect": {
+            "type": "navigate",
+            "nav": {
+              "move": {
+                "delta": 1
+              }
+            }
+          },
+          "view": null
+        }
+      }
     }
   ],
   "tauri_examples": [
@@ -654,7 +709,8 @@
             "enabled": true
           }
         ],
-        "user_entries": []
+        "user_entries": [],
+        "key_mapping_json": "[\n  {\n    \"key\": {\n      \"virtual_key\": 124,\n      \"scan_code\": null,\n      \"extended\": null,\n      \"unicode\": null,\n      \"modifiers\": 0,\n      \"input_mode\": \"chinese\"\n    },\n    \"output\": {\n      \"type\": \"insert_code\",\n      \"text\": \"shu\"\n    }\n  }\n]"
       }
     },
     {
@@ -816,6 +872,70 @@
           }
         },
         "navigation_id": 1
+      }
+    }
+  ],
+  "runtime_config_examples": [
+    {
+      "label": "key-mappings-v2",
+      "path": "config.json",
+      "config": {
+        "protocol_version": 2,
+        "generation": 8,
+        "profile_id": "pinyin",
+        "dictionary_ids": [],
+        "octagram_model_id": null,
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "log_level": "warn",
+        "key_mappings": [
+          {
+            "key": {
+              "virtual_key": 124,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "insert_code",
+              "text": "shu"
+            }
+          },
+          {
+            "key": {
+              "virtual_key": 123,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "commit_text",
+              "text": "直接文本"
+            }
+          },
+          {
+            "key": {
+              "virtual_key": 37,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "navigate",
+              "nav": {
+                "move": {
+                  "delta": -1
+                }
+              }
+            }
+          }
+        ]
       }
     }
   ]

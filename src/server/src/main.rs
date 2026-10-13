@@ -223,6 +223,7 @@ fn run(options: Options) -> ExitCode {
                 backend_options.config_generation = config.generation;
                 backend_options.learning_enabled = config.learning_enabled;
                 backend_options.max_correction_edits = config.max_correction_edits;
+                backend_options.key_mappings = config.key_mappings;
             }
             Ok(None) => {}
             Err(error) => {

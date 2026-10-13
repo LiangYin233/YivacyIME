@@ -170,6 +170,8 @@ impl KeyStroke {
 pub enum Action {
     /// Append one printable key to the current code buffer.
     Key(KeyStroke),
+    /// Insert a bounded string into the code buffer as one edit.
+    InsertText(String),
     /// Remove one Unicode scalar before the cursor.
     Backspace,
     /// Remove one Unicode scalar at the cursor.
@@ -178,6 +180,8 @@ pub enum Action {
     MoveCursor { delta: i32 },
     /// Commit the selected candidate, or the first visible candidate.
     Commit,
+    /// Commit this literal text and end the current composition.
+    CommitText(String),
     /// Clear the active composition.
     Cancel,
     /// Clear the composition and reset the session to its initial state.

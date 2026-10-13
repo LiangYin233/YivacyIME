@@ -80,6 +80,7 @@ fn config(ids: &[&str]) -> RuntimeConfig {
         learning_enabled: false,
         max_correction_edits: 2,
         log_level: "warn".into(),
+        key_mappings: Vec::new(),
     }
 }
 

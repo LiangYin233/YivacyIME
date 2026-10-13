@@ -10,11 +10,15 @@
 
 ## 引擎通道
 
-`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 用 Edit 即时更新预编辑但保留旧候选，停键后再用 RefreshCandidates 排序最新候选。
+`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKey；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。RouteKey 返回消费或交还宿主的决定、可选 session 视图和候选导航意图。候选排序仍由 RefreshCandidates 更新。
 
 Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 
 Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello 并 Attach。Status 也用于存活探测。Detach 返回 Ack，Shutdown 的确认在进程退出前发送。
+
+RouteKey 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode、修饰键和单调时间戳。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，引擎先返回提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。
+
+用户映射保存在数据目录的 `config.json`（`protocol_version: 2`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。设置页只读显示引擎当前加载的映射 JSON；修改文件后重启引擎生效。
 
 ### hello — TSF/tool -> server
 
@@ -120,6 +124,59 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
   }
 }
 ```
+
+### route-key — TSF -> server
+
+```json
+{
+  "kind": "route_key",
+  "payload": {
+    "stroke": {
+      "virtual_key": 39,
+      "scan_code": 0,
+      "extended": false,
+      "repeat": false,
+      "caps_lock": false,
+      "unicode": null,
+      "modifiers": 0,
+      "timestamp_ms": 12345
+    },
+    "context": {
+      "input_mode": "chinese",
+      "viewport": {
+        "navigation_id": 4,
+        "page_index": 1,
+        "page_count": 2,
+        "visible_ids": [2, 3],
+        "selected_id": 2
+      },
+      "navigation_pending": false
+    }
+  }
+}
+```
+
+### key-decision-navigate — server -> TSF
+
+```json
+{
+  "kind": "key_decision",
+  "payload": {
+    "disposition": "consume",
+    "effect": {
+      "type": "navigate",
+      "nav": {
+        "move": {
+          "delta": 1
+        }
+      }
+    },
+    "view": null
+  }
+}
+```
+
+TSF 将该导航意图发给候选 UI，并等待带相同 `navigation_id` 的 viewport 确认后再用它解析后续按键。
 
 ### input-update — server -> client
 
@@ -373,6 +430,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
     "profile_id": "pinyin",
     "dictionary_ids": [],
     "learning_enabled": true,
+    "key_mappings": [],
     "log_level": "warn"
   }
 }
@@ -673,7 +731,71 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
       "enabled": true
     }
   ],
-  "user_entries": []
+  "user_entries": [],
+  "key_mapping_json": "[\\n  {\\n    \\\"key\\\": {\\n      \\\"virtual_key\\\": 124,\\n      \\\"scan_code\\\": null,\\n      \\\"extended\\\": null,\\n      \\\"unicode\\\": null,\\n      \\\"modifiers\\\": 0,\\n      \\\"input_mode\\\": \\\"chinese\\\"\\n    },\\n    \\\"output\\\": {\\n      \\\"type\\\": \\\"insert_code\\\",\\n      \\\"text\\\": \\\"shu\\\"\\n    }\\n  }\\n]"
+}
+```
+
+### runtime-config-v2 — data directory `config.json`
+
+```json
+{
+  "protocol_version": 2,
+  "generation": 8,
+  "profile_id": "pinyin",
+  "dictionary_ids": [],
+  "octagram_model_id": null,
+  "learning_enabled": true,
+  "max_correction_edits": 1,
+  "log_level": "warn",
+  "key_mappings": [
+    {
+      "key": {
+        "virtual_key": 124,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": {
+        "type": "insert_code",
+        "text": "shu"
+      }
+    },
+    {
+      "key": {
+        "virtual_key": 123,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": {
+        "type": "commit_text",
+        "text": "直接文本"
+      }
+    },
+    {
+      "key": {
+        "virtual_key": 37,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": {
+        "type": "navigate",
+        "nav": {
+          "move": {
+            "delta": -1
+          }
+        }
+      }
+    }
+  ]
 }
 ```
 

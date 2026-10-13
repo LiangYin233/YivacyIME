@@ -135,6 +135,8 @@ struct SettingsState {
     dictionaries: Vec<DictionaryItem>,
     octagram_models: Vec<OctagramModelItem>,
     user_entries: Vec<UserEntry>,
+    /// Effective key mappings parsed from the expert-edited config.json.
+    key_mapping_json: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -156,6 +158,7 @@ impl SettingsRuntimeRequest {
             learning_enabled: self.learning_enabled,
             max_correction_edits: self.max_correction_edits,
             log_level: self.log_level.clone(),
+            key_mappings: Vec::new(),
         }
         .validate()
     }
@@ -190,7 +193,16 @@ impl SettingsStateStore {
         let mut next = current.clone();
         update(&mut next)?;
         persist_runtime_settings_at(root, &next)?;
+        next.key_mapping_json = read_key_mapping_json(root)?;
         *current = next;
+        Ok(current.clone())
+    }
+
+    fn get_with_key_mapping_json(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
+        let key_mapping_json = read_key_mapping_json(root)?;
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        let current = state.get_or_insert_with(default_settings);
+        current.key_mapping_json = key_mapping_json;
         Ok(current.clone())
     }
 }
@@ -205,6 +217,8 @@ fn default_settings() -> SettingsState {
         .unwrap_or_default();
     let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
     let octagram_models = discover_octagram_models(&root, config.octagram_model_id.as_deref());
+    let key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
+        .unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
         profile_id: config.profile_id,
         learning_enabled: config.learning_enabled,
@@ -214,6 +228,7 @@ fn default_settings() -> SettingsState {
         dictionaries,
         octagram_models,
         user_entries: Vec::new(),
+        key_mapping_json,
     }
 }
 
@@ -580,6 +595,7 @@ fn restart_engine(
         learning_enabled: request.learning_enabled,
         max_correction_edits: request.max_correction_edits,
         log_level: request.log_level.clone(),
+        key_mappings: existing.key_mappings.clone(),
     };
     root.write_runtime_config(&stored)
         .map_err(|_| UiError::new("runtime_config_write_failed"))?;
@@ -588,6 +604,8 @@ fn restart_engine(
         state.learning_enabled = request.learning_enabled;
         state.max_correction_edits = request.max_correction_edits;
         state.log_level = request.log_level;
+        state.key_mapping_json = serde_json::to_string_pretty(&existing.key_mappings)
+            .unwrap_or_else(|_| "[]".to_owned());
         for model in &mut state.octagram_models {
             model.enabled = request.octagram_model_id.as_deref() == Some(model.id.as_str());
         }
@@ -649,7 +667,7 @@ fn candidate_window_height(height: u32) -> u32 {
 
 #[tauri::command]
 fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<SettingsState, UiError> {
-    settings.get()
+    settings.get_with_key_mapping_json(&default_data_root())
 }
 
 #[tauri::command]
@@ -725,9 +743,19 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         learning_enabled: state.learning_enabled,
         max_correction_edits: state.max_correction_edits,
         log_level: state.log_level.clone(),
+        key_mappings: existing.key_mappings,
     };
     root.write_runtime_config(&stored)
         .map_err(|_| UiError::new("runtime_config_write_failed"))
+}
+
+fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
+    let config = root
+        .read_runtime_config()
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?
+        .unwrap_or_default();
+    serde_json::to_string_pretty(&config.key_mappings)
+        .map_err(|_| UiError::new("runtime_config_read_failed"))
 }
 
 fn remove_profile_database_files(root: &DataRoot, profile_id: &str) -> Result<(), UiError> {

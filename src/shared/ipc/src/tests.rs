@@ -266,6 +266,7 @@ macro_rules! yivacy_tests {
                 learning_enabled: false,
                 max_correction_edits: 2,
                 log_level: "warn".into(),
+                key_mappings: Vec::new(),
             };
             let request = EngineRequest::Apply(config.clone());
             assert_eq!(
@@ -290,6 +291,7 @@ macro_rules! yivacy_tests {
                 learning_enabled: true,
                 max_correction_edits: 3,
                 log_level: "warn".into(),
+                key_mappings: Vec::new(),
             };
             assert!(encode_engine_request(&EngineRequest::Apply(config)).is_err());
         }
@@ -423,12 +425,14 @@ macro_rules! yivacy_tests {
             assert_eq!(references["engine_pipe"], crate::engine::ENGINE_PIPE_NAME);
             for example in references["pipe_examples"].as_array().unwrap() {
                 let bytes = serde_json::to_vec(&example["message"]).unwrap();
+                let label = example["label"].as_str().unwrap_or("unnamed");
                 let encoded = if example["channel"] == "ui" {
-                    encode_ui_message(&decode_ui_message(&bytes).unwrap()).unwrap()
-                } else if example["direction"] == "server -> client" {
-                    encode_engine_response(&decode_engine_response(&bytes).unwrap()).unwrap()
+                    encode_ui_message(&decode_ui_message(&bytes).unwrap_or_else(|error| panic!("{label}: {error:?}"))).unwrap()
+                } else if example["direction"].as_str().is_some_and(|direction| direction.starts_with("server ->")) {
+                    let parsed: crate::engine::EngineResponse = serde_json::from_value(example["message"].clone()).unwrap_or_else(|error| panic!("{label} deserialize: {error}"));
+                    encode_engine_response(&decode_engine_response(&bytes).unwrap_or_else(|error| panic!("{label}: {error:?}; parsed {parsed:?}"))).unwrap()
                 } else {
-                    encode_engine_request(&decode_engine_request(&bytes).unwrap()).unwrap()
+                    encode_engine_request(&decode_engine_request(&bytes).unwrap_or_else(|error| panic!("{label}: {error:?}"))).unwrap()
                 };
                 assert_eq!(serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(), example["message"], "{}", example["label"]);
             }
@@ -440,7 +444,7 @@ macro_rules! yivacy_tests {
                     "candidate_viewport" => Some(crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() }),
                     _ => None,
                 };
-                if let Some(message) = message { message.validate().unwrap(); }
+                if let Some(message) = message { message.validate().unwrap_or_else(|error| panic!("{}: {error:?}", example["name"])); }
             }
         }
 

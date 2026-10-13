@@ -483,6 +483,7 @@ macro_rules! yivacy_tests {
                 dictionaries: Vec::new(),
                 octagram_models: Vec::new(),
                 user_entries: Vec::new(),
+                key_mapping_json: "[]".to_owned(),
             }))))
         }
 
@@ -573,7 +574,7 @@ macro_rules! yivacy_tests {
             temporary
                 .root
                 .write_runtime_config(&StoredRuntimeConfig {
-                    protocol_version: 1,
+                    protocol_version: RUNTIME_CONFIG_VERSION,
                     generation: 1,
                     profile_id: "pinyin".to_owned(),
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
@@ -583,6 +584,7 @@ macro_rules! yivacy_tests {
                     learning_enabled: true,
                     max_correction_edits: 1,
                     log_level: "warn".to_owned(),
+                    key_mappings: Vec::new(),
                 })
                 .expect("full runtime config should be valid");
 
@@ -804,6 +806,7 @@ macro_rules! yivacy_tests {
                 }],
                 octagram_models: Vec::new(),
                 user_entries: Vec::new(),
+                key_mapping_json: "[]".to_owned(),
             };
 
             let settings = SettingsStateStore(Arc::new(Mutex::new(Some(state))));
@@ -832,6 +835,44 @@ macro_rules! yivacy_tests {
             assert_eq!(stored.max_correction_edits, 2);
             assert_eq!(stored.log_level, "info");
             assert_eq!(stored.dictionary_ids, ["import-sample"]);
+        }
+
+        #[test]
+        fn ordinary_settings_apply_preserves_expert_key_mappings() {
+            let temporary = TemporaryDataRoot::new();
+            let mut stored = StoredRuntimeConfig::default();
+            stored.key_mappings = serde_json::from_value(serde_json::json!([
+                {
+                    "key": {
+                        "virtual_key": 124,
+                        "scan_code": null,
+                        "extended": null,
+                        "unicode": null,
+                        "modifiers": 0,
+                        "input_mode": "chinese"
+                    },
+                    "output": { "type": "insert_code", "text": "shu" }
+                }
+            ]))
+            .expect("the expert mapping fixture should parse");
+            let original_mappings = stored.key_mappings.clone();
+            temporary.root.write_runtime_config(&stored).unwrap();
+
+            let settings = dictionary_settings();
+            let updated = settings
+                .update_runtime(&temporary.root, |state| {
+                    state.learning_enabled = false;
+                    state.log_level = "info".to_owned();
+                    Ok(())
+                })
+                .expect("ordinary settings should persist");
+
+            let reread = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(reread.key_mappings, original_mappings);
+            assert_eq!(
+                updated.key_mapping_json,
+                serde_json::to_string_pretty(&original_mappings).unwrap()
+            );
         }
 
         #[test]

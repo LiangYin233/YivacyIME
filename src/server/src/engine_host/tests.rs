@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use yivacy_engine::{
     built_in_entries, Action, Candidate, CandidateKind as EngineCandidateKind, CandidateSource,
-    DataRoot, DictionaryEntry, Engine, ErrorCode, KeyStroke, MemoryDictionary, Modifiers, Snapshot,
+    ConfigInputMode, ConfigKeyMapping, ConfigKeyOutput, ConfigKeyPattern, DataRoot,
+    DictionaryEntry, Engine, ErrorCode, KeyStroke, MemoryDictionary, Modifiers, Snapshot,
     SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
-    EngineResponse, ErrorResponse, HelloRequest, InputRequest, KeyModifiers, KeyStrokeView,
-    SessionView,
+    EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyContext,
+    KeyDecisionResponse, KeyDisposition, KeyModifiers, KeyRouteRequest, KeyStrokeView, SessionView,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -606,7 +607,398 @@ fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
         learning_enabled: false,
         max_correction_edits: 1,
         log_level: "warn".to_owned(),
+        key_mappings: Vec::new(),
     }
+}
+
+fn routed_key(
+    virtual_key: u16,
+    unicode: Option<char>,
+    modifiers: KeyModifiers,
+    viewport: Option<yivacy_ipc::CandidateViewport>,
+) -> EngineRequest {
+    EngineRequest::RouteKey(KeyRouteRequest {
+        stroke: KeyStrokeView {
+            virtual_key,
+            scan_code: 0,
+            extended: false,
+            repeat: false,
+            caps_lock: false,
+            unicode,
+            modifiers,
+            timestamp_ms: 1,
+        },
+        context: KeyContext {
+            input_mode: InputMode::Chinese,
+            viewport,
+            navigation_pending: false,
+        },
+    })
+}
+
+fn routed_key_while_navigation_pending(
+    virtual_key: u16,
+    unicode: Option<char>,
+    modifiers: KeyModifiers,
+    viewport: Option<yivacy_ipc::CandidateViewport>,
+) -> EngineRequest {
+    let EngineRequest::RouteKey(mut request) =
+        routed_key(virtual_key, unicode, modifiers, viewport)
+    else {
+        unreachable!();
+    };
+    request.context.navigation_pending = true;
+    EngineRequest::RouteKey(request)
+}
+
+fn routed_key_with_caps(
+    virtual_key: u16,
+    unicode: Option<char>,
+    modifiers: KeyModifiers,
+    caps_lock: bool,
+) -> EngineRequest {
+    let EngineRequest::RouteKey(mut request) = routed_key(virtual_key, unicode, modifiers, None)
+    else {
+        unreachable!();
+    };
+    request.stroke.caps_lock = caps_lock;
+    EngineRequest::RouteKey(request)
+}
+
+fn key_decision(response: EngineResponse) -> KeyDecisionResponse {
+    match response {
+        EngineResponse::KeyDecision(decision) => decision,
+        other => panic!("expected a key decision, got {other:?}"),
+    }
+}
+
+#[test]
+fn route_key_starts_composition_on_the_first_letter() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-first-letter"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    let decision = key_decision(backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    ));
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    let view = decision
+        .view
+        .expect("the first code key updates the composition");
+    assert!(view.composing);
+    assert_eq!(String::from_utf16(&view.preedit_utf16).unwrap(), "s");
+}
+
+#[test]
+fn composing_letters_are_normalized_to_lowercase_with_shift_or_caps_lock() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-uppercase"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+
+    let shifted = key_decision(backend.handle(
+        1,
+        routed_key_with_caps(
+            u16::from(b'H'),
+            Some('H'),
+            KeyModifiers(KeyModifiers::SHIFT),
+            false,
+        ),
+    ));
+    assert_eq!(shifted.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&shifted.view.unwrap().preedit_utf16).unwrap(),
+        "sh"
+    );
+
+    let capped = key_decision(backend.handle(
+        1,
+        routed_key_with_caps(u16::from(b'U'), Some('U'), KeyModifiers(0), true),
+    ));
+    assert_eq!(capped.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&capped.view.unwrap().preedit_utf16).unwrap(),
+        "shu"
+    );
+}
+
+#[test]
+fn configured_insert_code_and_commit_text_work_without_an_existing_composition() {
+    let map = |virtual_key, output| ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        output,
+    };
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        key_mappings: vec![
+            map(0x7c, ConfigKeyOutput::InsertCode { text: "shu".into() }),
+            map(
+                0x7b,
+                ConfigKeyOutput::CommitText {
+                    text: "直接文本".into(),
+                },
+            ),
+        ],
+        ..BackendOptions::new(temp_root("route-mappings"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    let inserted = key_decision(backend.handle(1, routed_key(0x7c, None, KeyModifiers(0), None)));
+    assert_eq!(inserted.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&inserted.view.unwrap().preedit_utf16).unwrap(),
+        "shu"
+    );
+
+    let committed = key_decision(backend.handle(1, routed_key(0x7b, None, KeyModifiers(0), None)));
+    assert_eq!(committed.disposition, KeyDisposition::Consume);
+    let view = committed.view.unwrap();
+    assert!(!view.composing);
+    assert_eq!(
+        String::from_utf16(&view.commit_utf16.unwrap()).unwrap(),
+        "直接文本"
+    );
+}
+
+#[test]
+fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-pass-through"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+
+    let shortcut = key_decision(backend.handle(
+        1,
+        routed_key(
+            u16::from(b'C'),
+            Some('c'),
+            KeyModifiers(KeyModifiers::CONTROL),
+            None,
+        ),
+    ));
+    assert_eq!(shortcut.disposition, KeyDisposition::PassThrough);
+    assert!(
+        shortcut.view.is_none(),
+        "shortcuts must not commit the pre-edit"
+    );
+
+    let text = key_decision(backend.handle(1, routed_key(0xbc, Some(','), KeyModifiers(0), None)));
+    assert_eq!(text.disposition, KeyDisposition::PassThrough);
+    let view = text.view.expect("host text ends the pre-edit first");
+    assert!(!view.composing);
+    assert_eq!(
+        String::from_utf16(&view.commit_utf16.unwrap()).unwrap(),
+        "s"
+    );
+}
+
+#[test]
+fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-pending-keys"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+
+    let shortcut = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(
+            u16::from(b'C'),
+            Some('c'),
+            KeyModifiers(KeyModifiers::CONTROL),
+            None,
+        ),
+    ));
+    assert_eq!(shortcut.disposition, KeyDisposition::PassThrough);
+    assert!(shortcut.view.is_none());
+
+    let function_key = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(0x70, None, KeyModifiers(0), None),
+    ));
+    assert_eq!(function_key.disposition, KeyDisposition::PassThrough);
+    assert!(
+        function_key.view.is_none(),
+        "non-text keys leave the composition intact"
+    );
+
+    let backspace = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(0x08, None, KeyModifiers(0), None),
+    ));
+    assert_eq!(backspace.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&backspace.view.unwrap().preedit_utf16).unwrap(),
+        ""
+    );
+
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+    let enter = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(0x0d, Some('\r'), KeyModifiers(0), None),
+    ));
+    assert_eq!(enter.disposition, KeyDisposition::Consume);
+    assert!(
+        enter.view.is_none(),
+        "Enter must not select from an unacknowledged viewport"
+    );
+
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+    let escape = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(0x1b, Some('\u{1b}'), KeyModifiers(0), None),
+    ));
+    assert_eq!(escape.disposition, KeyDisposition::Consume);
+    assert!(!escape.view.unwrap().composing);
+}
+
+#[test]
+fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-pending-effects"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'H'), Some('h'), KeyModifiers(0), None),
+    );
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'U'), Some('u'), KeyModifiers(0), None),
+    );
+    let _ = backend.handle(1, EngineRequest::RefreshCandidates);
+
+    let shifted = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(0x10, None, KeyModifiers(KeyModifiers::SHIFT), None),
+    ));
+    assert_eq!(shifted.disposition, KeyDisposition::Consume);
+    assert!(matches!(
+        shifted.effect,
+        Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)
+    ));
+
+    let navigation = key_decision(backend.handle(
+        1,
+        routed_key_while_navigation_pending(0x28, None, KeyModifiers(0), None),
+    ));
+    assert_eq!(
+        navigation.disposition,
+        KeyDisposition::Consume,
+        "{navigation:?}"
+    );
+    assert!(matches!(
+        navigation.effect,
+        Some(yivacy_ipc::engine::KeyEffect::Navigate { .. })
+    ));
+}
+
+#[test]
+fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowledged_page() {
+    let data_dir = temp_root("route-viewport");
+    let pack_path = data_dir.join("fixture.yvp");
+    write_pack(&pack_path);
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        pack: Some(pack_path),
+        ..BackendOptions::new(data_dir)
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    );
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'H'), Some('h'), KeyModifiers(0), None),
+    );
+    let _ = backend.handle(
+        1,
+        routed_key(u16::from(b'U'), Some('u'), KeyModifiers(0), None),
+    );
+    let _ = backend.handle(1, EngineRequest::RefreshCandidates);
+    let viewport = yivacy_ipc::CandidateViewport {
+        navigation_id: 4,
+        page_index: 1,
+        page_count: 2,
+        visible_ids: vec![2],
+        selected_id: Some(2),
+    };
+
+    let navigation = key_decision(backend.handle(
+        1,
+        routed_key(0x27, None, KeyModifiers(0), Some(viewport.clone())),
+    ));
+    assert_eq!(navigation.disposition, KeyDisposition::Consume);
+    assert!(matches!(
+        navigation.effect,
+        Some(yivacy_ipc::engine::KeyEffect::Navigate {
+            nav: yivacy_ipc::CandidateNav::Move { delta: 1 }
+        })
+    ));
+
+    let selected = key_decision(backend.handle(
+        1,
+        routed_key(u16::from(b'1'), Some('1'), KeyModifiers(0), Some(viewport)),
+    ));
+    assert_eq!(
+        selected.disposition,
+        KeyDisposition::Consume,
+        "{selected:?}"
+    );
+    assert_eq!(
+        String::from_utf16(&selected.view.unwrap().commit_utf16.unwrap()).unwrap(),
+        "树"
+    );
 }
 
 #[test]

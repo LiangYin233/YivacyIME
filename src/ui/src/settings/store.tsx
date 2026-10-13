@@ -15,6 +15,7 @@ const defaultSettings: SettingsState = {
   dictionaries: [],
   octagram_models: [],
   user_entries: [],
+  key_mapping_json: "[]",
 };
 
 function cloneDefault(): SettingsState {

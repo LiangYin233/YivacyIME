@@ -709,6 +709,7 @@ macro_rules! yivacy_tests {
                         learning_enabled: true,
                         max_correction_edits: 1,
                         log_level: "info".to_owned(),
+                        key_mappings: Vec::new(),
                     }),
                     EngineResponse::Ack
                 ),

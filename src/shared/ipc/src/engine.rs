@@ -24,6 +24,8 @@ pub const MAX_CLIENT_ID_BYTES: usize = 64;
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.
 pub const MAX_COMMIT_UTF16: usize = 1024;
+/// Leaves ample room in the 64 KiB engine frame for routing/config metadata.
+pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
@@ -76,7 +78,7 @@ impl KeyModifiers {
     }
 }
 
-/// One normalized platform key event.
+/// One normalized platform key-down event. Key-up remains with the host.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyStrokeView {
     /// Native virtual-key code when available.
@@ -142,6 +144,73 @@ pub enum EditAction {
     Delete,
 }
 
+/// Input mode supplied by the TSF bridge for one key decision.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    #[default]
+    Chinese,
+    English,
+}
+
+/// Key identity used by user-authored runtime mappings.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyPattern {
+    pub virtual_key: u16,
+    #[serde(default)]
+    pub scan_code: Option<u16>,
+    #[serde(default)]
+    pub extended: Option<bool>,
+    #[serde(default)]
+    pub unicode: Option<char>,
+    #[serde(default)]
+    pub modifiers: KeyModifiers,
+    #[serde(default)]
+    pub input_mode: Option<InputMode>,
+}
+
+/// A key mapping and its engine-side effect.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyMapping {
+    pub key: KeyPattern,
+    pub output: KeyOutput,
+}
+
+/// Supported key mapping outputs. Candidate navigation remains a UI intent so
+/// page layout and acknowledgement stay owned by the candidate window.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KeyOutput {
+    InsertCode { text: String },
+    CommitText { text: String },
+    Backspace,
+    Delete,
+    Cancel,
+    Commit,
+    SelectCandidate,
+    Navigate { nav: crate::CandidateNav },
+    ToggleInputMode,
+    PassThrough,
+}
+
+/// Engine-side context required to resolve a key against the shown page.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyContext {
+    pub input_mode: InputMode,
+    #[serde(default)]
+    pub viewport: Option<crate::CandidateViewport>,
+    #[serde(default)]
+    pub navigation_pending: bool,
+}
+
+/// One synchronous key-down routing request from the TSF callback.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyRouteRequest {
+    pub stroke: KeyStrokeView,
+    #[serde(default)]
+    pub context: KeyContext,
+}
+
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -151,6 +220,7 @@ pub enum EngineRequest {
     Detach,
     Input(InputRequest),
     Edit(EditRequest),
+    RouteKey(KeyRouteRequest),
     RefreshCandidates,
     Apply(RuntimeConfig),
     Status,
@@ -165,6 +235,8 @@ pub struct RuntimeConfig {
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
     pub log_level: String,
+    #[serde(default)]
+    pub key_mappings: Vec<KeyMapping>,
 }
 
 impl RuntimeConfig {
@@ -177,6 +249,7 @@ impl RuntimeConfig {
                 .iter()
                 .any(|id| !crate::validate_identifier(id))
             || !matches!(self.log_level.as_str(), "error" | "warn" | "info")
+            || !validate_key_mappings(&self.key_mappings)
         {
             return Err(ProtocolErrorCode::InvalidEngineMessage);
         }
@@ -210,6 +283,7 @@ pub struct EditRequest {
 pub enum EngineResponse {
     Hello(HelloResponse),
     Update(UpdateResponse),
+    KeyDecision(KeyDecisionResponse),
     Error(ErrorResponse),
     Status(StatusResponse),
     Applied {
@@ -218,6 +292,33 @@ pub enum EngineResponse {
     /// The request changed backend state without producing a session view.
     Ack,
     Shutdown,
+}
+
+/// Whether the host key should be eaten after applying the optional engine view.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyDisposition {
+    Consume,
+    PassThrough,
+}
+
+/// Non-text effect for the TSF adapter, including candidate-window navigation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum KeyEffect {
+    ToggleInputMode,
+    Navigate { nav: crate::CandidateNav },
+}
+
+/// Result of routing one key. A pass-through result may carry a view that
+/// commits the current raw pre-edit before Windows receives the original key.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct KeyDecisionResponse {
+    pub disposition: KeyDisposition,
+    #[serde(default)]
+    pub effect: Option<KeyEffect>,
+    #[serde(default)]
+    pub view: Option<SessionView>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -332,6 +433,29 @@ impl EngineRequest {
                 }
                 Ok(())
             }
+            Self::RouteKey(route) => {
+                if !route.stroke.modifiers.is_valid()
+                    || route.stroke.virtual_key > 0xff
+                    || route.stroke.scan_code > 0xff
+                    || (route.stroke.virtual_key == 0 && route.stroke.unicode.is_none())
+                    || route.context.viewport.as_ref().is_some_and(|viewport| {
+                        viewport.visible_ids.len() > 64
+                            || viewport
+                                .visible_ids
+                                .iter()
+                                .enumerate()
+                                .any(|(index, id)| viewport.visible_ids[..index].contains(id))
+                            || viewport.page_count == 0
+                            || viewport.page_index >= viewport.page_count
+                            || viewport
+                                .selected_id
+                                .is_some_and(|selected| !viewport.visible_ids.contains(&selected))
+                    })
+                {
+                    return Err(ProtocolErrorCode::InvalidEngineMessage);
+                }
+                Ok(())
+            }
             Self::Edit(edit) => {
                 if matches!(edit.action, EditAction::Key(stroke) if !stroke.modifiers.is_valid()) {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
@@ -343,6 +467,67 @@ impl EngineRequest {
             Self::Detach | Self::Status | Self::Shutdown => Ok(()),
         }
     }
+}
+
+/// Validates bounded key mappings and rejects patterns that can overlap.
+pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
+    if mappings.len() > 256
+        || serde_json::to_vec(mappings)
+            .map_or(true, |bytes| bytes.len() > MAX_KEY_MAPPINGS_JSON_BYTES)
+    {
+        return false;
+    }
+    for (index, mapping) in mappings.iter().enumerate() {
+        let key = mapping.key;
+        if key.virtual_key == 0
+            || key.virtual_key > 0xff
+            || key.scan_code.is_some_and(|scan| scan > 0xff)
+            || !key.modifiers.is_valid()
+            || mappings[..index]
+                .iter()
+                .any(|prior| key_patterns_overlap(&prior.key, &key))
+        {
+            return false;
+        }
+        match &mapping.output {
+            KeyOutput::InsertCode { text } | KeyOutput::CommitText { text } => {
+                if text.is_empty()
+                    || text.chars().count() > 256
+                    || text.chars().any(char::is_control)
+                {
+                    return false;
+                }
+            }
+            KeyOutput::Navigate { nav }
+                if matches!(
+                    nav,
+                    crate::CandidateNav::Move { delta: 0 } | crate::CandidateNav::Page { delta: 0 }
+                ) =>
+            {
+                return false
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
+    left.virtual_key == right.virtual_key
+        && left.modifiers == right.modifiers
+        && left
+            .scan_code
+            .zip(right.scan_code)
+            .is_none_or(|(a, b)| a == b)
+        && left
+            .extended
+            .zip(right.extended)
+            .is_none_or(|(a, b)| a == b)
+        && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
+        && left
+            .input_mode
+            .zip(right.input_mode)
+            .is_none_or(|(a, b)| a == b)
 }
 
 /// Returns true when a client identifier is bounded and path-safe.
@@ -391,8 +576,23 @@ pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolEr
     check_frame_size(bytes)?;
     let response: EngineResponse =
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
-    if let EngineResponse::Update(update) = &response {
-        update.view.validate()?;
+    match &response {
+        EngineResponse::Update(update) => update.view.validate()?,
+        EngineResponse::KeyDecision(decision) => {
+            if let Some(view) = &decision.view {
+                view.validate()?;
+            }
+            if matches!(
+                decision.effect,
+                Some(KeyEffect::Navigate {
+                    nav: crate::CandidateNav::Move { delta: 0 }
+                        | crate::CandidateNav::Page { delta: 0 }
+                })
+            ) {
+                return Err(ProtocolErrorCode::InvalidEngineMessage);
+            }
+        }
+        _ => {}
     }
     Ok(response)
 }

@@ -153,7 +153,10 @@ impl Session {
     /// Applies a composition edit while retaining the previous candidate list.
     /// Candidate ranking is deferred until [`Session::refresh_candidates`].
     pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
-        if !matches!(action, Action::Key(_) | Action::Backspace | Action::Delete) {
+        if !matches!(
+            action,
+            Action::Key(_) | Action::InsertText(_) | Action::Backspace | Action::Delete
+        ) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
         self.handle_with_candidate(action, false)
@@ -227,6 +230,9 @@ impl Session {
                         i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
                 }
             }
+            Action::InsertText(text) => {
+                draft_input.apply(&self.profile, &Action::InsertText(text))?;
+            }
             Action::Backspace => {
                 if draft_input.cursor() == 0 && !selection_history.is_empty() {
                     if let Some(selection) = selection_history.pop() {
@@ -292,6 +298,23 @@ impl Session {
                         .checked_add(1)
                         .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
                 }
+                draft_input.clear();
+                selected_text.clear();
+                selected_code.clear();
+                selection_history.clear();
+            }
+            Action::CommitText(text) => {
+                if text.is_empty() {
+                    return Err(YivacyError::new(ErrorCode::InvalidInput));
+                }
+                committed = Some(CommitResult {
+                    text,
+                    source: CandidateSource::Fallback,
+                    candidate_id: next_candidate_id,
+                });
+                next_candidate_id = next_candidate_id
+                    .checked_add(1)
+                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
                 draft_input.clear();
                 selected_text.clear();
                 selected_code.clear();

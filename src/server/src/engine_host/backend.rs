@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, load_dictionary_pack_for_profile, DataRoot, Engine, ErrorCode,
-    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
+    built_in_entries, load_dictionary_pack_for_profile, ConfigKeyMapping, DataRoot, Engine,
+    ErrorCode, LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
     RuntimeConfig as StoredConfig, YivacyError, RUNTIME_CONFIG_VERSION,
 };
 use yivacy_ipc::engine::{
@@ -47,6 +47,8 @@ pub struct BackendOptions {
     pub learning_enabled: bool,
     /// Maximum adjacent-key corrections allowed for one input.
     pub max_correction_edits: u8,
+    /// Validated expert mappings loaded from the user runtime JSON.
+    pub key_mappings: Vec<ConfigKeyMapping>,
     /// Git commit embedded when the engine server was built.
     pub engine_commit: String,
 }
@@ -63,6 +65,7 @@ impl BackendOptions {
             config_generation: 0,
             learning_enabled: true,
             max_correction_edits: 1,
+            key_mappings: Vec::new(),
             engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
         }
     }
@@ -133,7 +136,8 @@ impl Backend {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
         });
-        let host = EngineHost::new(engine, &options.profile_id, pack_id, &options.engine_commit);
+        let host = EngineHost::new(engine, &options.profile_id, pack_id, &options.engine_commit)
+            .with_key_mappings(options.key_mappings.clone());
         Ok(Self {
             host,
             learning,
@@ -173,6 +177,7 @@ impl Backend {
             config_generation: generation,
             learning_enabled: config.learning_enabled,
             max_correction_edits: config.max_correction_edits,
+            key_mappings: config.key_mappings.iter().map(wire_key_mapping).collect(),
             ..self.options.clone()
         };
         // Build and validate before touching either live sessions or persisted settings.
@@ -195,6 +200,7 @@ impl Backend {
             learning_enabled: config.learning_enabled,
             max_correction_edits: config.max_correction_edits,
             log_level: config.log_level,
+            key_mappings: options.key_mappings.clone(),
         };
         if self.root.write_runtime_config(&stored).is_err() {
             return failure(error_code::INTERNAL);
@@ -212,7 +218,8 @@ impl Backend {
                 engine = engine.with_learning_sink(Arc::clone(sink));
             }
         }
-        self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_commit);
+        self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_commit)
+            .with_key_mappings(options.key_mappings.clone());
         self.options = options;
         self.config_generation = generation;
         // Old connections must greet again. This uses the same reconnection path
@@ -261,6 +268,46 @@ impl Backend {
             sessions_closed,
             learning,
         }
+    }
+}
+
+fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMapping {
+    use yivacy_engine::{
+        ConfigCandidateNav as StoredNav, ConfigInputMode as StoredMode,
+        ConfigKeyModifiers as StoredModifiers, ConfigKeyOutput as StoredOutput,
+        ConfigKeyPattern as StoredPattern,
+    };
+    use yivacy_ipc::engine::{InputMode, KeyOutput};
+    let key = &mapping.key;
+    ConfigKeyMapping {
+        key: StoredPattern {
+            virtual_key: key.virtual_key,
+            scan_code: key.scan_code,
+            extended: key.extended,
+            unicode: key.unicode,
+            modifiers: StoredModifiers(key.modifiers.0),
+            input_mode: key.input_mode.map(|mode| match mode {
+                InputMode::Chinese => StoredMode::Chinese,
+                InputMode::English => StoredMode::English,
+            }),
+        },
+        output: match &mapping.output {
+            KeyOutput::InsertCode { text } => StoredOutput::InsertCode { text: text.clone() },
+            KeyOutput::CommitText { text } => StoredOutput::CommitText { text: text.clone() },
+            KeyOutput::Backspace => StoredOutput::Backspace,
+            KeyOutput::Delete => StoredOutput::Delete,
+            KeyOutput::Cancel => StoredOutput::Cancel,
+            KeyOutput::Commit => StoredOutput::Commit,
+            KeyOutput::SelectCandidate => StoredOutput::SelectCandidate,
+            KeyOutput::Navigate { nav } => StoredOutput::Navigate {
+                nav: match nav {
+                    yivacy_ipc::CandidateNav::Move { delta } => StoredNav::Move { delta: *delta },
+                    yivacy_ipc::CandidateNav::Page { delta } => StoredNav::Page { delta: *delta },
+                },
+            },
+            KeyOutput::ToggleInputMode => StoredOutput::ToggleInputMode,
+            KeyOutput::PassThrough => StoredOutput::PassThrough,
+        },
     }
 }
 

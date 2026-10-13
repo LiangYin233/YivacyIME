@@ -15,9 +15,8 @@ use runtime::{current_module_path, request_settings_window};
 mod language_bar;
 use super::bridge::{
     ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-    letter_from_virtual_key, literal_commit_view, route_for_mode, CandidateDebounce,
-    CandidateNavigation, CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction,
-    TsfKeyEvent, CANDIDATE_REFRESH_DEBOUNCE_MS,
+    letter_from_virtual_key, literal_commit_view, CandidateDebounce, CandidateNavigation,
+    CandidateVisibility, InputMode, TsfKeyEvent, CANDIDATE_REFRESH_DEBOUNCE_MS,
 };
 use super::debug;
 use super::engine_client::{EngineClient, EngineClientError};
@@ -40,10 +39,11 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::{
     CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
 };
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, MapVirtualKeyW, HKL, MAPVK_VK_TO_VSC, VK_CAPITAL, VK_CONTROL, VK_LWIN,
-    VK_MENU, VK_SHIFT,
+    GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, HKL, VK_CAPITAL, VK_CONTROL,
+    VK_LWIN, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
@@ -62,11 +62,11 @@ use windows::Win32::UI::TextServices::{
     TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION,
     TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_KEYDOWN, WM_KEYUP};
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, AttachRequest, EditAction, EditRequest,
-    EngineAction, EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyModifiers,
-    SessionView, ENGINE_PIPE_NAME,
+    decode_engine_response, encode_engine_request, AttachRequest, EngineAction, EngineRequest,
+    EngineResponse, HelloRequest, InputMode as IpcInputMode, InputRequest, KeyContext,
+    KeyDecisionResponse, KeyDisposition, KeyModifiers, KeyRouteRequest, KeyStrokeView, SessionView,
+    ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
@@ -374,23 +374,6 @@ impl SharedState {
         }
     }
 
-    /// Ends one live composition because the profile cannot accept a key.
-    ///
-    /// The pending pre-edit is inserted verbatim, so the document never loses
-    /// what the user typed; the backend session is forgotten without a round
-    /// trip; and the ended view is published so the candidate window
-    /// disappears with the composition. The key itself stays with the host,
-    /// which types the character it produced.
-    fn end_composition_for_host(&self, key: usize) {
-        if !self.composing(key) {
-            return;
-        }
-        self.commit_preedit_literally(key);
-        self.publish_ended_view(key);
-        self.forget_context(key);
-        tsf_debug("key ended the composition; the host keeps the key");
-    }
-
     /// Publishes the owning context's ended view so the candidate window
     /// hides with its composition.
     fn publish_ended_view(&self, key: usize) {
@@ -438,131 +421,6 @@ impl SharedState {
         self.degrade_all(true);
     }
 
-    /// Forgets one backend session without a round trip.
-    ///
-    /// `Attach` is idempotent and resets a context to an idle session, so the
-    /// next key attaches a clean one and no request has to run on the key
-    /// path just to end a composition.
-    fn forget_context(&self, key: usize) {
-        self.cancel_candidate_refresh(key);
-        if let Some(state) = self
-            .active_context
-            .borrow_mut()
-            .as_mut()
-            .filter(|state| state.key == key)
-        {
-            state.attached = false;
-            state.view = None;
-            state.viewport = None;
-            state.navigation.clear();
-        }
-    }
-
-    /// Cached policy state for one context.
-    ///
-    /// The page and the highlight come from the viewport the window reported.
-    /// While that report is still arriving for a new view, the engine's
-    /// full candidate list is the fallback, so navigation keys stay claimed
-    /// and a numbered key still resolves.
-    fn key_state(&self, key: usize) -> CompositionState {
-        let active = self.active_context.borrow();
-        let Some(state) = active.as_ref().filter(|state| state.key == key) else {
-            return CompositionState::default();
-        };
-        state
-            .view
-            .as_ref()
-            .map_or_else(CompositionState::default, |view| {
-                state.navigation.key_state(view, state.viewport.as_ref())
-            })
-    }
-
-    /// Resolves one numbered candidate against the page the window shows.
-    fn candidate_id_at_ordinal(&self, key: usize, ordinal: u16) -> Option<u32> {
-        let active = self.active_context.borrow();
-        let state = active.as_ref().filter(|state| state.key == key)?;
-        state
-            .navigation
-            .candidate_id(state.view.as_ref()?, state.viewport.as_ref(), ordinal)
-    }
-
-    /// Applies one claimed host key.
-    fn apply_host_action(&self, context: &ITfContext, key: usize, action: TsfAction) -> bool {
-        if self.candidate_refresh_pending(key)
-            && matches!(
-                action,
-                TsfAction::Commit | TsfAction::CommitCandidate { .. }
-            )
-        {
-            // Keep the previous rows visible for reference, but never commit
-            // a candidate that belongs to the composition before the latest edit.
-            return true;
-        }
-        let engine_action = match action {
-            // Navigation belongs to the window, which owns the page breaks and
-            // the highlight; the bridge only forwards the direction.
-            TsfAction::Navigate { nav } => {
-                self.forward_intent(key, nav);
-                return true;
-            }
-            TsfAction::CommitCandidate { ordinal } => {
-                let Some(candidate_id) = self.candidate_id_at_ordinal(key, ordinal) else {
-                    // The page no longer numbers that candidate, so the key
-                    // is one the profile cannot accept after all.
-                    self.end_composition_for_host(key);
-                    return false;
-                };
-                EngineAction::CommitCandidateId { candidate_id }
-            }
-            TsfAction::Key(stroke) => {
-                return self.handle_edit_action(context, key, EditAction::Key(stroke));
-            }
-            TsfAction::Backspace => {
-                return self.handle_edit_action(context, key, EditAction::Backspace);
-            }
-            TsfAction::Delete => return self.handle_edit_action(context, key, EditAction::Delete),
-            TsfAction::Commit => EngineAction::Commit,
-            TsfAction::Cancel => {
-                self.cancel_candidate_refresh(key);
-                EngineAction::Cancel
-            }
-        };
-        self.handle_action(context, key, engine_action)
-    }
-
-    fn candidate_refresh_pending(&self, key: usize) -> bool {
-        self.active_context
-            .borrow()
-            .as_ref()
-            .filter(|state| state.key == key)
-            .is_some_and(|state| state.candidate_refresh.pending())
-    }
-
-    fn handle_edit_action(&self, context: &ITfContext, key: usize, action: EditAction) -> bool {
-        if !self.attach_context(context, key) {
-            return false;
-        }
-        let response = {
-            let engine = self.engine.borrow();
-            let Some(client) = engine.as_ref() else {
-                return false;
-            };
-            client.request(&EngineRequest::Edit(EditRequest { action }))
-        };
-        match response {
-            Ok(EngineResponse::Update(update)) => self.apply_view(key, update.view),
-            Ok(EngineResponse::Error(error)) => {
-                tsf_debug(&format!("composition edit rejected ({})", error.code));
-                false
-            }
-            Ok(_) => false,
-            Err(error) => {
-                tsf_debug(&format!("composition edit failed: {error}"));
-                false
-            }
-        }
-    }
-
     /// Pushes one navigation intent to the candidate window.
     fn forward_intent(&self, key: usize, nav: CandidateNav) {
         let navigation_id = {
@@ -595,6 +453,14 @@ impl SharedState {
 
     /// Drops one backend session and clears the cached view.
     fn detach_context(&self, key: usize) {
+        self.detach_context_with_budget(key, false);
+    }
+
+    fn detach_context_for_key(&self, key: usize) {
+        self.detach_context_with_budget(key, true);
+    }
+
+    fn detach_context_with_budget(&self, key: usize, key_path: bool) {
         self.cancel_candidate_refresh(key);
         let attached = self
             .active_context
@@ -603,7 +469,11 @@ impl SharedState {
             .is_some_and(|state| state.key == key && state.attached);
         if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.request(&EngineRequest::Detach);
+                if key_path {
+                    let _ = client.request_key_path(&EngineRequest::Detach);
+                } else {
+                    let _ = client.request(&EngineRequest::Detach);
+                }
             }
         }
         if let Some(state) = self
@@ -620,7 +490,11 @@ impl SharedState {
     }
 
     /// Attaches the one engine session on first use.
-    fn attach_context(&self, context: &ITfContext, key: usize) -> bool {
+    fn attach_context_for_key(&self, context: &ITfContext, key: usize) -> bool {
+        self.attach_context_with_budget(context, key, true)
+    }
+
+    fn attach_context_with_budget(&self, context: &ITfContext, key: usize, key_path: bool) -> bool {
         self.ensure_context(context, key);
         if self
             .active_context
@@ -635,9 +509,14 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            client.request(&EngineRequest::Attach(AttachRequest {
+            let request = EngineRequest::Attach(AttachRequest {
                 profile_id: PROFILE_ID.to_owned(),
-            }))
+            });
+            if key_path {
+                client.request_key_path(&request)
+            } else {
+                client.request(&request)
+            }
         };
         match response {
             Ok(EngineResponse::Update(update)) => {
@@ -700,32 +579,6 @@ impl SharedState {
             .is_some_and(ContextState::composing)
     }
 
-    /// Sends one input action and applies the resulting view.
-    fn handle_action(&self, context: &ITfContext, key: usize, action: EngineAction) -> bool {
-        if !self.attach_context(context, key) {
-            return false;
-        }
-        let response = {
-            let engine = self.engine.borrow();
-            let Some(client) = engine.as_ref() else {
-                return false;
-            };
-            client.request(&EngineRequest::Input(InputRequest { action }))
-        };
-        match response {
-            Ok(EngineResponse::Update(update)) => self.apply_view(key, update.view),
-            Ok(EngineResponse::Error(error)) => {
-                tsf_debug(&format!("input rejected ({})", error.code));
-                false
-            }
-            Ok(_) => false,
-            Err(error) => {
-                tsf_debug(&format!("input failed: {error}"));
-                false
-            }
-        }
-    }
-
     /// Applies one backend view to the host composition and the candidate window.
     fn apply_view(&self, key: usize, view: SessionView) -> bool {
         let prepared = {
@@ -758,7 +611,7 @@ impl SharedState {
                 self.store_view(key, view);
                 self.commit_preedit_literally(key);
                 self.publish_ended_view(key);
-                self.detach_context(key);
+                self.detach_context_for_key(key);
                 return false;
             }
         };
@@ -857,7 +710,7 @@ impl SharedState {
             .engine
             .borrow()
             .as_ref()
-            .map(|client| client.request(&EngineRequest::RefreshCandidates));
+            .map(|client| client.request_key_path(&EngineRequest::RefreshCandidates));
         let Some(response) = response else {
             self.degrade_all(false);
             return;
@@ -919,35 +772,124 @@ impl SharedState {
             .is_some_and(|state| state.key == key && state.navigation.pending())
     }
 
-    fn apply_host_key(&self, context: &ITfContext, key: usize, event: TsfKeyEvent) -> bool {
+    fn apply_engine_key(&self, context: &ITfContext, key: usize, event: TsfKeyEvent) -> bool {
         if self.navigation_pending(key) {
-            let queued = self
-                .active_context
-                .borrow_mut()
-                .as_mut()
-                .is_some_and(|state| state.navigation.push(event));
-            if queued {
-                return true;
+            if safe_to_defer_text_key(event) {
+                let queued = self
+                    .active_context
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|state| state.navigation.push(event));
+                if queued {
+                    return true;
+                }
+                self.degrade_all(false);
             }
-            self.degrade_all(false);
         }
-        match route_for_mode(self.mode.mode(), event, self.key_state(key)) {
-            KeyRoute::PassThrough => false,
-            KeyRoute::Drop => true,
-            KeyRoute::ToggleMode => {
+        if !self.attach_context_for_key(context, key) {
+            self.fail_key_to_host(key);
+            return false;
+        }
+        let (viewport, navigation_pending) = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .map(|state| {
+                let navigation_pending = state.navigation.pending();
+                if state.navigation.pending() {
+                    // This is still the last viewport the UI acknowledged.
+                    (state.viewport.clone(), navigation_pending)
+                } else {
+                    (
+                        state
+                            .navigation
+                            .current_viewport(state.viewport.as_ref())
+                            .cloned(),
+                        navigation_pending,
+                    )
+                }
+            })
+            .unwrap_or((None, false));
+        let request = EngineRequest::RouteKey(KeyRouteRequest {
+            stroke: KeyStrokeView {
+                virtual_key: event.virtual_key,
+                scan_code: event.scan_code,
+                extended: event.extended,
+                repeat: event.repeat,
+                caps_lock: event.caps_lock,
+                unicode: event.unicode,
+                modifiers: event.modifiers,
+                timestamp_ms: event.timestamp_ms,
+            },
+            context: KeyContext {
+                input_mode: match self.mode.mode() {
+                    InputMode::Chinese => IpcInputMode::Chinese,
+                    InputMode::English => IpcInputMode::English,
+                },
+                viewport,
+                navigation_pending,
+            },
+        });
+        let response = self
+            .engine
+            .borrow()
+            .as_ref()
+            .map(|client| client.route_key(&request));
+        match response {
+            Some(Ok(EngineResponse::KeyDecision(decision))) => {
+                self.apply_key_decision(key, decision)
+            }
+            Some(Ok(EngineResponse::Error(error))) => {
+                tsf_debug(&format!("key routing rejected ({})", error.code));
+                self.fail_key_to_host(key);
+                false
+            }
+            Some(Ok(_)) => {
+                self.fail_key_to_host(key);
+                false
+            }
+            Some(Err(error)) => {
+                tsf_debug(&format!("key routing failed: {error}"));
+                self.fail_key_to_host(key);
+                false
+            }
+            None => {
+                self.fail_key_to_host(key);
+                false
+            }
+        }
+    }
+
+    fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
+        if let Some(view) = decision.view {
+            if !self.apply_view(key, view) {
+                self.fail_key_to_host(key);
+                return false;
+            }
+        }
+        match decision.effect {
+            Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {
                 if let Err(error) = self.mode.toggle() {
-                    tsf_error("Shift input mode toggle", &error);
+                    tsf_error("engine input mode toggle", &error);
                 } else {
                     self.reconcile_input_mode();
                 }
-                true
             }
-            KeyRoute::EndComposition => {
-                self.end_composition_for_host(key);
-                false
+            Some(yivacy_ipc::engine::KeyEffect::Navigate { nav }) => {
+                self.forward_intent(key, nav);
             }
-            KeyRoute::Action(action) => self.apply_host_action(context, key, action),
+            None => {}
         }
+        decision.disposition == KeyDisposition::Consume
+    }
+
+    fn fail_key_to_host(&self, key: usize) {
+        if self.composing(key) {
+            self.commit_preedit_literally(key);
+        }
+        self.publish_ended_view(key);
+        self.detach_context_for_key(key);
     }
 
     fn apply_deferred_keys(&self) {
@@ -968,14 +910,14 @@ impl SharedState {
             if !self.is_active_context(key) {
                 break;
             }
-            if !self.apply_host_key(&context, key, event) {
-                // A deferred digit may fall outside the newly reported page; its
-                // host text must be inserted here because the key was already claimed.
-                let text = event
+            if !self.apply_engine_key(&context, key, event) {
+                // Only unmodified text keys are deferred. If the engine passes
+                // one through after acknowledgement, its normalized Unicode is
+                // the exact text Windows would have inserted for this key-down.
+                if let Some(ch) = event
                     .unicode
-                    .or_else(|| ascii_from_virtual_key(event.virtual_key))
-                    .filter(|ch| !ch.is_control());
-                if let Some(ch) = text {
+                    .filter(|ch| !ch.is_control() && !event.modifiers.has_host_shortcut())
+                {
                     let update = literal_commit_view(ch.encode_utf16(&mut [0; 2]).to_vec(), 0);
                     let composition = self
                         .active_context
@@ -993,38 +935,6 @@ impl SharedState {
                             key,
                         ) {
                             tsf_error("deferred host text", &error);
-                        }
-                    }
-                } else if event.virtual_key != 0 {
-                    // These keys now belong to the host (for example Backspace
-                    // after a deferred Enter commit). Dispatch on this thread's
-                    // focused control in order, before replaying the next key.
-                    let window = unsafe { GetFocus() };
-                    if !window.is_invalid() {
-                        let scan = unsafe {
-                            MapVirtualKeyW(u32::from(event.virtual_key), MAPVK_VK_TO_VSC)
-                        };
-                        let extended = u32::from((0x21..=0x2e).contains(&event.virtual_key)) << 24;
-                        let data = 1 | (scan << 16) | extended;
-                        let wparam =
-                            windows::Win32::Foundation::WPARAM(usize::from(event.virtual_key));
-                        // SAFETY: GetFocus identifies a control owned by this TSF
-                        // thread; the messages carry only integer key parameters.
-                        unsafe {
-                            SendMessageW(
-                                window,
-                                WM_KEYDOWN,
-                                Some(wparam),
-                                Some(windows::Win32::Foundation::LPARAM(data as isize)),
-                            );
-                            SendMessageW(
-                                window,
-                                WM_KEYUP,
-                                Some(wparam),
-                                Some(windows::Win32::Foundation::LPARAM(
-                                    (data | 0xc000_0000) as isize,
-                                )),
-                            );
                         }
                     }
                 }
@@ -1089,7 +999,7 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return;
             };
-            client.request(&EngineRequest::Input(InputRequest {
+            client.request_key_path(&EngineRequest::Input(InputRequest {
                 action: engine_action,
             }))
         };
@@ -1145,28 +1055,32 @@ impl SharedState {
         }
         self.mode.clear();
     }
+}
 
-    /// True while a greeted backend connection is published.
-    fn engine_connected(&self) -> bool {
-        self.engine
-            .borrow()
-            .as_ref()
-            .is_some_and(|client| client.health().connected)
-    }
+fn safe_to_defer_text_key(event: TsfKeyEvent) -> bool {
+    event
+        .unicode
+        .is_some_and(|character| !character.is_control())
+        && !event.modifiers.has_host_shortcut()
 }
 
 fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
-    _lparam: windows::Win32::Foundation::LPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
 ) -> TsfKeyEvent {
     let virtual_key = u16::try_from(wparam.0).unwrap_or_default();
+    let message_bits = lparam.0 as u32;
+    let scan_code = ((message_bits >> 16) & 0xff) as u16;
+    let extended = message_bits & (1 << 24) != 0;
+    let repeat = message_bits & (1 << 30) != 0;
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
     // The low-order bit of VK_CAPITAL is the toggle state, not the key state.
     let capital = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
     // The event reports the character the key actually types: only a
     // lowercase letter is a code character, and CapsLock alone decides
     // whether a letter starts a composition at all.
-    let unicode = letter_from_virtual_key(virtual_key, shift, capital)
+    let unicode = layout_character(virtual_key, scan_code, extended)
+        .or_else(|| letter_from_virtual_key(virtual_key, shift, capital))
         .or_else(|| ascii_from_virtual_key(virtual_key));
     let mut modifiers = 0u16;
     if shift {
@@ -1183,11 +1097,37 @@ fn normalize_key(
     }
     TsfKeyEvent {
         virtual_key,
+        scan_code,
+        extended,
+        repeat,
         unicode,
         modifiers: KeyModifiers(modifiers),
         caps_lock: capital,
-        timestamp_ms: 0,
+        timestamp_ms: unsafe { GetTickCount64() },
     }
+}
+
+fn layout_character(virtual_key: u16, scan_code: u16, extended: bool) -> Option<char> {
+    let mut keyboard_state = [0u8; 256];
+    unsafe { GetKeyboardState(&mut keyboard_state) }.ok()?;
+    let mut output = [0u16; 8];
+    let scan = u32::from(scan_code) | (u32::from(extended) << 8);
+    // Flag 0x4 asks Windows 10 and later to translate without mutating the
+    // keyboard's dead-key state.
+    let count = unsafe {
+        ToUnicodeEx(
+            u32::from(virtual_key),
+            scan,
+            &keyboard_state,
+            &mut output,
+            0x4,
+            Some(GetKeyboardLayout(0)),
+        )
+    };
+    if count <= 0 {
+        return None;
+    }
+    char::decode_utf16(output[..usize::try_from(count).ok()?].iter().copied()).find_map(Result::ok)
 }
 
 #[cfg(test)]

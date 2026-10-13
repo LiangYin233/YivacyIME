@@ -201,6 +201,7 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .setting-line strong, .setting-line small { display: block; }
 .setting-line strong { color: #446355; font-size: 11px; font-weight: 600; }
 .setting-line small { margin-top: 4px; overflow: hidden; max-width: 300px; color: #9aaea3; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.key-mapping-json { max-height: 360px; margin: 12px 0 0; padding: 13px; overflow: auto; border: 1px solid #e3eee7; border-radius: 9px; color: #3f6250; background: #f6faf7; font-family: Consolas, monospace; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .setting-line select { width: 92px; height: 29px; padding: 0 7px; font-size: 10px; }
 .setting-line input[type="number"] { width: 64px; height: 29px; padding: 0 7px; font-size: 10px; }
 .correction-setting { min-height: 72px; }

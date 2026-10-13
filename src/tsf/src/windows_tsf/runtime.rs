@@ -120,7 +120,14 @@ pub(super) fn runtime_log(message: &str) {
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "Yivacy runtime pid={} {message}", std::process::id());
+        let _ = writeln!(
+            file,
+            "{}",
+            crate::log_timestamp::timestamped(&format!(
+                "Yivacy runtime pid={} {message}",
+                std::process::id()
+            ))
+        );
     }
 }
 

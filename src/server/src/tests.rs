@@ -30,3 +30,11 @@ fn logger_uses_the_configured_level_and_accepts_updates() {
         0
     );
 }
+
+#[test]
+fn log_timestamp_has_millisecond_precision() {
+    assert_eq!(
+        crate::log_timestamp::format_fields(2024, 1, 2, 3, 4, 5, 6),
+        "2024-01-02 03:04:05.006"
+    );
+}

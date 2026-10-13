@@ -9,7 +9,7 @@ pub fn log(scope: &str, message: &str) {
     let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") else {
         return;
     };
-    write_file(&path, scope, message);
+    write_file(&path, &format_line(scope, message));
 }
 
 /// Writes one line to the debug file and to the attached debugger.
@@ -20,12 +20,11 @@ pub fn log_debug(scope: &str, message: &str) {
     if std::env::var_os("YIVACY_TSF_DEBUG").is_none() {
         return;
     }
+    let line = format_line(scope, message);
     if let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") {
-        write_file(&path, scope, message);
+        write_file(&path, &line);
     }
-    let wide: Vec<u16> = format!("Yivacy {scope} {message}\0")
-        .encode_utf16()
-        .collect();
+    let wide: Vec<u16> = format!("{line}\0").encode_utf16().collect();
     unsafe {
         windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows::core::PCWSTR(
             wide.as_ptr(),
@@ -38,13 +37,17 @@ pub fn log_debug(scope: &str, message: &str) {
     log(scope, message);
 }
 
-fn write_file(path: &std::ffi::OsStr, scope: &str, message: &str) {
+fn format_line(scope: &str, message: &str) -> String {
+    crate::log_timestamp::timestamped(&format!("Yivacy {scope} {message}"))
+}
+
+fn write_file(path: &std::ffi::OsStr, line: &str) {
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "Yivacy {scope} {message}");
+        let _ = writeln!(file, "{line}");
     }
 }

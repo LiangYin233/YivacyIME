@@ -150,8 +150,11 @@ fn registration_step<T>(name: &str, result: windows::core::Result<T>) -> windows
     if let Err(error) = &result {
         if std::env::var_os("YIVACY_TSF_DEBUG_REGISTRATION").is_some() {
             eprintln!(
-                "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
-                error.code().0 as u32
+                "{}",
+                crate::log_timestamp::timestamped(&format!(
+                    "Yivacy TSF registration step {name} failed (HRESULT 0x{:08x})",
+                    error.code().0 as u32
+                ))
             );
         }
     }

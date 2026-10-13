@@ -15,6 +15,8 @@ mod debug;
 #[cfg(windows)]
 #[path = "../../shared/host_data.rs"]
 mod host_data;
+#[path = "../../shared/log_timestamp.rs"]
+mod log_timestamp;
 
 #[cfg(windows)]
 pub mod engine_client;

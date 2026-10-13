@@ -80,7 +80,7 @@ impl Logger {
         if severity as u8 > self.max_level.load(Ordering::Relaxed) {
             return;
         }
-        let line = format!("Yivacy server {message}");
+        let line = crate::log_timestamp::timestamped(&format!("Yivacy server {message}"));
         println!("{line}");
         if let Some(path) = &self.path {
             if let Ok(mut file) = std::fs::OpenOptions::new()

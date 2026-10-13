@@ -14,6 +14,8 @@
 #[cfg(windows)]
 #[path = "../../shared/host_data.rs"]
 mod host_data;
+#[path = "../../shared/log_timestamp.rs"]
+mod log_timestamp;
 #[cfg(windows)]
 mod server;
 
@@ -48,7 +50,7 @@ fn main() -> ExitCode {
     let options = match parse(std::env::args().skip(1).collect()) {
         Ok(options) => options,
         Err(message) => {
-            eprintln!("{message}");
+            eprintln!("{}", log_timestamp::timestamped(&message));
             return ExitCode::from(EXIT_USAGE);
         }
     };
@@ -129,11 +131,21 @@ fn run(options: Options) -> ExitCode {
     let _server_mutex = match ProcessMutex::acquire(&mutex_name) {
         Ok(Some(mutex)) => mutex,
         Ok(None) => {
-            eprintln!("yivacy-server: another server instance is already running");
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped(
+                    "yivacy-server: another server instance is already running"
+                )
+            );
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("yivacy-server: could not acquire process mutex ({error})");
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped(&format!(
+                    "yivacy-server: could not acquire process mutex ({error})"
+                ))
+            );
             return ExitCode::from(EXIT_SERVER);
         }
     };
@@ -160,7 +172,12 @@ fn run(options: Options) -> ExitCode {
         let root = match DataRoot::from_path(&data_dir) {
             Ok(root) => root,
             Err(error) => {
-                eprintln!("yivacy-server: runtime settings are not usable ({error:?})");
+                eprintln!(
+                    "{}",
+                    log_timestamp::timestamped(&format!(
+                        "yivacy-server: runtime settings are not usable ({error:?})"
+                    ))
+                );
                 return ExitCode::from(EXIT_USAGE);
             }
         };
@@ -174,7 +191,12 @@ fn run(options: Options) -> ExitCode {
             }
             Ok(None) => {}
             Err(error) => {
-                eprintln!("yivacy-server: runtime settings are not usable ({error:?})");
+                eprintln!(
+                    "{}",
+                    log_timestamp::timestamped(&format!(
+                        "yivacy-server: runtime settings are not usable ({error:?})"
+                    ))
+                );
                 return ExitCode::from(EXIT_USAGE);
             }
         }
@@ -182,27 +204,39 @@ fn run(options: Options) -> ExitCode {
     let backend = match Backend::open(backend_options) {
         Ok(backend) => backend,
         Err(BackendError::DataRoot) => {
-            eprintln!("yivacy-server: the data directory is not usable");
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped("yivacy-server: the data directory is not usable")
+            );
             return ExitCode::from(EXIT_USAGE);
         }
         Err(failure) => {
-            eprintln!("yivacy-server: {failure}");
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped(&format!("yivacy-server: {failure}"))
+            );
             return ExitCode::from(EXIT_PACK);
         }
     };
     let status = backend.status();
     println!(
-        "yivacy-server {} profile {} generation {} dictionary {} pack {}",
-        status.engine_build,
-        status.profile_id,
-        backend.config_generation(),
-        status.dictionary_size,
-        status.pack_id.as_deref().unwrap_or("builtin")
+        "{}",
+        log_timestamp::timestamped(&format!(
+            "yivacy-server {} profile {} generation {} dictionary {} pack {}",
+            status.engine_build,
+            status.profile_id,
+            backend.config_generation(),
+            status.dictionary_size,
+            status.pack_id.as_deref().unwrap_or("builtin")
+        ))
     );
     match server::serve(backend, server_options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("yivacy-server: listener stopped ({error})");
+            eprintln!(
+                "{}",
+                log_timestamp::timestamped(&format!("yivacy-server: listener stopped ({error})"))
+            );
             ExitCode::from(EXIT_SERVER)
         }
     }
@@ -210,6 +244,9 @@ fn run(options: Options) -> ExitCode {
 
 #[cfg(not(windows))]
 fn run(_options: Options) -> ExitCode {
-    eprintln!("yivacy-server: the engine listener requires a Windows host");
+    eprintln!(
+        "{}",
+        log_timestamp::timestamped("yivacy-server: the engine listener requires a Windows host")
+    );
     ExitCode::from(EXIT_USAGE)
 }

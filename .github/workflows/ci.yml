@@ -14,6 +14,8 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Check formatting
         run: cargo fmt --all -- --check
+      - name: Fetch workspace dependencies
+        run: cargo fetch --locked
       - name: Check dependency boundaries
         run: cargo xtask check-boundaries
       - name: Check workspace

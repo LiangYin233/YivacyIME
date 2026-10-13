@@ -872,6 +872,7 @@ fn dependency_tree(root: &Path, package: &str) -> Result<Vec<String>, String> {
     let output = Command::new("cargo")
         .args([
             "tree",
+            "--locked",
             "--offline",
             "--prefix",
             "none",

@@ -1,4 +1,4 @@
-use super::{merge_candidates, Engine};
+use super::{append_correction_candidates, merge_candidates, Engine};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
@@ -31,6 +31,56 @@ fn dictionary_engine() -> Engine {
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("数", "shu", 90),
     ]))
+}
+
+#[test]
+fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
+        "是", "shi", 100,
+    )]))
+    .with_learning_sink(Arc::clone(&sink));
+    let mut explicit = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut explicit, "sji");
+    let candidates = &explicit.snapshot().candidates;
+    let correction_index = candidates
+        .iter()
+        .position(|candidate| candidate.annotation.as_deref() == Some("纠错"))
+        .expect("the adjacent-key path should be shown");
+    assert_eq!(candidates[correction_index].text, "是");
+    assert_eq!(candidates[correction_index].code, "sji");
+    assert!(candidates[correction_index + 1..]
+        .iter()
+        .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
+    let correction_id = candidates[correction_index].id;
+
+    let corrected = explicit
+        .commit_candidate(explicit.snapshot().revision, correction_id)
+        .expect("explicit correction selection should commit");
+    assert_eq!(corrected.committed.unwrap().text, "是");
+    assert!(sink.0.lock().expect("sink lock should work").is_empty());
+
+    let mut plain_enter = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut plain_enter, "sji");
+    let committed = plain_enter
+        .handle(plain_enter.snapshot().revision, Action::Commit)
+        .expect("plain Enter should commit the raw input");
+    assert_eq!(committed.committed.unwrap().text, "sji");
+}
+
+#[test]
+fn correction_limit_zero_disables_correction_candidates() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
+        "是", "shi", 100,
+    )]))
+    .with_max_correction_edits(0);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "sji");
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .all(|candidate| candidate.annotation.as_deref() != Some("纠错")));
 }
 
 #[test]
@@ -277,6 +327,49 @@ fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
             );
         }
     }
+}
+
+#[test]
+fn correction_candidates_use_reserved_slots_after_existing_candidates() {
+    let regular: Vec<_> = (0..64)
+        .map(|index| Candidate {
+            id: index + 1,
+            text: format!("普通{index}"),
+            code: "input".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 64 - index as i32,
+            annotation: None,
+        })
+        .collect();
+    let corrections: Vec<_> = (0..8)
+        .map(|index| Candidate {
+            id: 100 + index,
+            text: format!("纠正{index}"),
+            code: "input".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 0,
+            annotation: Some("纠错".to_owned()),
+        })
+        .collect();
+
+    let combined = append_correction_candidates(regular.clone(), corrections.clone(), 64);
+    assert_eq!(combined.len(), 64);
+    assert_eq!(
+        combined[..56],
+        regular[..56],
+        "existing candidate order should remain intact"
+    );
+    assert_eq!(
+        combined[56..]
+            .iter()
+            .map(|candidate| candidate.annotation.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("纠错"); 8]
+    );
+    assert_eq!(
+        append_correction_candidates(regular.clone(), Vec::new(), 64),
+        regular
+    );
 }
 
 #[test]

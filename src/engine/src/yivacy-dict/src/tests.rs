@@ -1,4 +1,5 @@
 use super::{DictionaryEntry, MemoryDictionary};
+use yivacy_profile::{InputProfile, PinyinGraph};
 use yivacy_types::ErrorCode;
 
 #[test]
@@ -52,6 +53,46 @@ fn spelling_index_respects_query_state_budget() {
     assert!(dictionary
         .codes_matching_spelling("jtchishenme", 1, 64)
         .is_empty());
+}
+
+#[test]
+fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("西安", "xian", 10),
+        DictionaryEntry::new("是", "shi", 20),
+    ]);
+    let profile = InputProfile::pinyin();
+
+    let exact_graph = PinyinGraph::new(&profile, "xian", 0);
+    assert!(dictionary
+        .codes_matching_pinyin_graph(&exact_graph, 0, 128, 32)
+        .iter()
+        .any(|matched| matched.start == 0
+            && matched.end == 4
+            && matched.code == "xian"
+            && matched.correction_edits == 0));
+
+    let separated_graph = PinyinGraph::new(&profile, "xi'an", 0);
+    assert!(dictionary
+        .codes_matching_pinyin_graph(&separated_graph, 0, 128, 32)
+        .iter()
+        .any(|matched| matched.start == 0
+            && matched.end == 5
+            && matched.code == "xian"
+            && matched.correction_edits == 0));
+
+    let correction_graph = PinyinGraph::new(&profile, "sji", 1);
+    assert!(dictionary
+        .codes_matching_pinyin_graph(&correction_graph, 1, 128, 32)
+        .iter()
+        .any(|matched| matched.start == 0
+            && matched.end == 3
+            && matched.code == "shi"
+            && matched.correction_edits == 1));
+    assert!(!dictionary
+        .codes_matching_pinyin_graph(&correction_graph, 0, 128, 32)
+        .iter()
+        .any(|matched| matched.code == "shi"));
 }
 
 #[test]

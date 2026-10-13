@@ -614,6 +614,7 @@ macro_rules! yivacy_tests {
                         profile_id: "pinyin".to_owned(),
                         dictionary_ids: Vec::new(),
                         learning_enabled: true,
+                        max_correction_edits: 1,
                         log_level: "info".to_owned(),
                     }),
                     EngineResponse::Ack

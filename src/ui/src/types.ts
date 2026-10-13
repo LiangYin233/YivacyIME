@@ -55,6 +55,7 @@ export type EngineRuntimeStatus = {
 export type SettingsState = {
   profile_id: string;
   learning_enabled: boolean;
+  max_correction_edits: number;
   data_dir: string;
   log_level: string;
   dictionaries: DictionaryItem[];

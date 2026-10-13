@@ -115,6 +115,7 @@ struct UserEntry {
 struct SettingsState {
     profile_id: String,
     learning_enabled: bool,
+    max_correction_edits: u8,
     data_dir: String,
     log_level: String,
     dictionaries: Vec<DictionaryItem>,
@@ -167,6 +168,7 @@ fn default_settings() -> SettingsState {
     SettingsState {
         profile_id: config.profile_id,
         learning_enabled: config.learning_enabled,
+        max_correction_edits: config.max_correction_edits,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level,
         dictionaries,
@@ -423,6 +425,7 @@ fn restart_engine(
         profile_id: request.profile_id.clone(),
         dictionary_ids: request.dictionary_ids.clone(),
         learning_enabled: request.learning_enabled,
+        max_correction_edits: request.max_correction_edits,
         log_level: request.log_level.clone(),
     };
     root.write_runtime_config(&stored)
@@ -430,6 +433,7 @@ fn restart_engine(
     settings.update(|state| {
         state.profile_id = request.profile_id;
         state.learning_enabled = request.learning_enabled;
+        state.max_correction_edits = request.max_correction_edits;
         state.log_level = request.log_level;
         for dictionary in &mut state.dictionaries {
             dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id);
@@ -532,6 +536,7 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
             .map(|dictionary| dictionary.id.clone())
             .collect(),
         learning_enabled: state.learning_enabled,
+        max_correction_edits: state.max_correction_edits,
         log_level: state.log_level.clone(),
     };
     root.write_runtime_config(&stored)
@@ -568,6 +573,20 @@ fn settings_set_learning(
 ) -> Result<SettingsState, UiError> {
     settings.update_runtime(&default_data_root(), |state| {
         state.learning_enabled = enabled;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn settings_set_max_correction_edits(
+    settings: State<'_, SettingsStateStore>,
+    max_correction_edits: u8,
+) -> Result<SettingsState, UiError> {
+    settings.update_runtime(&default_data_root(), |state| {
+        if max_correction_edits > 2 {
+            return Err(UiError::new("invalid_max_correction_edits"));
+        }
+        state.max_correction_edits = max_correction_edits;
         Ok(())
     })
 }
@@ -1145,6 +1164,7 @@ fn main() {
             settings_get_engine_status,
             settings_restart_engine,
             settings_set_learning,
+            settings_set_max_correction_edits,
             settings_set_log_level,
             settings_set_dictionary_enabled,
             settings_import_dictionary,

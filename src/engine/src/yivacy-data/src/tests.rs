@@ -63,6 +63,15 @@ fn legacy_config_is_ignored_and_left_untouched() {
 }
 
 #[test]
+fn runtime_config_rejects_correction_limits_above_two() {
+    let invalid_config = RuntimeConfig {
+        max_correction_edits: 3,
+        ..RuntimeConfig::default()
+    };
+    assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
+}
+
+#[test]
 fn identifiers_cannot_escape_layout() {
     let root = DataRoot::from_path(std::env::temp_dir()).unwrap();
     assert!(root.dictionary_pack("../outside").is_err());

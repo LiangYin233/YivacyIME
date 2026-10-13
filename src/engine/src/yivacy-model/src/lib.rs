@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use yivacy_dict::MemoryDictionary;
+use yivacy_profile::{InputProfile, PinyinGraph};
 use yivacy_types::{Candidate, CandidateSource, Segment, SegmentKind, YivacyError};
 
 /// Hard limit for the segmentation DAG emitted for one input.
@@ -16,6 +17,10 @@ pub const MAX_PREFIX_ENTRIES: usize = 16;
 pub const MAX_PREFIX_CODES: usize = 64;
 /// Hard limit for one visible candidate snapshot.
 pub const MAX_CANDIDATES: usize = 64;
+/// Maximum number of corrected candidates retained for one input snapshot.
+pub const MAX_CORRECTION_CANDIDATES: usize = 8;
+/// Fixed ranking penalty for one adjacent-key substitution.
+pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 32_768;
 /// Hard limit for exact abbreviation code keys inspected by one lookup.
 pub const MAX_ABBREVIATION_CODES: usize = 64;
 /// Hard limit for spelling-trie states visited by one abbreviation query.
@@ -28,6 +33,8 @@ pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
 pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 = 1 << 18;
 /// Penalty for adding another word boundary in an unmodeled sentence path.
 const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = 131_072;
+const MAX_PINYIN_GRAPH_STATES_PER_START: usize = 4_096;
+const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 
 /// Maximum number of context entries retained by one immutable model snapshot.
 pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
@@ -96,6 +103,7 @@ pub struct SegmentEdge {
     pub code: String,
     pub kind: SegmentKind,
     pub penalty_q16: i32,
+    pub correction_edits: u8,
 }
 
 /// Converts one code query to immutable, deterministically sorted candidates.
@@ -259,6 +267,7 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
                 code: key,
                 kind: SegmentKind::Exact,
                 penalty_q16: 0,
+                correction_edits: 0,
             });
         }
 
@@ -273,6 +282,7 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
                     code: suffix,
                     kind: SegmentKind::Partial,
                     penalty_q16: 1 << 12,
+                    correction_edits: 0,
                 });
             }
         }
@@ -284,7 +294,11 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
             code: chars[start].to_string(),
             kind: SegmentKind::Raw,
             penalty_q16: 1 << 16,
+            correction_edits: 0,
         });
+    }
+    if code.contains('\'') {
+        edges.extend(pinyin_code_edges(dictionary, code, 0));
     }
     edges.sort_by(edge_order);
     let mut raw_edges = Vec::new();
@@ -302,6 +316,32 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
     ranked_edges.sort_by(edge_order);
     ranked_edges.truncate(MAX_SEGMENT_EDGES);
     ranked_edges
+}
+
+fn pinyin_code_edges(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    max_correction_edits: u8,
+) -> Vec<SegmentEdge> {
+    let graph = PinyinGraph::new(&InputProfile::pinyin(), code, max_correction_edits);
+    dictionary
+        .codes_matching_pinyin_graph(
+            &graph,
+            max_correction_edits,
+            MAX_PINYIN_GRAPH_STATES_PER_START,
+            MAX_PINYIN_CODE_MATCHES,
+        )
+        .into_iter()
+        .map(|matched| SegmentEdge {
+            start: matched.start,
+            end: matched.end,
+            code: matched.code,
+            kind: SegmentKind::Exact,
+            penalty_q16: i32::from(matched.correction_edits)
+                .saturating_mul(CORRECTION_EDIT_PENALTY_Q16),
+            correction_edits: matched.correction_edits,
+        })
+        .collect()
 }
 
 /// Chooses one stable full-coverage view of the DAG for a snapshot.
@@ -388,6 +428,7 @@ struct PartialPath {
     text: String,
     score_q16: i32,
     edge_count: u16,
+    correction_edits: u8,
     last_word: String,
     previous_word: String,
 }
@@ -431,6 +472,7 @@ pub fn beam_candidates_with_context(
         text: String::new(),
         score_q16: 0,
         edge_count: 0,
+        correction_edits: 0,
         last_word: String::new(),
         previous_word: String::new(),
     });
@@ -457,8 +499,12 @@ pub fn beam_candidates_with_context(
                                 0
                             } else {
                                 SEGMENT_BOUNDARY_PENALTY_Q16
-                            }),
+                            })
+                            .saturating_sub(edge.penalty_q16),
                         edge_count: path.edge_count.saturating_add(1),
+                        correction_edits: path
+                            .correction_edits
+                            .saturating_add(edge.correction_edits),
                         last_word: entry.text.clone(),
                         previous_word: path.last_word.clone(),
                     });
@@ -490,6 +536,131 @@ pub fn beam_candidates_with_context(
     candidates
 }
 
+/// Finds dictionary paths that use at least one configured adjacent-key correction.
+///
+/// The edit budget is tracked independently at each raw input position, keeping
+/// corrected paths from reducing the beam available to exact candidates.
+pub fn correction_candidates_with_context(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    max_correction_edits: u8,
+    context: Option<&ContextModel>,
+) -> Vec<Candidate> {
+    if code.is_empty()
+        || beam_width == 0
+        || limit == 0
+        || max_correction_edits == 0
+        || max_correction_edits > 2
+    {
+        return Vec::new();
+    }
+
+    let chars: Vec<char> = code.chars().collect();
+    let edit_levels = usize::from(max_correction_edits) + 1;
+    let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
+    for edge in segment_edges(dictionary, code)
+        .into_iter()
+        .filter(|edge| edge.kind == SegmentKind::Exact)
+        .chain(
+            pinyin_code_edges(dictionary, code, max_correction_edits)
+                .into_iter()
+                .filter(|edge| edge.correction_edits > 0),
+        )
+    {
+        if edge.start < chars.len() {
+            edges_by_start[edge.start].push(edge);
+        }
+    }
+    for edges in &mut edges_by_start {
+        edges.sort_by(edge_order);
+    }
+
+    let mut beams: Vec<Vec<Vec<PartialPath>>> =
+        vec![vec![Vec::new(); edit_levels]; chars.len() + 1];
+    beams[0][0].push(PartialPath {
+        text: String::new(),
+        score_q16: 0,
+        edge_count: 0,
+        correction_edits: 0,
+        last_word: String::new(),
+        previous_word: String::new(),
+    });
+    for position in 0..chars.len() {
+        for edits_used in 0..edit_levels {
+            let current = std::mem::take(&mut beams[position][edits_used]);
+            if current.is_empty() {
+                continue;
+            }
+            for path in current {
+                for edge in &edges_by_start[position] {
+                    let next_edits = path.correction_edits.saturating_add(edge.correction_edits);
+                    if usize::from(next_edits) >= edit_levels {
+                        continue;
+                    }
+                    for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
+                        let mut text = path.text.clone();
+                        text.push_str(&entry.text);
+                        beams[edge.end][usize::from(next_edits)].push(PartialPath {
+                            text,
+                            score_q16: path
+                                .score_q16
+                                .saturating_add(entry_score_q16(entry.weight, &entry.text))
+                                .saturating_add(context.map_or(0, |model| {
+                                    model.score_q16(
+                                        &path.previous_word,
+                                        &path.last_word,
+                                        &entry.text,
+                                    )
+                                }))
+                                .saturating_sub(if path.edge_count == 0 {
+                                    0
+                                } else {
+                                    SEGMENT_BOUNDARY_PENALTY_Q16
+                                })
+                                .saturating_sub(edge.penalty_q16),
+                            edge_count: path.edge_count.saturating_add(1),
+                            correction_edits: next_edits,
+                            last_word: entry.text.clone(),
+                            previous_word: path.last_word.clone(),
+                        });
+                        prune_paths(&mut beams[edge.end][usize::from(next_edits)], beam_width);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut complete: Vec<_> = beams[chars.len()]
+        .iter()
+        .skip(1)
+        .flat_map(|paths| paths.iter().cloned())
+        .collect();
+    complete.sort_by(path_order);
+    let mut candidates = Vec::new();
+    for path in complete
+        .into_iter()
+        .take(limit.min(MAX_CORRECTION_CANDIDATES))
+    {
+        if candidates
+            .iter()
+            .any(|candidate: &Candidate| candidate.text == path.text)
+        {
+            continue;
+        }
+        candidates.push(Candidate {
+            id: (candidates.len() as u32).saturating_add(1),
+            text: path.text,
+            code: code.to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: path.score_q16,
+            annotation: Some("纠错".to_owned()),
+        });
+    }
+    candidates
+}
+
 fn kind_rank(kind: SegmentKind) -> u8 {
     match kind {
         SegmentKind::Exact => 0,
@@ -516,6 +687,7 @@ fn path_order(left: &PartialPath, right: &PartialPath) -> Ordering {
     right
         .score_q16
         .cmp(&left.score_q16)
+        .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.edge_count.cmp(&left.edge_count))
         .then_with(|| left.text.cmp(&right.text))
         .then_with(|| left.last_word.cmp(&right.last_word))

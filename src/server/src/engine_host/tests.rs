@@ -51,6 +51,15 @@ fn write_pack(path: &std::path::Path) -> &std::path::Path {
     path
 }
 
+fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
+    std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
+        .expect("the pack directory should exist");
+    let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
+    std::fs::write(path, yivacy_pack::encode(&dictionary))
+        .expect("correction fixture pack should write");
+    path
+}
+
 fn update(response: EngineResponse) -> SessionView {
     match response {
         EngineResponse::Update(update) => update.view,
@@ -488,6 +497,7 @@ fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
         profile_id: "pinyin".to_owned(),
         dictionary_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
         learning_enabled: false,
+        max_correction_edits: 1,
         log_level: "warn".to_owned(),
     }
 }
@@ -496,7 +506,7 @@ fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
 fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let path = temp_root("apply");
     let root = DataRoot::from_path(&path).unwrap();
-    write_pack(&root.dictionary_pack("custom").unwrap());
+    write_correction_pack(&root.dictionary_pack("custom").unwrap());
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
         ..BackendOptions::new(path)
@@ -506,7 +516,10 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     backend.handle(2, hello());
     update(backend.handle(1, attach()));
     update(backend.handle(1, input(0, EngineAction::Key(KeyStrokeView::text('s')))));
-    let config = runtime_config(&["custom"]);
+    let config = yivacy_ipc::engine::RuntimeConfig {
+        max_correction_edits: 2,
+        ..runtime_config(&["custom"])
+    };
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(config)),
         EngineResponse::Applied { generation: 1 }
@@ -515,7 +528,7 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     assert_eq!(backend.status().config_generation, 1);
     assert_eq!(
         backend.status().dictionary_size,
-        built_in_entries().entries().count() + 2
+        built_in_entries().entries().count() + 1
     );
     assert_eq!(
         code_of(backend.handle(1, EngineRequest::Status)),
@@ -524,7 +537,31 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let stored = root.read_runtime_config().unwrap().unwrap();
     assert_eq!(stored.generation, 1);
     assert!(!stored.learning_enabled);
+    assert_eq!(stored.max_correction_edits, 2);
     assert_eq!(stored.dictionary_ids, vec!["custom"]);
+    backend.handle(2, hello());
+    let mut view = update(backend.handle(2, attach()));
+    for ch in "dji".chars() {
+        view = update(backend.handle(
+            2,
+            input(view.revision, EngineAction::Key(KeyStrokeView::text(ch))),
+        ));
+    }
+    let candidate_id = view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.annotation.as_deref() == Some("纠错"))
+        .map(|candidate| candidate.id)
+        .expect("applied correction setting should publish a corrected candidate");
+    let corrected = update(backend.handle(
+        2,
+        input(
+            view.revision,
+            EngineAction::CommitCandidateId { candidate_id },
+        ),
+    ));
+    assert_eq!(corrected.commit_utf16, Some("是".encode_utf16().collect()));
+    backend.handle(2, EngineRequest::Detach);
     backend.handle(2, hello());
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),

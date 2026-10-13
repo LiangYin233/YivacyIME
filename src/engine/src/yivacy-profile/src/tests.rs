@@ -1,4 +1,4 @@
-use super::InputProfile;
+use super::{InputProfile, PinyinGraph};
 use yivacy_types::ErrorCode;
 
 #[test]
@@ -32,4 +32,71 @@ fn invalid_duplicate_alphabet_is_rejected() {
         profile.validate().err().map(|error| error.code()),
         Some(ErrorCode::InvalidProfile)
     );
+}
+
+#[test]
+fn pinyin_graph_preserves_full_and_split_syllable_paths() {
+    let profile = InputProfile::pinyin();
+    let graph = PinyinGraph::new(&profile, "xian", 0);
+    assert!(graph
+        .edges_from(0)
+        .iter()
+        .any(|edge| edge.end == 4 && edge.syllable.as_deref() == Some("xian")));
+    assert!(graph
+        .edges_from(0)
+        .iter()
+        .any(|edge| edge.end == 2 && edge.syllable.as_deref() == Some("xi")));
+    assert!(graph
+        .edges_from(2)
+        .iter()
+        .any(|edge| edge.end == 4 && edge.syllable.as_deref() == Some("an")));
+}
+
+#[test]
+fn apostrophes_are_hard_syllable_boundaries_and_invalid_syllables_make_no_edge() {
+    let profile = InputProfile::pinyin();
+    let separated = PinyinGraph::new(&profile, "xi'an", 0);
+    assert!(separated.edges_from(0).iter().all(|edge| edge.end <= 2));
+    assert!(separated
+        .edges_from(2)
+        .iter()
+        .any(|edge| { edge.end == 3 && edge.syllable.is_none() }));
+    assert!(separated
+        .edges_from(3)
+        .iter()
+        .any(|edge| edge.syllable.as_deref() == Some("an")));
+
+    let invalid = PinyinGraph::new(&profile, "xqz", 0);
+    assert!(invalid.edges_from(0).is_empty());
+}
+
+#[test]
+fn pinyin_graph_generates_only_same_row_adjacent_key_substitutions() {
+    let profile = InputProfile::pinyin();
+    let graph = PinyinGraph::new(&profile, "sji", 1);
+    assert!(graph.edges_from(0).iter().any(|edge| {
+        edge.end == 3 && edge.syllable.as_deref() == Some("shi") && edge.correction_edits == 1
+    }));
+    let cross_row = PinyinGraph::new(&profile, "xian", 1);
+    assert!(!cross_row
+        .edges_from(0)
+        .iter()
+        .any(|edge| edge.end == 4 && edge.syllable.as_deref() == Some("jian")));
+
+    let two_edits = PinyinGraph::new(&profile, "dji", 2);
+    assert!(two_edits.edges_from(0).iter().any(|edge| {
+        edge.end == 3 && edge.syllable.as_deref() == Some("shi") && edge.correction_edits == 2
+    }));
+}
+
+#[test]
+fn pinyin_graph_limits_syllables_to_six_letters() {
+    let profile = InputProfile::pinyin();
+    let graph = PinyinGraph::new(&profile, "zhuang", 0);
+    assert!(graph
+        .edges_from(0)
+        .iter()
+        .any(|edge| edge.end == 6 && edge.syllable.as_deref() == Some("zhuang")));
+    let longer = PinyinGraph::new(&profile, "zhuangn", 0);
+    assert!(!longer.edges_from(0).iter().any(|edge| edge.end == 7));
 }

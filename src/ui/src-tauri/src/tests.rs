@@ -436,6 +436,7 @@ macro_rules! yivacy_tests {
             SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
                 profile_id: "pinyin".to_owned(),
                 learning_enabled: true,
+                max_correction_edits: 1,
                 data_dir: "test-data".to_owned(),
                 log_level: "warn".to_owned(),
                 dictionaries: Vec::new(),
@@ -537,6 +538,7 @@ macro_rules! yivacy_tests {
                         .map(|index| format!("import-{index}"))
                         .collect(),
                     learning_enabled: true,
+                    max_correction_edits: 1,
                     log_level: "warn".to_owned(),
                 })
                 .expect("full runtime config should be valid");
@@ -579,11 +581,12 @@ macro_rules! yivacy_tests {
     };
     (system_settings) => {
         #[test]
-        fn system_settings_persist_learning_log_and_dictionary_config() {
+        fn system_settings_persist_learning_log_correction_and_dictionary_config() {
             let temporary = TemporaryDataRoot::new();
             let state = SettingsState {
                 profile_id: "pinyin".to_owned(),
                 learning_enabled: true,
+                max_correction_edits: 1,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
                 log_level: "warn".to_owned(),
                 dictionaries: vec![DictionaryItem {
@@ -602,6 +605,7 @@ macro_rules! yivacy_tests {
             let updated = settings
                 .update_runtime(&temporary.root, |state| {
                     state.learning_enabled = false;
+                    state.max_correction_edits = 2;
                     state.log_level = "info".to_owned();
                     state.dictionaries[0].enabled = true;
                     Ok(())
@@ -620,6 +624,7 @@ macro_rules! yivacy_tests {
                 .expect("runtime settings should exist");
             assert_eq!(stored.generation, 1);
             assert!(!stored.learning_enabled);
+            assert_eq!(stored.max_correction_edits, 2);
             assert_eq!(stored.log_level, "info");
             assert_eq!(stored.dictionary_ids, ["import-sample"]);
         }

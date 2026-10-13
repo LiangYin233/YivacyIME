@@ -200,6 +200,7 @@ macro_rules! yivacy_tests {
                 profile_id: "pinyin".into(),
                 dictionary_ids: vec!["custom-1".into()],
                 learning_enabled: false,
+                max_correction_edits: 2,
                 log_level: "warn".into(),
             };
             let request = EngineRequest::Apply(config.clone());
@@ -215,6 +216,18 @@ macro_rules! yivacy_tests {
             let mut invalid = config;
             invalid.dictionary_ids = vec!["../outside".into()];
             assert!(encode_engine_request(&EngineRequest::Apply(invalid)).is_err());
+        }
+
+        #[test]
+        fn runtime_settings_validate_the_correction_limit() {
+            let config = RuntimeConfig {
+                profile_id: "pinyin".into(),
+                dictionary_ids: Vec::new(),
+                learning_enabled: true,
+                max_correction_edits: 3,
+                log_level: "warn".into(),
+            };
+            assert!(encode_engine_request(&EngineRequest::Apply(config)).is_err());
         }
 
         #[test]

@@ -8,17 +8,16 @@
 //! a client thread can use one blocking round trip per key event.
 //!
 //! The value types here are mirrors of the backend's internal model, not the
-//! model itself. Keep them stable: extending them is a protocol change and
-//! requires bumping [`ENGINE_PROTOCOL_VERSION`], while changing internal
-//! `yivacy-types` values must not change this module.
+//! model itself. Extending them requires bumping [`ENGINE_PROTOCOL_VERSION`],
+//! while changing internal `yivacy-types` values must not change this module.
 
 use crate::candidate::{validate_candidates, CandidateItem};
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
 /// Wire version of the engine channel.
-pub const ENGINE_PROTOCOL_VERSION: u16 = 3;
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v3";
+pub const ENGINE_PROTOCOL_VERSION: u16 = 4;
+pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine.v4";
 /// Largest accepted JSON frame on the engine Named Pipe.
 pub const MAX_ENGINE_FRAME_BYTES: usize = crate::MAX_REQUEST_BYTES;
 /// Maximum length of a client identifier or build string.
@@ -143,6 +142,7 @@ pub struct RuntimeConfig {
     pub profile_id: String,
     pub dictionary_ids: Vec<String>,
     pub learning_enabled: bool,
+    pub max_correction_edits: u8,
     pub log_level: String,
 }
 
@@ -150,6 +150,7 @@ impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         if self.profile_id != "pinyin"
             || self.dictionary_ids.len() > 64
+            || self.max_correction_edits > 2
             || self
                 .dictionary_ids
                 .iter()

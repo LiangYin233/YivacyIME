@@ -34,7 +34,7 @@ const EXIT_PACK: u8 = 4;
 /// The listener failed after startup.
 const EXIT_SERVER: u8 = 5;
 /// Stable per-user process mutex: all launch paths share one engine server.
-const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v3";
+const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v4";
 
 struct Options {
     pipe_name: String,
@@ -188,6 +188,7 @@ fn run(options: Options) -> ExitCode {
                 backend_options.dictionary_ids = config.dictionary_ids;
                 backend_options.config_generation = config.generation;
                 backend_options.learning_enabled = config.learning_enabled;
+                backend_options.max_correction_edits = config.max_correction_edits;
             }
             Ok(None) => {}
             Err(error) => {

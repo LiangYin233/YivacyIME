@@ -13,12 +13,15 @@ use yivacy_types::{
 };
 
 const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
+const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
+const CORRECTION_ANNOTATION: &str = "纠错";
 
 /// Process-shared immutable dictionary and built-in profile registry.
 #[derive(Clone)]
 pub struct Engine {
     dictionary: Arc<MemoryDictionary>,
     learning_sink: Option<Arc<dyn LearningSink>>,
+    max_correction_edits: u8,
 }
 
 impl Engine {
@@ -32,7 +35,14 @@ impl Engine {
         Self {
             dictionary: Arc::new(dictionary),
             learning_sink: None,
+            max_correction_edits: 1,
         }
+    }
+
+    /// Sets the maximum number of adjacent-key substitutions per input.
+    pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
+        self.max_correction_edits = max_correction_edits.min(2);
+        self
     }
 
     /// Attaches a non-blocking commit sink used by local learning storage.
@@ -50,6 +60,7 @@ impl Engine {
         Ok(Session {
             dictionary: Arc::clone(&self.dictionary),
             learning_sink: self.learning_sink.clone(),
+            max_correction_edits: self.max_correction_edits,
             profile,
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
@@ -83,6 +94,7 @@ impl Default for Engine {
 pub struct Session {
     dictionary: Arc<MemoryDictionary>,
     learning_sink: Option<Arc<dyn LearningSink>>,
+    max_correction_edits: u8,
     profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
@@ -126,6 +138,7 @@ impl Session {
         let mut draft_input = self.input.clone();
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
+        let mut committed_is_correction = false;
         let code_before_action = self.snapshot.preedit.clone();
         let mut timestamp_bucket = self.timestamp_bucket;
 
@@ -161,11 +174,14 @@ impl Session {
                     })
                     .or_else(|| {
                         self.snapshot.candidates.iter().find(|candidate| {
-                            candidate.code == input_code
-                                || candidate.annotation.as_deref() == Some("abbrev")
+                            candidate.annotation.as_deref() != Some(CORRECTION_ANNOTATION)
+                                && (candidate.code == input_code
+                                    || candidate.annotation.as_deref() == Some("abbrev"))
                         })
                     });
                 if let Some(selected) = selected {
+                    committed_is_correction =
+                        selected.annotation.as_deref() == Some(CORRECTION_ANNOTATION);
                     committed = Some(CommitResult {
                         text: selected.text.clone(),
                         source: selected.source,
@@ -225,35 +241,43 @@ impl Session {
             }
             ranked.extend(prefixes);
             for candidate in &mut ranked {
-                if let Some(sink) = &self.learning_sink {
-                    let bonus = sink.rank_bonus_q16(
-                        &self.profile.id,
-                        &candidate.code,
-                        &candidate.text,
-                        timestamp_bucket,
-                    );
-                    candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-                    if bonus > 0 && candidate.annotation.is_none() {
-                        candidate.annotation = Some("user".to_owned());
+                if candidate.annotation.as_deref() != Some(CORRECTION_ANNOTATION) {
+                    if let Some(sink) = &self.learning_sink {
+                        let bonus = sink.rank_bonus_q16(
+                            &self.profile.id,
+                            &candidate.code,
+                            &candidate.text,
+                            timestamp_bucket,
+                        );
+                        candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
+                        if bonus > 0 && candidate.annotation.is_none() {
+                            candidate.annotation = Some("user".to_owned());
+                        }
                     }
                 }
             }
             ranked = merge_candidates(ranked, &code, MAX_CANDIDATES_PER_SNAPSHOT);
-            for candidate in &mut ranked {
-                candidate.id = next_candidate_id;
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-            }
+            let corrections = yivacy_model::correction_candidates_with_context(
+                &self.dictionary,
+                &code,
+                64,
+                RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                self.max_correction_edits,
+                None,
+            );
             if ranked.is_empty() {
                 ranked.push(Candidate {
-                    id: next_candidate_id,
+                    id: 0,
                     text: code.clone(),
                     code: code.clone(),
                     source: CandidateSource::Fallback,
                     score_q16: i32::MIN,
                     annotation: None,
                 });
+            }
+            ranked = append_correction_candidates(ranked, corrections, MAX_CANDIDATES_PER_SNAPSHOT);
+            for candidate in &mut ranked {
+                candidate.id = next_candidate_id;
                 next_candidate_id = next_candidate_id
                     .checked_add(1)
                     .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
@@ -287,13 +311,15 @@ impl Session {
         self.next_candidate_id = next_candidate_id;
         self.snapshot = snapshot.clone();
 
-        if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
-            let _ = sink.record(LearningEvent::from_commit(
-                &self.profile.id,
-                code_before_action,
-                commit,
-                timestamp_bucket,
-            ));
+        if !committed_is_correction {
+            if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
+                let _ = sink.record(LearningEvent::from_commit(
+                    &self.profile.id,
+                    code_before_action,
+                    commit,
+                    timestamp_bucket,
+                ));
+            }
         }
 
         Ok(HandleResult {
@@ -362,6 +388,30 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
     result.sort_by(candidate_order);
     result.truncate(limit);
     result
+}
+
+fn append_correction_candidates(
+    mut ranked: Vec<Candidate>,
+    corrections: Vec<Candidate>,
+    limit: usize,
+) -> Vec<Candidate> {
+    let reservation = limit.min(RESERVED_CORRECTION_CANDIDATE_SLOTS);
+    let corrections: Vec<_> = corrections
+        .into_iter()
+        .filter(|candidate| {
+            !ranked
+                .iter()
+                .any(|existing| existing.text == candidate.text)
+        })
+        .take(reservation)
+        .collect();
+    if !corrections.is_empty() {
+        ranked.truncate(limit.saturating_sub(reservation));
+        ranked.extend(corrections);
+    } else {
+        ranked.truncate(limit);
+    }
+    ranked
 }
 
 fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {

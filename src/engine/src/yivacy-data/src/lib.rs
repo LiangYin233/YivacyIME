@@ -22,6 +22,7 @@ pub struct RuntimeConfig {
     pub profile_id: String,
     pub dictionary_ids: Vec<String>,
     pub learning_enabled: bool,
+    pub max_correction_edits: u8,
     pub log_level: String,
 }
 
@@ -33,6 +34,7 @@ impl Default for RuntimeConfig {
             profile_id: "pinyin".to_owned(),
             dictionary_ids: Vec::new(),
             learning_enabled: true,
+            max_correction_edits: 1,
             log_level: "warn".to_owned(),
         }
     }
@@ -43,6 +45,7 @@ impl RuntimeConfig {
         if self.protocol_version != RUNTIME_CONFIG_VERSION
             || self.profile_id != "pinyin"
             || self.dictionary_ids.len() > MAX_DICTIONARY_IDS
+            || self.max_correction_edits > 2
             || !matches!(self.log_level.as_str(), "error" | "warn" | "info")
             || self
                 .dictionary_ids

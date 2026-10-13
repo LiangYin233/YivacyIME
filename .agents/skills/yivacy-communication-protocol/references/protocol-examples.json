@@ -5,7 +5,7 @@
     "encoding": "UTF-8",
     "max_payload_bytes": 65536
   },
-  "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine.v3",
+  "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine.v4",
   "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui.v4",
   "pipe_examples": [
     {
@@ -15,7 +15,7 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "protocol_version": 3,
+          "protocol_version": 4,
           "client_id": "tsf-2a-1",
           "client_build": "0.1.0"
         }
@@ -28,7 +28,7 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "protocol_version": 3,
+          "protocol_version": 4,
           "client_id": "settings-ui",
           "client_build": "0.1.0"
         }
@@ -41,7 +41,7 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "protocol_version": 3,
+          "protocol_version": 4,
           "engine_build": "0.1.0",
           "started_ms": 1791799200000
         }
@@ -243,6 +243,7 @@
           "profile_id": "pinyin",
           "dictionary_ids": [],
           "learning_enabled": true,
+          "max_correction_edits": 1,
           "log_level": "warn"
         }
       }
@@ -276,7 +277,7 @@
           "status": {
             "engine_build": "0.1.0",
             "started_ms": 1791799200000,
-            "protocol_version": 3,
+            "protocol_version": 4,
             "config_generation": 7,
             "profile_id": "pinyin",
             "pack_id": "example",
@@ -508,6 +509,7 @@
           "profile_id": "pinyin",
           "dictionary_ids": [],
           "learning_enabled": true,
+          "max_correction_edits": 1,
           "log_level": "warn"
         }
       },

@@ -43,6 +43,8 @@ pub struct BackendOptions {
     /// Generation of the settings runtime configuration this backend serves.
     pub config_generation: u64,
     pub learning_enabled: bool,
+    /// Maximum adjacent-key corrections allowed for one input.
+    pub max_correction_edits: u8,
     /// Build string this backend reports over the engine protocol.
     pub engine_build: String,
 }
@@ -57,6 +59,7 @@ impl BackendOptions {
             dictionary_ids: Vec::new(),
             config_generation: 0,
             learning_enabled: true,
+            max_correction_edits: 1,
             engine_build: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
@@ -106,7 +109,8 @@ impl Backend {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
         root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
         let dictionary = load_dictionary(&options, &root)?;
-        let mut engine = Engine::with_dictionary(dictionary);
+        let mut engine = Engine::with_dictionary(dictionary)
+            .with_max_correction_edits(options.max_correction_edits);
         // The state keeps its own handle on the sink, so teardown can drain it.
         let learning = options
             .learning_enabled
@@ -158,6 +162,7 @@ impl Backend {
             pack: None,
             config_generation: generation,
             learning_enabled: config.learning_enabled,
+            max_correction_edits: config.max_correction_edits,
             ..self.options.clone()
         };
         // Build and validate before touching either live sessions or persisted settings.
@@ -172,6 +177,7 @@ impl Backend {
             profile_id: config.profile_id,
             dictionary_ids: config.dictionary_ids,
             learning_enabled: config.learning_enabled,
+            max_correction_edits: config.max_correction_edits,
             log_level: config.log_level,
         };
         if self.root.write_runtime_config(&stored).is_err() {
@@ -180,7 +186,8 @@ impl Backend {
         if self.learning.is_none() && options.learning_enabled {
             self.learning = open_learning(&self.root, &options.profile_id);
         }
-        let mut engine = Engine::with_dictionary(dictionary);
+        let mut engine = Engine::with_dictionary(dictionary)
+            .with_max_correction_edits(options.max_correction_edits);
         if options.learning_enabled {
             if let Some(sink) = &self.learning {
                 engine = engine.with_learning_sink(Arc::clone(sink));

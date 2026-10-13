@@ -5,6 +5,167 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 use yivacy_types::{ErrorCode, YivacyError};
 
+/// Maximum number of letters in one built-in pinyin syllable.
+pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = 6;
+
+/// One legal syllable or apostrophe-boundary edge in a pinyin input graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PinyinGraphEdge {
+    /// Inclusive input offset in Unicode scalar values.
+    pub start: usize,
+    /// Exclusive input offset in Unicode scalar values.
+    pub end: usize,
+    /// Canonical dictionary spelling; `None` marks a hard apostrophe boundary.
+    pub syllable: Option<String>,
+    /// Number of adjacent-key substitutions used to produce this syllable.
+    pub correction_edits: u8,
+}
+
+/// All legal bounded pinyin paths through one input string.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PinyinGraph {
+    input_len: usize,
+    edges_by_start: Vec<Vec<PinyinGraphEdge>>,
+}
+
+impl PinyinGraph {
+    /// Builds every legal syllable path, preserving apostrophes as hard boundaries.
+    pub fn new(profile: &InputProfile, code: &str, max_correction_edits: u8) -> Self {
+        let chars: Vec<char> = code.chars().collect();
+        let mut edges_by_start = vec![Vec::new(); chars.len() + 1];
+        if profile.id != "pinyin" || max_correction_edits > 2 {
+            return Self {
+                input_len: chars.len(),
+                edges_by_start,
+            };
+        }
+
+        for start in 0..chars.len() {
+            if chars[start] == '\'' {
+                edges_by_start[start].push(PinyinGraphEdge {
+                    start,
+                    end: start + 1,
+                    syllable: None,
+                    correction_edits: 0,
+                });
+                continue;
+            }
+            if !chars[start].is_ascii_lowercase() {
+                continue;
+            }
+            let mut end = start;
+            let mut typed = String::new();
+            while end < chars.len()
+                && chars[end].is_ascii_lowercase()
+                && end - start < MAX_PINYIN_SYLLABLE_LENGTH
+            {
+                typed.push(chars[end]);
+                end += 1;
+                let mut variants = Vec::new();
+                build_syllable_variants(
+                    typed.as_bytes(),
+                    0,
+                    0,
+                    max_correction_edits,
+                    &mut Vec::with_capacity(typed.len()),
+                    &mut variants,
+                );
+                for (syllable, correction_edits) in variants {
+                    if PINYIN_SYLLABLES.contains(syllable.as_str()) {
+                        edges_by_start[start].push(PinyinGraphEdge {
+                            start,
+                            end,
+                            syllable: Some(syllable),
+                            correction_edits,
+                        });
+                    }
+                }
+            }
+        }
+        for edges in &mut edges_by_start {
+            edges.sort_by(|left, right| {
+                left.end
+                    .cmp(&right.end)
+                    .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+                    .then_with(|| left.syllable.cmp(&right.syllable))
+            });
+            edges.dedup();
+        }
+        Self {
+            input_len: chars.len(),
+            edges_by_start,
+        }
+    }
+
+    /// Input length in Unicode scalar offsets.
+    pub fn input_len(&self) -> usize {
+        self.input_len
+    }
+
+    /// Outgoing syllable and boundary edges from one input position.
+    pub fn edges_from(&self, position: usize) -> &[PinyinGraphEdge] {
+        self.edges_by_start
+            .get(position)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+}
+
+fn build_syllable_variants(
+    typed: &[u8],
+    offset: usize,
+    edits: u8,
+    max_edits: u8,
+    current: &mut Vec<u8>,
+    output: &mut Vec<(String, u8)>,
+) {
+    if offset == typed.len() {
+        if edits > 0 {
+            output.push((String::from_utf8_lossy(current).into_owned(), edits));
+        } else {
+            output.push((String::from_utf8_lossy(typed).into_owned(), 0));
+        }
+        return;
+    }
+    let byte = typed[offset];
+    current.push(byte);
+    build_syllable_variants(typed, offset + 1, edits, max_edits, current, output);
+    current.pop();
+    if edits >= max_edits {
+        return;
+    }
+    let (neighbors, neighbor_count) = qwerty_row_neighbors(byte);
+    for neighbor in neighbors.into_iter().take(neighbor_count) {
+        current.push(neighbor);
+        build_syllable_variants(typed, offset + 1, edits + 1, max_edits, current, output);
+        current.pop();
+    }
+}
+
+fn qwerty_row_neighbors(byte: u8) -> ([u8; 2], usize) {
+    const QWERTY_ROW_1: &[u8] = b"qwertyuiop";
+    const QWERTY_ROW_2: &[u8] = b"asdfghjkl";
+    const QWERTY_ROW_3: &[u8] = b"zxcvbnm";
+    for row in [QWERTY_ROW_1, QWERTY_ROW_2, QWERTY_ROW_3] {
+        if let Some(index) = row.iter().position(|key| *key == byte) {
+            let left = index.checked_sub(1).map(|neighbor| row[neighbor]);
+            let right = row.get(index + 1).copied();
+            let mut neighbors = [0; 2];
+            let mut count = 0;
+            if let Some(left) = left {
+                neighbors[count] = left;
+                count += 1;
+            }
+            if let Some(right) = right {
+                neighbors[count] = right;
+                count += 1;
+            }
+            return (neighbors, count);
+        }
+    }
+    ([0; 2], 0)
+}
+
 /// Validated input and dictionary policy used by the core session.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputProfile {

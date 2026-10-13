@@ -67,7 +67,7 @@ function Test-NamedPipe {
 }
 
 function Write-RuntimeDiagnostics {
-    $serverReady = Test-NamedPipe "YivacyIme.Engine.v3"
+    $serverReady = Test-NamedPipe "YivacyIme.Engine.v4"
     $candidateReady = Test-NamedPipe "YivacyIme.Ui.v4"
     $server = Get-Process -Name "yivacy-server" -ErrorAction SilentlyContinue
     $window = Get-Process -Name "yivacy-ui" -ErrorAction SilentlyContinue

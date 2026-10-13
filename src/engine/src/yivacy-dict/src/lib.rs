@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
-use yivacy_profile::InputProfile;
+use yivacy_profile::{InputProfile, PinyinGraph};
 use yivacy_types::{ErrorCode, YivacyError};
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
@@ -32,6 +32,7 @@ impl DictionaryEntry {
 pub struct MemoryDictionary {
     entries: BTreeMap<String, Vec<DictionaryEntry>>,
     spelling_index: Vec<SpellingNode>,
+    pinyin_code_index: Vec<PinyinCodeNode>,
     single_syllable_codes_by_initial: BTreeMap<char, Vec<String>>,
     candidate_count: usize,
 }
@@ -43,9 +44,28 @@ pub struct SpellingCodeMatch {
     pub omitted_letters: usize,
 }
 
+/// One dictionary code reached through a legal input-graph path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PinyinCodeMatch {
+    /// Inclusive raw input offset.
+    pub start: usize,
+    /// Exclusive raw input offset.
+    pub end: usize,
+    /// Canonical dictionary code reached in the code prefix index.
+    pub code: String,
+    /// Adjacent-key substitutions used by the input path.
+    pub correction_edits: u8,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct SpellingNode {
     children: BTreeMap<String, usize>,
+    code: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct PinyinCodeNode {
+    children: BTreeMap<u8, usize>,
     code: Option<String>,
 }
 
@@ -83,9 +103,29 @@ impl MemoryDictionary {
             .collect();
         let candidate_count = entries.values().map(Vec::len).sum();
         let mut spelling_index = vec![SpellingNode::default()];
+        let mut pinyin_code_index = vec![PinyinCodeNode::default()];
         let mut single_syllable_codes_by_initial = BTreeMap::<char, Vec<String>>::new();
         let profile = InputProfile::pinyin();
         for code in entries.keys() {
+            if code.bytes().all(|byte| byte.is_ascii_lowercase()) {
+                let mut node_index = 0;
+                for byte in code.bytes() {
+                    let next_index = if let Some(next_index) =
+                        pinyin_code_index[node_index].children.get(&byte).copied()
+                    {
+                        next_index
+                    } else {
+                        let next_index = pinyin_code_index.len();
+                        pinyin_code_index.push(PinyinCodeNode::default());
+                        pinyin_code_index[node_index]
+                            .children
+                            .insert(byte, next_index);
+                        next_index
+                    };
+                    node_index = next_index;
+                }
+                pinyin_code_index[node_index].code = Some(code.clone());
+            }
             let Some(syllables) = profile.split_pinyin(code) else {
                 continue;
             };
@@ -122,6 +162,7 @@ impl MemoryDictionary {
         Self {
             entries,
             spelling_index,
+            pinyin_code_index,
             single_syllable_codes_by_initial,
             candidate_count,
         }
@@ -256,6 +297,119 @@ impl MemoryDictionary {
         result
     }
 
+    /// Intersects legal pinyin syllable paths with the canonical code prefix index.
+    ///
+    /// The graph carries raw input ranges and edit counts, while this index walks
+    /// canonical dictionary codes one character at a time. Each input start has a
+    /// bounded traversal budget so malformed or highly ambiguous input stays cheap.
+    pub fn codes_matching_pinyin_graph(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+    ) -> Vec<PinyinCodeMatch> {
+        if self.pinyin_code_index.is_empty()
+            || graph.input_len() == 0
+            || max_edits > 2
+            || max_states_per_start == 0
+            || limit == 0
+        {
+            return Vec::new();
+        }
+
+        let mut matches = BTreeMap::<(usize, usize, String), u8>::new();
+        for start in 0..graph.input_len() {
+            let mut pending = BinaryHeap::new();
+            pending.push(Reverse((0u8, start, 0usize)));
+            let mut best_seen = BTreeMap::from([((start, 0usize), 0u8)]);
+            let mut scheduled_states = 1usize;
+            let mut visited = 0usize;
+
+            while let Some(Reverse((edits, position, node_index))) = pending.pop() {
+                if best_seen
+                    .get(&(position, node_index))
+                    .is_some_and(|best| *best < edits)
+                {
+                    continue;
+                }
+                if visited >= max_states_per_start {
+                    break;
+                }
+                visited += 1;
+
+                for edge in graph.edges_from(position) {
+                    let next_edits = edits.saturating_add(edge.correction_edits);
+                    if next_edits > max_edits {
+                        continue;
+                    }
+                    let Some(syllable) = edge.syllable.as_deref() else {
+                        schedule_graph_state(
+                            &mut pending,
+                            &mut best_seen,
+                            &mut scheduled_states,
+                            (edge.end, node_index),
+                            next_edits,
+                            max_states_per_start,
+                        );
+                        continue;
+                    };
+
+                    let mut next_node = node_index;
+                    let mut matched = true;
+                    for byte in syllable.bytes() {
+                        let Some(child) = self.pinyin_code_index[next_node]
+                            .children
+                            .get(&byte)
+                            .copied()
+                        else {
+                            matched = false;
+                            break;
+                        };
+                        next_node = child;
+                    }
+                    if !matched {
+                        continue;
+                    }
+
+                    if let Some(code) = self.pinyin_code_index[next_node].code.as_ref() {
+                        matches
+                            .entry((start, edge.end, code.clone()))
+                            .and_modify(|best| *best = (*best).min(next_edits))
+                            .or_insert(next_edits);
+                    }
+                    schedule_graph_state(
+                        &mut pending,
+                        &mut best_seen,
+                        &mut scheduled_states,
+                        (edge.end, next_node),
+                        next_edits,
+                        max_states_per_start,
+                    );
+                }
+            }
+        }
+
+        let mut result: Vec<_> = matches
+            .into_iter()
+            .map(|((start, end, code), correction_edits)| PinyinCodeMatch {
+                start,
+                end,
+                code,
+                correction_edits,
+            })
+            .collect();
+        result.sort_by(|left, right| {
+            left.start
+                .cmp(&right.start)
+                .then_with(|| left.end.cmp(&right.end))
+                .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+                .then_with(|| left.code.cmp(&right.code))
+        });
+        result.truncate(limit);
+        result
+    }
+
     /// Returns all normalized codes in deterministic byte order for model
     /// construction. The returned strings borrow the immutable dictionary.
     pub fn codes(&self) -> impl Iterator<Item = &str> {
@@ -319,6 +473,29 @@ impl MemoryDictionary {
         }
         Ok(Self::new(entries))
     }
+}
+
+fn schedule_graph_state(
+    pending: &mut BinaryHeap<Reverse<(u8, usize, usize)>>,
+    best_seen: &mut BTreeMap<(usize, usize), u8>,
+    scheduled_states: &mut usize,
+    state: (usize, usize),
+    edits: u8,
+    max_states: usize,
+) {
+    if let Some(best) = best_seen.get_mut(&state) {
+        if *best <= edits {
+            return;
+        }
+        *best = edits;
+    } else {
+        if *scheduled_states >= max_states {
+            return;
+        }
+        best_seen.insert(state, edits);
+        *scheduled_states += 1;
+    }
+    pending.push(Reverse((edits, state.0, state.1)));
 }
 
 /// The product ships without default dictionary rows; users load verified YVP

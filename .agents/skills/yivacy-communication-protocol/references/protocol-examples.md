@@ -10,7 +10,7 @@
 
 ## 引擎通道
 
-`\\.\pipe\YivacyIme.Engine.v3` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。
+`\\.\pipe\YivacyIme.Engine.v4` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。
 
 Attach 创建唯一活动 session，并返回 revision=0 的 Update。Input 的 revision 必须对应上一份 Update；编辑或提交成功后收到新的 Update。Revision 用于拒绝基于旧状态的延迟输入。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 

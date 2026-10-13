@@ -705,6 +705,7 @@ name = "yivacy-model"
 version = "0.1.0"
 dependencies = [
  "yivacy-dict",
+ "yivacy-profile",
  "yivacy-types",
 ]
 

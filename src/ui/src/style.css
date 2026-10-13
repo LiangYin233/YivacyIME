@@ -172,6 +172,7 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .setting-line strong { color: #446355; font-size: 11px; font-weight: 600; }
 .setting-line small { margin-top: 4px; overflow: hidden; max-width: 300px; color: #9aaea3; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .setting-line select { width: 92px; height: 29px; padding: 0 7px; font-size: 10px; }
+.setting-line input[type="number"] { width: 64px; height: 29px; padding: 0 7px; font-size: 10px; }
 .danger-zone { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; border-color: #f0dfdc; background: #fffafa; }
 .danger-zone h2 { color: #8b554d; font-size: 13px; }
 .danger-zone p { color: #aa817b; }

@@ -1,6 +1,7 @@
 use super::{
-    abbreviation_candidates, beam_candidates, best_segments, exact_candidates, prefix_candidates,
-    segment_edges, ContextModel,
+    abbreviation_candidates, beam_candidates, best_segments, correction_candidates_with_context,
+    exact_candidates, prefix_candidates, segment_edges, ContextModel, CORRECTION_EDIT_PENALTY_Q16,
+    MAX_CORRECTION_CANDIDATES,
 };
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::SegmentKind;
@@ -160,4 +161,52 @@ fn best_segments_prefers_exact_edges_and_keeps_raw_tail() {
             ("x", SegmentKind::Raw)
         ]
     );
+}
+
+#[test]
+fn correction_paths_obey_the_whole_input_edit_budget_and_fixed_penalty() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
+
+    assert!(correction_candidates_with_context(&dictionary, "dji", 64, 8, 0, None).is_empty());
+    assert!(correction_candidates_with_context(&dictionary, "dji", 64, 8, 1, None).is_empty());
+    let two_edits = correction_candidates_with_context(&dictionary, "dji", 64, 8, 2, None);
+    assert_eq!(two_edits.len(), 1);
+    assert_eq!(two_edits[0].text, "是");
+    assert_eq!(two_edits[0].annotation.as_deref(), Some("纠错"));
+    assert_eq!(two_edits[0].code, "dji");
+    assert_eq!(
+        two_edits[0].score_q16,
+        super::entry_score_q16(100, "是") - 2 * CORRECTION_EDIT_PENALTY_Q16
+    );
+
+    let two_syllables = correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 2, None);
+    assert!(two_syllables
+        .iter()
+        .any(|candidate| candidate.text == "是是"));
+    assert!(
+        !correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 1, None)
+            .iter()
+            .any(|candidate| candidate.text == "是是")
+    );
+}
+
+#[test]
+fn correction_candidate_limit_is_eight_and_exact_beam_order_stays_separate() {
+    let dictionary = MemoryDictionary::new(
+        (0..12).map(|index| DictionaryEntry::new(format!("候选{index}"), "shi", 100 - index)),
+    );
+    let exact = beam_candidates(&dictionary, "shi", 64, 64);
+    let corrected = correction_candidates_with_context(&dictionary, "sji", 64, 64, 1, None);
+    assert_eq!(exact[0].code, "shi");
+    assert_eq!(corrected.len(), MAX_CORRECTION_CANDIDATES);
+    assert!(corrected
+        .iter()
+        .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
+}
+
+#[test]
+fn apostrophe_pinyin_paths_reach_the_canonical_dictionary_code() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
+    let candidates = beam_candidates(&dictionary, "xi'an", 64, 8);
+    assert_eq!(candidates[0].text, "西安");
 }

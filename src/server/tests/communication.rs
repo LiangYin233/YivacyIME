@@ -4,8 +4,9 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, error_code, AttachRequest, EngineRequest,
-    EngineResponse, HelloRequest, RuntimeConfig, ENGINE_PROTOCOL_VERSION,
+    decode_engine_response, encode_engine_request, error_code, AttachRequest, EngineAction,
+    EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyStrokeView, RuntimeConfig,
+    ENGINE_PROTOCOL_VERSION,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -80,8 +81,18 @@ fn config(ids: &[&str]) -> RuntimeConfig {
         profile_id: "pinyin".into(),
         dictionary_ids: ids.iter().map(|id| (*id).into()).collect(),
         learning_enabled: false,
+        max_correction_edits: 2,
         log_level: "warn".into(),
     }
+}
+
+fn install_correction_pack(root: &yivacy_engine::DataRoot) {
+    let path = root.dictionary_pack("typo").unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let dictionary = yivacy_engine::MemoryDictionary::new([yivacy_engine::DictionaryEntry::new(
+        "是", "shi", 100,
+    )]);
+    std::fs::write(path, yivacy_pack::encode(&dictionary)).unwrap();
 }
 
 #[test]
@@ -99,6 +110,8 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         std::process::id()
     ));
     let root = yivacy_engine::DataRoot::from_path(&path).unwrap();
+    root.ensure_layout().unwrap();
+    install_correction_pack(&root);
     let mut server = Server::start(&name, &path);
     let mut bridge = connect(&name);
     assert!(matches!(
@@ -133,12 +146,14 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 1)
     );
     assert_eq!(
-        exchange(&mut settings, EngineRequest::Apply(config(&[]))),
+        exchange(&mut settings, EngineRequest::Apply(config(&["typo"]))),
         EngineResponse::Applied { generation: 1 }
     );
     assert_eq!(server.0.id(), original_pid);
     assert!(server.0.try_wait().unwrap().is_none());
-    assert_eq!(root.read_runtime_config().unwrap().unwrap().generation, 1);
+    let persisted = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(persisted.generation, 1);
+    assert_eq!(persisted.max_correction_edits, 2);
     assert!(
         matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Error(error) if error.code == error_code::HELLO_REQUIRED)
     );
@@ -158,6 +173,46 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     assert!(
         matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(status) if status.status.config_generation == 1)
     );
+    let attached = exchange(
+        &mut fresh,
+        EngineRequest::Attach(AttachRequest {
+            profile_id: "pinyin".into(),
+        }),
+    );
+    let mut view = match attached {
+        EngineResponse::Update(update) => update.view,
+        other => panic!("expected an attached view, got {other:?}"),
+    };
+    for ch in "dji".chars() {
+        let response = exchange(
+            &mut fresh,
+            EngineRequest::Input(InputRequest {
+                revision: view.revision,
+                action: EngineAction::Key(KeyStrokeView::text(ch)),
+            }),
+        );
+        view = match response {
+            EngineResponse::Update(update) => update.view,
+            other => panic!("expected an input view, got {other:?}"),
+        };
+    }
+    let correction_id = view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.annotation.as_deref() == Some("纠错"))
+        .map(|candidate| candidate.id)
+        .expect("stored correction setting should apply after server restart");
+    let committed = exchange(
+        &mut fresh,
+        EngineRequest::Input(InputRequest {
+            revision: view.revision,
+            action: EngineAction::CommitCandidateId {
+                candidate_id: correction_id,
+            },
+        }),
+    );
+    assert!(matches!(committed, EngineResponse::Update(update)
+        if update.view.commit_utf16 == Some("是".encode_utf16().collect())));
     assert_eq!(
         exchange(&mut fresh, EngineRequest::Shutdown),
         EngineResponse::Shutdown

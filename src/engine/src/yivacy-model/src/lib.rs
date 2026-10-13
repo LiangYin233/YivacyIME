@@ -43,6 +43,8 @@ const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
 /// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
 const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 1_024.0;
+/// Candidate label for paths that received a net positive Octagram contribution.
+pub const OCTAGRAM_ANNOTATION: &str = "gram";
 /// Missing-context penalty used after unigram fallback.
 const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
 
@@ -432,6 +434,7 @@ pub fn best_segments(
 struct PartialPath {
     text: String,
     score_q16: i32,
+    octagram_score_q16: i32,
     edge_count: u16,
     correction_edits: u8,
     last_word: String,
@@ -501,6 +504,7 @@ fn beam_candidates_with_models(
     beams[0].push(PartialPath {
         text: String::new(),
         score_q16: 0,
+        octagram_score_q16: 0,
         edge_count: 0,
         correction_edits: 0,
         last_word: String::new(),
@@ -550,6 +554,7 @@ fn beam_candidates_with_models(
                                 SEGMENT_BOUNDARY_PENALTY_Q16
                             })
                             .saturating_sub(edge.penalty_q16),
+                        octagram_score_q16: path.octagram_score_q16.saturating_add(octagram_score),
                         edge_count: path.edge_count.saturating_add(1),
                         correction_edits: path
                             .correction_edits
@@ -579,7 +584,7 @@ fn beam_candidates_with_models(
             code: code.to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: path.score_q16,
-            annotation: None,
+            annotation: (path.octagram_score_q16 > 0).then(|| OCTAGRAM_ANNOTATION.to_owned()),
         });
     }
     candidates
@@ -645,6 +650,7 @@ pub fn correction_candidates_with_context(
     beams[0][0].push(PartialPath {
         text: String::new(),
         score_q16: 0,
+        octagram_score_q16: 0,
         edge_count: 0,
         correction_edits: 0,
         last_word: String::new(),
@@ -683,6 +689,7 @@ pub fn correction_candidates_with_context(
                                     SEGMENT_BOUNDARY_PENALTY_Q16
                                 })
                                 .saturating_sub(edge.penalty_q16),
+                            octagram_score_q16: path.octagram_score_q16,
                             edge_count: path.edge_count.saturating_add(1),
                             correction_edits: next_edits,
                             last_word: entry.text.clone(),

@@ -179,19 +179,19 @@ impl Session {
                         self.snapshot.candidates.iter().find(|candidate| {
                             candidate.id == candidate_id
                                 && (candidate.code == input_code
-                                    || candidate.annotation.as_deref() == Some("abbrev"))
+                                    || has_annotation(candidate.annotation.as_deref(), "abbrev"))
                         })
                     })
                     .or_else(|| {
                         self.snapshot.candidates.iter().find(|candidate| {
-                            candidate.annotation.as_deref() != Some(CORRECTION_ANNOTATION)
+                            !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
                                 && (candidate.code == input_code
-                                    || candidate.annotation.as_deref() == Some("abbrev"))
+                                    || has_annotation(candidate.annotation.as_deref(), "abbrev"))
                         })
                     });
                 if let Some(selected) = selected {
                     committed_is_correction =
-                        selected.annotation.as_deref() == Some(CORRECTION_ANNOTATION);
+                        has_annotation(selected.annotation.as_deref(), CORRECTION_ANNOTATION);
                     committed = Some(CommitResult {
                         text: selected.text.clone(),
                         source: selected.source,
@@ -252,7 +252,7 @@ impl Session {
             }
             ranked.extend(prefixes);
             for candidate in &mut ranked {
-                if candidate.annotation.as_deref() != Some(CORRECTION_ANNOTATION) {
+                if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION) {
                     if let Some(sink) = &self.learning_sink {
                         let bonus = sink.rank_bonus_q16(
                             &self.profile.id,
@@ -261,8 +261,15 @@ impl Session {
                             timestamp_bucket,
                         );
                         candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-                        if bonus > 0 && candidate.annotation.is_none() {
-                            candidate.annotation = Some("user".to_owned());
+                        if bonus > 0
+                            && (candidate.annotation.is_none()
+                                || has_annotation(
+                                    candidate.annotation.as_deref(),
+                                    yivacy_model::OCTAGRAM_ANNOTATION,
+                                ))
+                        {
+                            candidate.annotation =
+                                append_annotation(candidate.annotation.as_deref(), "user");
                         }
                     }
                 }
@@ -369,29 +376,49 @@ impl Session {
 }
 
 fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {
-    let mut merged = BTreeMap::<String, (Candidate, bool)>::new();
+    let mut merged = BTreeMap::<String, (Candidate, bool, Option<i32>)>::new();
     for candidate in candidates {
-        let committable =
-            candidate.code == input_code || candidate.annotation.as_deref() == Some("abbrev");
+        let committable = candidate.code == input_code
+            || has_annotation(candidate.annotation.as_deref(), "abbrev");
         match merged.entry(candidate.text.clone()) {
             Entry::Occupied(mut entry) => {
-                let (current, can_commit) = entry.get_mut();
+                let (current, can_commit, gram_score) = entry.get_mut();
                 *can_commit |= committable;
+                if has_annotation(
+                    candidate.annotation.as_deref(),
+                    yivacy_model::OCTAGRAM_ANNOTATION,
+                ) {
+                    *gram_score = Some(
+                        gram_score
+                            .map_or(candidate.score_q16, |score| score.max(candidate.score_q16)),
+                    );
+                }
                 if candidate_order(&candidate, current) == Ordering::Less {
                     *current = candidate;
                 }
             }
             Entry::Vacant(entry) => {
-                entry.insert((candidate, committable));
+                let gram_score = has_annotation(
+                    candidate.annotation.as_deref(),
+                    yivacy_model::OCTAGRAM_ANNOTATION,
+                )
+                .then_some(candidate.score_q16);
+                entry.insert((candidate, committable, gram_score));
             }
         }
     }
 
     let mut result: Vec<_> = merged
         .into_values()
-        .map(|(mut candidate, committable)| {
+        .map(|(mut candidate, committable, gram_score)| {
             if committable {
                 candidate.code = input_code.to_owned();
+            }
+            if gram_score.is_some_and(|score| score >= candidate.score_q16) {
+                candidate.annotation = append_annotation(
+                    candidate.annotation.as_deref(),
+                    yivacy_model::OCTAGRAM_ANNOTATION,
+                );
             }
             candidate
         })
@@ -399,6 +426,23 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
     result.sort_by(candidate_order);
     result.truncate(limit);
     result
+}
+
+fn has_annotation(annotation: Option<&str>, label: &str) -> bool {
+    annotation.is_some_and(|annotation| annotation.split(" · ").any(|item| item == label))
+}
+
+fn append_annotation(annotation: Option<&str>, label: &str) -> Option<String> {
+    let mut labels = annotation
+        .unwrap_or_default()
+        .split(" · ")
+        .filter(|item| !item.is_empty())
+        .collect::<Vec<_>>();
+    if !labels.contains(&label) {
+        labels.push(label);
+    }
+    labels.sort_unstable();
+    Some(labels.join(" · "))
 }
 
 fn append_correction_candidates(

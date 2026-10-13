@@ -445,6 +445,25 @@ macro_rules! yivacy_tests {
                 baseline[0].score_q16 + 4_096,
                 "three default -12 scores and a +28 match net +4 points"
             );
+            assert_eq!(scored[0].annotation.as_deref(), Some("gram"));
+        }
+
+        #[test]
+        fn negative_net_octagram_contribution_does_not_annotate_candidate() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲", "a", 100),
+                DictionaryEntry::new("乙", "b", 100),
+            ]);
+            let (_file, model) = fixture_model(&[("丙", "丁", 300_000)]);
+            let candidates = super::super::beam_candidates_with_octagram(
+                &dictionary,
+                "ab",
+                8,
+                8,
+                Some(&model),
+            );
+            assert_eq!(candidates[0].text, "甲乙");
+            assert_eq!(candidates[0].annotation, None);
         }
 
         #[test]

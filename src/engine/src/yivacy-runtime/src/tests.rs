@@ -330,6 +330,40 @@ fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
 }
 
 #[test]
+fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels() {
+    let base = Candidate {
+        id: 1,
+        text: "甲乙".to_owned(),
+        code: "ab".to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16: 10,
+        annotation: None,
+    };
+    let lower_gram = Candidate {
+        score_q16: 9,
+        annotation: Some("gram".to_owned()),
+        ..base.clone()
+    };
+    let merged = merge_candidates(vec![base.clone(), lower_gram], "ab", 8);
+    assert_eq!(merged[0].annotation, None);
+
+    let tied_gram = Candidate {
+        score_q16: 10,
+        annotation: Some("gram".to_owned()),
+        ..base.clone()
+    };
+    let merged = merge_candidates(vec![base, tied_gram], "ab", 8);
+    assert_eq!(merged[0].annotation.as_deref(), Some("gram"));
+
+    let combined = super::append_annotation(Some("user"), "gram");
+    assert_eq!(combined.as_deref(), Some("gram · user"));
+    assert!(super::has_annotation(combined.as_deref(), "gram"));
+    assert!(super::has_annotation(combined.as_deref(), "user"));
+    let abbreviation = super::append_annotation(Some("abbrev"), "gram");
+    assert!(super::has_annotation(abbreviation.as_deref(), "abbrev"));
+}
+
+#[test]
 fn correction_candidates_use_reserved_slots_after_existing_candidates() {
     let regular: Vec<_> = (0..64)
         .map(|index| Candidate {
@@ -779,4 +813,8 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     type_code(&mut ranked, "ab");
 
     assert_eq!(ranked.snapshot().candidates[0].text, "甲乙");
+    assert_eq!(
+        ranked.snapshot().candidates[0].annotation.as_deref(),
+        Some("gram")
+    );
 }

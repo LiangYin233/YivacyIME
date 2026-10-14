@@ -86,6 +86,7 @@ pub struct EngineSession {
     session: Session,
     key_mappings: Vec<ConfigKeyMapping>,
     key_dispositions: HashMap<KeyIdentity, KeyDisposition>,
+    alternating_mapping_uses_second: HashMap<usize, bool>,
     shift_mode_gesture: ShiftModeGesture,
 }
 
@@ -168,6 +169,7 @@ impl EngineSession {
             session,
             key_mappings,
             key_dispositions: HashMap::new(),
+            alternating_mapping_uses_second: HashMap::new(),
             shift_mode_gesture: ShiftModeGesture::default(),
         }
     }
@@ -199,11 +201,12 @@ impl EngineSession {
         let shift = is_shift_key(stroke.virtual_key);
         self.shift_mode_gesture.on_key_down(stroke);
 
-        let decision = if let Some(mapping) = self
+        let decision = if let Some((mapping_index, mapping)) = self
             .key_mappings
             .iter()
-            .find(|mapping| key_matches(&mapping.key, stroke, context.input_mode))
-            .map(|mapping| mapping.output.clone())
+            .enumerate()
+            .find(|(_, mapping)| key_matches(&mapping.key, stroke, context.input_mode))
+            .map(|(index, mapping)| (index, mapping.output.clone()))
         {
             if shift {
                 self.shift_mode_gesture.mark_chorded();
@@ -216,7 +219,7 @@ impl EngineSession {
             {
                 self.decision(KeyDisposition::Consume, None, None)
             } else {
-                self.apply_key_output(mapping, context, stroke)?
+                self.apply_key_output(mapping_index, mapping, context, stroke)?
             }
         } else if shift {
             self.pass_through()
@@ -247,6 +250,7 @@ impl EngineSession {
 
     fn apply_key_output(
         &mut self,
+        mapping_index: usize,
         output: ConfigKeyOutput,
         context: &KeyRoutingContext,
         stroke: PhysicalKeyStroke,
@@ -256,6 +260,21 @@ impl EngineSession {
             ConfigKeyOutput::CommitText { text } => self.apply_action(Action::CommitText(text)),
             ConfigKeyOutput::CommitTextAfterComposition { text } => {
                 self.apply_mapped_text(text, context)
+            }
+            ConfigKeyOutput::AlternateTextAfterComposition { first, second } => {
+                if stroke.repeat {
+                    return Ok(self.decision(KeyDisposition::Consume, None, None));
+                }
+                let uses_second = self
+                    .alternating_mapping_uses_second
+                    .get(&mapping_index)
+                    .copied()
+                    .unwrap_or(false);
+                let text = if uses_second { second } else { first };
+                let decision = self.apply_mapped_text(text, context)?;
+                self.alternating_mapping_uses_second
+                    .insert(mapping_index, !uses_second);
+                Ok(decision)
             }
             ConfigKeyOutput::Backspace => {
                 if self.is_composing() {

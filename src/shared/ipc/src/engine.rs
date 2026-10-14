@@ -184,6 +184,7 @@ pub enum KeyOutput {
     InsertCode { text: String },
     CommitText { text: String },
     CommitTextAfterComposition { text: String },
+    AlternateTextAfterComposition { first: String, second: String },
     Backspace,
     Delete,
     Cancel,
@@ -553,10 +554,12 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
             KeyOutput::InsertCode { text }
             | KeyOutput::CommitText { text }
             | KeyOutput::CommitTextAfterComposition { text } => {
-                if text.is_empty()
-                    || text.chars().count() > 256
-                    || text.chars().any(char::is_control)
-                {
+                if !valid_mapped_text(text) {
+                    return false;
+                }
+            }
+            KeyOutput::AlternateTextAfterComposition { first, second } => {
+                if !valid_mapped_text(first) || !valid_mapped_text(second) {
                     return false;
                 }
             }
@@ -572,6 +575,10 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
         }
     }
     true
+}
+
+fn valid_mapped_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= 256 && !text.chars().any(char::is_control)
 }
 
 fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {

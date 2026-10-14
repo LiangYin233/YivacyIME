@@ -125,6 +125,53 @@ fn v2_runtime_config_migration_preserves_existing_key_mappings() {
 }
 
 #[test]
+fn v3_runtime_config_migration_preserves_existing_key_mappings() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-v3-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+
+    let mapping = KeyMapping {
+        key: KeyPattern {
+            virtual_key: 222,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: KeyModifiers(1),
+            input_mode: Some(InputMode::Chinese),
+        },
+        output: KeyOutput::CommitTextAfterComposition {
+            text: "”".to_owned(),
+        },
+    };
+    let mut legacy = RuntimeConfig::default();
+    legacy.protocol_version = V3_RUNTIME_CONFIG_VERSION;
+    legacy.key_mappings = vec![mapping.clone()];
+    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
+    legacy_json["protocol_version"] = serde_json::json!(V3_RUNTIME_CONFIG_VERSION);
+    std::fs::write(
+        root.desired_config_path(),
+        serde_json::to_vec(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let migrated = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(migrated.protocol_version, RUNTIME_CONFIG_VERSION);
+    assert_eq!(migrated.key_mappings, vec![mapping]);
+    let rewritten: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.desired_config_path()).unwrap()).unwrap();
+    assert_eq!(rewritten["protocol_version"], RUNTIME_CONFIG_VERSION);
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn first_runtime_config_creation_writes_json_defaults_once() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-first-config-test-{}-{}",
@@ -144,10 +191,32 @@ fn first_runtime_config_creation_writes_json_defaults_once() {
         .read_or_create_runtime_config()
         .expect("the first runtime config should be created from its JSON template");
     assert_eq!(created, expected);
-    assert_eq!(created.key_mappings.len(), 15);
+    assert_eq!(created.key_mappings.len(), 17);
     assert!(created.key_mappings.iter().all(|mapping| {
         mapping.key.input_mode == Some(InputMode::Chinese)
-            && matches!(mapping.output, KeyOutput::CommitTextAfterComposition { .. })
+            && matches!(
+                mapping.output,
+                KeyOutput::CommitTextAfterComposition { .. }
+                    | KeyOutput::AlternateTextAfterComposition { .. }
+            )
+    }));
+    assert!(created.key_mappings.iter().any(|mapping| {
+        mapping.key.virtual_key == 222
+            && mapping.key.modifiers.0 == 0
+            && mapping.output
+                == KeyOutput::AlternateTextAfterComposition {
+                    first: "‘".to_owned(),
+                    second: "’".to_owned(),
+                }
+    }));
+    assert!(created.key_mappings.iter().any(|mapping| {
+        mapping.key.virtual_key == 222
+            && mapping.key.modifiers.0 == 1
+            && mapping.output
+                == KeyOutput::AlternateTextAfterComposition {
+                    first: "“".to_owned(),
+                    second: "”".to_owned(),
+                }
     }));
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(

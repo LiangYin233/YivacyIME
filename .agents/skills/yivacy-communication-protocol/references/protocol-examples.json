@@ -990,10 +990,10 @@
   ],
   "runtime_config_examples": [
     {
-      "label": "key-mappings-v3",
+      "label": "key-mappings-v4",
       "path": "config.json",
       "config": {
-        "protocol_version": 3,
+        "protocol_version": 4,
         "generation": 8,
         "profile_id": "pinyin",
         "dictionary_ids": [],
@@ -1060,6 +1060,36 @@
             "output": {
               "type": "commit_text_after_composition",
               "text": "，"
+            }
+          },
+          {
+            "key": {
+              "virtual_key": 222,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "alternate_text_after_composition",
+              "first": "‘",
+              "second": "’"
+            }
+          },
+          {
+            "key": {
+              "virtual_key": 222,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 1,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "alternate_text_after_composition",
+              "first": "“",
+              "second": "”"
             }
           }
         ]

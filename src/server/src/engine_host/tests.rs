@@ -1001,6 +1001,166 @@ fn default_shifted_punctuation_mapping_does_not_toggle_input_mode() {
 }
 
 #[test]
+fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
+    let root = temp_root("mapped-curly-quotes");
+    let pack_path = root.join("dictionary.yvp");
+    let data_dir = root.join("data");
+    write_pack(&pack_path);
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
+    let mut backend = Backend::open(BackendOptions {
+        pack: Some(pack_path),
+        key_mappings,
+        learning_enabled: false,
+        ..BackendOptions::new(data_dir)
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    for (virtual_key, character) in [(b'S', 's'), (b'H', 'h'), (b'U', 'u')] {
+        let decision = key_decision(backend.handle(
+            1,
+            routed_key(
+                u16::from(virtual_key),
+                Some(character),
+                KeyModifiers(0),
+                None,
+            ),
+        ));
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+    }
+    let _ = backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 });
+
+    let opening_single = key_decision(backend.handle(
+        1,
+        routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Down),
+    ));
+    assert_eq!(opening_single.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(
+            &opening_single
+                .view
+                .expect("the plain quote commits the selected candidate")
+                .commit_utf16
+                .unwrap()
+        )
+        .unwrap(),
+        "书‘"
+    );
+    let opening_single_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Up),
+    ));
+    assert_eq!(opening_single_up.disposition, KeyDisposition::Consume);
+
+    let closing_single =
+        key_decision(backend.handle(1, routed_key(0xde, Some('\''), KeyModifiers(0), None)));
+    assert_eq!(closing_single.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&closing_single.view.unwrap().commit_utf16.unwrap()).unwrap(),
+        "’"
+    );
+    let closing_single_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Up),
+    ));
+    assert_eq!(closing_single_up.disposition, KeyDisposition::Consume);
+
+    for (virtual_key, character) in [(b'S', 's'), (b'H', 'h'), (b'U', 'u')] {
+        let decision = key_decision(backend.handle(
+            1,
+            routed_key(
+                u16::from(virtual_key),
+                Some(character),
+                KeyModifiers(0),
+                None,
+            ),
+        ));
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+    }
+    let _ = backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 2 });
+
+    let shift_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0x10,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(shift_down.disposition, KeyDisposition::PassThrough);
+    let opening = key_decision(backend.handle(
+        1,
+        routed_key(0xde, Some('"'), KeyModifiers(KeyModifiers::SHIFT), None),
+    ));
+    assert_eq!(opening.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&opening.view.unwrap().commit_utf16.unwrap()).unwrap(),
+        "书“"
+    );
+    let opening_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0xde,
+            Some('"'),
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Up,
+        ),
+    ));
+    assert_eq!(opening_up.disposition, KeyDisposition::Consume);
+    let shift_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+    ));
+    assert!(shift_up.effect.is_none());
+
+    let shift_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0x10,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(shift_down.disposition, KeyDisposition::PassThrough);
+    let closing = key_decision(backend.handle(
+        1,
+        routed_key(0xde, Some('"'), KeyModifiers(KeyModifiers::SHIFT), None),
+    ));
+    assert_eq!(closing.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&closing.view.unwrap().commit_utf16.unwrap()).unwrap(),
+        "”"
+    );
+    let closing_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0xde,
+            Some('"'),
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Up,
+        ),
+    ));
+    assert_eq!(closing_up.disposition, KeyDisposition::Consume);
+    let shift_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+    ));
+    assert!(shift_up.effect.is_none());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn key_up_pairs_down_disposition_without_reapplying_the_mapping() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {

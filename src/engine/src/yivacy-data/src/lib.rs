@@ -6,11 +6,15 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const RUNTIME_CONFIG_VERSION: u16 = 3;
+pub const RUNTIME_CONFIG_VERSION: u16 = 4;
 const V1_RUNTIME_CONFIG_VERSION: u16 = 1;
 const V2_RUNTIME_CONFIG_VERSION: u16 = 2;
-const LEGACY_RUNTIME_CONFIG_VERSIONS: [u16; 2] =
-    [V1_RUNTIME_CONFIG_VERSION, V2_RUNTIME_CONFIG_VERSION];
+const V3_RUNTIME_CONFIG_VERSION: u16 = 3;
+const LEGACY_RUNTIME_CONFIG_VERSIONS: [u16; 3] = [
+    V1_RUNTIME_CONFIG_VERSION,
+    V2_RUNTIME_CONFIG_VERSION,
+    V3_RUNTIME_CONFIG_VERSION,
+];
 const DEFAULT_RUNTIME_CONFIG_JSON: &str = include_str!("../default-config.json");
 pub const MAX_DICTIONARY_IDS: usize = 64;
 pub const MAX_KEY_MAPPINGS: usize = 256;
@@ -77,6 +81,7 @@ pub enum KeyOutput {
     InsertCode { text: String },
     CommitText { text: String },
     CommitTextAfterComposition { text: String },
+    AlternateTextAfterComposition { first: String, second: String },
     Backspace,
     Delete,
     Cancel,
@@ -281,7 +286,12 @@ fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
         | KeyOutput::CommitText { text }
         | KeyOutput::CommitTextAfterComposition { text } = &mapping.output
         {
-            if text.is_empty() || text.chars().count() > 256 || text.chars().any(char::is_control) {
+            if !valid_mapped_text(text) {
+                return false;
+            }
+        }
+        if let KeyOutput::AlternateTextAfterComposition { first, second } = &mapping.output {
+            if !valid_mapped_text(first) || !valid_mapped_text(second) {
                 return false;
             }
         }
@@ -295,6 +305,10 @@ fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
         }
     }
     true
+}
+
+fn valid_mapped_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().count() <= 256 && !text.chars().any(char::is_control)
 }
 
 fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {

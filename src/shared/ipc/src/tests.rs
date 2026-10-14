@@ -363,6 +363,45 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn alternating_text_key_mappings_round_trip_and_validate() {
+            let mapping = KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 222,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                    input_mode: Some(InputMode::Chinese),
+                },
+                output: KeyOutput::AlternateTextAfterComposition {
+                    first: "“".to_owned(),
+                    second: "”".to_owned(),
+                },
+            };
+            let encoded = serde_json::to_vec(&mapping).expect("mapping should serialize");
+            let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(
+                json["output"],
+                serde_json::json!({
+                    "type": "alternate_text_after_composition",
+                    "first": "“",
+                    "second": "”"
+                })
+            );
+            assert_eq!(serde_json::from_slice::<KeyMapping>(&encoded).unwrap(), mapping);
+            assert!(validate_key_mappings(std::slice::from_ref(&mapping)));
+
+            let invalid = KeyMapping {
+                output: KeyOutput::AlternateTextAfterComposition {
+                    first: String::new(),
+                    second: "”".to_owned(),
+                },
+                ..mapping
+            };
+            assert!(!validate_key_mappings(&[invalid]));
+        }
+
+        #[test]
         fn runtime_settings_validate_the_correction_limit() {
             let config = RuntimeConfig {
                 profile_id: "pinyin".into(),

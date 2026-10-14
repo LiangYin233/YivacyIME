@@ -316,6 +316,12 @@ fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMappin
             KeyOutput::CommitTextAfterComposition { text } => {
                 StoredOutput::CommitTextAfterComposition { text: text.clone() }
             }
+            KeyOutput::AlternateTextAfterComposition { first, second } => {
+                StoredOutput::AlternateTextAfterComposition {
+                    first: first.clone(),
+                    second: second.clone(),
+                }
+            }
             KeyOutput::Backspace => StoredOutput::Backspace,
             KeyOutput::Delete => StoredOutput::Delete,
             KeyOutput::Cancel => StoredOutput::Cancel,

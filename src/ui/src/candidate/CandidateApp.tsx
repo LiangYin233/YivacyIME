@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   hasTauri,
+  getCandidateWindowLimits,
   sendCandidate,
   sendViewport,
   subscribeCandidate,
@@ -9,14 +10,17 @@ import {
 } from "../ipc";
 import {
   applyCandidateIntent,
+  candidateListBudget,
   candidateKindLabel,
   candidateKindTitle,
+  CANDIDATE_FRAME_PADDING_X,
   computePageStarts,
+  DEFAULT_WINDOW_MAX_WIDTH,
   measureRowWidths,
   pageRange,
   type CandidateNavigationState,
 } from "./layout";
-import type { CandidateIntent, CandidateSnapshot } from "../types";
+import type { CandidateIntent, CandidateSnapshot, CandidateWindowLimits } from "../types";
 
 // The window only renders content. Hiding and showing belong to the window
 // layer, so this surface never toggles its own display state.
@@ -25,6 +29,10 @@ const INITIAL_SNAPSHOT: CandidateSnapshot = {
   selectable: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },
   candidates: [],
+};
+const DEFAULT_WINDOW_LIMITS: CandidateWindowLimits = {
+  maxWindowWidth: DEFAULT_WINDOW_MAX_WIDTH,
+  maxWindowHeight: 360,
 };
 
 /**
@@ -37,6 +45,10 @@ const INITIAL_SNAPSHOT: CandidateSnapshot = {
  */
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
+  const [windowLimitsState, setWindowLimitsState] = useState<{
+    snapshot: CandidateSnapshot;
+    limits: CandidateWindowLimits;
+  } | null>(null);
   const [pageLayout, setPageLayout] = useState<{ snapshot: CandidateSnapshot; starts: number[] } | null>(null);
   const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
   const { pageIndex, selectedId, navigationId } = navigation;
@@ -44,7 +56,11 @@ export function CandidateApp() {
   const [intentEpoch, setIntentEpoch] = useState(0);
   const frameRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  const lockedHeightRef = useRef<number | null>(null);
+  const windowLimits = windowLimitsState?.snapshot === snapshot
+    ? windowLimitsState.limits
+    : DEFAULT_WINDOW_LIMITS;
+  const surfaceMaxWidth = Math.max(1, windowLimits.maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
+  const surfaceMinWidth = Math.min(280, surfaceMaxWidth);
   const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
 
   // The latest view state for the intent listener, which is subscribed once.
@@ -56,36 +72,57 @@ export function CandidateApp() {
     setSnapshot(next);
   }), []);
 
-  // Measure every row and break it into pages that never exceed the surface.
+  useEffect(() => {
+    if (!snapshot.visible) {
+      setWindowLimitsState(null);
+      return;
+    }
+    let active = true;
+    if (hasTauri) {
+      void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
+        if (active && limits) setWindowLimitsState({ snapshot, limits });
+      });
+    } else {
+      setWindowLimitsState({ snapshot, limits: DEFAULT_WINDOW_LIMITS });
+    }
+    return () => {
+      active = false;
+    };
+  }, [snapshot]);
+
+  // Measure every row and break pages to fit the anchor display's work area.
   useLayoutEffect(() => {
     if (!snapshot.visible) {
       setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
     }
+    if (hasTauri && windowLimitsState?.snapshot !== snapshot) return;
     const starts = snapshot.candidates.length === 0
       ? []
-      : computePageStarts(measureRowWidths(measureRef.current));
+      : computePageStarts(
+        measureRowWidths(measureRef.current),
+        candidateListBudget(windowLimits.maxWindowWidth),
+      );
     setPageLayout({ snapshot, starts });
     setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
-  }, [snapshot]);
+  }, [snapshot, windowLimits, windowLimitsState]);
 
-  // Lock the first height only after the page layout for this snapshot has
-  // committed, so the first measurement includes the rendered candidate row.
+  // Resize from the current page so both dimensions track changed content.
   useLayoutEffect(() => {
-    if (!hasTauri || !snapshot.visible || pageLayout?.snapshot !== snapshot) return;
+    if (!hasTauri || !snapshot.visible || windowLimitsState?.snapshot !== snapshot
+      || pageLayout?.snapshot !== snapshot) return;
     const frame = frameRef.current;
     if (!frame) return;
     const sync = () => {
       const bounds = frame.getBoundingClientRect();
       const width = Math.ceil(bounds.width);
-      lockedHeightRef.current ??= Math.ceil(bounds.height);
-      syncCandidateContentSize(width, lockedHeightRef.current);
+      syncCandidateContentSize(width, Math.ceil(bounds.height), snapshot.anchor);
     };
     const observer = new ResizeObserver(sync);
     observer.observe(frame);
     sync();
     return () => observer.disconnect();
-  }, [snapshot, pageLayout]);
+  }, [snapshot, pageLayout, windowLimitsState]);
 
   const pageCount = Math.max(pageStarts.length - 1, 0);
   const [pageStart, pageEnd] = pageRange(pageStarts, pageIndex);
@@ -135,7 +172,11 @@ export function CandidateApp() {
   return (
     <>
       <div ref={frameRef} className="candidate-frame">
-        <section className="candidate-surface" aria-label="候选窗口">
+        <section
+          className="candidate-surface"
+          aria-label="候选窗口"
+          style={{ minWidth: surfaceMinWidth, maxWidth: surfaceMaxWidth }}
+        >
           <div className="candidate-toolbar">
             <ol className="candidate-list">
               {page.map((item, index) => (

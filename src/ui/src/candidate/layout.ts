@@ -65,14 +65,10 @@ export function applyCandidateIntent(
   return { pageIndex, selectedId: candidates[candidateIndex]?.id ?? null, navigationId: intent.navigation_id };
 }
 
-/**
- * Maximum width of the rendered candidate surface, in CSS pixels.
- *
- * Mirrors `CANDIDATE_SURFACE_MAX_WIDTH_PX` in
- * `src/shared/ipc/src/candidate.rs` and the `.candidate-surface { max-width }`
- * rule in `style.css`; keep the three in step.
- */
-export const SURFACE_MAX_WIDTH = 1024;
+/** Default window limit used by the browser preview before native bounds exist. */
+export const DEFAULT_SURFACE_MAX_WIDTH = 1024;
+/** `.candidate-frame { padding-left/right: 20px }`. */
+export const CANDIDATE_FRAME_PADDING_X = 40;
 /** `.candidate-surface { padding: 5px 8px 6px }` horizontal padding. */
 const SURFACE_PADDING_X = 16;
 /** `.candidate-surface { border: 1px }` on both sides. */
@@ -86,9 +82,17 @@ export const ROW_GAP = 2;
 /** Candidate rows are numbered with the 1–9 selection keys. */
 export const MAX_CANDIDATES_PER_PAGE = 9;
 
-/** Widest candidate list the surface can hold without overflowing. */
-export const LIST_BUDGET =
-  SURFACE_MAX_WIDTH - SURFACE_PADDING_X - SURFACE_BORDER_X - TOOLBAR_GAP - INDICATOR_RESERVE;
+/** Widest candidate list that fits the supplied native window width. */
+export function candidateListBudget(maxWindowWidth: number): number {
+  const surfaceWidth = Math.max(0, maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
+  return Math.max(
+    1,
+    surfaceWidth - SURFACE_PADDING_X - SURFACE_BORDER_X - TOOLBAR_GAP - INDICATOR_RESERVE,
+  );
+}
+
+export const DEFAULT_WINDOW_MAX_WIDTH = DEFAULT_SURFACE_MAX_WIDTH + CANDIDATE_FRAME_PADDING_X;
+export const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
 
 /**
  * Greedy page breaks over measured row widths.

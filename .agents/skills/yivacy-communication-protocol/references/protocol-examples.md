@@ -905,6 +905,47 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 }
 ```
 
+### candidate_window_limits — WebView invoke -> Rust
+
+参数为当前快照锚点。返回锚点所在显示器工作区允许的最大窗口尺寸，单位为 CSS 像素；无效锚点依次使用光标所在显示器和主显示器。
+
+```json
+{
+  "anchor": {
+    "left": 320,
+    "top": 240,
+    "right": 360,
+    "bottom": 272
+  }
+}
+```
+
+```json
+{
+  "maxWindowWidth": 1280,
+  "maxWindowHeight": 800
+}
+```
+
+### candidate_content_size — WebView invoke -> Rust
+
+按当前候选页请求窗口尺寸，并提交对应快照锚点。Rust 只接受仍与当前可见快照相符的请求，随后使用该锚点工作区限制尺寸并重新定位窗口。
+
+```json
+{
+  "anchor": {
+    "left": 320,
+    "top": 240,
+    "right": 360,
+    "bottom": 272
+  },
+  "width": 520,
+  "height": 92
+}
+```
+
+成功返回 `null`。
+
 ### candidate_action — WebView invoke -> Rust
 
 参数：

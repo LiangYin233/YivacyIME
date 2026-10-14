@@ -412,7 +412,11 @@ macro_rules! yivacy_tests {
 
     };
     (candidate_window) => {
-        use super::{candidate_window_height, candidate_window_width};
+        use super::{
+            candidate_fallback_anchor, candidate_window_height, candidate_window_limits_for_display,
+            candidate_window_position, candidate_window_width, CandidateDisplay, CandidateWorkArea,
+        };
+        use yivacy_ipc::ScreenRect;
 
         #[test]
         fn candidate_window_is_not_focusable_and_hidden_settings_do_not_take_initial_focus() {
@@ -428,18 +432,198 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_window_width_includes_shadow_padding_with_both_bounds() {
-            assert_eq!(candidate_window_width(0), 320);
-            assert_eq!(candidate_window_width(320), 320);
-            assert_eq!(candidate_window_width(500), 500);
-            assert_eq!(candidate_window_width(2000), 1064);
+        fn candidate_window_width_respects_the_work_area_and_minimum() {
+            assert_eq!(candidate_window_width(0, 1_200), 320);
+            assert_eq!(candidate_window_width(320, 1_200), 320);
+            assert_eq!(candidate_window_width(500, 1_200), 500);
+            assert_eq!(candidate_window_width(2_000, 1_200), 1_200);
+            assert_eq!(candidate_window_width(0, 300), 300);
         }
 
         #[test]
-        fn candidate_window_height_keeps_the_minimum_and_maximum_bounds() {
-            assert_eq!(candidate_window_height(0), 92);
-            assert_eq!(candidate_window_height(92), 92);
-            assert_eq!(candidate_window_height(361), 360);
+        fn candidate_window_height_respects_the_work_area_and_maximum() {
+            assert_eq!(candidate_window_height(0, 1_000), 92);
+            assert_eq!(candidate_window_height(92, 1_000), 92);
+            assert_eq!(candidate_window_height(361, 1_000), 360);
+            assert_eq!(candidate_window_height(0, 60), 60);
+        }
+
+        #[test]
+        fn candidate_window_limits_convert_physical_work_area_using_monitor_scale() {
+            let limits = candidate_window_limits_for_display(CandidateDisplay {
+                work_area: CandidateWorkArea {
+                    left: -1_536,
+                    top: 40,
+                    right: 0,
+                    bottom: 1_000,
+                },
+                scale_factor: 1.5,
+                anchor: ScreenRect::default(),
+            });
+
+            assert_eq!(limits.max_window_width, 1_024);
+            assert_eq!(limits.max_window_height, 640);
+        }
+
+        #[test]
+        fn candidate_window_stays_below_a_center_anchor_when_room_is_available() {
+            let position = candidate_window_position(
+                ScreenRect {
+                    left: 240,
+                    top: 180,
+                    right: 280,
+                    bottom: 210,
+                },
+                CandidateWorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1_920,
+                    bottom: 1_040,
+                },
+                tauri::PhysicalSize::new(320, 92),
+                1.0,
+            );
+
+            assert_eq!((position.x, position.y), (220, 192));
+        }
+
+        #[test]
+        fn candidate_window_clamps_at_the_top_and_left_work_area_edges() {
+            let position = candidate_window_position(
+                ScreenRect {
+                    left: 5,
+                    top: 5,
+                    right: 25,
+                    bottom: 25,
+                },
+                CandidateWorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1_000,
+                    bottom: 800,
+                },
+                tauri::PhysicalSize::new(320, 92),
+                1.0,
+            );
+
+            assert_eq!((position.x, position.y), (0, 7));
+        }
+
+        #[test]
+        fn candidate_window_moves_left_near_the_right_work_area_edge() {
+            let position = candidate_window_position(
+                ScreenRect {
+                    left: 950,
+                    top: 400,
+                    right: 970,
+                    bottom: 420,
+                },
+                CandidateWorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1_000,
+                    bottom: 800,
+                },
+                tauri::PhysicalSize::new(320, 92),
+                1.0,
+            );
+
+            assert_eq!((position.x, position.y), (670, 402));
+        }
+
+        #[test]
+        fn invalid_candidate_anchor_falls_back_to_cursor_then_work_area_center() {
+            let work_area = CandidateWorkArea {
+                left: -1_920,
+                top: 40,
+                right: 0,
+                bottom: 1_040,
+            };
+
+            assert_eq!(
+                candidate_fallback_anchor(Some((-200, 500)), work_area),
+                ScreenRect {
+                    left: -200,
+                    top: 520,
+                    right: -200,
+                    bottom: 520,
+                }
+            );
+            assert_eq!(
+                candidate_fallback_anchor(None, work_area),
+                ScreenRect {
+                    left: -960,
+                    top: 540,
+                    right: -960,
+                    bottom: 540,
+                }
+            );
+        }
+
+        #[test]
+        fn candidate_window_flips_up_and_left_near_the_bottom_right_edges() {
+            let position = candidate_window_position(
+                ScreenRect {
+                    left: 1_850,
+                    top: 980,
+                    right: 1_880,
+                    bottom: 1_010,
+                },
+                CandidateWorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1_920,
+                    bottom: 1_040,
+                },
+                tauri::PhysicalSize::new(600, 92),
+                1.0,
+            );
+
+            assert_eq!((position.x, position.y), (1_300, 916));
+        }
+
+        #[test]
+        fn candidate_window_clamps_inside_a_negative_coordinate_monitor_work_area() {
+            let position = candidate_window_position(
+                ScreenRect {
+                    left: -1_910,
+                    top: 30,
+                    right: -1_880,
+                    bottom: 50,
+                },
+                CandidateWorkArea {
+                    left: -1_920,
+                    top: 40,
+                    right: 0,
+                    bottom: 1_040,
+                },
+                tauri::PhysicalSize::new(500, 92),
+                1.0,
+            );
+
+            assert_eq!((position.x, position.y), (-1_920, 40));
+        }
+
+        #[test]
+        fn candidate_window_position_scales_shadow_padding_on_high_dpi_displays() {
+            let position = candidate_window_position(
+                ScreenRect {
+                    left: 1_000,
+                    top: 200,
+                    right: 1_060,
+                    bottom: 230,
+                },
+                CandidateWorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1_920,
+                    bottom: 1_040,
+                },
+                tauri::PhysicalSize::new(600, 138),
+                1.5,
+            );
+
+            assert_eq!((position.x, position.y), (970, 203));
         }
     };
     (dictionary_management) => {

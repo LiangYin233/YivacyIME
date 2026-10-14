@@ -22,11 +22,7 @@ pub const MAX_SENTENCE_CANDIDATES: usize = 3;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
-/// Maximum pixel width of the rendered candidate surface.
-///
-/// Mirrored in `src/ui/src/candidate/layout.ts` (`SURFACE_MAX_WIDTH`) and
-/// `src/ui/src/style.css` (`.candidate-surface { max-width }`); keep the three
-/// in step.
+/// Default candidate surface width for preview clients. Native windows use display work-area limits.
 pub const CANDIDATE_SURFACE_MAX_WIDTH_PX: u16 = 1024;
 /// Bytes of the big-endian length prefix in front of every frame payload.
 pub const CANDIDATE_FRAME_HEADER_BYTES: usize = 4;

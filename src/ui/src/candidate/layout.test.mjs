@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyCandidateIntent,
+  candidateListBudget,
   candidateKindLabel,
   candidateKindTitle,
   computePageStarts,
@@ -47,6 +48,16 @@ test("wide candidates still break pages before the nine-row limit", () => {
 
 test("a candidate wider than the budget gets a page of its own", () => {
   assert.deepEqual(computePageStarts([120, 20, 20], 100), [0, 1, 3]);
+});
+
+test("the available work-area width reduces the candidate count per page", () => {
+  const wideBudget = candidateListBudget(900);
+  const narrowBudget = candidateListBudget(420);
+  const widths = [150, 150, 150, 150];
+
+  assert.ok(wideBudget > narrowBudget);
+  assert.ok(computePageStarts(widths, wideBudget).length < computePageStarts(widths, narrowBudget).length);
+  assert.deepEqual(computePageStarts([500, 150], narrowBudget), [0, 1, 2]);
 });
 
 test("candidate kinds have compact visible labels and full titles", () => {

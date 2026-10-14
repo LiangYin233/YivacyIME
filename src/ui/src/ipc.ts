@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { CandidateIntent, CandidateSnapshot, CandidateViewport } from "./types";
+import type {
+  CandidateIntent,
+  CandidateSnapshot,
+  CandidateViewport,
+  CandidateWindowLimits,
+} from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
 export const hasTauri = "__TAURI_INTERNALS__" in window;
@@ -65,9 +70,25 @@ export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => v
   };
 }
 
-export function syncCandidateContentSize(width: number, height: number) {
+export async function getCandidateWindowLimits(
+  anchor: CandidateSnapshot["anchor"],
+): Promise<CandidateWindowLimits | null> {
+  if (!hasTauri) return null;
+  try {
+    return await invoke<CandidateWindowLimits>("candidate_window_limits", { anchor });
+  } catch (error) {
+    uiDebug(`candidate bounds query failed: ${String(error)}`);
+    return null;
+  }
+}
+
+export function syncCandidateContentSize(
+  width: number,
+  height: number,
+  anchor: CandidateSnapshot["anchor"],
+) {
   if (hasTauri) {
-    void invoke("candidate_content_size", { width: Math.ceil(width), height: Math.ceil(height) })
+    void invoke("candidate_content_size", { width: Math.ceil(width), height: Math.ceil(height), anchor })
       .catch((error) => uiDebug(`candidate resize failed: ${String(error)}`));
   }
 }

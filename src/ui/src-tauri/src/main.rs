@@ -18,8 +18,8 @@ use std::path::Path;
 #[cfg(windows)]
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, State, WebviewWindow,
-    WindowEvent,
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Position, State,
+    WebviewWindow, WindowEvent,
 };
 
 #[cfg(windows)]
@@ -87,7 +87,6 @@ use yivacy_ipc::engine::{
 };
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
-    CANDIDATE_SURFACE_MAX_WIDTH_PX,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
@@ -636,9 +635,6 @@ struct CandidateState {
     routing: Arc<Mutex<CandidateRouting>>,
 }
 
-#[derive(Clone, Default)]
-struct CandidateWindowMetrics(Arc<Mutex<Option<u32>>>);
-
 // Keep the transparent frame padding in sync with `.candidate-frame` in style.css.
 const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
 const CANDIDATE_SHADOW_PADDING_TOP_PX: u32 = 18;
@@ -653,16 +649,300 @@ const CANDIDATE_WINDOW_MIN_HEIGHT_PX: u32 = CANDIDATE_SURFACE_MIN_HEIGHT_PX
     + 1;
 const CANDIDATE_WINDOW_MAX_HEIGHT_PX: u32 = 360;
 
-fn candidate_window_width(width: u32) -> u32 {
-    let max_width = u32::from(CANDIDATE_SURFACE_MAX_WIDTH_PX) + CANDIDATE_SHADOW_PADDING_X_PX * 2;
-    width.clamp(CANDIDATE_WINDOW_MIN_WIDTH_PX, max_width)
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateWindowLimits {
+    max_window_width: u32,
+    max_window_height: u32,
 }
 
-fn candidate_window_height(height: u32) -> u32 {
-    height.clamp(
-        CANDIDATE_WINDOW_MIN_HEIGHT_PX,
-        CANDIDATE_WINDOW_MAX_HEIGHT_PX,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CandidateWorkArea {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl CandidateWorkArea {
+    fn width(self) -> u32 {
+        (i64::from(self.right) - i64::from(self.left)).clamp(0, i64::from(u32::MAX)) as u32
+    }
+
+    fn height(self) -> u32 {
+        (i64::from(self.bottom) - i64::from(self.top)).clamp(0, i64::from(u32::MAX)) as u32
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CandidateDisplay {
+    work_area: CandidateWorkArea,
+    scale_factor: f64,
+    anchor: ScreenRect,
+}
+
+fn candidate_window_width(width: u32, max_width: u32) -> u32 {
+    let max_width = max_width.max(1);
+    width.clamp(CANDIDATE_WINDOW_MIN_WIDTH_PX.min(max_width), max_width)
+}
+
+fn candidate_window_height(height: u32, max_height: u32) -> u32 {
+    let max_height = max_height.min(CANDIDATE_WINDOW_MAX_HEIGHT_PX).max(1);
+    height.clamp(CANDIDATE_WINDOW_MIN_HEIGHT_PX.min(max_height), max_height)
+}
+
+fn candidate_anchor_is_valid(anchor: ScreenRect) -> bool {
+    anchor.right > anchor.left || anchor.bottom > anchor.top
+}
+
+fn candidate_anchor_center(anchor: ScreenRect) -> (i32, i32) {
+    (
+        ((i64::from(anchor.left) + i64::from(anchor.right)) / 2) as i32,
+        ((i64::from(anchor.top) + i64::from(anchor.bottom)) / 2) as i32,
     )
+}
+
+fn candidate_fallback_anchor(
+    cursor: Option<(i32, i32)>,
+    work_area: CandidateWorkArea,
+) -> ScreenRect {
+    let (x, y) = cursor.unwrap_or_else(|| {
+        (
+            work_area.left.saturating_add((work_area.width() / 2) as i32),
+            work_area.top.saturating_add((work_area.height() / 2) as i32),
+        )
+    });
+    let y = if cursor.is_some() { y.saturating_add(20) } else { y };
+    ScreenRect {
+        left: x,
+        top: y,
+        right: x,
+        bottom: y,
+    }
+}
+
+fn candidate_monitor_contains_point(monitor: &Monitor, point: (i32, i32)) -> bool {
+    let origin = monitor.position();
+    let size = monitor.size();
+    let right = i64::from(origin.x) + i64::from(size.width);
+    let bottom = i64::from(origin.y) + i64::from(size.height);
+    i64::from(point.0) >= i64::from(origin.x)
+        && i64::from(point.0) < right
+        && i64::from(point.1) >= i64::from(origin.y)
+        && i64::from(point.1) < bottom
+}
+
+fn candidate_work_area(monitor: &Monitor) -> CandidateWorkArea {
+    let work_area = monitor.work_area();
+    let mut area = CandidateWorkArea {
+        left: work_area.position.x,
+        top: work_area.position.y,
+        right: work_area
+            .position
+            .x
+            .saturating_add(i32::try_from(work_area.size.width).unwrap_or(i32::MAX)),
+        bottom: work_area
+            .position
+            .y
+            .saturating_add(i32::try_from(work_area.size.height).unwrap_or(i32::MAX)),
+    };
+    if area.width() == 0 || area.height() == 0 {
+        let position = monitor.position();
+        let size = monitor.size();
+        area = CandidateWorkArea {
+            left: position.x,
+            top: position.y,
+            right: position
+                .x
+                .saturating_add(i32::try_from(size.width).unwrap_or(i32::MAX)),
+            bottom: position
+                .y
+                .saturating_add(i32::try_from(size.height).unwrap_or(i32::MAX)),
+        };
+    }
+    area
+}
+
+fn candidate_display(
+    window: &WebviewWindow,
+    anchor: ScreenRect,
+) -> Result<CandidateDisplay, UiError> {
+    let monitors = window.available_monitors().unwrap_or_default();
+    let cursor = window
+        .cursor_position()
+        .ok()
+        .map(|position| (position.x.round() as i32, position.y.round() as i32));
+    let anchor_point = candidate_anchor_is_valid(anchor).then(|| candidate_anchor_center(anchor));
+    let anchor_monitor = anchor_point.and_then(|point| {
+        monitors
+            .iter()
+            .find(|monitor| candidate_monitor_contains_point(monitor, point))
+            .cloned()
+    });
+    let cursor_monitor = cursor.and_then(|point| {
+        monitors
+            .iter()
+            .find(|monitor| candidate_monitor_contains_point(monitor, point))
+            .cloned()
+    });
+    let anchor_monitor_is_valid = anchor_monitor.is_some();
+    let cursor_monitor_is_valid = cursor_monitor.is_some();
+    let monitor = anchor_monitor
+        .or(cursor_monitor)
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .or_else(|| monitors.into_iter().next())
+        .ok_or_else(|| UiError::new("candidate_monitor_missing"))?;
+    let work_area = candidate_work_area(&monitor);
+    let effective_anchor = if candidate_anchor_is_valid(anchor) && anchor_monitor_is_valid {
+        anchor
+    } else {
+        candidate_fallback_anchor(
+            cursor.filter(|_| cursor_monitor_is_valid),
+            work_area,
+        )
+    };
+    let scale_factor = monitor.scale_factor();
+    Ok(CandidateDisplay {
+        work_area,
+        scale_factor: if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor
+        } else {
+            window.scale_factor().unwrap_or(1.0)
+        },
+        anchor: effective_anchor,
+    })
+}
+
+fn candidate_window_limits_for_display(display: CandidateDisplay) -> CandidateWindowLimits {
+    CandidateWindowLimits {
+        max_window_width: (f64::from(display.work_area.width()) / display.scale_factor)
+            .floor()
+            .max(1.0) as u32,
+        max_window_height: (f64::from(display.work_area.height()) / display.scale_factor)
+            .floor()
+            .max(1.0) as u32,
+    }
+}
+
+fn candidate_window_position(
+    anchor: ScreenRect,
+    work_area: CandidateWorkArea,
+    size: PhysicalSize<u32>,
+    scale_factor: f64,
+) -> PhysicalPosition<i32> {
+    let width = size.width.min(work_area.width()).max(1);
+    let height = size.height.min(work_area.height()).max(1);
+    let x_padding = (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale_factor).round() as i64;
+    let top_padding =
+        (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale_factor).round() as i64;
+    let bottom_padding =
+        (f64::from(CANDIDATE_SHADOW_PADDING_BOTTOM_PX) * scale_factor).round() as i64;
+    let area_left = i64::from(work_area.left);
+    let area_top = i64::from(work_area.top);
+    let area_right = i64::from(work_area.right);
+    let area_bottom = i64::from(work_area.bottom);
+    let width = i64::from(width);
+    let height = i64::from(height);
+
+    let below_x = i64::from(anchor.left) - x_padding;
+    let shifted_left_x = i64::from(anchor.right) + x_padding - width;
+    let fits_horizontally = |x: i64| x >= area_left && x + width <= area_right;
+    let desired_x = if fits_horizontally(below_x) {
+        below_x
+    } else if fits_horizontally(shifted_left_x) {
+        shifted_left_x
+    } else {
+        below_x
+    };
+    let x = desired_x.clamp(area_left, (area_right - width).max(area_left));
+
+    let below_y = i64::from(anchor.bottom) - top_padding;
+    let above_y = i64::from(anchor.top) + bottom_padding - height;
+    let fits_vertically = |y: i64| y >= area_top && y + height <= area_bottom;
+    let desired_y = if fits_vertically(below_y) {
+        below_y
+    } else if fits_vertically(above_y) {
+        above_y
+    } else {
+        let room_below = (area_bottom - below_y).clamp(0, height);
+        let room_above = (i64::from(anchor.top) - area_top).clamp(0, height);
+        if room_above > room_below {
+            above_y
+        } else {
+            below_y
+        }
+    };
+    let y = desired_y.clamp(area_top, (area_bottom - height).max(area_top));
+    PhysicalPosition::new(x as i32, y as i32)
+}
+
+fn candidate_physical_size(
+    width: u32,
+    height: u32,
+    display: CandidateDisplay,
+) -> PhysicalSize<u32> {
+    let limits = candidate_window_limits_for_display(display);
+    let width = candidate_window_width(width, limits.max_window_width);
+    let height = candidate_window_height(height, limits.max_window_height);
+    PhysicalSize::new(
+        ((f64::from(width) * display.scale_factor).round() as u32)
+            .min(display.work_area.width())
+            .max(1),
+        ((f64::from(height) * display.scale_factor).round() as u32)
+            .min(display.work_area.height())
+            .max(1),
+    )
+}
+
+fn apply_candidate_window_geometry(
+    window: &WebviewWindow,
+    display: CandidateDisplay,
+    requested_size: PhysicalSize<u32>,
+) -> Result<(), UiError> {
+    let maximum = PhysicalSize::new(
+        display.work_area.width().max(1),
+        display.work_area.height().max(1),
+    );
+    let target = PhysicalSize::new(
+        requested_size.width.min(maximum.width).max(1),
+        requested_size.height.min(maximum.height).max(1),
+    );
+    let current = window.outer_size().unwrap_or(target);
+    let safe_current = PhysicalSize::new(
+        current.width.min(maximum.width).max(1),
+        current.height.min(maximum.height).max(1),
+    );
+    if current.width != safe_current.width || current.height != safe_current.height {
+        window
+            .set_size(safe_current)
+            .map_err(|_| UiError::new("candidate_resize_failed"))?;
+    }
+    let intermediate = PhysicalSize::new(
+        safe_current.width.max(target.width),
+        safe_current.height.max(target.height),
+    );
+    let intermediate_position = candidate_window_position(
+        display.anchor,
+        display.work_area,
+        intermediate,
+        display.scale_factor,
+    );
+    window
+        .set_position(Position::Physical(intermediate_position))
+        .map_err(|_| UiError::new("candidate_position_failed"))?;
+    window
+        .set_size(target)
+        .map_err(|_| UiError::new("candidate_resize_failed"))?;
+    let final_position = candidate_window_position(
+        display.anchor,
+        display.work_area,
+        target,
+        display.scale_factor,
+    );
+    window
+        .set_position(Position::Physical(final_position))
+        .map_err(|_| UiError::new("candidate_position_failed"))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1393,29 +1673,50 @@ fn get_candidate_snapshot(
         .map_err(|_| UiError::new("state_lock"))
 }
 
+fn current_candidate_snapshot(state: &CandidateState) -> Result<Option<CandidateSnapshot>, UiError> {
+    let routing = state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    Ok(routing.snapshot().cloned())
+}
+
+#[tauri::command]
+fn candidate_window_limits(
+    app: AppHandle,
+    state: State<'_, CandidateState>,
+    anchor: ScreenRect,
+) -> Result<CandidateWindowLimits, UiError> {
+    let window = app
+        .get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
+    let snapshot = current_candidate_snapshot(&state)?
+        .filter(|snapshot| snapshot.visible && snapshot.anchor == anchor)
+        .ok_or_else(|| UiError::new("candidate_anchor_stale"))?;
+    let display = candidate_display(&window, snapshot.anchor)?;
+    Ok(candidate_window_limits_for_display(display))
+}
+
 #[tauri::command]
 fn candidate_content_size(
     app: AppHandle,
-    metrics: State<'_, CandidateWindowMetrics>,
+    state: State<'_, CandidateState>,
+    anchor: ScreenRect,
     width: u32,
     height: u32,
 ) -> Result<(), UiError> {
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    let width = candidate_window_width(width);
-    let requested_height = candidate_window_height(height);
-    let height = *metrics
-        .0
-        .lock()
-        .map_err(|_| UiError::new("candidate_metrics_lock"))?
-        .get_or_insert(requested_height);
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let physical_width = (f64::from(width) * scale).round() as u32;
-    let physical_height = (f64::from(height) * scale).round() as u32;
-    window
-        .set_size(PhysicalSize::new(physical_width, physical_height))
-        .map_err(|_| UiError::new("candidate_resize_failed"))
+    let Some(snapshot) = current_candidate_snapshot(&state)?
+        .filter(|snapshot| snapshot.visible && snapshot.anchor == anchor)
+    else {
+        return Ok(());
+    };
+    let display = candidate_display(&window, snapshot.anchor)?;
+    let size = candidate_physical_size(width, height, display);
+    apply_candidate_window_geometry(&window, display, size)?;
+    set_candidate_window_visible(&window, true).map_err(|_| UiError::new("candidate_show_failed"))
 }
 
 #[tauri::command]
@@ -1571,24 +1872,11 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
     }
 }
 fn position_window(window: &WebviewWindow, anchor: ScreenRect) -> Result<(), UiError> {
-    let (x, y) = if anchor.right > anchor.left || anchor.bottom > anchor.top {
-        (anchor.left, anchor.bottom)
-    } else {
-        window
-            .cursor_position()
-            .map(|position| (position.x.round() as i32, position.y.round() as i32 + 20))
-            .unwrap_or((anchor.left, anchor.bottom))
-    };
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let x_padding = (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale).round() as i32;
-    let y_padding = (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale).round() as i32;
-    window
-        .set_position(Position::Physical(PhysicalPosition::new(
-            x - x_padding,
-            y - y_padding,
-        )))
-        .map_err(|_| UiError::new("candidate_position_failed"))?;
-    Ok(())
+    let display = candidate_display(window, anchor)?;
+    let current = window.outer_size().unwrap_or_else(|_| {
+        candidate_physical_size(520, CANDIDATE_WINDOW_MIN_HEIGHT_PX, display)
+    });
+    apply_candidate_window_geometry(window, display, current)
 }
 
 fn set_candidate_snapshot_inner(
@@ -1648,10 +1936,7 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
         .map_err(|_| UiError::new("snapshot_emit_failed"))?;
     // Visibility is an explicit surface instruction. Empty candidate pages
     // remain visible while the composition is active.
-    if snapshot.visible {
-        set_candidate_window_visible(&window, true)
-            .map_err(|_| UiError::new("candidate_show_failed"))?;
-    } else {
+    if !snapshot.visible {
         // Ended views may carry an empty screen anchor. Keep the original
         // event-before-hide order while avoiding any relocation of the window.
         set_candidate_window_visible(&window, false)
@@ -1671,10 +1956,10 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(CandidateState::default())
-        .manage(CandidateWindowMetrics::default())
         .manage(SettingsStateStore::default())
         .invoke_handler(tauri::generate_handler![
             get_candidate_snapshot,
+            candidate_window_limits,
             candidate_content_size,
             candidate_action,
             candidate_viewport,
@@ -1728,10 +2013,6 @@ fn main() {
                 }
             }
             if preview_mode {
-                if let Some(window) = app.get_webview_window("candidate") {
-                    window.show()?;
-                    window.set_focus()?;
-                }
                 let preview_app = app.handle().clone();
                 let preview_state = state.clone();
                 tauri::async_runtime::spawn(async move {
@@ -1772,19 +2053,6 @@ fn main() {
                             ],
                         };
                         let _ = set_candidate_snapshot_inner(&main_app, &preview_state, preview);
-                        if let Some(window) = main_app.get_webview_window("candidate") {
-                            let scale = window.scale_factor().unwrap_or(1.0);
-                            let x_padding =
-                                (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale).round() as i32;
-                            let y_padding =
-                                (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale).round() as i32;
-                            let _ = window.set_position(Position::Physical(PhysicalPosition::new(
-                                100 - x_padding,
-                                100 - y_padding,
-                            )));
-                            let _ = window.show();
-                            let _ = window.set_focus();
-                        }
                     });
                 });
             } else if let Some(window) = app.get_webview_window("candidate") {

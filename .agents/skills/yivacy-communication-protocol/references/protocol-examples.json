@@ -851,6 +851,37 @@
       }
     },
     {
+      "name": "candidate_window_limits",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "anchor": {
+          "left": 320,
+          "top": 240,
+          "right": 360,
+          "bottom": 272
+        }
+      },
+      "result": {
+        "maxWindowWidth": 1280,
+        "maxWindowHeight": 800
+      }
+    },
+    {
+      "name": "candidate_content_size",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "anchor": {
+          "left": 320,
+          "top": 240,
+          "right": 360,
+          "bottom": 272
+        },
+        "width": 520,
+        "height": 92
+      },
+      "result": null
+    },
+    {
       "name": "candidate_action",
       "direction": "WebView invoke -> Rust",
       "arguments": {

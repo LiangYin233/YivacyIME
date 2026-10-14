@@ -21,6 +21,12 @@ export type CandidateSnapshot = {
   candidates: CandidateItem[];
 };
 
+/** Maximum candidate window dimensions allowed by the anchor display's work area. */
+export type CandidateWindowLimits = {
+  maxWindowWidth: number;
+  maxWindowHeight: number;
+};
+
 /** One navigation key the bridge forwards; the window owns the page breaks. */
 export type CandidateNav = { move: { delta: number } } | { page: { delta: number } };
 

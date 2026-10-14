@@ -16,22 +16,21 @@ export function UserPage() {
       </section>
       <section className="panel table-panel">
         <div className="table-toolbar">
-          <div className="table-summary"><strong>最近使用</strong><span>按提交次数排序</span></div>
+          <div className="table-summary"><strong>学习记录</strong><span>显示累计提交次数</span></div>
           <button className="text-danger" id="user-clear" onClick={() => void clearUserData()}>清空用户词条</button>
         </div>
         <div className="user-table-wrap">
           <table>
-            <thead><tr><th>词条</th><th>编码</th><th>使用次数</th><th>最近使用</th><th></th></tr></thead>
+            <thead><tr><th>词条</th><th>编码</th><th>使用次数</th><th></th></tr></thead>
             <tbody>
               {entries.length === 0 ? (
-                <tr><td colSpan={5} className="empty-state">还没有学习词条</td></tr>
+                <tr><td colSpan={4} className="empty-state">还没有学习词条</td></tr>
               ) : (
                 entries.map((entry) => (
                   <tr key={entry.id}>
                     <td><strong>{entry.text}</strong></td>
                     <td><code>{entry.code}</code></td>
                     <td>{entry.frequency}</td>
-                    <td>{entry.updated}</td>
                     <td>
                       <button
                         className="row-menu"

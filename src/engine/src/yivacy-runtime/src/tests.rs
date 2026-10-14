@@ -354,7 +354,6 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
         assert_eq!(session.snapshot(), &snapshot);
         assert_eq!(session.input, input);
         assert_eq!(session.next_candidate_id, next_id);
-        assert_eq!(session.timestamp_bucket, 0);
         assert!(sink.0.lock().unwrap().is_empty());
     };
 
@@ -721,7 +720,7 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
             true
         }
 
-        fn rank_bonus_q16(&self, code: &str, text: &str, _timestamp_bucket: i64) -> i32 {
+        fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
             if code == "de" && text == "第二" {
                 1_000_000
             } else {
@@ -803,7 +802,7 @@ fn canonical_spellings_keep_learning_from_legacy_aliases() {
             true
         }
 
-        fn rank_bonus_q16(&self, code: &str, text: &str, _timestamp_bucket: i64) -> i32 {
+        fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
             if code == "lue" && text == "略" {
                 4_096
             } else {
@@ -1032,26 +1031,6 @@ fn learning_sink_receives_only_successful_commit_events() {
 }
 
 #[test]
-fn learning_event_uses_key_timestamp_bucket() {
-    let sink = Arc::new(RecordingSink::default());
-    let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
-    for (index, key) in "shu".chars().enumerate() {
-        let stroke = KeyStroke {
-            unicode: Some(key),
-            timestamp_ms: 120_000 + (index as u64 * 10),
-            ..KeyStroke::default()
-        };
-        session
-            .handle(Action::Key(stroke))
-            .expect("key should be accepted");
-    }
-    session.handle(Action::Commit).expect("commit should work");
-    let events = sink.0.lock().expect("sink lock should work");
-    assert_eq!(events[0].timestamp_bucket, 2);
-}
-
-#[test]
 fn learning_event_combines_partial_selection_and_final_decoded_path() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([
@@ -1165,10 +1144,7 @@ impl LearningSink for ContextRankingSink {
         true
     }
 
-    fn context_score_snapshot(
-        &self,
-        _timestamp_bucket: i64,
-    ) -> Option<Arc<dyn ContextScoreSnapshot>> {
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
         Some(Arc::new(FixedContextScore))
     }
 }
@@ -1217,7 +1193,7 @@ fn learning_bonus_reorders_equal_code_candidates() {
             true
         }
 
-        fn rank_bonus_q16(&self, _code: &str, text: &str, _timestamp_bucket: i64) -> i32 {
+        fn rank_bonus_q16(&self, _code: &str, text: &str) -> i32 {
             if text == "书" {
                 4_096
             } else {

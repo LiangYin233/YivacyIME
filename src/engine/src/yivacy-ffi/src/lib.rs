@@ -74,8 +74,6 @@ pub struct YivacyAction {
     pub modifiers: u16,
     /// Unicode scalar for a key action; zero represents no text scalar.
     pub unicode_scalar: u32,
-    /// Monotonic platform timestamp in milliseconds.
-    pub timestamp_ms: u64,
     /// Signed cursor delta for `MOVE_CURSOR`.
     pub delta: i32,
     /// Reserved for future compatible extension; must be zero.
@@ -97,7 +95,6 @@ impl YivacyAction {
                 virtual_key: self.virtual_key,
                 unicode,
                 modifiers: Modifiers(self.modifiers),
-                timestamp_ms: self.timestamp_ms,
             })
         };
         match self.kind {

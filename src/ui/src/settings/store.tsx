@@ -193,7 +193,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [update]);
 
   const exportUserData = useCallback(async () => {
-    const payload = JSON.stringify({ format_version: 1, schema_version: 1, entries: settings.user_entries.map(({ code, text, frequency, updated }) => ({ code, text, frequency, last_used: Math.floor(Date.parse(updated) / 60_000) || 0, source: "dictionary" })), context_unigrams: [], context_bigrams: [] }, null, 2);
+    const payload = JSON.stringify({ format_version: 2, schema_version: 2, event_sequence: 0, entries: settings.user_entries.map(({ code, text, frequency }) => ({ code, text, frequency, last_sequence: 0, source: "dictionary" })), context_unigrams: [], context_bigrams: [] }, null, 2);
     downloadJson("yivacy-user-data.json", payload);
     showToast("用户数据已导出");
   }, [settings.user_entries, showToast]);

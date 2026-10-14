@@ -16,12 +16,12 @@ use std::time::Duration;
 use yivacy_types::{CandidateSource, ContextScoreSnapshot, ErrorCode, LearningSink, YivacyError};
 pub use yivacy_types::{LearningEvent, LearningToken};
 
-const SCHEMA_VERSION: i32 = 1;
-pub const USER_DATA_FORMAT_VERSION: u16 = 1;
+const SCHEMA_VERSION: i32 = 2;
+pub const USER_DATA_FORMAT_VERSION: u16 = 2;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_IMPORTED_ENTRIES: usize = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
-const CONTEXT_HALF_LIFE_BUCKETS: i64 = 1_440;
+const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
 const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
 
 /// A versioned, explicit user-data export. Export is opt-in and may contain
@@ -31,6 +31,7 @@ const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
 pub struct UserDataExport {
     pub format_version: u16,
     pub schema_version: i32,
+    pub event_sequence: i64,
     pub entries: Vec<UserDataEntry>,
     pub context_unigrams: Vec<UserContextUnigram>,
     pub context_bigrams: Vec<UserContextBigram>,
@@ -43,7 +44,7 @@ pub struct UserDataEntry {
     pub code: String,
     pub text: String,
     pub frequency: i64,
-    pub last_used: i64,
+    pub last_sequence: i64,
     pub source: CandidateSource,
 }
 
@@ -53,7 +54,7 @@ pub struct UserDataEntry {
 pub struct UserContextUnigram {
     pub word: String,
     pub frequency: i64,
-    pub last_used: i64,
+    pub last_sequence: i64,
 }
 
 /// One persisted adjacent-word transition used by the contextual ranker.
@@ -63,12 +64,13 @@ pub struct UserContextBigram {
     pub previous_word: String,
     pub next_word: String,
     pub frequency: i64,
-    pub last_used: i64,
+    pub last_sequence: i64,
 }
 
 impl UserDataExport {
     fn validate(&self) -> Result<(), YivacyError> {
         if (self.format_version, self.schema_version) != (USER_DATA_FORMAT_VERSION, SCHEMA_VERSION)
+            || self.event_sequence < 0
             || self.entries.len() > MAX_IMPORTED_ENTRIES
             || self.context_unigrams.len() > MAX_CONTEXT_ENTRIES
             || self.context_bigrams.len() > MAX_CONTEXT_ENTRIES
@@ -88,6 +90,7 @@ impl UserDataExport {
                 || entry.text.is_empty()
                 || entry.text.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
+                || !(0..=self.event_sequence).contains(&entry.last_sequence)
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
@@ -101,6 +104,7 @@ impl UserDataExport {
             if entry.word.is_empty()
                 || entry.word.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
+                || !(0..=self.event_sequence).contains(&entry.last_sequence)
                 || !unigram_keys.insert(&entry.word)
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -113,6 +117,7 @@ impl UserDataExport {
                 || entry.next_word.is_empty()
                 || entry.next_word.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
+                || !(0..=self.event_sequence).contains(&entry.last_sequence)
                 || !bigram_keys.insert((&entry.previous_word, &entry.next_word))
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -125,6 +130,7 @@ impl UserDataExport {
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UserOverlay {
+    event_sequence: i64,
     counts: BTreeMap<(String, String), OverlayEntry>,
     context_unigrams: BTreeMap<String, ContextCount>,
     context_bigrams: BTreeMap<(String, String), ContextCount>,
@@ -133,21 +139,21 @@ pub struct UserOverlay {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct OverlayEntry {
     frequency: i64,
-    last_used: i64,
+    last_sequence: i64,
     source: CandidateSource,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct ContextCount {
     frequency: i64,
-    last_used: i64,
+    last_sequence: i64,
 }
 
 impl Default for OverlayEntry {
     fn default() -> Self {
         Self {
             frequency: 0,
-            last_used: 0,
+            last_sequence: 0,
             source: CandidateSource::Dictionary,
         }
     }
@@ -155,10 +161,12 @@ impl Default for OverlayEntry {
 
 impl UserOverlay {
     pub fn increment(&mut self, event: &LearningEvent) {
+        self.event_sequence = self.event_sequence.saturating_add(1);
+        let sequence = self.event_sequence;
         let key = (event.code.clone(), event.text.clone());
         let count = self.counts.entry(key).or_default();
         count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
-        count.last_used = event.timestamp_bucket;
+        count.last_sequence = sequence;
         count.source = event.source;
 
         let tokens: Vec<_> = event
@@ -173,17 +181,13 @@ impl UserOverlay {
             .take(32)
             .collect();
         for token in &tokens {
-            increment_context_count(
-                &mut self.context_unigrams,
-                token.text.clone(),
-                event.timestamp_bucket,
-            );
+            increment_context_count(&mut self.context_unigrams, token.text.clone(), sequence);
         }
         for pair in tokens.windows(2) {
             increment_context_count(
                 &mut self.context_bigrams,
                 (pair[0].text.clone(), pair[1].text.clone()),
-                event.timestamp_bucket,
+                sequence,
             );
         }
     }
@@ -194,24 +198,12 @@ impl UserOverlay {
             .map_or(0, |entry| entry.frequency)
     }
 
-    /// Returns a deterministic exponentially decayed frequency for ranking.
-    /// The query is outside the input callback and therefore may use floating
-    /// point arithmetic; persisted values remain integer counts.
-    pub fn decayed_frequency(
-        &self,
-        code: &str,
-        text: &str,
-        now_bucket: i64,
-        half_life_buckets: i64,
-    ) -> f64 {
+    /// Returns the frequency weighted by later accepted learning events.
+    pub fn ranked_frequency(&self, code: &str, text: &str) -> f64 {
         let Some(entry) = self.counts.get(&(code.to_owned(), text.to_owned())) else {
             return 0.0;
         };
-        if half_life_buckets <= 0 || now_bucket <= entry.last_used {
-            return entry.frequency as f64;
-        }
-        let elapsed = (now_bucket - entry.last_used) as f64;
-        (entry.frequency as f64) * 2.0_f64.powf(-elapsed / half_life_buckets as f64)
+        event_weighted_count(entry.frequency, entry.last_sequence, self.event_sequence)
     }
 
     pub fn len(&self) -> usize {
@@ -231,7 +223,7 @@ impl UserOverlay {
                 code: code.clone(),
                 text: text.clone(),
                 frequency: entry.frequency,
-                last_used: entry.last_used,
+                last_sequence: entry.last_sequence,
                 source: entry.source,
             })
             .collect()
@@ -243,7 +235,7 @@ impl UserOverlay {
             .map(|(word, count)| UserContextUnigram {
                 word: word.clone(),
                 frequency: count.frequency,
-                last_used: count.last_used,
+                last_sequence: count.last_sequence,
             })
             .collect()
     }
@@ -255,19 +247,19 @@ impl UserOverlay {
                 previous_word: previous_word.clone(),
                 next_word: next_word.clone(),
                 frequency: count.frequency,
-                last_used: count.last_used,
+                last_sequence: count.last_sequence,
             })
             .collect()
     }
 
-    fn context_snapshot(&self, now_bucket: i64) -> UserContextSnapshot {
+    fn context_snapshot(&self) -> UserContextSnapshot {
         let unigram: BTreeMap<_, _> = self
             .context_unigrams
             .iter()
             .map(|(word, count)| {
                 (
                     word.clone(),
-                    decayed_count(count.frequency, count.last_used, now_bucket),
+                    event_weighted_count(count.frequency, count.last_sequence, self.event_sequence),
                 )
             })
             .collect();
@@ -275,7 +267,7 @@ impl UserOverlay {
         for ((previous, next), count) in &self.context_bigrams {
             bigram.entry(previous.clone()).or_default().insert(
                 next.clone(),
-                decayed_count(count.frequency, count.last_used, now_bucket),
+                event_weighted_count(count.frequency, count.last_sequence, self.event_sequence),
             );
         }
         let mut outgoing = BTreeMap::<String, f64>::new();
@@ -292,31 +284,28 @@ impl UserOverlay {
     }
 
     fn clear(&mut self) {
+        self.event_sequence = 0;
         self.counts.clear();
         self.context_unigrams.clear();
         self.context_bigrams.clear();
     }
 }
 
-fn increment_context_count<K: Ord>(
-    counts: &mut BTreeMap<K, ContextCount>,
-    key: K,
-    timestamp_bucket: i64,
-) {
+fn increment_context_count<K: Ord>(counts: &mut BTreeMap<K, ContextCount>, key: K, sequence: i64) {
     if !counts.contains_key(&key) && counts.len() >= MAX_CONTEXT_ENTRIES {
         return;
     }
     let count = counts.entry(key).or_default();
     count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
-    count.last_used = timestamp_bucket;
+    count.last_sequence = sequence;
 }
 
-fn decayed_count(frequency: i64, last_used: i64, now_bucket: i64) -> f64 {
-    if now_bucket <= last_used {
+fn event_weighted_count(frequency: i64, last_sequence: i64, current_sequence: i64) -> f64 {
+    if current_sequence <= last_sequence {
         return frequency.max(0) as f64;
     }
-    let elapsed = now_bucket.saturating_sub(last_used) as f64;
-    (frequency.max(0) as f64) * 2.0_f64.powf(-elapsed / CONTEXT_HALF_LIFE_BUCKETS as f64)
+    let elapsed = current_sequence.saturating_sub(last_sequence) as f64;
+    (frequency.max(0) as f64) * 2.0_f64.powf(-elapsed / LEARNING_HALF_LIFE_EVENTS as f64)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -354,7 +343,7 @@ impl ContextScoreSnapshot for UserContextSnapshot {
     }
 }
 
-type ContextSnapshotCache = Arc<Mutex<Option<(i64, Arc<UserContextSnapshot>)>>>;
+type ContextSnapshotCache = Arc<Mutex<Option<Arc<UserContextSnapshot>>>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueStats {
@@ -435,29 +424,23 @@ impl LearningSink for LearningSinkAdapter {
         enqueue_learning_event(&self.sender, &self.stats, event)
     }
 
-    fn rank_bonus_q16(&self, code: &str, text: &str, timestamp_bucket: i64) -> i32 {
+    fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
         let Ok(overlay) = self.overlay.try_read() else {
             return 0;
         };
-        let decayed = overlay.decayed_frequency(code, text, timestamp_bucket, 1_440);
-        (decayed * 4_096.0).round().clamp(0.0, i32::MAX as f64) as i32
+        let weighted = overlay.ranked_frequency(code, text);
+        (weighted * 4_096.0).round().clamp(0.0, i32::MAX as f64) as i32
     }
 
-    fn context_score_snapshot(
-        &self,
-        timestamp_bucket: i64,
-    ) -> Option<Arc<dyn ContextScoreSnapshot>> {
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
         let mut cache = self.context_cache.try_lock().ok()?;
-        if let Some((cached_bucket, snapshot)) = cache.as_ref() {
-            if *cached_bucket == timestamp_bucket {
-                let cached_snapshot = Arc::clone(snapshot);
-                let snapshot: Arc<dyn ContextScoreSnapshot> = cached_snapshot;
-                return Some(snapshot);
-            }
+        if let Some(snapshot) = cache.as_ref() {
+            let snapshot: Arc<dyn ContextScoreSnapshot> = snapshot.clone();
+            return Some(snapshot);
         }
         let overlay = self.overlay.try_read().ok()?;
-        let snapshot = Arc::new(overlay.context_snapshot(timestamp_bucket));
-        *cache = Some((timestamp_bucket, Arc::clone(&snapshot)));
+        let snapshot = Arc::new(overlay.context_snapshot());
+        *cache = Some(Arc::clone(&snapshot));
         Some(snapshot)
     }
 }
@@ -544,6 +527,7 @@ impl LearningStore {
         let export = UserDataExport {
             format_version: USER_DATA_FORMAT_VERSION,
             schema_version: SCHEMA_VERSION,
+            event_sequence: overlay.event_sequence,
             entries: overlay.to_entries(),
             context_unigrams: overlay.to_context_unigrams(),
             context_bigrams: overlay.to_context_bigrams(),
@@ -637,18 +621,20 @@ fn writer_loop(
     while let Ok(message) = receiver.recv() {
         match message {
             WriterMessage::Event(event) => {
-                {
+                let event_sequence = {
                     let mut context_cache = context_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Ok(mut current) = overlay.write() {
-                        current.increment(&event);
-                        *context_cache = None;
-                    }
-                }
+                    let mut current = overlay
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    current.increment(&event);
+                    *context_cache = None;
+                    current.event_sequence
+                };
                 let mut retry_delay = Duration::from_millis(20);
                 loop {
-                    match write_event(&mut connection, &event) {
+                    match write_event(&mut connection, &event, event_sequence) {
                         Ok(()) => {
                             available.store(true, Ordering::Release);
                             stats.persisted.fetch_add(1, Ordering::Relaxed);
@@ -777,16 +763,21 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS user_entry (\
                code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
-               last_used INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(code, text)\
+               last_sequence INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(code, text)\
              );\
              CREATE TABLE IF NOT EXISTS user_context_unigram (\
-               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_used INTEGER NOT NULL\
+               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL\
              );\
              CREATE TABLE IF NOT EXISTS user_context_bigram (\
                previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
-               frequency INTEGER NOT NULL, last_used INTEGER NOT NULL,\
+               frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL,\
                PRIMARY KEY(previous_word, next_word)\
-             );",
+             );\
+             CREATE TABLE IF NOT EXISTS learning_state (\
+               singleton INTEGER PRIMARY KEY CHECK(singleton = 1),\
+               event_sequence INTEGER NOT NULL\
+             );\
+             INSERT OR IGNORE INTO learning_state(singleton, event_sequence) VALUES (1, 0);",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))
 }
@@ -796,6 +787,7 @@ fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
     Ok(overlay_from_export(&UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
         schema_version: SCHEMA_VERSION,
+        event_sequence: read_event_sequence(&connection)?,
         entries: read_entries(&connection)?,
         context_unigrams: read_context_unigrams(&connection)?,
         context_bigrams: read_context_bigrams(&connection)?,
@@ -805,7 +797,7 @@ fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
     let mut statement = connection
         .prepare(
-            "SELECT code, text, frequency, last_used, source FROM user_entry ORDER BY code, text",
+            "SELECT code, text, frequency, last_sequence, source FROM user_entry ORDER BY code, text",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
@@ -819,7 +811,7 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 code: row.get(0)?,
                 text: row.get(1)?,
                 frequency: row.get(2)?,
-                last_used: row.get(3)?,
+                last_sequence: row.get(3)?,
                 source,
             })
         })
@@ -830,14 +822,14 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
 
 fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT word, frequency, last_used FROM user_context_unigram ORDER BY word")
+        .prepare("SELECT word, frequency, last_sequence FROM user_context_unigram ORDER BY word")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
             Ok(UserContextUnigram {
                 word: row.get(0)?,
                 frequency: row.get(1)?,
-                last_used: row.get(2)?,
+                last_sequence: row.get(2)?,
             })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -847,7 +839,7 @@ fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigr
 
 fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT previous_word, next_word, frequency, last_used FROM user_context_bigram ORDER BY previous_word, next_word")
+        .prepare("SELECT previous_word, next_word, frequency, last_sequence FROM user_context_bigram ORDER BY previous_word, next_word")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
@@ -855,7 +847,7 @@ fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram
                 previous_word: row.get(0)?,
                 next_word: row.get(1)?,
                 frequency: row.get(2)?,
-                last_used: row.get(3)?,
+                last_sequence: row.get(3)?,
             })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -863,14 +855,27 @@ fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram
         .collect()
 }
 
+fn read_event_sequence(connection: &Connection) -> Result<i64, YivacyError> {
+    connection
+        .query_row(
+            "SELECT event_sequence FROM learning_state WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| YivacyError::new(ErrorCode::Io))
+}
+
 fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
-    let mut overlay = UserOverlay::default();
+    let mut overlay = UserOverlay {
+        event_sequence: export.event_sequence,
+        ..UserOverlay::default()
+    };
     for entry in &export.entries {
         overlay.counts.insert(
             (entry.code.clone(), entry.text.clone()),
             OverlayEntry {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                last_used: entry.last_used,
+                last_sequence: entry.last_sequence,
                 source: entry.source,
             },
         );
@@ -880,7 +885,7 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
             entry.word.clone(),
             ContextCount {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                last_used: entry.last_used,
+                last_sequence: entry.last_sequence,
             },
         );
     }
@@ -889,7 +894,7 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
             (entry.previous_word.clone(), entry.next_word.clone()),
             ContextCount {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                last_used: entry.last_used,
+                last_sequence: entry.last_sequence,
             },
         );
     }
@@ -912,12 +917,12 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     for entry in &export.entries {
         transaction
             .execute(
-                "INSERT INTO user_entry(code, text, frequency, last_used, source) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO user_entry(code, text, frequency, last_sequence, source) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     entry.code,
                     entry.text,
                     entry.frequency,
-                    entry.last_used,
+                    entry.last_sequence,
                     source_value(entry.source),
                 ],
             )
@@ -926,24 +931,30 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     for entry in &export.context_unigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_unigram(word, frequency, last_used) VALUES (?1, ?2, ?3)",
-                params![entry.word, entry.frequency, entry.last_used],
+                "INSERT INTO user_context_unigram(word, frequency, last_sequence) VALUES (?1, ?2, ?3)",
+                params![entry.word, entry.frequency, entry.last_sequence],
             )
             .map_err(map_io)?;
     }
     for entry in &export.context_bigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_used) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_sequence) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     entry.previous_word,
                     entry.next_word,
                     entry.frequency,
-                    entry.last_used,
+                    entry.last_sequence,
                 ],
             )
             .map_err(map_io)?;
     }
+    transaction
+        .execute(
+            "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
+            params![export.event_sequence],
+        )
+        .map_err(map_io)?;
     transaction.commit().map_err(map_io)
 }
 
@@ -955,6 +966,12 @@ fn clear_user_rows(connection: &mut Connection) -> Result<(), YivacyError> {
         let statement = format!("DELETE FROM {table}");
         transaction.execute(&statement, []).map_err(map_io)?;
     }
+    transaction
+        .execute(
+            "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
+            [],
+        )
+        .map_err(map_io)?;
     transaction.commit().map_err(map_io)
 }
 
@@ -965,20 +982,24 @@ fn source_value(source: CandidateSource) -> i64 {
     }
 }
 
-fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(), YivacyError> {
+fn write_event(
+    connection: &mut Connection,
+    event: &LearningEvent,
+    event_sequence: i64,
+) -> Result<(), YivacyError> {
     let source = source_value(event.source);
     let transaction = connection.transaction().map_err(map_io)?;
     transaction
         .execute(
-            "INSERT INTO user_entry(code, text, frequency, last_used, source) \
+            "INSERT INTO user_entry(code, text, frequency, last_sequence, source) \
              VALUES (?1, ?2, 1, ?3, ?4) \
              ON CONFLICT(code, text) DO UPDATE SET \
                frequency = MIN(frequency + 1, ?5), \
-               last_used = excluded.last_used, source = excluded.source",
+               last_sequence = excluded.last_sequence, source = excluded.source",
             params![
                 event.code,
                 event.text,
-                event.timestamp_bucket,
+                event_sequence,
                 source,
                 DEFAULT_COUNT_LIMIT
             ],
@@ -996,23 +1017,24 @@ fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(),
         .take(32)
         .collect();
     for token in &tokens {
-        write_context_unigram(&transaction, &token.text, event.timestamp_bucket)?;
+        write_context_unigram(&transaction, &token.text, event_sequence)?;
     }
     for pair in tokens.windows(2) {
-        write_context_bigram(
-            &transaction,
-            &pair[0].text,
-            &pair[1].text,
-            event.timestamp_bucket,
-        )?;
+        write_context_bigram(&transaction, &pair[0].text, &pair[1].text, event_sequence)?;
     }
+    transaction
+        .execute(
+            "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
+            params![event_sequence],
+        )
+        .map_err(map_io)?;
     transaction.commit().map_err(map_io)
 }
 
 fn write_context_unigram(
     transaction: &Transaction<'_>,
     word: &str,
-    timestamp_bucket: i64,
+    event_sequence: i64,
 ) -> Result<(), YivacyError> {
     let exists = transaction
         .query_row(
@@ -1035,11 +1057,11 @@ fn write_context_unigram(
     }
     transaction
         .execute(
-            "INSERT INTO user_context_unigram(word, frequency, last_used) \
+            "INSERT INTO user_context_unigram(word, frequency, last_sequence) \
              VALUES (?1, 1, ?2) \
              ON CONFLICT(word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?3), last_used = excluded.last_used",
-            params![word, timestamp_bucket, DEFAULT_COUNT_LIMIT],
+               frequency = MIN(frequency + 1, ?3), last_sequence = excluded.last_sequence",
+            params![word, event_sequence, DEFAULT_COUNT_LIMIT],
         )
         .map(|_| ())
         .map_err(map_io)
@@ -1049,7 +1071,7 @@ fn write_context_bigram(
     transaction: &Transaction<'_>,
     previous_word: &str,
     next_word: &str,
-    timestamp_bucket: i64,
+    event_sequence: i64,
 ) -> Result<(), YivacyError> {
     let exists = transaction
         .query_row(
@@ -1072,14 +1094,14 @@ fn write_context_bigram(
     }
     transaction
         .execute(
-            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_used) \
+            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_sequence) \
              VALUES (?1, ?2, 1, ?3) \
              ON CONFLICT(previous_word, next_word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?4), last_used = excluded.last_used",
+               frequency = MIN(frequency + 1, ?4), last_sequence = excluded.last_sequence",
             params![
                 previous_word,
                 next_word,
-                timestamp_bucket,
+                event_sequence,
                 DEFAULT_COUNT_LIMIT,
             ],
         )

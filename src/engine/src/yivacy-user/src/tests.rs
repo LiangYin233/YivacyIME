@@ -33,14 +33,12 @@ fn event() -> LearningEvent {
         code: "shu".to_owned(),
         text: "数".to_owned(),
         source: CandidateSource::Dictionary,
-        timestamp_bucket: 42,
         token_path: Vec::new(),
     }
 }
 
-fn event_with_path(tokens: &[(&str, &str)], timestamp_bucket: i64) -> LearningEvent {
+fn event_with_path(tokens: &[(&str, &str)]) -> LearningEvent {
     let mut event = event();
-    event.timestamp_bucket = timestamp_bucket;
     event.token_path = tokens
         .iter()
         .map(|(code, text)| LearningToken {
@@ -59,9 +57,44 @@ fn accepted_commits_are_reloaded_from_sqlite() {
     assert!(store.record(event()));
     store.flush().expect("writer should flush");
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    let exported: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("export should work"))
+            .expect("export should parse");
+    assert_eq!(exported.event_sequence, 1);
+    assert_eq!(exported.entries[0].last_sequence, 1);
     drop(store);
     let store = LearningStore::open(&path).expect("store should reopen");
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    let mut next_event = event();
+    next_event.text = "书".to_owned();
+    assert!(store.record(next_event));
+    store.flush().expect("next event should persist");
+    let exported: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("export should work"))
+            .expect("export should parse");
+    assert_eq!(exported.event_sequence, 2);
+    assert_eq!(
+        exported
+            .entries
+            .iter()
+            .find(|entry| entry.text == "数")
+            .expect("first learning row should remain")
+            .last_sequence,
+        1
+    );
+    assert_eq!(
+        exported
+            .entries
+            .iter()
+            .find(|entry| entry.text == "书")
+            .expect("second learning row should exist")
+            .last_sequence,
+        2
+    );
+    assert!(
+        store.overlay().ranked_frequency("shu", "数")
+            < store.overlay().ranked_frequency("shu", "书")
+    );
     drop(store);
     remove_database(&path);
 }
@@ -148,7 +181,7 @@ fn commit_conversion_copies_only_committed_text() {
         source: CandidateSource::Dictionary,
         candidate_id: 7,
     };
-    let event = LearningEvent::from_commit("shuru", &commit, 10);
+    let event = LearningEvent::from_commit("shuru", &commit);
     assert_eq!(event.text, "输入");
     assert_eq!(event.code, "shuru");
 }
@@ -157,7 +190,7 @@ fn commit_conversion_copies_only_committed_text() {
 fn clear_removes_all_full_pinyin_learning_rows() {
     let path = path("clear");
     let store = LearningStore::open(&path).expect("store should open");
-    store.record(event_with_path(&[("a", "甲"), ("b", "乙")], 42));
+    store.record(event_with_path(&[("a", "甲"), ("b", "乙")]));
     store.flush().expect("event should persist");
     store.clear().expect("user data should clear");
     assert_eq!(store.overlay().frequency("shu", "数"), 0);
@@ -185,11 +218,11 @@ fn runtime_sink_adapter_enqueues_without_store_lock_and_flushes() {
 }
 
 #[test]
-fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
+fn export_import_round_trip_is_v2_and_replaces_rows_transactionally() {
     let source_path = path("export-source");
     let target_path = path("export-target");
     let source = LearningStore::open(&source_path).expect("source should open");
-    let mut source_event = event_with_path(&[("jia", "甲"), ("yi", "乙")], 42);
+    let mut source_event = event_with_path(&[("jia", "甲"), ("yi", "乙")]);
     source_event.code = "jiayi".to_owned();
     source_event.text = "甲乙".to_owned();
     source.record(source_event);
@@ -197,7 +230,7 @@ fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
     assert_eq!(exported.format_version, USER_DATA_FORMAT_VERSION);
-    assert_eq!(exported.schema_version, 1);
+    assert_eq!(exported.schema_version, 2);
     assert_eq!(exported.entries.len(), 1);
     assert_eq!(exported.context_unigrams.len(), 2);
     assert_eq!(exported.context_bigrams.len(), 1);
@@ -208,7 +241,7 @@ fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
         .import_json(&bytes)
         .expect("import should replace rows");
     assert_eq!(target.overlay().frequency("shu", "数"), 0);
-    assert!(target.overlay().context_snapshot(42).score_q16("甲", "乙") > 0);
+    assert!(target.overlay().context_snapshot().score_q16("甲", "乙") > 0);
     drop(source);
     drop(target);
     remove_database(&source_path);
@@ -222,9 +255,10 @@ fn unsupported_export_shapes_and_versions_are_rejected_without_mutation() {
     store.record(event());
     store.flush().expect("baseline event should persist");
     let unknown_field = r#"{
-      "format_version": 1,
-      "schema_version": 1,
-      "entries": [{"code":"ci","text":"词","frequency":3,"last_used":42,"source":"dictionary","unexpected":true}],
+      "format_version": 2,
+      "schema_version": 2,
+      "event_sequence": 1,
+      "entries": [{"code":"ci","text":"词","frequency":3,"last_sequence":1,"source":"dictionary","unexpected":true}],
       "context_unigrams": [],
       "context_bigrams": []
     }"#.as_bytes();
@@ -237,7 +271,8 @@ fn unsupported_export_shapes_and_versions_are_rejected_without_mutation() {
     );
     let unsupported_version = r#"{
       "format_version": 2,
-      "schema_version": 2,
+      "schema_version": 999,
+      "event_sequence": 0,
       "entries": [],
       "context_unigrams": [],
       "context_bigrams": []
@@ -256,7 +291,7 @@ fn unsupported_export_shapes_and_versions_are_rejected_without_mutation() {
 }
 
 #[test]
-fn invalid_v1_import_is_rejected_without_mutating_existing_overlay() {
+fn invalid_version_import_is_rejected_without_mutating_existing_overlay() {
     let path = path("invalid-import");
     let store = LearningStore::open(&path).expect("store should open");
     store.record(event());
@@ -264,6 +299,7 @@ fn invalid_v1_import_is_rejected_without_mutating_existing_overlay() {
     let invalid = serde_json::to_vec(&UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
         schema_version: 999,
+        event_sequence: 0,
         entries: Vec::new(),
         context_unigrams: Vec::new(),
         context_bigrams: Vec::new(),
@@ -279,24 +315,28 @@ fn invalid_v1_import_is_rejected_without_mutating_existing_overlay() {
 }
 
 #[test]
-fn decay_uses_timestamp_buckets_and_half_life() {
+fn recency_decay_uses_learning_event_order() {
     let mut overlay = UserOverlay::default();
     overlay.increment(&event());
     overlay.increment(&event());
-    assert_eq!(overlay.decayed_frequency("shu", "数", 42, 10), 2.0);
-    let decayed = overlay.decayed_frequency("shu", "数", 52, 10);
+    assert_eq!(overlay.ranked_frequency("shu", "数"), 2.0);
+    overlay.event_sequence += super::LEARNING_HALF_LIFE_EVENTS;
+    let decayed = overlay.ranked_frequency("shu", "数");
     assert!((decayed - 1.0).abs() < 1e-9);
-    assert!((super::decayed_count(2, 42, 1_482) - 1.0).abs() < 1e-9);
+    assert!(
+        (super::event_weighted_count(2, 42, 42 + super::LEARNING_HALF_LIFE_EVENTS) - 1.0).abs()
+            < 1e-9
+    );
 }
 
 #[test]
 fn contextual_counts_use_add_one_smoothing() {
     let mut overlay = UserOverlay::default();
-    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")], 42));
-    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")], 42));
-    overlay.increment(&event_with_path(&[("c", "丙"), ("b", "乙")], 42));
+    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
+    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
+    overlay.increment(&event_with_path(&[("c", "丙"), ("b", "乙")]));
 
-    let snapshot = overlay.context_snapshot(42);
+    let snapshot = overlay.context_snapshot();
     assert!(snapshot.score_q16("甲", "乙") > 0);
     assert!(snapshot.score_q16("甲", "未见词") > 0);
     assert!(snapshot.score_q16("甲", "丙") < 0);
@@ -308,24 +348,25 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
     let path = path("context-cache");
     let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
     let first = adapter
-        .context_score_snapshot(42)
+        .context_score_snapshot()
         .expect("empty context snapshot should be available");
     let repeated = adapter
-        .context_score_snapshot(42)
+        .context_score_snapshot()
         .expect("cached context snapshot should be available");
     assert!(Arc::ptr_eq(&first, &repeated));
 
-    assert!(adapter.record(event_with_path(&[("jia", "甲"), ("yi", "乙")], 42)));
+    assert!(adapter.record(event_with_path(&[("jia", "甲"), ("yi", "乙")])));
     adapter.flush().expect("learning event should flush");
     let learned = adapter
-        .context_score_snapshot(42)
+        .context_score_snapshot()
         .expect("updated context snapshot should be available");
     assert!(!Arc::ptr_eq(&first, &learned));
     assert!(learned.score_q16("甲", "乙") > 0);
 
     let empty_export = UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: 1,
+        schema_version: 2,
+        event_sequence: 0,
         entries: Vec::new(),
         context_unigrams: Vec::new(),
         context_bigrams: Vec::new(),
@@ -334,7 +375,7 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
         .import_json(&serde_json::to_vec(&empty_export).expect("empty export should serialize"))
         .expect("import should clear learned context");
     let cleared = adapter
-        .context_score_snapshot(42)
+        .context_score_snapshot()
         .expect("cleared context snapshot should be available");
     assert!(!Arc::ptr_eq(&learned, &cleared));
     assert_eq!(cleared.score_q16("甲", "乙"), 0);
@@ -344,10 +385,10 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
-fn database_schema_is_v1_and_other_versions_are_rejected() {
-    let database_path = path("schema-v1");
-    let unsupported_path = path("schema-v2");
-    let store = LearningStore::open(&database_path).expect("fresh v1 database should open");
+fn database_schema_is_v2_and_other_versions_are_rejected() {
+    let database_path = path("schema-v2");
+    let unsupported_path = path("schema-v3");
+    let store = LearningStore::open(&database_path).expect("fresh v2 database should open");
     drop(store);
     let connection =
         rusqlite::Connection::open(&database_path).expect("database should remain openable");
@@ -358,7 +399,7 @@ fn database_schema_is_v1_and_other_versions_are_rejected() {
             |row| row.get(0),
         )
         .expect("schema version should be queryable");
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     drop(connection);
 
     {
@@ -367,7 +408,7 @@ fn database_schema_is_v1_and_other_versions_are_rejected() {
         connection
             .execute_batch(
                 "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
-                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 2);",
+                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 3);",
             )
             .expect("unsupported schema fixture should be created");
     }

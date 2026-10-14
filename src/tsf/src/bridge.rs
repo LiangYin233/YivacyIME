@@ -228,7 +228,6 @@ pub struct TsfKeyEvent {
     /// instead of starting a code composition.
     #[serde(default)]
     pub caps_lock: bool,
-    pub timestamp_ms: u64,
 }
 
 impl TsfKeyEvent {
@@ -242,7 +241,6 @@ impl TsfKeyEvent {
             unicode: Some(unicode),
             modifiers: KeyModifiers(0),
             caps_lock: false,
-            timestamp_ms: 0,
         }
     }
 }

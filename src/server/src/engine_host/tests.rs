@@ -808,7 +808,6 @@ fn routed_key_phase(
             caps_lock: false,
             unicode,
             modifiers,
-            timestamp_ms: 1,
         },
         phase,
         context: KeyContext {

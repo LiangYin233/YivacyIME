@@ -139,7 +139,6 @@ struct UserEntry {
     text: String,
     code: String,
     frequency: u64,
-    updated: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

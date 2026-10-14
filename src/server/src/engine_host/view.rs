@@ -83,6 +83,5 @@ fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
         virtual_key: stroke.virtual_key,
         unicode: stroke.unicode,
         modifiers: Modifiers(stroke.modifiers.0),
-        timestamp_ms: stroke.timestamp_ms,
     }
 }

@@ -62,7 +62,7 @@ export type OctagramModelItem = {
   enabled: boolean;
 };
 
-export type UserEntry = { id: string; text: string; code: string; frequency: number; updated: string };
+export type UserEntry = { id: string; text: string; code: string; frequency: number };
 export type CandidatePreference = "balanced" | "sentence_first" | "word_character_first";
 
 export type EngineRuntimeStatus = {

@@ -97,11 +97,23 @@ fn first_runtime_config_creation_writes_json_defaults_once() {
         .read_or_create_runtime_config()
         .expect("the first runtime config should be created from its JSON template");
     assert_eq!(created, expected);
-    assert_eq!(created.key_mappings.len(), 21);
+    assert_eq!(created.key_mappings.len(), 24);
     assert!(created
         .key_mappings
         .iter()
         .all(|mapping| mapping.key.input_mode == Some(InputMode::Chinese)));
+    for modifiers in [0, 1] {
+        assert!(created.key_mappings.iter().any(|mapping| {
+            mapping.key.virtual_key == 13
+                && mapping.key.modifiers.0 == modifiers
+                && mapping.output == KeyOutput::Commit
+        }));
+    }
+    assert!(created.key_mappings.iter().any(|mapping| {
+        mapping.key.virtual_key == 32
+            && mapping.key.modifiers.0 == 0
+            && mapping.output == KeyOutput::Commit
+    }));
     for (virtual_key, delta) in [(37, -1), (39, 1)] {
         assert!(created.key_mappings.iter().any(|mapping| {
             mapping.key.virtual_key == virtual_key

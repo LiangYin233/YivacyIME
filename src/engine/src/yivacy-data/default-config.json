@@ -13,6 +13,39 @@
   "key_mappings": [
     {
       "key": {
+        "virtual_key": 32,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit" }
+    },
+    {
+      "key": {
+        "virtual_key": 13,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit" }
+    },
+    {
+      "key": {
+        "virtual_key": 13,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit" }
+    },
+    {
+      "key": {
         "virtual_key": 37,
         "scan_code": null,
         "extended": null,

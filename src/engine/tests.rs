@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
-    Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyModifiers,
-    ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent, LearningSinkAdapter,
-    LearningStore, LearningToken, PhysicalKeyStroke,
+    default_runtime_config, Action, CandidateSource, ConfigInputMode, ConfigKeyMapping,
+    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession, KeyDisposition,
+    KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent,
+    LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -249,6 +249,98 @@ fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
             },
         ),
     ]
+}
+
+#[test]
+fn enter_commit_is_selected_by_key_mapping_configuration() {
+    for modifiers in [0, 1] {
+        let mappings = default_runtime_config().unwrap().key_mappings;
+        let mut session = routed_session(mappings);
+        for character in ['s', 'h', 'i'] {
+            session
+                .handle(Action::Key(KeyStroke::text(character)))
+                .unwrap();
+        }
+
+        let decision = session
+            .route_key_event(
+                key_event(KeyEventPhase::Down, 0x0d, Some('\r'), modifiers),
+                &routing_context(),
+            )
+            .unwrap();
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+        assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "是");
+    }
+}
+
+#[test]
+fn configured_enter_without_composition_passes_through() {
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = routed_session(mappings);
+    let decision = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            &routing_context(),
+        )
+        .unwrap();
+
+    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+    assert!(decision.snapshot.is_none());
+}
+
+#[test]
+fn enter_without_a_configured_mapping_passes_through() {
+    let mut session = routed_session(Vec::new());
+    for character in ['s', 'h', 'i'] {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .unwrap();
+    }
+
+    let decision = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            &routing_context(),
+        )
+        .unwrap();
+    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+    assert!(decision.snapshot.is_none());
+    assert_eq!(session.snapshot().preedit, "shi");
+}
+
+#[test]
+fn configured_space_commits_the_active_candidate() {
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = routed_session(mappings);
+    for character in ['s', 'h', 'i'] {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .unwrap();
+    }
+
+    let decision = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            &routing_context(),
+        )
+        .unwrap();
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "是");
+}
+
+#[test]
+fn configured_space_without_composition_passes_through() {
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = routed_session(mappings);
+    let decision = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            &routing_context(),
+        )
+        .unwrap();
+
+    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+    assert!(decision.snapshot.is_none());
 }
 
 #[test]

@@ -224,8 +224,8 @@ impl EngineSession {
         } else if shift {
             self.pass_through()
         } else if context.navigation_pending
-            && (stroke.virtual_key == 0x0d
-                || (0x31..=0x39).contains(&stroke.virtual_key) && stroke.modifiers & SHIFT == 0)
+            && (0x31..=0x39).contains(&stroke.virtual_key)
+            && stroke.modifiers & SHIFT == 0
         {
             self.decision(KeyDisposition::Consume, None, None)
         } else {
@@ -354,7 +354,6 @@ impl EngineSession {
             0x08 if composing => self.apply_edit(Action::Backspace),
             0x2e if composing => self.apply_edit(Action::Delete),
             0x1b if composing => self.apply_action(Action::Cancel),
-            0x0d if composing => self.commit_active(context),
             0x21 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: -1 })),
             0x22 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: 1 })),
             0x31..=0x39 if composing && stroke.modifiers & SHIFT == 0 => {

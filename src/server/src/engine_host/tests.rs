@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, Action, Candidate, CandidateKind as EngineCandidateKind, CandidateSource,
-    ConfigInputMode, ConfigKeyMapping, ConfigKeyOutput, ConfigKeyPattern, DataRoot,
-    DictionaryEntry, Engine, ErrorCode, KeyStroke, MemoryDictionary, Modifiers, Snapshot,
-    SnapshotStatus,
+    built_in_entries, default_runtime_config, Action, Candidate,
+    CandidateKind as EngineCandidateKind, CandidateSource, ConfigInputMode, ConfigKeyMapping,
+    ConfigKeyOutput, ConfigKeyPattern, DataRoot, DictionaryEntry, Engine, ErrorCode, KeyStroke,
+    MemoryDictionary, Modifiers, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
@@ -1529,8 +1529,12 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
 
 #[test]
 fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection() {
+    let key_mappings = default_runtime_config()
+        .expect("default runtime config should parse")
+        .key_mappings;
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
+        key_mappings,
         ..BackendOptions::new(temp_root("route-pending-keys"))
     })
     .unwrap();

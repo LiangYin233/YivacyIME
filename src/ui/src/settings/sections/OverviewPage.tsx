@@ -5,6 +5,7 @@ import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
+import { DecodingSettings } from "./DecodingSettings";
 
 export function OverviewPage() {
   const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection, showToast } = useSettings();
@@ -63,6 +64,7 @@ export function OverviewPage() {
           </div>
           <div className="metric-line"><span>用户词条</span><strong>{settings.user_entries.length}</strong><span className="metric-muted">已启用</span></div>
         </section>
+        <DecodingSettings />
         <section className="panel status-panel">
           <div className="panel-heading">
             <div><h2>引擎运行状态</h2></div>
@@ -72,7 +74,6 @@ export function OverviewPage() {
             <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_commit ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>配置代次</span><strong>{engineStatus?.config_generation.toLocaleString() ?? "—"}</strong></div></div>
-            <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>学习存储</span><strong>{engineStatus ? (!settings.learning_enabled ? "已关闭" : engineStatus.learning_available ? "可用" : "不可用") : "—"}</strong><small>{engineStatus ? `已落库 ${engineStatus.learning_persisted.toLocaleString()} / 已接收 ${engineStatus.learning_accepted.toLocaleString()} · 待写入 ${engineStatus.learning_pending.toLocaleString()}` : "等待引擎状态"}</small></div></div>
           </div>
         </section>
       </div>

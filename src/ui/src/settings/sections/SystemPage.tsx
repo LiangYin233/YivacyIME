@@ -2,6 +2,7 @@ import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
 import { useState } from "react";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
+import { KeyMappingsView } from "../components/KeyMappingsView";
 
 export function SystemPage() {
   const { settings, update, clearUserData, showToast } = useSettings();
@@ -73,8 +74,7 @@ export function SystemPage() {
             {resettingKeyMappings ? "正在恢复…" : "恢复默认映射"}
           </button>
         </div>
-        <p className="panel-note">当前配置中的最终映射。恢复默认会覆盖自定义映射。配置文件：{settings.data_dir ? `${settings.data_dir}\\config.json` : "config.json"}。直接编辑或恢复映射后重启引擎生效。</p>
-        <pre className="key-mapping-json" aria-label="配置文件中的按键映射 JSON">{settings.key_mapping_json || "[]"}</pre>
+        <KeyMappingsView serializedMappings={settings.key_mapping_json} />
       </section>
       <section className="danger-zone">
         <div><h2>重置用户数据</h2><p>删除当前方案的学习词条，操作前建议先导出备份。</p></div>

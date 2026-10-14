@@ -12,7 +12,7 @@ const preferenceOptions: {
   { value: "word_character_first", title: "词字优先", description: "减少整句名额，增加词语和单字选择。", quota: "句 1 · 词 32 · 字 31" },
 ];
 
-export function DecodingPage() {
+export function DecodingSettings() {
   const { settings, update } = useSettings();
   const save = (candidatePreference: CandidatePreference, userContextWeightPercent: number, boundaryPenaltyUnits: number) => {
     void update(
@@ -28,9 +28,9 @@ export function DecodingPage() {
   };
 
   return (
-    <div className="page-stack">
+    <>
       <section className="panel">
-        <div className="panel-heading"><div><h2>候选偏好</h2></div><span className="panel-meta">总数最多 64</span></div>
+        <div className="panel-heading"><div><h2>拼句与候选</h2></div><span className="panel-meta">总数最多 64</span></div>
         <p className="panel-note">偏好模式只调整句子、词语和单字的名额，不改变路径评分。每类仍按内部确定性规则筛选，再合并为统一顺序。</p>
         <div className="decode-preference-grid" role="radiogroup" aria-label="候选偏好模式">
           {preferenceOptions.map((option) => (
@@ -98,6 +98,6 @@ export function DecodingPage() {
           </label>
         </div>
       </section>
-    </div>
+    </>
   );
 }

@@ -88,8 +88,8 @@ export type SettingsState = {
   dictionaries: DictionaryItem[];
   octagram_models: OctagramModelItem[];
   user_entries: UserEntry[];
-  /** Read-only JSON for the effective engine key mappings. */
+  /** Read-only serialized effective engine key mappings. */
   key_mapping_json: string;
 };
 
-export type SettingsSection = "overview" | "decoding" | "dictionaries" | "octagram" | "user" | "system";
+export type SettingsSection = "overview" | "dictionaries" | "octagram" | "user" | "system";

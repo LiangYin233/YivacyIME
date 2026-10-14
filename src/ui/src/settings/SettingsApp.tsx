@@ -6,14 +6,12 @@ import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
 import PersonOutlinedIcon from "@mui/icons-material/PersonOutlined";
 import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
-import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import logoUrl from "../../../../assets/logoWithBg.svg?no-inline";
 import type { SettingsSection } from "../types";
 import { sectionDescription, sectionTitle } from "./format";
 import { useSettings } from "./store";
 import { Toast } from "./components/Toast";
 import { OverviewPage } from "./sections/OverviewPage";
-import { DecodingPage } from "./sections/DecodingPage";
 import { DictionariesPage } from "./sections/DictionariesPage";
 import { OctagramPage } from "./sections/OctagramPage";
 import { UserPage } from "./sections/UserPage";
@@ -21,7 +19,6 @@ import { SystemPage } from "./sections/SystemPage";
 
 const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label: string }[] = [
   { section: "overview", Icon: HomeOutlinedIcon, label: "输入配置" },
-  { section: "decoding", Icon: TuneOutlinedIcon, label: "拼句与候选" },
   { section: "dictionaries", Icon: LibraryBooksOutlinedIcon, label: "词典管理" },
   { section: "octagram", Icon: HubOutlinedIcon, label: "搭配模型" },
   { section: "user", Icon: PersonOutlinedIcon, label: "用户词典" },
@@ -99,7 +96,6 @@ export function SettingsApp() {
 }
 
 function renderSection(section: SettingsSection) {
-  if (section === "decoding") return <DecodingPage />;
   if (section === "dictionaries") return <DictionariesPage />;
   if (section === "octagram") return <OctagramPage />;
   if (section === "user") return <UserPage />;

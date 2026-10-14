@@ -85,8 +85,7 @@
             "repeat": false,
             "caps_lock": false,
             "unicode": "u",
-            "modifiers": 0,
-            "timestamp_ms": 12345
+            "modifiers": 0
           }
         }
       }
@@ -529,8 +528,7 @@
             "repeat": false,
             "caps_lock": false,
             "unicode": "u",
-            "modifiers": 0,
-            "timestamp_ms": 12345
+            "modifiers": 0
           }
         }
       }
@@ -593,8 +591,7 @@
             "repeat": false,
             "caps_lock": false,
             "unicode": "h",
-            "modifiers": 0,
-            "timestamp_ms": 12346
+            "modifiers": 0
           },
           "input_mode": "chinese"
         }
@@ -687,8 +684,7 @@
             "repeat": false,
             "caps_lock": false,
             "unicode": null,
-            "modifiers": 0,
-            "timestamp_ms": 12345
+            "modifiers": 0
           },
           "phase": "down",
           "context": {
@@ -722,8 +718,7 @@
             "repeat": false,
             "caps_lock": false,
             "unicode": null,
-            "modifiers": 0,
-            "timestamp_ms": 12346
+            "modifiers": 0
           },
           "phase": "up",
           "context": {

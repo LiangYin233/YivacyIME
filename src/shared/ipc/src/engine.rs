@@ -100,9 +100,6 @@ pub struct KeyStrokeView {
     /// Platform modifier flags.
     #[serde(default)]
     pub modifiers: KeyModifiers,
-    /// Monotonic platform timestamp in milliseconds.
-    #[serde(default)]
-    pub timestamp_ms: u64,
 }
 
 impl KeyStrokeView {
@@ -116,7 +113,6 @@ impl KeyStrokeView {
             caps_lock: false,
             unicode: Some(unicode),
             modifiers: KeyModifiers(0),
-            timestamp_ms: 0,
         }
     }
 }

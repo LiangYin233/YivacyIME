@@ -425,7 +425,6 @@ macro_rules! yivacy_tests {
                         modifiers: yivacy_ipc::engine::KeyModifiers(
                             yivacy_ipc::engine::KeyModifiers::SHIFT,
                         ),
-                        timestamp_ms: 12345,
                     },
                     phase,
                     context: KeyContext {

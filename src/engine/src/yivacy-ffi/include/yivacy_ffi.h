@@ -20,7 +20,6 @@ typedef struct YivacyAction {
     uint16_t virtual_key;
     uint16_t modifiers;          /* shift=1, control=2, alt=4, super=8 */
     uint32_t unicode_scalar;     /* zero means no text scalar */
-    uint64_t timestamp_ms;
     int32_t delta;
     uint8_t reserved;
 } YivacyAction;

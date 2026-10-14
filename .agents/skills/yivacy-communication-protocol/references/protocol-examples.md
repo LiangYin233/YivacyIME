@@ -1,6 +1,6 @@
 # 通信 JSON 示例
 
-以下 Named Pipe 示例由当前 `yivacy-ipc` Rust 编码器生成，并通过对应解码器往返验证。候选、词库、时间戳和配置代数是示意数据；各块展示消息形状，不是需要依次执行的完整会话。
+以下 Named Pipe 示例由当前 `yivacy-ipc` Rust 编码器生成，并通过对应解码器往返验证。候选、词库和配置代数是示意数据；各块展示消息形状，不是需要依次执行的完整会话。
 
 机器可读集合见 [机器可读示例集合](protocol-examples.json)，其中 `pipe_examples[].message` 是实际帧的 JSON 载荷。外层示例标签和方向用于说明。
 
@@ -16,7 +16,7 @@ Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷�
 
 Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello 并 Attach。Status 也用于存活探测。Detach 返回 Ack，Shutdown 的确认在进程退出前发送。
 
-RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode、修饰键和单调时间戳。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
+RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode 和修饰键。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
 
 用户映射保存在数据目录的 `config.json`（`protocol_version: 1`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、`alternate_text_after_composition`、`move_cursor`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。首次创建配置时，运行时会把源码中的 `src/engine/src/yivacy-data/default-config.json` 写入用户数据目录；模板为中文模式设置左/右方向键移动预编辑光标、上/下方向键切换候选，以及常用标点转换，包括不带 Shift 的引号键按次序交替输出中文弯单引号（先 `‘`，再 `’`），Shift+引号键按次序交替输出中文弯双引号（先 `“`，再 `”`），以及中文弯括号、书名号、方括号引号和逗号、句号、顿号、问号、感叹号、分号、冒号。字母输入和英文模式保持原样。设置页提供重置默认映射的按钮。文本映射会先提交当前候选，再输出映射文本；候选刷新或导航尚未完成时则保留原拼音再输出，避免丢失输入。设置页显示引擎当前加载的映射 JSON；修改文件或重置默认映射后重启引擎生效。
 
@@ -96,8 +96,7 @@ RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态�
       "repeat": false,
       "caps_lock": false,
       "unicode": "u",
-      "modifiers": 0,
-      "timestamp_ms": 12345
+      "modifiers": 0
     }
   }
 }
@@ -117,8 +116,7 @@ RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态�
       "repeat": false,
       "caps_lock": false,
       "unicode": "u",
-      "modifiers": 0,
-      "timestamp_ms": 12345
+      "modifiers": 0
     }
   }
 }
@@ -137,8 +135,7 @@ RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态�
       "repeat": false,
       "caps_lock": false,
       "unicode": null,
-      "modifiers": 0,
-      "timestamp_ms": 12345
+      "modifiers": 0
     },
     "phase": "down",
     "context": {
@@ -169,8 +166,7 @@ RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态�
       "repeat": false,
       "caps_lock": false,
       "unicode": null,
-      "modifiers": 0,
-      "timestamp_ms": 12346
+      "modifiers": 0
     },
     "phase": "up",
     "context": {
@@ -352,8 +348,7 @@ key appends input under the active runtime mappings.
       "repeat": false,
       "caps_lock": false,
       "unicode": "h",
-      "modifiers": 0,
-      "timestamp_ms": 12346
+      "modifiers": 0
     },
     "input_mode": "chinese"
   }

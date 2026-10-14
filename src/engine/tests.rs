@@ -26,7 +26,7 @@ fn core_can_drive_a_session_without_ipc_or_filesystem_setup() {
 }
 
 #[test]
-fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
+fn persisted_user_bigram_ranking_follows_commit_order() {
     let db_path = std::env::temp_dir().join(format!(
         "yivacy-engine-context-{}-{}.db",
         std::process::id(),
@@ -40,7 +40,6 @@ fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
             .map(|token| token.text.as_str())
             .collect::<String>(),
         source: CandidateSource::Dictionary,
-        timestamp_bucket: 42,
         token_path,
     };
     let token = |code: &str, text: &str| LearningToken {
@@ -67,7 +66,7 @@ fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
             .expect("input key should be accepted");
     }
 
-    assert_eq!(session.snapshot().candidates[0].text, "你好");
+    assert_eq!(session.snapshot().candidates[0].text, "我们");
 
     drop(session);
     drop(engine);
@@ -285,7 +284,6 @@ fn key_event(
             caps_lock: false,
             unicode,
             modifiers,
-            timestamp_ms: 1,
         },
     }
 }

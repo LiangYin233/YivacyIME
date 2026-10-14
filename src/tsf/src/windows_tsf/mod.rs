@@ -42,7 +42,6 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::{
     CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
 };
-use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetKeyboardState, ToUnicodeEx, HKL, VK_CAPITAL, VK_CONTROL,
@@ -1050,7 +1049,6 @@ impl SharedState {
             caps_lock: event.caps_lock,
             unicode: event.unicode,
             modifiers: event.modifiers,
-            timestamp_ms: event.timestamp_ms,
         };
         let active_refresh_id = self
             .active_context
@@ -1434,7 +1432,6 @@ fn normalize_key(
         unicode,
         modifiers: KeyModifiers(modifiers),
         caps_lock: capital,
-        timestamp_ms: unsafe { GetTickCount64() },
     }
 }
 

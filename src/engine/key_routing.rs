@@ -33,7 +33,6 @@ pub struct PhysicalKeyStroke {
     pub caps_lock: bool,
     pub unicode: Option<char>,
     pub modifiers: u16,
-    pub timestamp_ms: u64,
 }
 
 /// One physical key event sent to the engine session.
@@ -372,7 +371,6 @@ impl EngineSession {
                             virtual_key: stroke.virtual_key,
                             unicode: Some(character.to_ascii_lowercase()),
                             modifiers: crate::Modifiers(stroke.modifiers),
-                            timestamp_ms: stroke.timestamp_ms,
                         })),
                     Some(character)
                         if character.is_ascii_lowercase()
@@ -383,7 +381,6 @@ impl EngineSession {
                             virtual_key: stroke.virtual_key,
                             unicode: Some(character),
                             modifiers: crate::Modifiers(stroke.modifiers),
-                            timestamp_ms: stroke.timestamp_ms,
                         }))
                     }
                     _ => self.pass_key_to_host(stroke),

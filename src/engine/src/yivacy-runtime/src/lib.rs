@@ -109,7 +109,6 @@ impl Engine {
             selected_code: String::new(),
             selection_history: Vec::new(),
             candidate_paths: BTreeMap::new(),
-            timestamp_bucket: 0,
             next_candidate_id: 1,
             candidates_current: true,
             snapshot: Snapshot {
@@ -150,7 +149,6 @@ pub struct Session {
     selected_code: String,
     selection_history: Vec<PartialSelection>,
     candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
-    timestamp_bucket: i64,
     next_candidate_id: u32,
     candidates_current: bool,
     snapshot: Snapshot,
@@ -255,7 +253,6 @@ impl Session {
             };
             let Some(ranked) = self.rank_candidates_inner(
                 &code,
-                self.timestamp_bucket,
                 self.next_candidate_id,
                 &self.selection_history,
                 Some(&analysis),
@@ -320,15 +317,10 @@ impl Session {
         let mut committed = None;
         let mut committed_is_correction = false;
         let mut learning_token_path = Vec::new();
-        let mut timestamp_bucket = self.timestamp_bucket;
 
         match action {
             Action::Key(stroke) => {
                 draft_input.apply(&Action::Key(stroke))?;
-                if stroke.timestamp_ms != 0 {
-                    timestamp_bucket =
-                        i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
-                }
             }
             Action::InsertText(text) => {
                 draft_input.apply(&Action::InsertText(text))?;
@@ -468,12 +460,7 @@ impl Session {
             (segments, self.snapshot.candidates.clone(), true, None)
         } else {
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
-            let ranked = self.rank_candidates(
-                &code,
-                timestamp_bucket,
-                next_candidate_id,
-                &selection_history,
-            )?;
+            let ranked = self.rank_candidates(&code, next_candidate_id, &selection_history)?;
             next_candidate_id = ranked.next_candidate_id;
             (
                 segments,
@@ -508,7 +495,6 @@ impl Session {
         self.selected_text = selected_text;
         self.selected_code = selected_code;
         self.selection_history = selection_history;
-        self.timestamp_bucket = timestamp_bucket;
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = candidates_current;
         if let Some(candidate_paths) = candidate_paths {
@@ -522,7 +508,6 @@ impl Session {
             let _ = sink.record(LearningEvent::from_commit_with_tokens(
                 code_before_action,
                 commit,
-                timestamp_bucket,
                 learning_token_path,
             ));
         }
@@ -536,25 +521,16 @@ impl Session {
     fn rank_candidates(
         &self,
         code: &str,
-        timestamp_bucket: i64,
         next_candidate_id: u32,
         prior_selections: &[PartialSelection],
     ) -> Result<RankedCandidates, YivacyError> {
-        self.rank_candidates_inner(
-            code,
-            timestamp_bucket,
-            next_candidate_id,
-            prior_selections,
-            None,
-            None,
-        )?
-        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+        self.rank_candidates_inner(code, next_candidate_id, prior_selections, None, None)?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
     fn rank_candidates_inner(
         &self,
         code: &str,
-        timestamp_bucket: i64,
         mut next_candidate_id: u32,
         prior_selections: &[PartialSelection],
         analysis: Option<&yivacy_model::SegmentationAnalysis>,
@@ -596,7 +572,7 @@ impl Session {
         let user_context_snapshot = self
             .learning_sink
             .as_ref()
-            .and_then(|sink| sink.context_score_snapshot(timestamp_bucket));
+            .and_then(|sink| sink.context_score_snapshot());
         let quotas = self.candidate_preference.quotas();
         let initial_context = selected_token_context(prior_selections);
         let legacy_code = legacy_alias_code(&canonical_code);
@@ -720,13 +696,7 @@ impl Session {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
-            self.apply_learning_bonus(
-                candidate,
-                code,
-                &canonical_code,
-                legacy_code.as_deref(),
-                timestamp_bucket,
-            );
+            self.apply_learning_bonus(candidate, code, &canonical_code, legacy_code.as_deref());
         }
         sentences = merge_candidates(sentences, &canonical_code, MAX_CANDIDATES_PER_SNAPSHOT);
         if single_final_query {
@@ -875,13 +845,7 @@ impl Session {
             if multi_syllable_query {
                 apply_multi_syllable_length_discount(candidate);
             }
-            self.apply_learning_bonus(
-                candidate,
-                code,
-                &canonical_code,
-                legacy_code.as_deref(),
-                timestamp_bucket,
-            );
+            self.apply_learning_bonus(candidate, code, &canonical_code, legacy_code.as_deref());
         }
         words.retain(|candidate| !direct_texts.contains(&candidate.text));
         characters.retain(|candidate| !direct_texts.contains(&candidate.text));
@@ -942,21 +906,19 @@ impl Session {
         raw_code: &str,
         canonical_code: &str,
         legacy_code: Option<&str>,
-        timestamp_bucket: i64,
     ) {
         let Some(sink) = &self.learning_sink else {
             return;
         };
-        let mut bonus = sink.rank_bonus_q16(&candidate.code, &candidate.text, timestamp_bucket);
+        let mut bonus = sink.rank_bonus_q16(&candidate.code, &candidate.text);
         if raw_code != candidate.code {
-            bonus = bonus.max(sink.rank_bonus_q16(raw_code, &candidate.text, timestamp_bucket));
+            bonus = bonus.max(sink.rank_bonus_q16(raw_code, &candidate.text));
         }
         if canonical_code != candidate.code && canonical_code != raw_code {
-            bonus =
-                bonus.max(sink.rank_bonus_q16(canonical_code, &candidate.text, timestamp_bucket));
+            bonus = bonus.max(sink.rank_bonus_q16(canonical_code, &candidate.text));
         }
         if let Some(legacy_code) = legacy_code {
-            bonus = bonus.max(sink.rank_bonus_q16(legacy_code, &candidate.text, timestamp_bucket));
+            bonus = bonus.max(sink.rank_bonus_q16(legacy_code, &candidate.text));
         }
         if bonus > 0 {
             candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
@@ -1058,12 +1020,7 @@ impl Session {
             let suffix = draft_input.as_string();
             let canonical_suffix = canonicalize_code(&suffix);
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_suffix)?;
-            let ranked = self.rank_candidates(
-                &suffix,
-                self.timestamp_bucket,
-                next_candidate_id,
-                &selection_history,
-            )?;
+            let ranked = self.rank_candidates(&suffix, next_candidate_id, &selection_history)?;
             next_candidate_id = ranked.next_candidate_id;
             (
                 selected_text,
@@ -1099,7 +1056,6 @@ impl Session {
                     let _ = sink.record(LearningEvent::from_commit_with_tokens(
                         original_code,
                         commit,
-                        self.timestamp_bucket,
                         learning_token_path,
                     ));
                 }

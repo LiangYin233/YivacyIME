@@ -273,7 +273,6 @@ impl EngineHost {
                 caps_lock: route.stroke.caps_lock,
                 unicode: route.stroke.unicode,
                 modifiers: route.stroke.modifiers.0,
-                timestamp_ms: route.stroke.timestamp_ms,
             },
         };
         let context = KeyRoutingContext {

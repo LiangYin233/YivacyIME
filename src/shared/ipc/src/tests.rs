@@ -286,7 +286,6 @@ macro_rules! yivacy_tests {
                     caps_lock: false,
                     unicode: Some('<'),
                     modifiers: KeyModifiers(KeyModifiers::SHIFT),
-                    timestamp_ms: 12345,
                 },
                 phase,
                 context: KeyContext {

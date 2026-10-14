@@ -27,7 +27,6 @@ pub fn input_appends_to_composition(
             caps_lock: stroke.caps_lock,
             unicode: stroke.unicode,
             modifiers: stroke.modifiers.0,
-            timestamp_ms: stroke.timestamp_ms,
         },
         match mode {
             InputMode::Chinese => ConfigInputMode::Chinese,

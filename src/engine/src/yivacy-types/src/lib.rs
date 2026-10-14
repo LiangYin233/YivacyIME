@@ -185,9 +185,6 @@ pub struct KeyStroke {
     /// Platform modifier flags.
     #[serde(default)]
     pub modifiers: Modifiers,
-    /// Monotonic platform timestamp in milliseconds.
-    #[serde(default)]
-    pub timestamp_ms: u64,
 }
 
 impl KeyStroke {
@@ -197,7 +194,6 @@ impl KeyStroke {
             virtual_key: 0,
             unicode: Some(unicode),
             modifiers: Modifiers(0),
-            timestamp_ms: 0,
         }
     }
 }
@@ -325,7 +321,6 @@ pub struct LearningEvent {
     pub code: String,
     pub text: String,
     pub source: CandidateSource,
-    pub timestamp_bucket: i64,
     /// Word-level decode selected for this commit, in composition order.
     pub token_path: Vec<LearningToken>,
 }
@@ -339,16 +334,11 @@ pub struct LearningToken {
 
 impl LearningEvent {
     /// Creates an event after the host accepts an explicit commit.
-    pub fn from_commit(
-        code: impl Into<String>,
-        commit: &CommitResult,
-        timestamp_bucket: i64,
-    ) -> Self {
+    pub fn from_commit(code: impl Into<String>, commit: &CommitResult) -> Self {
         Self {
             code: code.into(),
             text: commit.text.clone(),
             source: commit.source,
-            timestamp_bucket,
             token_path: Vec::new(),
         }
     }
@@ -357,10 +347,9 @@ impl LearningEvent {
     pub fn from_commit_with_tokens(
         code: impl Into<String>,
         commit: &CommitResult,
-        timestamp_bucket: i64,
         token_path: Vec<LearningToken>,
     ) -> Self {
-        let mut event = Self::from_commit(code, commit, timestamp_bucket);
+        let mut event = Self::from_commit(code, commit);
         event.token_path = token_path;
         event
     }
@@ -378,16 +367,13 @@ pub trait LearningSink: Send + Sync {
 
     /// Returns a non-blocking, deterministic ranking bonus for one candidate.
     /// Implementations should return zero when the overlay is unavailable.
-    fn rank_bonus_q16(&self, _code: &str, _text: &str, _timestamp_bucket: i64) -> i32 {
+    fn rank_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
         0
     }
 
     /// Builds an immutable snapshot for one candidate refresh. Implementations
     /// should avoid blocking; the beam only calls the returned in-memory scorer.
-    fn context_score_snapshot(
-        &self,
-        _timestamp_bucket: i64,
-    ) -> Option<Arc<dyn ContextScoreSnapshot>> {
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
         None
     }
 }

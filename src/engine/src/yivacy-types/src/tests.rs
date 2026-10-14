@@ -12,7 +12,7 @@ fn action_json_is_versionable_and_round_trips() {
     let json = serde_json::to_string(&action).expect("action JSON should serialize");
     assert_eq!(
         json,
-        r#"{"type":"key","value":{"virtual_key":0,"unicode":"你","modifiers":0,"timestamp_ms":0}}"#
+        r#"{"type":"key","value":{"virtual_key":0,"unicode":"你","modifiers":0}}"#
     );
     let decoded: Action = serde_json::from_str(&json).expect("action JSON should deserialize");
     assert_eq!(decoded, action);

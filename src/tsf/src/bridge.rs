@@ -256,7 +256,7 @@ pub enum InputMode {
 }
 
 /// Returns the ASCII character a virtual key types when the mapping is
-/// one-to-one. Letters are reported lowercased: the profile normalizes case.
+/// one-to-one. Letters are reported lowercased for full-Pinyin input.
 pub fn ascii_from_virtual_key(virtual_key: u16) -> Option<char> {
     if (b'A' as u16..=b'Z' as u16).contains(&virtual_key) {
         char::from_u32(u32::from(virtual_key + 32))
@@ -302,7 +302,7 @@ pub const fn connection_changed(
 /// The update that ends a composition by inserting its pending pre-edit
 /// verbatim.
 ///
-/// A key the profile cannot accept must never discard what the user typed, so
+/// A key outside the input alphabet must never discard what the user typed, so
 /// the bridge writes the pre-edit into the document and ends the composition in
 /// one edit session, exactly as the backend-loss path does.
 pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> SessionView {

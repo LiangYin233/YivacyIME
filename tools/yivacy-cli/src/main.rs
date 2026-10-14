@@ -17,26 +17,15 @@ fn main() {
 fn run(args: Vec<String>) -> i32 {
     match args.as_slice() {
         [domain, command, file] if domain == "pack" && command == "verify" => {
-            verify_pack(Path::new(file), "pinyin")
+            verify_pack(Path::new(file))
         }
         [domain, command, file] if domain == "pack" && command == "inspect" => {
-            inspect_pack(Path::new(file), "pinyin")
-        }
-        [domain, command, file, flag, profile]
-            if domain == "pack"
-                && (command == "verify" || command == "inspect")
-                && flag == "--profile" =>
-        {
-            if command == "verify" {
-                verify_pack(Path::new(file), profile)
-            } else {
-                inspect_pack(Path::new(file), profile)
-            }
+            inspect_pack(Path::new(file))
         }
         [domain, command, file, source_flag, source]
             if domain == "pack" && command == "verify" && source_flag == "--source" =>
         {
-            verify_pack_with_source(Path::new(file), "pinyin", Path::new(source))
+            verify_pack_with_source(Path::new(file), Path::new(source))
         }
         [domain, command, output] if domain == "pack" && command == "build-fixture" => {
             build_fixture(Path::new(output))
@@ -69,7 +58,7 @@ fn run(args: Vec<String>) -> i32 {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--profile <id>] [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> --profile <id> [--strict] | dict import-rime <path> --profile <id> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> [--strict] | dict import-rime <path> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
                 2
             }
         }
@@ -85,19 +74,11 @@ fn run_dict_extended(args: &[String]) -> i32 {
             if !input.ends_with(".yaml") && !input.ends_with(".yml") && !Path::new(input).is_dir() {
                 return check_jsonl(Path::new(input));
             }
-            let Some(profile) = option_value(args, "--profile") else {
-                eprintln!("dict check requires --profile <id>");
-                return 2;
-            };
             let strict = args.iter().any(|arg| arg == "--strict");
-            check_rime(Path::new(input), &profile, strict)
+            check_rime(Path::new(input), strict)
         }
         Some("import-rime") => {
             let Some(input) = args.get(2) else {
-                return 2;
-            };
-            let Some(profile) = option_value(args, "--profile") else {
-                eprintln!("dict import-rime requires --profile <id>");
                 return 2;
             };
             let Some(output) = option_value(args, "--out") else {
@@ -105,12 +86,7 @@ fn run_dict_extended(args: &[String]) -> i32 {
                 return 2;
             };
             let allow_invalid = args.iter().any(|arg| arg == "--allow-invalid");
-            import_rime(
-                Path::new(input),
-                &profile,
-                Path::new(&output),
-                allow_invalid,
-            )
+            import_rime(Path::new(input), Path::new(&output), allow_invalid)
         }
         _ => 2,
     }
@@ -122,13 +98,11 @@ fn option_value(args: &[String], key: &str) -> Option<String> {
         .map(|pair| pair[1].clone())
 }
 
-fn load_rime(path: &Path, profile: &str) -> Result<RimeImportReport, i32> {
-    import_rime_path(path, profile).map_err(|error| {
+fn load_rime(path: &Path) -> Result<RimeImportReport, i32> {
+    import_rime_path(path).map_err(|error| {
         eprintln!("dictionary import failed ({})", error.code().as_u32());
         if error.code() == ErrorCode::Io {
             4
-        } else if error.code() == ErrorCode::UnsupportedProfile {
-            2
         } else {
             3
         }
@@ -144,8 +118,8 @@ fn print_rime_diagnostics(report: &RimeImportReport) {
     }
 }
 
-fn check_rime(path: &Path, profile: &str, strict: bool) -> i32 {
-    let report = match load_rime(path, profile) {
+fn check_rime(path: &Path, strict: bool) -> i32 {
+    let report = match load_rime(path) {
         Ok(report) => report,
         Err(code) => return code,
     };
@@ -160,8 +134,8 @@ fn check_rime(path: &Path, profile: &str, strict: bool) -> i32 {
     0
 }
 
-fn import_rime(input: &Path, profile: &str, output: &Path, allow_invalid: bool) -> i32 {
-    let report = match load_rime(input, profile) {
+fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
+    let report = match load_rime(input) {
         Ok(report) => report,
         Err(code) => return code,
     };
@@ -183,11 +157,7 @@ fn import_rime(input: &Path, profile: &str, output: &Path, allow_invalid: bool) 
             return 10;
         }
     };
-    let pack = match yivacy_compile::compile_for_profile_with_manifest(
-        profile,
-        manifest_hash,
-        &report.dictionary,
-    ) {
+    let pack = match yivacy_compile::compile_with_manifest(manifest_hash, &report.dictionary) {
         Ok(pack) => pack,
         Err(error) => {
             eprintln!(
@@ -213,8 +183,8 @@ fn import_rime(input: &Path, profile: &str, output: &Path, allow_invalid: bool) 
     0
 }
 
-fn verify_pack(path: &Path, profile: &str) -> i32 {
-    match load_pack(path, profile) {
+fn verify_pack(path: &Path) -> i32 {
+    match load_pack(path) {
         Ok(dictionary) => {
             println!(
                 "{{\"format_version\":1,\"candidate_count\":{}}}",
@@ -237,7 +207,7 @@ fn verify_pack(path: &Path, profile: &str) -> i32 {
     }
 }
 
-fn verify_pack_with_source(path: &Path, profile: &str, manifest: &Path) -> i32 {
+fn verify_pack_with_source(path: &Path, manifest: &Path) -> i32 {
     let bytes = match std::fs::read(manifest) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -247,7 +217,7 @@ fn verify_pack_with_source(path: &Path, profile: &str, manifest: &Path) -> i32 {
     };
     use sha2::{Digest, Sha256};
     let expected: [u8; 32] = Sha256::digest(bytes).into();
-    match yivacy_pack::load_file_for_profile_with_manifest(profile, Some(expected), path) {
+    match yivacy_pack::load_file_with_manifest(Some(expected), path) {
         Ok(dictionary) => {
             println!(
                 "{{\"format_version\":1,\"candidate_count\":{}}}",
@@ -270,8 +240,8 @@ fn verify_pack_with_source(path: &Path, profile: &str, manifest: &Path) -> i32 {
     }
 }
 
-fn inspect_pack(path: &Path, profile: &str) -> i32 {
-    match load_pack(path, profile) {
+fn inspect_pack(path: &Path) -> i32 {
+    match load_pack(path) {
         Ok(dictionary) => {
             let prefix = hash_prefix(path).unwrap_or_else(|| "unknown".to_owned());
             println!(
@@ -377,7 +347,7 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
 }
 
 fn export_user_data(database: &Path, output: &Path) -> i32 {
-    let mut store = match LearningStore::open(database) {
+    let store = match LearningStore::open(database) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("user data open failed ({})", error.code().as_u32());
@@ -409,7 +379,7 @@ fn import_user_data(database: &Path, input: &Path) -> i32 {
             return 4;
         }
     };
-    let mut store = match LearningStore::open(database) {
+    let store = match LearningStore::open(database) {
         Ok(store) => store,
         Err(error) => {
             eprintln!("user data open failed ({})", error.code().as_u32());
@@ -428,9 +398,8 @@ fn import_user_data(database: &Path, input: &Path) -> i32 {
     0
 }
 
-fn load_pack(path: &Path, profile: &str) -> Result<MemoryDictionary, ErrorCode> {
-    yivacy_profile::InputProfile::builtin(profile).map_err(|error| error.code())?;
-    yivacy_pack::load_file_for_profile(profile, path).map_err(|error| error.code())
+fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
+    yivacy_pack::load_file(path).map_err(|error| error.code())
 }
 
 fn hash_prefix(path: &Path) -> Option<String> {

@@ -1,5 +1,5 @@
 use super::{DictionaryEntry, MemoryDictionary};
-use yivacy_profile::{InputProfile, PinyinGraph};
+use yivacy_pinyin::PinyinGraph;
 use yivacy_types::ErrorCode;
 
 #[test]
@@ -61,9 +61,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
         DictionaryEntry::new("西安", "xian", 10),
         DictionaryEntry::new("是", "shi", 20),
     ]);
-    let profile = InputProfile::pinyin();
-
-    let exact_graph = PinyinGraph::new(&profile, "xian", 0);
+    let exact_graph = PinyinGraph::new("xian", 0);
     assert!(dictionary
         .codes_matching_pinyin_graph(&exact_graph, 0, 128, 32)
         .iter()
@@ -72,7 +70,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
             && matched.code == "xian"
             && matched.correction_edits == 0));
 
-    let separated_graph = PinyinGraph::new(&profile, "xi'an", 0);
+    let separated_graph = PinyinGraph::new("xi'an", 0);
     assert!(dictionary
         .codes_matching_pinyin_graph(&separated_graph, 0, 128, 32)
         .iter()
@@ -81,7 +79,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
             && matched.code == "xian"
             && matched.correction_edits == 0));
 
-    let correction_graph = PinyinGraph::new(&profile, "sji", 1);
+    let correction_graph = PinyinGraph::new("sji", 1);
     assert!(dictionary
         .codes_matching_pinyin_graph(&correction_graph, 1, 128, 32)
         .iter()

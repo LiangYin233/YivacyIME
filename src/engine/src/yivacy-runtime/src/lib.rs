@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_input::InputBuffer;
-use yivacy_profile::InputProfile;
+use yivacy_pinyin::{
+    canonicalize_code, has_multi_syllable_path, is_single_vowel_syllable, legacy_alias_code,
+    split_pinyin,
+};
 use yivacy_types::{
     Action, Candidate, CandidateKind, CandidatePreference, CandidateSource, CommitResult,
     ErrorCode, HandleResult, LearningEvent, LearningSink, LearningToken, Snapshot, SnapshotStatus,
@@ -25,7 +28,7 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
 
-/// Process-shared immutable dictionary and built-in profile registry.
+/// Process-shared immutable dictionary and full-Pinyin engine settings.
 #[derive(Clone)]
 pub struct Engine {
     dictionary: Arc<MemoryDictionary>,
@@ -91,8 +94,7 @@ impl Engine {
     }
 
     /// Opens the single active session, pinned to the caller thread.
-    pub fn new_session(&self, profile_id: &str) -> Result<Session, YivacyError> {
-        let profile = InputProfile::builtin(profile_id)?;
+    pub fn new_session(&self) -> Result<Session, YivacyError> {
         Ok(Session {
             dictionary: Arc::clone(&self.dictionary),
             octagram_model: self.octagram_model.clone(),
@@ -101,7 +103,6 @@ impl Engine {
             candidate_preference: self.candidate_preference,
             user_context_weight_percent: self.user_context_weight_percent,
             boundary_penalty_units: self.boundary_penalty_units,
-            profile,
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
             selected_text: String::new(),
@@ -143,7 +144,6 @@ pub struct Session {
     candidate_preference: CandidatePreference,
     user_context_weight_percent: u8,
     boundary_penalty_units: u8,
-    profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
     selected_text: String,
@@ -176,11 +176,6 @@ impl Session {
     /// Returns the current immutable snapshot.
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
-    }
-
-    /// Returns the selected profile id.
-    pub fn profile_id(&self) -> &str {
-        &self.profile.id
     }
 
     /// Returns whether the candidate list belongs to the current input.
@@ -235,12 +230,26 @@ impl Session {
                 BTreeMap::new(),
             )
         } else {
-            let canonical_code = self.profile.canonicalize_code(&code);
-            let Some(segments) = yivacy_model::best_segments_cancellable(
+            let canonical_code = canonicalize_code(&code);
+            let single_final_query = !code.contains('\'')
+                && split_pinyin(&canonical_code).is_some_and(|syllables| {
+                    syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
+                });
+            let correction_edits = if single_final_query {
+                0
+            } else {
+                self.max_correction_edits
+            };
+            let Some(analysis) = yivacy_model::SegmentationAnalysis::new_cancellable(
                 &self.dictionary,
                 &canonical_code,
+                correction_edits,
                 cancellation,
-            )?
+            ) else {
+                return Ok(None);
+            };
+            let Some(segments) =
+                yivacy_model::best_segments_with_analysis_cancellable(&analysis, cancellation)?
             else {
                 return Ok(None);
             };
@@ -249,6 +258,7 @@ impl Session {
                 self.timestamp_bucket,
                 self.next_candidate_id,
                 &self.selection_history,
+                Some(&analysis),
                 Some(cancellation),
             )?
             else {
@@ -315,14 +325,14 @@ impl Session {
 
         match action {
             Action::Key(stroke) => {
-                draft_input.apply(&self.profile, &Action::Key(stroke))?;
+                draft_input.apply(&Action::Key(stroke))?;
                 if stroke.timestamp_ms != 0 {
                     timestamp_bucket =
                         i64::try_from(stroke.timestamp_ms / 60_000).unwrap_or(i64::MAX);
                 }
             }
             Action::InsertText(text) => {
-                draft_input.apply(&self.profile, &Action::InsertText(text))?;
+                draft_input.apply(&Action::InsertText(text))?;
             }
             Action::Backspace => {
                 if draft_input.cursor() == 0 && !selection_history.is_empty() {
@@ -338,11 +348,11 @@ impl Session {
                         }
                     }
                 } else {
-                    draft_input.apply(&self.profile, &Action::Backspace)?;
+                    draft_input.apply(&Action::Backspace)?;
                 }
             }
             Action::Delete | Action::MoveCursor { .. } => {
-                draft_input.apply(&self.profile, &action)?;
+                draft_input.apply(&action)?;
             }
             Action::Cancel | Action::Reset => {
                 draft_input.clear();
@@ -440,7 +450,7 @@ impl Session {
         }
 
         let code = draft_input.as_string();
-        let canonical_code = self.profile.canonicalize_code(&code);
+        let canonical_code = canonicalize_code(&code);
         let composing = !code.is_empty() || !selected_text.is_empty();
         let (segments, candidates, candidates_current, candidate_paths) = if !composing {
             (Vec::new(), Vec::new(), true, BTreeMap::new())
@@ -507,7 +517,6 @@ impl Session {
         if !committed_is_correction {
             if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
                 let _ = sink.record(LearningEvent::from_commit_with_tokens(
-                    &self.profile.id,
                     code_before_action,
                     commit,
                     timestamp_bucket,
@@ -535,6 +544,7 @@ impl Session {
             next_candidate_id,
             prior_selections,
             None,
+            None,
         )?
         .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
@@ -545,28 +555,50 @@ impl Session {
         timestamp_bucket: i64,
         mut next_candidate_id: u32,
         prior_selections: &[PartialSelection],
+        analysis: Option<&yivacy_model::SegmentationAnalysis>,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Option<RankedCandidates>, YivacyError> {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let canonical_code = self.profile.canonicalize_code(code);
+        let canonical_code = canonicalize_code(code);
+        let single_final_query = !code.contains('\'')
+            && split_pinyin(&canonical_code).is_some_and(|syllables| {
+                syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
+            });
+        let owned_analysis = if analysis.is_none() {
+            let correction_edits = if single_final_query {
+                0
+            } else {
+                self.max_correction_edits
+            };
+            match cancellation {
+                Some(token) => yivacy_model::SegmentationAnalysis::new_cancellable(
+                    &self.dictionary,
+                    &canonical_code,
+                    correction_edits,
+                    token,
+                ),
+                None => Some(yivacy_model::SegmentationAnalysis::new(
+                    &self.dictionary,
+                    &canonical_code,
+                    correction_edits,
+                )),
+            }
+        } else {
+            None
+        };
+        let Some(analysis) = analysis.or(owned_analysis.as_ref()) else {
+            return Ok(None);
+        };
         let user_context_snapshot = self
             .learning_sink
             .as_ref()
-            .and_then(|sink| sink.context_score_snapshot(&self.profile.id, timestamp_bucket));
+            .and_then(|sink| sink.context_score_snapshot(timestamp_bucket));
         let quotas = self.candidate_preference.quotas();
         let initial_context = selected_token_context(prior_selections);
-        let legacy_code = self.profile.legacy_alias_code(&canonical_code);
-        let single_final_query = !code.contains('\'')
-            && self
-                .profile
-                .split_pinyin(&canonical_code)
-                .is_some_and(|syllables| {
-                    syllables.len() == 1 && self.profile.is_single_vowel_syllable(&syllables[0])
-                });
-        let multi_syllable_query =
-            code.contains('\'') || self.profile.has_multi_syllable_path(&canonical_code);
+        let legacy_code = legacy_alias_code(&canonical_code);
+        let multi_syllable_query = code.contains('\'') || has_multi_syllable_path(&canonical_code);
         let exact = yivacy_model::exact_candidates(
             &self.dictionary,
             &canonical_code,
@@ -594,18 +626,18 @@ impl Session {
                 quotas.sentences,
             );
         let Some(decoded_sentences) = (match cancellation {
-            Some(token) => yivacy_model::beam_candidates_with_user_context_cancellable(
+            Some(token) => yivacy_model::beam_candidates_with_user_context_analysis_cancellable(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 beam_settings,
                 self.octagram_model.as_deref(),
                 &initial_context,
                 user_context_snapshot.as_deref(),
                 token,
             ),
-            None => Some(yivacy_model::beam_candidates_with_user_context_settings(
+            None => Some(yivacy_model::beam_candidates_with_user_context_analysis(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 beam_settings,
                 self.octagram_model.as_deref(),
                 &initial_context,
@@ -638,15 +670,15 @@ impl Session {
         };
         sentences.extend(abbreviations);
         let Some(mut prefixes) = (match cancellation {
-            Some(token) => yivacy_model::prefix_candidates_cancellable(
+            Some(token) => yivacy_model::prefix_candidates_with_analysis_cancellable(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 yivacy_model::MAX_PREFIX_ENTRIES,
                 token,
             ),
-            None => Some(yivacy_model::prefix_candidates(
+            None => Some(yivacy_model::prefix_candidates_with_analysis(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 yivacy_model::MAX_PREFIX_ENTRIES,
             )),
         }) else {
@@ -708,9 +740,9 @@ impl Session {
             match cancellation {
                 Some(token) => {
                     let Some(candidates) =
-                        yivacy_model::correction_candidates_with_context_cancellable(
+                        yivacy_model::correction_candidates_with_analysis_cancellable(
                             &self.dictionary,
-                            &canonical_code,
+                            analysis,
                             64,
                             RESERVED_CORRECTION_CANDIDATE_SLOTS,
                             self.max_correction_edits,
@@ -722,9 +754,9 @@ impl Session {
                     };
                     candidates
                 }
-                None => yivacy_model::correction_candidates_with_context(
+                None => yivacy_model::correction_candidates_with_analysis(
                     &self.dictionary,
-                    &canonical_code,
+                    analysis,
                     64,
                     RESERVED_CORRECTION_CANDIDATE_SLOTS,
                     self.max_correction_edits,
@@ -801,16 +833,16 @@ impl Session {
             quotas.characters
         };
         let Some(mut words) = (match cancellation {
-            Some(token) => yivacy_model::prefix_unit_candidates_cancellable(
+            Some(token) => yivacy_model::prefix_unit_candidates_with_analysis_cancellable(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 CandidateKind::Word,
                 word_limit,
                 token,
             ),
-            None => Some(yivacy_model::prefix_unit_candidates(
+            None => Some(yivacy_model::prefix_unit_candidates_with_analysis(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 CandidateKind::Word,
                 word_limit,
             )),
@@ -818,16 +850,16 @@ impl Session {
             return Ok(None);
         };
         let Some(mut characters) = (match cancellation {
-            Some(token) => yivacy_model::prefix_unit_candidates_cancellable(
+            Some(token) => yivacy_model::prefix_unit_candidates_with_analysis_cancellable(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 CandidateKind::Character,
                 character_limit,
                 token,
             ),
-            None => Some(yivacy_model::prefix_unit_candidates(
+            None => Some(yivacy_model::prefix_unit_candidates_with_analysis(
                 &self.dictionary,
-                &canonical_code,
+                analysis,
                 CandidateKind::Character,
                 character_limit,
             )),
@@ -913,35 +945,16 @@ impl Session {
         let Some(sink) = &self.learning_sink else {
             return;
         };
-        let mut bonus = sink.rank_bonus_q16(
-            &self.profile.id,
-            &candidate.code,
-            &candidate.text,
-            timestamp_bucket,
-        );
+        let mut bonus = sink.rank_bonus_q16(&candidate.code, &candidate.text, timestamp_bucket);
         if raw_code != candidate.code {
-            bonus = bonus.max(sink.rank_bonus_q16(
-                &self.profile.id,
-                raw_code,
-                &candidate.text,
-                timestamp_bucket,
-            ));
+            bonus = bonus.max(sink.rank_bonus_q16(raw_code, &candidate.text, timestamp_bucket));
         }
         if canonical_code != candidate.code && canonical_code != raw_code {
-            bonus = bonus.max(sink.rank_bonus_q16(
-                &self.profile.id,
-                canonical_code,
-                &candidate.text,
-                timestamp_bucket,
-            ));
+            bonus =
+                bonus.max(sink.rank_bonus_q16(canonical_code, &candidate.text, timestamp_bucket));
         }
         if let Some(legacy_code) = legacy_code {
-            bonus = bonus.max(sink.rank_bonus_q16(
-                &self.profile.id,
-                legacy_code,
-                &candidate.text,
-                timestamp_bucket,
-            ));
+            bonus = bonus.max(sink.rank_bonus_q16(legacy_code, &candidate.text, timestamp_bucket));
         }
         if bonus > 0 {
             candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
@@ -1041,7 +1054,7 @@ impl Session {
                 ),
             });
             let suffix = draft_input.as_string();
-            let canonical_suffix = self.profile.canonicalize_code(&suffix);
+            let canonical_suffix = canonicalize_code(&suffix);
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_suffix)?;
             let ranked = self.rank_candidates(
                 &suffix,
@@ -1082,7 +1095,6 @@ impl Session {
             if !committed_is_correction {
                 if let Some(sink) = &self.learning_sink {
                     let _ = sink.record(LearningEvent::from_commit_with_tokens(
-                        &self.profile.id,
                         original_code,
                         commit,
                         self.timestamp_bucket,

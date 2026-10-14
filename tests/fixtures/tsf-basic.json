@@ -1,5 +1,4 @@
 {
-  "profile": "pinyin",
   "actions": [
     {"key":{"virtual_key":83,"scan_code":0,"extended":false,"repeat":false,"unicode":"s","modifiers":0,"caps_lock":false,"timestamp_ms":0}},
     {"key":{"virtual_key":72,"scan_code":0,"extended":false,"repeat":false,"unicode":"h","modifiers":0,"caps_lock":false,"timestamp_ms":0}},

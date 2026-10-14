@@ -606,7 +606,7 @@ dependencies = [
  "yivacy-dict",
  "yivacy-ipc",
  "yivacy-pack",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-rime-import",
  "yivacy-runtime",
  "yivacy-tsf",
@@ -620,7 +620,7 @@ version = "0.1.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-pack",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 
@@ -638,7 +638,7 @@ name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 
@@ -687,7 +687,7 @@ dependencies = [
 name = "yivacy-input"
 version = "0.1.0"
 dependencies = [
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 
@@ -707,7 +707,7 @@ dependencies = [
  "memmap2",
  "serde_json",
  "yivacy-dict",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 
@@ -722,7 +722,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-profile"
+name = "yivacy-pinyin"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -738,7 +738,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "yivacy-dict",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 
@@ -749,7 +749,7 @@ dependencies = [
  "yivacy-dict",
  "yivacy-input",
  "yivacy-model",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 

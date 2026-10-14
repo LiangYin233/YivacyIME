@@ -129,7 +129,6 @@ struct UserEntry {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct SettingsState {
-    profile_id: String,
     learning_enabled: bool,
     max_correction_edits: u8,
     #[serde(default)]
@@ -149,7 +148,6 @@ struct SettingsState {
 
 #[derive(Clone, Debug, Deserialize)]
 struct SettingsRuntimeRequest {
-    profile_id: String,
     dictionary_ids: Vec<String>,
     #[serde(default)]
     octagram_model_id: Option<String>,
@@ -170,7 +168,6 @@ impl SettingsRuntimeRequest {
             return Err(yivacy_ipc::ProtocolErrorCode::InvalidRequest);
         }
         RuntimeConfig {
-            profile_id: self.profile_id.clone(),
             dictionary_ids: self.dictionary_ids.clone(),
             learning_enabled: self.learning_enabled,
             max_correction_edits: self.max_correction_edits,
@@ -269,7 +266,6 @@ fn default_settings() -> SettingsState {
     let key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
         .unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
-        profile_id: config.profile_id,
         learning_enabled: config.learning_enabled,
         max_correction_edits: config.max_correction_edits,
         candidate_preference: config.candidate_preference,
@@ -312,7 +308,7 @@ fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Ve
         let Ok(contents) = std::fs::read(&pack) else {
             continue;
         };
-        let Ok(dictionary) = yivacy_pack::decode_for_profile("pinyin", &contents) else {
+        let Ok(dictionary) = yivacy_pack::decode(&contents) else {
             continue;
         };
         let hash = Sha256::digest(&contents)
@@ -640,7 +636,6 @@ fn restart_engine(
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
-        profile_id: request.profile_id.clone(),
         dictionary_ids: request.dictionary_ids.clone(),
         octagram_model_id: request.octagram_model_id.clone(),
         learning_enabled: request.learning_enabled,
@@ -654,7 +649,6 @@ fn restart_engine(
     root.write_runtime_config(&stored)
         .map_err(|_| UiError::new("runtime_config_write_failed"))?;
     settings.update(|state| {
-        state.profile_id = request.profile_id;
         state.learning_enabled = request.learning_enabled;
         state.max_correction_edits = request.max_correction_edits;
         state.candidate_preference = request.candidate_preference;
@@ -1129,7 +1123,6 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
-        profile_id: state.profile_id.clone(),
         dictionary_ids: state
             .dictionaries
             .iter()
@@ -1157,24 +1150,17 @@ fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
         .map_err(|_| UiError::new("runtime_config_read_failed"))
 }
 
-fn remove_profile_database_files(root: &DataRoot, profile_id: &str) -> Result<(), UiError> {
-    let database = root
-        .profile_db(profile_id)
-        .map_err(|_| UiError::new("learning_data_path_invalid"))?;
-    let mut paths = vec![database.clone()];
-    let mut wal = database.clone();
-    wal.set_extension("db-wal");
-    paths.push(wal);
-    let mut shared_memory = database.clone();
-    shared_memory.set_extension("db-shm");
-    paths.push(shared_memory);
-    for path in paths {
+fn remove_user_database_files(root: &DataRoot) -> Result<(), UiError> {
+    let database = root.user_db();
+    for path in [
+        database.clone(),
+        database.with_extension("db-wal"),
+        database.with_extension("db-shm"),
+    ] {
         match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => {
-                return Err(UiError::new("learning_data_reset_failed"));
-            }
+            Err(_) => return Err(UiError::new("learning_data_reset_failed")),
         }
     }
     Ok(())
@@ -1574,7 +1560,7 @@ fn import_dictionary_from_path(
         return Err(UiError::new("dictionary_file_too_large"));
     }
 
-    let entries = yivacy_pack::decode_for_profile("pinyin", &contents)
+    let entries = yivacy_pack::decode(&contents)
         .map_err(|_| UiError::new("invalid_dictionary_pack"))?
         .candidate_count();
     let hash = Sha256::digest(&contents)
@@ -1759,20 +1745,15 @@ fn settings_delete_user_entry(
 #[tauri::command(rename_all = "snake_case")]
 async fn settings_reset_user_data(
     settings: State<'_, SettingsStateStore>,
-    profile_id: String,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = settings.get()?;
-        if state.profile_id != profile_id {
-            return Err(UiError::new("profile_not_found"));
-        }
+        let _ = state;
         let root = default_data_root();
         root.ensure_layout()
             .map_err(|_| UiError::new("data_dir_unavailable"))?;
-        with_engine_paused(&root, |root| {
-            remove_profile_database_files(root, &profile_id)
-        })?;
+        with_engine_paused(&root, remove_user_database_files)?;
         settings.update(|current| current.user_entries.clear())
     })
     .await

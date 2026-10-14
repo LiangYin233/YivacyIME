@@ -48,7 +48,7 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Current version of the public C ABI.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -58,11 +58,7 @@ pub enum ErrorCode {
     Ok = 0,
     /// The action, key, or input is malformed.
     InvalidInput = 1001,
-    /// The requested profile has an invalid definition.
-    InvalidProfile = 1002,
-    /// The profile or input feature is not supported.
-    UnsupportedProfile = 1003,
-    /// The code buffer exceeded the profile limit.
+    /// The full-Pinyin code buffer exceeded its input limit.
     InputTooLong = 1004,
     /// The candidate ordinal or id does not exist in this snapshot.
     CandidateOutOfRange = 1005,
@@ -98,11 +94,9 @@ impl ErrorCode {
     pub const fn class(self) -> ErrorClass {
         match self {
             Self::Ok => ErrorClass::None,
-            Self::InvalidInput
-            | Self::InvalidProfile
-            | Self::UnsupportedProfile
-            | Self::InputTooLong
-            | Self::CandidateOutOfRange => ErrorClass::Input,
+            Self::InvalidInput | Self::InputTooLong | Self::CandidateOutOfRange => {
+                ErrorClass::Input
+            }
             Self::NoComposition => ErrorClass::State,
             Self::AbiMismatch | Self::InvalidHandle | Self::BufferTooSmall => ErrorClass::Platform,
             Self::ResourceLimit | Self::Io => ErrorClass::Resource,
@@ -120,7 +114,7 @@ pub enum ErrorClass {
     None,
     /// Invalid or unsupported user action.
     Input,
-    /// Invalid dictionary, profile, or pack data.
+    /// Invalid dictionary or pack data.
     Data,
     /// Platform or ABI boundary failure.
     Platform,
@@ -328,7 +322,6 @@ pub struct CommitResult {
 /// Successful commit payload forwarded to the optional local learning sink.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LearningEvent {
-    pub profile_id: String,
     pub code: String,
     pub text: String,
     pub source: CandidateSource,
@@ -347,13 +340,11 @@ pub struct LearningToken {
 impl LearningEvent {
     /// Creates an event after the host accepts an explicit commit.
     pub fn from_commit(
-        profile_id: impl Into<String>,
         code: impl Into<String>,
         commit: &CommitResult,
         timestamp_bucket: i64,
     ) -> Self {
         Self {
-            profile_id: profile_id.into(),
             code: code.into(),
             text: commit.text.clone(),
             source: commit.source,
@@ -364,13 +355,12 @@ impl LearningEvent {
 
     /// Creates a commit event with the selected word-level decode path.
     pub fn from_commit_with_tokens(
-        profile_id: impl Into<String>,
         code: impl Into<String>,
         commit: &CommitResult,
         timestamp_bucket: i64,
         token_path: Vec<LearningToken>,
     ) -> Self {
-        let mut event = Self::from_commit(profile_id, code, commit, timestamp_bucket);
+        let mut event = Self::from_commit(code, commit, timestamp_bucket);
         event.token_path = token_path;
         event
     }
@@ -388,13 +378,7 @@ pub trait LearningSink: Send + Sync {
 
     /// Returns a non-blocking, deterministic ranking bonus for one candidate.
     /// Implementations should return zero when the overlay is unavailable.
-    fn rank_bonus_q16(
-        &self,
-        _profile_id: &str,
-        _code: &str,
-        _text: &str,
-        _timestamp_bucket: i64,
-    ) -> i32 {
+    fn rank_bonus_q16(&self, _code: &str, _text: &str, _timestamp_bucket: i64) -> i32 {
         0
     }
 
@@ -402,7 +386,6 @@ pub trait LearningSink: Send + Sync {
     /// should avoid blocking; the beam only calls the returned in-memory scorer.
     fn context_score_snapshot(
         &self,
-        _profile_id: &str,
         _timestamp_bucket: i64,
     ) -> Option<Arc<dyn ContextScoreSnapshot>> {
         None

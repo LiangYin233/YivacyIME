@@ -417,33 +417,26 @@ pub unsafe extern "C" fn yivacy_engine_load_pack(
     }
 }
 
-/// Creates one profile session owned by the calling thread.
+/// Creates one full-Pinyin session owned by the calling thread.
 ///
 /// # Safety
-/// `engine` must be a live engine returned by this library; `profile_utf8` must be
-/// NUL-terminated readable UTF-8; `out_session` must be writable pointer storage.
+/// `engine` must be a live engine returned by this library; `out_session` must be
+/// writable pointer storage.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_session_new(
     abi_version: u32,
     engine: *mut YivacyEngine,
-    profile_utf8: *const std::ffi::c_char,
     out_session: *mut *mut YivacySession,
 ) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
         validate_abi(abi_version)?;
         let output = unsafe { out_pointer(out_session)? };
         *output = ptr::null_mut();
-        if engine.is_null() || profile_utf8.is_null() {
+        if engine.is_null() {
             return Err(ErrorCode::InvalidInput);
         }
-        let profile_id = unsafe { std::ffi::CStr::from_ptr(profile_utf8) }
-            .to_str()
-            .map_err(|_| ErrorCode::InvalidProfile)?;
         let engine = unsafe { &*engine };
-        let session = engine
-            .engine
-            .new_session(profile_id)
-            .map_err(|error| error.code())?;
+        let session = engine.engine.new_session().map_err(|error| error.code())?;
         *output = Box::into_raw(Box::new(YivacySession { session }));
         Ok::<_, ErrorCode>(())
     })) {

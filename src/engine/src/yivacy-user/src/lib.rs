@@ -1,7 +1,7 @@
 //! Local user learning storage.
 //!
-//! The input hot path only updates an in-memory overlay and performs a bounded
-//! non-blocking queue send. A single writer thread owns SQLite and enables WAL;
+//! The input hot path enqueues learning events without waiting for SQLite. A
+//! single writer thread owns SQLite and enables WAL;
 //! uncommitted preedit text never enters this crate.
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -9,16 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use yivacy_types::{CandidateSource, ContextScoreSnapshot, ErrorCode, LearningSink, YivacyError};
 pub use yivacy_types::{LearningEvent, LearningToken};
 
-const SCHEMA_VERSION: i32 = 2;
-pub const USER_DATA_FORMAT_VERSION: u16 = 2;
-const DEFAULT_QUEUE_CAPACITY: usize = 4096;
+const SCHEMA_VERSION: i32 = 1;
+pub const USER_DATA_FORMAT_VERSION: u16 = 1;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_IMPORTED_ENTRIES: usize = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
@@ -28,20 +27,19 @@ const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
 /// A versioned, explicit user-data export. Export is opt-in and may contain
 /// committed text; the runtime never writes this structure to its diagnostics.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserDataExport {
     pub format_version: u16,
     pub schema_version: i32,
     pub entries: Vec<UserDataEntry>,
-    #[serde(default)]
     pub context_unigrams: Vec<UserContextUnigram>,
-    #[serde(default)]
     pub context_bigrams: Vec<UserContextBigram>,
 }
 
 /// One persisted learning row in an export or import document.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserDataEntry {
-    pub profile_id: String,
     pub code: String,
     pub text: String,
     pub frequency: i64,
@@ -51,8 +49,8 @@ pub struct UserDataEntry {
 
 /// One persisted word count used by the contextual ranker.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserContextUnigram {
-    pub profile_id: String,
     pub word: String,
     pub frequency: i64,
     pub last_used: i64,
@@ -60,8 +58,8 @@ pub struct UserContextUnigram {
 
 /// One persisted adjacent-word transition used by the contextual ranker.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserContextBigram {
-    pub profile_id: String,
     pub previous_word: String,
     pub next_word: String,
     pub frequency: i64,
@@ -70,11 +68,7 @@ pub struct UserContextBigram {
 
 impl UserDataExport {
     fn validate(&self) -> Result<(), YivacyError> {
-        let supported_version = matches!(
-            (self.format_version, self.schema_version),
-            (1, 1) | (USER_DATA_FORMAT_VERSION, SCHEMA_VERSION)
-        );
-        if !supported_version
+        if (self.format_version, self.schema_version) != (USER_DATA_FORMAT_VERSION, SCHEMA_VERSION)
             || self.entries.len() > MAX_IMPORTED_ENTRIES
             || self.context_unigrams.len() > MAX_CONTEXT_ENTRIES
             || self.context_bigrams.len() > MAX_CONTEXT_ENTRIES
@@ -84,16 +78,12 @@ impl UserDataExport {
                 .saturating_add(self.context_unigrams.len())
                 .saturating_add(self.context_bigrams.len())
                 > MAX_IMPORTED_ENTRIES
-            || (self.format_version == 1
-                && (!self.context_unigrams.is_empty() || !self.context_bigrams.is_empty()))
         {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
         let mut keys = std::collections::HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
-            if entry.profile_id.is_empty()
-                || entry.profile_id.len() > 64
-                || entry.code.is_empty()
+            if entry.code.is_empty()
                 || entry.code.len() > 256
                 || entry.text.is_empty()
                 || entry.text.chars().count() > 256
@@ -101,33 +91,29 @@ impl UserDataExport {
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
-            let key = (&entry.profile_id, &entry.code, &entry.text);
+            let key = (&entry.code, &entry.text);
             if !keys.insert(key) {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }
         let mut unigram_keys = BTreeSet::new();
         for entry in &self.context_unigrams {
-            if entry.profile_id.is_empty()
-                || entry.profile_id.len() > 64
-                || entry.word.is_empty()
+            if entry.word.is_empty()
                 || entry.word.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
-                || !unigram_keys.insert((&entry.profile_id, &entry.word))
+                || !unigram_keys.insert(&entry.word)
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
         }
         let mut bigram_keys = BTreeSet::new();
         for entry in &self.context_bigrams {
-            if entry.profile_id.is_empty()
-                || entry.profile_id.len() > 64
-                || entry.previous_word.is_empty()
+            if entry.previous_word.is_empty()
                 || entry.previous_word.chars().count() > 256
                 || entry.next_word.is_empty()
                 || entry.next_word.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
-                || !bigram_keys.insert((&entry.profile_id, &entry.previous_word, &entry.next_word))
+                || !bigram_keys.insert((&entry.previous_word, &entry.next_word))
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
@@ -139,9 +125,9 @@ impl UserDataExport {
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct UserOverlay {
-    counts: BTreeMap<(String, String, String), OverlayEntry>,
-    context_unigrams: BTreeMap<(String, String), ContextCount>,
-    context_bigrams: BTreeMap<(String, String, String), ContextCount>,
+    counts: BTreeMap<(String, String), OverlayEntry>,
+    context_unigrams: BTreeMap<String, ContextCount>,
+    context_bigrams: BTreeMap<(String, String), ContextCount>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,11 +155,7 @@ impl Default for OverlayEntry {
 
 impl UserOverlay {
     pub fn increment(&mut self, event: &LearningEvent) {
-        let key = (
-            event.profile_id.clone(),
-            event.code.clone(),
-            event.text.clone(),
-        );
+        let key = (event.code.clone(), event.text.clone());
         let count = self.counts.entry(key).or_default();
         count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
         count.last_used = event.timestamp_bucket;
@@ -193,26 +175,22 @@ impl UserOverlay {
         for token in &tokens {
             increment_context_count(
                 &mut self.context_unigrams,
-                (event.profile_id.clone(), token.text.clone()),
+                token.text.clone(),
                 event.timestamp_bucket,
             );
         }
         for pair in tokens.windows(2) {
             increment_context_count(
                 &mut self.context_bigrams,
-                (
-                    event.profile_id.clone(),
-                    pair[0].text.clone(),
-                    pair[1].text.clone(),
-                ),
+                (pair[0].text.clone(), pair[1].text.clone()),
                 event.timestamp_bucket,
             );
         }
     }
 
-    pub fn frequency(&self, profile_id: &str, code: &str, text: &str) -> i64 {
+    pub fn frequency(&self, code: &str, text: &str) -> i64 {
         self.counts
-            .get(&(profile_id.to_owned(), code.to_owned(), text.to_owned()))
+            .get(&(code.to_owned(), text.to_owned()))
             .map_or(0, |entry| entry.frequency)
     }
 
@@ -221,16 +199,12 @@ impl UserOverlay {
     /// point arithmetic; persisted values remain integer counts.
     pub fn decayed_frequency(
         &self,
-        profile_id: &str,
         code: &str,
         text: &str,
         now_bucket: i64,
         half_life_buckets: i64,
     ) -> f64 {
-        let Some(entry) =
-            self.counts
-                .get(&(profile_id.to_owned(), code.to_owned(), text.to_owned()))
-        else {
+        let Some(entry) = self.counts.get(&(code.to_owned(), text.to_owned())) else {
             return 0.0;
         };
         if half_life_buckets <= 0 || now_bucket <= entry.last_used {
@@ -253,8 +227,7 @@ impl UserOverlay {
     fn to_entries(&self) -> Vec<UserDataEntry> {
         self.counts
             .iter()
-            .map(|((profile_id, code, text), entry)| UserDataEntry {
-                profile_id: profile_id.clone(),
+            .map(|((code, text), entry)| UserDataEntry {
                 code: code.clone(),
                 text: text.clone(),
                 frequency: entry.frequency,
@@ -267,8 +240,7 @@ impl UserOverlay {
     fn to_context_unigrams(&self) -> Vec<UserContextUnigram> {
         self.context_unigrams
             .iter()
-            .map(|((profile_id, word), count)| UserContextUnigram {
-                profile_id: profile_id.clone(),
+            .map(|(word, count)| UserContextUnigram {
                 word: word.clone(),
                 frequency: count.frequency,
                 last_used: count.last_used,
@@ -279,24 +251,20 @@ impl UserOverlay {
     fn to_context_bigrams(&self) -> Vec<UserContextBigram> {
         self.context_bigrams
             .iter()
-            .map(
-                |((profile_id, previous_word, next_word), count)| UserContextBigram {
-                    profile_id: profile_id.clone(),
-                    previous_word: previous_word.clone(),
-                    next_word: next_word.clone(),
-                    frequency: count.frequency,
-                    last_used: count.last_used,
-                },
-            )
+            .map(|((previous_word, next_word), count)| UserContextBigram {
+                previous_word: previous_word.clone(),
+                next_word: next_word.clone(),
+                frequency: count.frequency,
+                last_used: count.last_used,
+            })
             .collect()
     }
 
-    fn context_snapshot(&self, profile_id: &str, now_bucket: i64) -> UserContextSnapshot {
+    fn context_snapshot(&self, now_bucket: i64) -> UserContextSnapshot {
         let unigram: BTreeMap<_, _> = self
             .context_unigrams
             .iter()
-            .filter(|((profile, _), _)| profile == profile_id)
-            .map(|((_, word), count)| {
+            .map(|(word, count)| {
                 (
                     word.clone(),
                     decayed_count(count.frequency, count.last_used, now_bucket),
@@ -304,13 +272,11 @@ impl UserOverlay {
             })
             .collect();
         let mut bigram = BTreeMap::<String, BTreeMap<String, f64>>::new();
-        for ((profile, previous, next), count) in &self.context_bigrams {
-            if profile == profile_id {
-                bigram.entry(previous.clone()).or_default().insert(
-                    next.clone(),
-                    decayed_count(count.frequency, count.last_used, now_bucket),
-                );
-            }
+        for ((previous, next), count) in &self.context_bigrams {
+            bigram.entry(previous.clone()).or_default().insert(
+                next.clone(),
+                decayed_count(count.frequency, count.last_used, now_bucket),
+            );
         }
         let mut outgoing = BTreeMap::<String, f64>::new();
         for (previous, next_counts) in &bigram {
@@ -325,13 +291,10 @@ impl UserOverlay {
         }
     }
 
-    fn clear_profile(&mut self, profile_id: &str) {
-        self.counts
-            .retain(|(profile, _, _), _| profile != profile_id);
-        self.context_unigrams
-            .retain(|(profile, _), _| profile != profile_id);
-        self.context_bigrams
-            .retain(|(profile, _, _), _| profile != profile_id);
+    fn clear(&mut self) {
+        self.counts.clear();
+        self.context_unigrams.clear();
+        self.context_bigrams.clear();
     }
 }
 
@@ -394,26 +357,40 @@ impl ContextScoreSnapshot for UserContextSnapshot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueStats {
     pub accepted: u64,
-    pub dropped: u64,
+    pub persisted: u64,
+    pub pending: u64,
 }
 
 /// Non-blocking learning writer with an in-memory overlay.
 pub struct LearningStore {
-    overlay: UserOverlay,
-    sender: SyncSender<WriterMessage>,
+    overlay: Arc<RwLock<UserOverlay>>,
+    sender: Sender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
-    stats: QueueCounters,
+    stats: Arc<QueueCounters>,
+    available: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Adapts a mutable SQLite-backed store to the runtime's thread-safe sink trait.
 pub struct LearningSinkAdapter {
     store: Mutex<LearningStore>,
+    sender: Sender<WriterMessage>,
+    overlay: Arc<RwLock<UserOverlay>>,
+    stats: Arc<QueueCounters>,
+    available: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl LearningSinkAdapter {
     pub fn new(store: LearningStore) -> Arc<Self> {
+        let sender = store.sender.clone();
+        let overlay = Arc::clone(&store.overlay);
+        let stats = Arc::clone(&store.stats);
+        let available = Arc::clone(&store.available);
         Arc::new(Self {
             store: Mutex::new(store),
+            sender,
+            overlay,
+            stats,
+            available,
         })
     }
 
@@ -425,11 +402,11 @@ impl LearningSinkAdapter {
     }
 
     pub fn stats(&self) -> Result<QueueStats, YivacyError> {
-        Ok(self
-            .store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .stats())
+        Ok(queue_stats(&self.stats))
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.available.load(Ordering::Acquire)
     }
 
     pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
@@ -449,69 +426,57 @@ impl LearningSinkAdapter {
 
 impl LearningSink for LearningSinkAdapter {
     fn record(&self, event: LearningEvent) -> bool {
-        self.store
-            .try_lock()
-            .map(|mut store| store.record(event))
-            .unwrap_or(false)
+        enqueue_learning_event(&self.sender, &self.stats, event)
     }
 
-    fn rank_bonus_q16(
-        &self,
-        profile_id: &str,
-        code: &str,
-        text: &str,
-        timestamp_bucket: i64,
-    ) -> i32 {
-        let Ok(store) = self.store.try_lock() else {
+    fn rank_bonus_q16(&self, code: &str, text: &str, timestamp_bucket: i64) -> i32 {
+        let Ok(overlay) = self.overlay.try_read() else {
             return 0;
         };
-        let decayed =
-            store
-                .overlay()
-                .decayed_frequency(profile_id, code, text, timestamp_bucket, 1_440);
+        let decayed = overlay.decayed_frequency(code, text, timestamp_bucket, 1_440);
         (decayed * 4_096.0).round().clamp(0.0, i32::MAX as f64) as i32
     }
 
     fn context_score_snapshot(
         &self,
-        profile_id: &str,
         timestamp_bucket: i64,
     ) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        let store = self.store.try_lock().ok()?;
-        Some(Arc::new(
-            store
-                .overlay()
-                .context_snapshot(profile_id, timestamp_bucket),
-        ))
+        let overlay = self.overlay.try_read().ok()?;
+        Some(Arc::new(overlay.context_snapshot(timestamp_bucket)))
     }
 }
 
 #[derive(Default)]
 struct QueueCounters {
     accepted: AtomicU64,
-    dropped: AtomicU64,
+    persisted: AtomicU64,
+    pending: AtomicU64,
 }
 
 impl LearningStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
-        Self::open_with_capacity(path, DEFAULT_QUEUE_CAPACITY)
-    }
-
-    pub fn open_with_capacity(
-        path: impl AsRef<Path>,
-        capacity: usize,
-    ) -> Result<Self, YivacyError> {
-        if capacity == 0 {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
         let path = path.as_ref().to_path_buf();
-        let overlay = load_overlay(&path)?;
-        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let overlay = Arc::new(RwLock::new(load_overlay(&path)?));
+        let stats = Arc::new(QueueCounters::default());
+        let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path.clone();
+        let writer_overlay = Arc::clone(&overlay);
+        let writer_stats = Arc::clone(&stats);
+        let writer_available = Arc::clone(&available);
         let writer = thread::Builder::new()
             .name("yivacy-user-writer".to_owned())
-            .spawn(move || writer_loop(writer_path, receiver, ready_sender))
+            .spawn(move || {
+                writer_loop(
+                    writer_path,
+                    receiver,
+                    ready_sender,
+                    writer_overlay,
+                    writer_stats,
+                    writer_available,
+                )
+            })
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         match ready_receiver.recv() {
             Ok(Ok(())) => {}
@@ -528,56 +493,47 @@ impl LearningStore {
             overlay,
             sender,
             writer: Some(writer),
-            stats: QueueCounters::default(),
+            stats,
+            available,
         })
     }
 
-    pub fn overlay(&self) -> &UserOverlay {
-        &self.overlay
+    pub fn overlay(&self) -> UserOverlay {
+        self.overlay
+            .read()
+            .map(|overlay| overlay.clone())
+            .unwrap_or_default()
     }
 
-    pub fn record(&mut self, event: LearningEvent) -> bool {
-        self.overlay.increment(&event);
-        match self.sender.try_send(WriterMessage::Event(event)) {
-            Ok(()) => {
-                self.stats.accepted.fetch_add(1, Ordering::Relaxed);
-                true
-            }
-            Err(TrySendError::Full(_)) => {
-                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                false
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                false
-            }
-        }
+    pub fn record(&self, event: LearningEvent) -> bool {
+        enqueue_learning_event(&self.sender, &self.stats, event)
     }
 
     pub fn stats(&self) -> QueueStats {
-        QueueStats {
-            accepted: self.stats.accepted.load(Ordering::Relaxed),
-            dropped: self.stats.dropped.load(Ordering::Relaxed),
-        }
+        queue_stats(&self.stats)
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.available.load(Ordering::Acquire)
     }
 
     /// Exports committed learning rows in a stable, versioned JSON document.
-    pub fn export_json(&mut self) -> Result<Vec<u8>, YivacyError> {
+    pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
         self.flush()?;
+        let overlay = self.overlay();
         let export = UserDataExport {
             format_version: USER_DATA_FORMAT_VERSION,
             schema_version: SCHEMA_VERSION,
-            entries: self.overlay.to_entries(),
-            context_unigrams: self.overlay.to_context_unigrams(),
-            context_bigrams: self.overlay.to_context_bigrams(),
+            entries: overlay.to_entries(),
+            context_unigrams: overlay.to_context_unigrams(),
+            context_bigrams: overlay.to_context_bigrams(),
         };
         serde_json::to_vec_pretty(&export).map_err(|_| YivacyError::new(ErrorCode::Internal))
     }
 
     /// Validates and atomically replaces all committed learning rows.
-    pub fn import_json(&mut self, bytes: &[u8]) -> Result<(), YivacyError> {
-        let export: UserDataExport =
-            serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+    pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+        let export = parse_user_export(bytes)?;
         export.validate()?;
         self.flush()?;
         let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
@@ -590,13 +546,12 @@ impl LearningStore {
         ack_receiver
             .recv()
             .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
-        self.overlay = overlay_from_export(&export);
         Ok(())
     }
 
     /// Waits for the writer to flush all queued events. Intended for shutdown
     /// and tests; input callbacks should only call `record`.
-    pub fn flush(&mut self) -> Result<(), YivacyError> {
+    pub fn flush(&self) -> Result<(), YivacyError> {
         let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
         self.sender
             .send(WriterMessage::Flush(ack_sender))
@@ -606,19 +561,15 @@ impl LearningStore {
             .map_err(|_| YivacyError::new(ErrorCode::Io))?
     }
 
-    pub fn clear_profile(&mut self, profile_id: &str) -> Result<(), YivacyError> {
+    pub fn clear(&self) -> Result<(), YivacyError> {
         self.flush()?;
         let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
         self.sender
-            .send(WriterMessage::Clear {
-                profile_id: profile_id.to_owned(),
-                ack: ack_sender,
-            })
+            .send(WriterMessage::Clear(ack_sender))
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         ack_receiver
             .recv()
             .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
-        self.overlay.clear_profile(profile_id);
         Ok(())
     }
 }
@@ -635,10 +586,7 @@ impl Drop for LearningStore {
 enum WriterMessage {
     Event(LearningEvent),
     Flush(SyncSender<Result<(), YivacyError>>),
-    Clear {
-        profile_id: String,
-        ack: SyncSender<Result<(), YivacyError>>,
-    },
+    Clear(SyncSender<Result<(), YivacyError>>),
     Replace {
         export: UserDataExport,
         ack: SyncSender<Result<(), YivacyError>>,
@@ -650,9 +598,13 @@ fn writer_loop(
     path: PathBuf,
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
+    overlay: Arc<RwLock<UserOverlay>>,
+    stats: Arc<QueueCounters>,
+    available: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let mut connection = match open_connection(&path) {
         Ok(connection) => {
+            available.store(true, Ordering::Release);
             let _ = ready_sender.send(Ok(()));
             connection
         }
@@ -661,29 +613,85 @@ fn writer_loop(
             return;
         }
     };
-    let mut last_error = None;
     while let Ok(message) = receiver.recv() {
         match message {
             WriterMessage::Event(event) => {
-                if let Err(error) = write_event(&mut connection, &event) {
-                    last_error = Some(error);
+                if let Ok(mut current) = overlay.write() {
+                    current.increment(&event);
+                }
+                let mut retry_delay = Duration::from_millis(20);
+                loop {
+                    match write_event(&mut connection, &event) {
+                        Ok(()) => {
+                            available.store(true, Ordering::Release);
+                            stats.persisted.fetch_add(1, Ordering::Relaxed);
+                            stats.pending.fetch_sub(1, Ordering::Relaxed);
+                            break;
+                        }
+                        Err(_) => {
+                            available.store(false, Ordering::Release);
+                            thread::sleep(retry_delay);
+                            retry_delay = (retry_delay * 2).min(Duration::from_secs(1));
+                            if let Ok(reopened) = open_connection(&path) {
+                                connection = reopened;
+                            }
+                        }
+                    }
                 }
             }
             WriterMessage::Flush(ack) => {
-                let result = last_error.take().map_or(Ok(()), Err);
-                let _ = ack.send(result);
+                let _ = ack.send(Ok(()));
             }
-            WriterMessage::Clear { profile_id, ack } => {
-                let result = clear_profile_rows(&mut connection, &profile_id);
+            WriterMessage::Clear(ack) => {
+                let result = clear_user_rows(&mut connection);
+                if result.is_ok() {
+                    if let Ok(mut current) = overlay.write() {
+                        current.clear();
+                    }
+                }
                 let _ = ack.send(result);
             }
             WriterMessage::Replace { export, ack } => {
                 let result = replace_data(&mut connection, &export);
+                if result.is_ok() {
+                    if let Ok(mut current) = overlay.write() {
+                        *current = overlay_from_export(&export);
+                    }
+                }
                 let _ = ack.send(result);
             }
             WriterMessage::Shutdown => break,
         }
     }
+}
+
+fn enqueue_learning_event(
+    sender: &Sender<WriterMessage>,
+    stats: &QueueCounters,
+    event: LearningEvent,
+) -> bool {
+    stats.accepted.fetch_add(1, Ordering::AcqRel);
+    stats.pending.fetch_add(1, Ordering::AcqRel);
+    match sender.send(WriterMessage::Event(event)) {
+        Ok(()) => true,
+        Err(_) => {
+            stats.accepted.fetch_sub(1, Ordering::AcqRel);
+            stats.pending.fetch_sub(1, Ordering::AcqRel);
+            false
+        }
+    }
+}
+
+fn queue_stats(stats: &QueueCounters) -> QueueStats {
+    QueueStats {
+        accepted: stats.accepted.load(Ordering::Acquire),
+        persisted: stats.persisted.load(Ordering::Acquire),
+        pending: stats.pending.load(Ordering::Acquire),
+    }
+}
+
+fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
+    serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
 }
 
 fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
@@ -702,12 +710,7 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     connection
         .execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
-             CREATE TABLE IF NOT EXISTS user_entry (\
-               profile_id TEXT NOT NULL, code TEXT NOT NULL, text TEXT NOT NULL,\
-               frequency INTEGER NOT NULL, last_used INTEGER NOT NULL, source INTEGER NOT NULL,\
-               PRIMARY KEY(profile_id, code, text)\
-             );",
+            "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let version = connection
@@ -720,7 +723,7 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     match version {
         None => {
-            create_context_tables(&connection)?;
+            create_user_tables(&connection)?;
             connection
                 .execute(
                     "INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?1)",
@@ -728,41 +731,26 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
                 )
                 .map_err(|_| YivacyError::new(ErrorCode::Io))?;
         }
-        Some(1) => {
-            connection
-                .execute_batch(
-                    "BEGIN IMMEDIATE;\
-                     CREATE TABLE IF NOT EXISTS user_context_unigram (\
-                       profile_id TEXT NOT NULL, word TEXT NOT NULL, frequency INTEGER NOT NULL,\
-                       last_used INTEGER NOT NULL, PRIMARY KEY(profile_id, word)\
-                     );\
-                     CREATE TABLE IF NOT EXISTS user_context_bigram (\
-                       profile_id TEXT NOT NULL, previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
-                       frequency INTEGER NOT NULL, last_used INTEGER NOT NULL,\
-                       PRIMARY KEY(profile_id, previous_word, next_word)\
-                     );\
-                     UPDATE schema_meta SET value = 2 WHERE key = 'schema_version';\
-                     COMMIT;",
-                )
-                .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        }
-        Some(SCHEMA_VERSION) => create_context_tables(&connection)?,
+        Some(SCHEMA_VERSION) => create_user_tables(&connection)?,
         Some(_) => return Err(YivacyError::new(ErrorCode::UnsupportedPack)),
     }
     Ok(connection)
 }
 
-fn create_context_tables(connection: &Connection) -> Result<(), YivacyError> {
+fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
     connection
         .execute_batch(
-            "CREATE TABLE IF NOT EXISTS user_context_unigram (\
-               profile_id TEXT NOT NULL, word TEXT NOT NULL, frequency INTEGER NOT NULL,\
-               last_used INTEGER NOT NULL, PRIMARY KEY(profile_id, word)\
+            "CREATE TABLE IF NOT EXISTS user_entry (\
+               code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
+               last_used INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(code, text)\
+             );\
+             CREATE TABLE IF NOT EXISTS user_context_unigram (\
+               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_used INTEGER NOT NULL\
              );\
              CREATE TABLE IF NOT EXISTS user_context_bigram (\
-               profile_id TEXT NOT NULL, previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
+               previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
                frequency INTEGER NOT NULL, last_used INTEGER NOT NULL,\
-               PRIMARY KEY(profile_id, previous_word, next_word)\
+               PRIMARY KEY(previous_word, next_word)\
              );",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))
@@ -781,21 +769,22 @@ fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
 
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT profile_id, code, text, frequency, last_used, source FROM user_entry ORDER BY profile_id, code, text")
+        .prepare(
+            "SELECT code, text, frequency, last_used, source FROM user_entry ORDER BY code, text",
+        )
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
-            let source = match row.get::<_, i64>(5)? {
+            let source = match row.get::<_, i64>(4)? {
                 1 => CandidateSource::Dictionary,
                 2 => CandidateSource::Fallback,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
             Ok(UserDataEntry {
-                profile_id: row.get(0)?,
-                code: row.get(1)?,
-                text: row.get(2)?,
-                frequency: row.get(3)?,
-                last_used: row.get(4)?,
+                code: row.get(0)?,
+                text: row.get(1)?,
+                frequency: row.get(2)?,
+                last_used: row.get(3)?,
                 source,
             })
         })
@@ -806,15 +795,14 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
 
 fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT profile_id, word, frequency, last_used FROM user_context_unigram ORDER BY profile_id, word")
+        .prepare("SELECT word, frequency, last_used FROM user_context_unigram ORDER BY word")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
             Ok(UserContextUnigram {
-                profile_id: row.get(0)?,
-                word: row.get(1)?,
-                frequency: row.get(2)?,
-                last_used: row.get(3)?,
+                word: row.get(0)?,
+                frequency: row.get(1)?,
+                last_used: row.get(2)?,
             })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -824,16 +812,15 @@ fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigr
 
 fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT profile_id, previous_word, next_word, frequency, last_used FROM user_context_bigram ORDER BY profile_id, previous_word, next_word")
+        .prepare("SELECT previous_word, next_word, frequency, last_used FROM user_context_bigram ORDER BY previous_word, next_word")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
             Ok(UserContextBigram {
-                profile_id: row.get(0)?,
-                previous_word: row.get(1)?,
-                next_word: row.get(2)?,
-                frequency: row.get(3)?,
-                last_used: row.get(4)?,
+                previous_word: row.get(0)?,
+                next_word: row.get(1)?,
+                frequency: row.get(2)?,
+                last_used: row.get(3)?,
             })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -845,11 +832,7 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
     let mut overlay = UserOverlay::default();
     for entry in &export.entries {
         overlay.counts.insert(
-            (
-                entry.profile_id.clone(),
-                entry.code.clone(),
-                entry.text.clone(),
-            ),
+            (entry.code.clone(), entry.text.clone()),
             OverlayEntry {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
                 last_used: entry.last_used,
@@ -859,7 +842,7 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
     }
     for entry in export.context_unigrams.iter().take(MAX_CONTEXT_ENTRIES) {
         overlay.context_unigrams.insert(
-            (entry.profile_id.clone(), entry.word.clone()),
+            entry.word.clone(),
             ContextCount {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
                 last_used: entry.last_used,
@@ -868,11 +851,7 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
     }
     for entry in export.context_bigrams.iter().take(MAX_CONTEXT_ENTRIES) {
         overlay.context_bigrams.insert(
-            (
-                entry.profile_id.clone(),
-                entry.previous_word.clone(),
-                entry.next_word.clone(),
-            ),
+            (entry.previous_word.clone(), entry.next_word.clone()),
             ContextCount {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
                 last_used: entry.last_used,
@@ -898,9 +877,8 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     for entry in &export.entries {
         transaction
             .execute(
-                "INSERT INTO user_entry(profile_id, code, text, frequency, last_used, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO user_entry(code, text, frequency, last_used, source) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
-                    entry.profile_id,
                     entry.code,
                     entry.text,
                     entry.frequency,
@@ -913,17 +891,16 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     for entry in &export.context_unigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_unigram(profile_id, word, frequency, last_used) VALUES (?1, ?2, ?3, ?4)",
-                params![entry.profile_id, entry.word, entry.frequency, entry.last_used],
+                "INSERT INTO user_context_unigram(word, frequency, last_used) VALUES (?1, ?2, ?3)",
+                params![entry.word, entry.frequency, entry.last_used],
             )
             .map_err(map_io)?;
     }
     for entry in &export.context_bigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_bigram(profile_id, previous_word, next_word, frequency, last_used) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_used) VALUES (?1, ?2, ?3, ?4)",
                 params![
-                    entry.profile_id,
                     entry.previous_word,
                     entry.next_word,
                     entry.frequency,
@@ -935,15 +912,13 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     transaction.commit().map_err(map_io)
 }
 
-fn clear_profile_rows(connection: &mut Connection, profile_id: &str) -> Result<(), YivacyError> {
+fn clear_user_rows(connection: &mut Connection) -> Result<(), YivacyError> {
     let transaction = connection
         .transaction()
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     for table in ["user_entry", "user_context_unigram", "user_context_bigram"] {
-        let statement = format!("DELETE FROM {table} WHERE profile_id = ?1");
-        transaction
-            .execute(&statement, params![profile_id])
-            .map_err(map_io)?;
+        let statement = format!("DELETE FROM {table}");
+        transaction.execute(&statement, []).map_err(map_io)?;
     }
     transaction.commit().map_err(map_io)
 }
@@ -960,13 +935,12 @@ fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(),
     let transaction = connection.transaction().map_err(map_io)?;
     transaction
         .execute(
-            "INSERT INTO user_entry(profile_id, code, text, frequency, last_used, source) \
-             VALUES (?1, ?2, ?3, 1, ?4, ?5) \
-             ON CONFLICT(profile_id, code, text) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?6), \
+            "INSERT INTO user_entry(code, text, frequency, last_used, source) \
+             VALUES (?1, ?2, 1, ?3, ?4) \
+             ON CONFLICT(code, text) DO UPDATE SET \
+               frequency = MIN(frequency + 1, ?5), \
                last_used = excluded.last_used, source = excluded.source",
             params![
-                event.profile_id,
                 event.code,
                 event.text,
                 event.timestamp_bucket,
@@ -987,17 +961,11 @@ fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(),
         .take(32)
         .collect();
     for token in &tokens {
-        write_context_unigram(
-            &transaction,
-            &event.profile_id,
-            &token.text,
-            event.timestamp_bucket,
-        )?;
+        write_context_unigram(&transaction, &token.text, event.timestamp_bucket)?;
     }
     for pair in tokens.windows(2) {
         write_context_bigram(
             &transaction,
-            &event.profile_id,
             &pair[0].text,
             &pair[1].text,
             event.timestamp_bucket,
@@ -1008,14 +976,13 @@ fn write_event(connection: &mut Connection, event: &LearningEvent) -> Result<(),
 
 fn write_context_unigram(
     transaction: &Transaction<'_>,
-    profile_id: &str,
     word: &str,
     timestamp_bucket: i64,
 ) -> Result<(), YivacyError> {
     let exists = transaction
         .query_row(
-            "SELECT 1 FROM user_context_unigram WHERE profile_id = ?1 AND word = ?2",
-            params![profile_id, word],
+            "SELECT 1 FROM user_context_unigram WHERE word = ?1",
+            params![word],
             |_| Ok(()),
         )
         .optional()
@@ -1033,11 +1000,11 @@ fn write_context_unigram(
     }
     transaction
         .execute(
-            "INSERT INTO user_context_unigram(profile_id, word, frequency, last_used) \
-             VALUES (?1, ?2, 1, ?3) \
-             ON CONFLICT(profile_id, word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?4), last_used = excluded.last_used",
-            params![profile_id, word, timestamp_bucket, DEFAULT_COUNT_LIMIT],
+            "INSERT INTO user_context_unigram(word, frequency, last_used) \
+             VALUES (?1, 1, ?2) \
+             ON CONFLICT(word) DO UPDATE SET \
+               frequency = MIN(frequency + 1, ?3), last_used = excluded.last_used",
+            params![word, timestamp_bucket, DEFAULT_COUNT_LIMIT],
         )
         .map(|_| ())
         .map_err(map_io)
@@ -1045,15 +1012,14 @@ fn write_context_unigram(
 
 fn write_context_bigram(
     transaction: &Transaction<'_>,
-    profile_id: &str,
     previous_word: &str,
     next_word: &str,
     timestamp_bucket: i64,
 ) -> Result<(), YivacyError> {
     let exists = transaction
         .query_row(
-            "SELECT 1 FROM user_context_bigram WHERE profile_id = ?1 AND previous_word = ?2 AND next_word = ?3",
-            params![profile_id, previous_word, next_word],
+            "SELECT 1 FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
+            params![previous_word, next_word],
             |_| Ok(()),
         )
         .optional()
@@ -1071,12 +1037,11 @@ fn write_context_bigram(
     }
     transaction
         .execute(
-            "INSERT INTO user_context_bigram(profile_id, previous_word, next_word, frequency, last_used) \
-             VALUES (?1, ?2, ?3, 1, ?4) \
-             ON CONFLICT(profile_id, previous_word, next_word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?5), last_used = excluded.last_used",
+            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_used) \
+             VALUES (?1, ?2, 1, ?3) \
+             ON CONFLICT(previous_word, next_word) DO UPDATE SET \
+               frequency = MIN(frequency + 1, ?4), last_used = excluded.last_used",
             params![
-                profile_id,
                 previous_word,
                 next_word,
                 timestamp_bucket,

@@ -4,7 +4,7 @@ Yivacy IME is a privacy-first, offline input engine. Its portable session/model 
 
 ## Current implementation milestone
 
-This workspace implements the portable core and its testable boundaries: stable value types and ABI version, the built-in exact-code pinyin profile, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, and versioned engine and candidate channels.
+This workspace implements the portable core and its testable boundaries: stable value types and ABI version, built-in full-Pinyin input, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, and versioned engine and candidate channels.
 
 The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. A standalone tool under `tools/` imports the supported Rime YAML subset into YVP packs; the runtime reads only those packs. mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface; the full settings UI and the optional reranker remain release-stage work.
 
@@ -22,7 +22,7 @@ src/                     # the product: three parts plus the shared contract
     Cargo.toml           #   package `yivacy-engine`: the host-facing engine facade
     lib.rs tests.rs
     src/                    #   engine implementation crates
-      yivacy-runtime/ yivacy-types/ yivacy-profile/ yivacy-input/ yivacy-dict/
+      yivacy-runtime/ yivacy-types/ yivacy-pinyin/ yivacy-input/ yivacy-dict/
       yivacy-model/ yivacy-pack/ yivacy-compile/ yivacy-user/ yivacy-data/
       yivacy-ffi/
   tsf/                   # Windows TSF bridge crate (yivacy_tsf.dll), crate root directly here
@@ -94,10 +94,10 @@ Check and import the supported Rime dictionary subset. YAML is parsed only by
 the tool under `tools/`; the generated pack is what the runtime reads:
 
 ```powershell
-cargo run --offline --locked --package yivacy-cli -- dict check tests/fixtures/rime --profile pinyin --strict
-cargo run --offline --locked --package yivacy-cli -- dict import-rime tests/fixtures/rime --profile pinyin --out build/rime.yvp
-.\tools\dev\import-rime.ps1 check tests/fixtures/rime -ProfileId pinyin -Strict
-.\tools\dev\import-rime.ps1 import tests/fixtures/rime -ProfileId pinyin -OutputPack build/rime.yvp
+cargo run --offline --locked --package yivacy-cli -- dict check tests/fixtures/rime --strict
+cargo run --offline --locked --package yivacy-cli -- dict import-rime tests/fixtures/rime --out build/rime.yvp
+.\tools\dev\import-rime.ps1 check tests/fixtures/rime -Strict
+.\tools\dev\import-rime.ps1 import tests/fixtures/rime -OutputPack build/rime.yvp
 cargo run --package yivacy-cli -- pack verify build/rime.yvp
 cargo run --package yivacy-cli -- pack verify build/rime.yvp --source build/rime.manifest.json
 ```
@@ -228,7 +228,7 @@ Scripts that are worth keeping live in `tools/dev/`, not in `build/`.
 
 ## Architectural boundaries
 
-- `yivacy-types`, `yivacy-profile`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-runtime`, and `yivacy-engine` contain no Windows APIs; the only platform branch anywhere in `src/engine` is `yivacy-pack`'s `#[cfg(windows)]` atomic replacement, which uses `MoveFileExW` where the standard library has no equivalent.
+- `yivacy-types`, `yivacy-pinyin`, `yivacy-input`, `yivacy-dict`, `yivacy-model`, `yivacy-runtime`, and `yivacy-engine` contain no Windows APIs; the only platform branch anywhere in `src/engine` is `yivacy-pack`'s `#[cfg(windows)]` atomic replacement, which uses `MoveFileExW` where the standard library has no equivalent.
 - The pack loader validates supported format versions, arithmetic bounds, aligned non-overlapping sections, UTF-8, row count, and per-section CRC before exposing dictionary entries. File loading uses a read-only memory map and can try verified pack paths in priority order for rollback.
 - `yivacy-runtime` pins one session to its creating thread, produces immutable views of the current session state, and only emits learning events for successful explicit commits; the user store applies a decayed in-memory ranking bonus and persists updates asynchronously without blocking input.
 - `yivacy-engine` is the portable host-facing facade. Its `yivacy-runtime` core accepts an in-memory dictionary, creates thread-affine sessions, processes actions, and emits immutable snapshots and commit results.

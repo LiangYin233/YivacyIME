@@ -19,7 +19,7 @@ macro_rules! yivacy_tests {
             let root = temporary_data_root();
             ensure_layout(&root).unwrap();
 
-            for name in ["profiles", "dictionaries", "logs", "tmp"] {
+            for name in ["dictionaries", "logs", "tmp"] {
                 assert!(root.join(name).is_dir());
             }
             assert!(!root.join("runtime").exists());
@@ -366,7 +366,10 @@ macro_rules! yivacy_tests {
                     engine_commit: "abcdef0".to_owned(),
                     started_ms: 1,
                     config_generation: generation,
-                    profile_id: "pinyin".to_owned(),
+                    learning_available: true,
+                    learning_accepted: 0,
+                    learning_persisted: 0,
+                    learning_pending: 0,
                     pack_id: None,
                     dictionary_size: 0,
                     session_count: 0,
@@ -393,7 +396,6 @@ macro_rules! yivacy_tests {
             assert!(matches!(
                 validate_response(
                     &EngineRequest::Apply(yivacy_ipc::engine::RuntimeConfig {
-                        profile_id: "pinyin".to_owned(),
                         dictionary_ids: Vec::new(),
                         learning_enabled: true,
                         max_correction_edits: 1,

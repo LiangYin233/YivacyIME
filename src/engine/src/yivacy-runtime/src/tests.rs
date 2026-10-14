@@ -62,7 +62,7 @@ fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
         let engine = Engine::with_dictionary(dictionary.clone())
             .with_max_correction_edits(0)
             .with_decode_preferences(preference, 20, 32);
-        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        let mut session = engine.new_session().expect("session should create");
         type_code(&mut session, "shufu");
         let candidates = &session.snapshot().candidates;
         assert!(candidates.len() <= 64);
@@ -99,7 +99,7 @@ fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
         DictionaryEntry::new("服", "fu", 100),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shufu");
     let candidates = &session.snapshot().candidates;
     let regular = candidates
@@ -124,7 +124,7 @@ fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
 #[test]
 fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     let engine = dictionary_engine().with_learning_sink(Arc::new(ContextRankingSink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     let before_edit_candidates = session.snapshot().candidates.clone();
     let next_id_before_edit = session.next_candidate_id;
@@ -147,7 +147,7 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
 #[test]
 fn edits_keep_previous_candidates_until_the_requested_refresh() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     let previous_candidates = session.snapshot().candidates.clone();
     let previous_last_id = previous_candidates
@@ -186,7 +186,7 @@ fn edits_keep_previous_candidates_until_the_requested_refresh() {
 #[test]
 fn edits_defer_segmentation_until_the_requested_refresh() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     assert!(!session.snapshot().segments.is_empty());
 
@@ -206,7 +206,7 @@ fn edits_defer_segmentation_until_the_requested_refresh() {
 #[test]
 fn maximum_length_edit_sequence_stays_composable_through_refresh() {
     let engine = Engine::with_dictionary(MemoryDictionary::default());
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     for _ in 0..64 {
         session
             .edit(Action::Key(KeyStroke::text('a')))
@@ -229,7 +229,7 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
         "是", "shi", 100,
     )]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut explicit = engine.new_session("pinyin").expect("profile should exist");
+    let mut explicit = engine.new_session().expect("session should create");
     type_code(&mut explicit, "sji");
     let candidates = &explicit.snapshot().candidates;
     let correction_index = candidates
@@ -249,7 +249,7 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     assert_eq!(corrected.committed.unwrap().text, "是");
     assert!(sink.0.lock().expect("sink lock should work").is_empty());
 
-    let mut plain_enter = engine.new_session("pinyin").expect("profile should exist");
+    let mut plain_enter = engine.new_session().expect("session should create");
     type_code(&mut plain_enter, "sji");
     let committed = plain_enter
         .handle(Action::Commit)
@@ -263,7 +263,7 @@ fn correction_limit_zero_disables_correction_candidates() {
         "是", "shi", 100,
     )]))
     .with_max_correction_edits(0);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "sji");
     assert!(session
         .snapshot()
@@ -275,7 +275,7 @@ fn correction_limit_zero_disables_correction_candidates() {
 #[test]
 fn session_runs_candidate_fallback_commit_and_returns_to_idle() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     assert_eq!(session.snapshot().status, SnapshotStatus::Idle);
 
     type_code(&mut session, "shu");
@@ -299,7 +299,7 @@ fn session_runs_candidate_fallback_commit_and_returns_to_idle() {
 #[test]
 fn empty_input_cancel_and_repeated_reset_are_deterministic() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     let empty = session
         .handle(Action::Backspace)
         .expect("empty backspace is a no-op");
@@ -315,7 +315,7 @@ fn empty_input_cancel_and_repeated_reset_are_deterministic() {
 #[test]
 fn raw_input_fallback_and_late_actions_use_current_session_state() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "zzq");
     assert_eq!(
         session.snapshot().candidates[0].source,
@@ -331,7 +331,7 @@ fn raw_input_fallback_and_late_actions_use_current_session_state() {
 #[test]
 fn candidates_refresh_when_an_edit_changes_the_code() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     assert_eq!(session.snapshot().candidates[0].text, "书");
     session
@@ -345,8 +345,7 @@ fn candidates_refresh_when_an_edit_changes_the_code() {
 fn rejected_actions_preserve_input_snapshot_and_learning() {
     let sink = Arc::new(RecordingSink::default());
     let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").unwrap();
-    session.profile.max_code_length = 3;
+    let mut session = engine.new_session().unwrap();
     type_code(&mut session, "shu");
     let snapshot = session.snapshot().clone();
     let input = session.input.clone();
@@ -364,11 +363,12 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
         ErrorCode::CandidateOutOfRange
     );
     unchanged(&session);
-    let mut stroke = KeyStroke::text('r');
-    stroke.timestamp_ms = 60_000;
     assert_eq!(
-        session.handle(Action::Key(stroke)).unwrap_err().code(),
-        ErrorCode::InputTooLong
+        session
+            .handle(Action::CommitText(String::new()))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidInput
     );
     unchanged(&session);
 
@@ -388,7 +388,7 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
 
 #[test]
 fn cursor_moves_reuse_candidates_and_return_independent_snapshots() {
-    let mut session = dictionary_engine().new_session("pinyin").unwrap();
+    let mut session = dictionary_engine().new_session().unwrap();
     type_code(&mut session, "shu");
     let before = session.snapshot().clone();
     let mut moved = session.handle(Action::MoveCursor { delta: -1 }).unwrap();
@@ -545,7 +545,7 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
 #[test]
 fn candidate_ids_are_monotonic_across_state_updates() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     let old_ids: Vec<_> = session
         .snapshot()
@@ -578,7 +578,7 @@ fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
     ]);
     let dictionary = MemoryDictionary::new(entries);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
@@ -625,7 +625,7 @@ fn exact_full_code_matches_can_fill_the_snapshot_limit() {
         (0..80).map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index)),
     );
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
@@ -648,7 +648,7 @@ fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
         (0..8).map(|index| DictionaryEntry::new(format!("右词{index}"), "fu", 100 - index)),
     );
     let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
@@ -677,7 +677,7 @@ fn single_vowel_syllables_only_show_exact_characters_by_default() {
         DictionaryEntry::new("第二", "dier", 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "de");
 
     let candidates = &session.snapshot().candidates;
@@ -698,7 +698,7 @@ fn single_vowel_syllable_falls_back_to_exact_full_code_words() {
         DictionaryEntry::new("第二", "dier", 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "de");
 
     assert!(session
@@ -721,13 +721,7 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
             true
         }
 
-        fn rank_bonus_q16(
-            &self,
-            _profile_id: &str,
-            code: &str,
-            text: &str,
-            _timestamp_bucket: i64,
-        ) -> i32 {
+        fn rank_bonus_q16(&self, code: &str, text: &str, _timestamp_bucket: i64) -> i32 {
             if code == "de" && text == "第二" {
                 1_000_000
             } else {
@@ -741,7 +735,7 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
         DictionaryEntry::new("第二", "dier", 1),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(LearnedSecond));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "de");
 
     let learned = session
@@ -761,7 +755,7 @@ fn explicit_apostrophe_keeps_abbreviation_segmentation_available() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
         "第二", "dier", 100,
     )]));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "d'e");
 
     assert!(session
@@ -778,7 +772,7 @@ fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
         DictionaryEntry::new("掠", "lve", 90),
         DictionaryEntry::new("虐", "nve", 100),
     ]));
-    let mut lue = engine.new_session("pinyin").expect("profile should exist");
+    let mut lue = engine.new_session().expect("session should create");
     type_code(&mut lue, "lue");
     assert_eq!(lue.snapshot().preedit, "lue");
     assert!(lue
@@ -792,7 +786,7 @@ fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
         .iter()
         .any(|candidate| candidate.text == "掠"));
 
-    let mut nue = engine.new_session("pinyin").expect("profile should exist");
+    let mut nue = engine.new_session().expect("session should create");
     type_code(&mut nue, "nue");
     assert!(nue
         .snapshot()
@@ -809,13 +803,7 @@ fn canonical_spellings_keep_learning_from_legacy_aliases() {
             true
         }
 
-        fn rank_bonus_q16(
-            &self,
-            _profile_id: &str,
-            code: &str,
-            text: &str,
-            _timestamp_bucket: i64,
-        ) -> i32 {
+        fn rank_bonus_q16(&self, code: &str, text: &str, _timestamp_bucket: i64) -> i32 {
             if code == "lue" && text == "略" {
                 4_096
             } else {
@@ -828,7 +816,7 @@ fn canonical_spellings_keep_learning_from_legacy_aliases() {
         "略", "lve", 100,
     )]))
     .with_learning_sink(Arc::new(LearnedLegacyAlias));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "lve");
 
     let candidate = session
@@ -848,7 +836,7 @@ fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
     let unadjusted = yivacy_model::exact_candidates(&dictionary, "xian", 8)[0].score_q16;
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "xian");
 
     let phrase = session
@@ -869,7 +857,7 @@ fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
         DictionaryEntry::new("我们去", "womenqu", 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").unwrap();
+    let mut session = engine.new_session().unwrap();
     type_code(&mut session, "womenqu");
     assert_eq!(session.snapshot().candidates[0].kind, CandidateKind::Word);
     assert!(session
@@ -888,7 +876,7 @@ fn full_span_single_character_candidates_are_characters_and_enter_still_commits_
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
         "你", "ni", 100,
     )]));
-    let mut session = engine.new_session("pinyin").unwrap();
+    let mut session = engine.new_session().unwrap();
     type_code(&mut session, "ni");
 
     assert_eq!(session.snapshot().candidates.len(), 1);
@@ -917,7 +905,7 @@ fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
         DictionaryEntry::new("我们去你", "womenquni", 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "womenquni");
 
     let candidates = &session.snapshot().candidates;
@@ -996,7 +984,7 @@ fn backspace_at_residual_start_restores_the_latest_partial_selection() {
         DictionaryEntry::new("我", "wo", 90),
         DictionaryEntry::new("你", "ni", 80),
     ]));
-    let mut session = engine.new_session("pinyin").unwrap();
+    let mut session = engine.new_session().unwrap();
     type_code(&mut session, "womenni");
     let word_id = session
         .snapshot()
@@ -1033,13 +1021,12 @@ fn backspace_at_residual_start_restores_the_latest_partial_selection() {
 fn learning_sink_receives_only_successful_commit_events() {
     let sink = Arc::new(RecordingSink::default());
     let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     assert!(sink.0.lock().expect("sink lock should work").is_empty());
     session.handle(Action::Commit).expect("commit should work");
     let events = sink.0.lock().expect("sink lock should work");
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].profile_id, "pinyin");
     assert_eq!(events[0].code, "shu");
     assert_eq!(events[0].text, "书");
 }
@@ -1048,7 +1035,7 @@ fn learning_sink_receives_only_successful_commit_events() {
 fn learning_event_uses_key_timestamp_bucket() {
     let sink = Arc::new(RecordingSink::default());
     let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     for (index, key) in "shu".chars().enumerate() {
         let stroke = KeyStroke {
             unicode: Some(key),
@@ -1073,7 +1060,7 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
         DictionaryEntry::new("中国", "zhongguo", 100),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "zhongguo");
     let first_word = session
         .snapshot()
@@ -1127,7 +1114,7 @@ fn reordered_sentence_candidate_keeps_its_decoded_learning_path() {
     ]))
     .with_max_correction_edits(0)
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "nihao");
 
     let candidates = &session.snapshot().candidates;
@@ -1180,7 +1167,6 @@ impl LearningSink for ContextRankingSink {
 
     fn context_score_snapshot(
         &self,
-        _profile_id: &str,
         _timestamp_bucket: i64,
     ) -> Option<Arc<dyn ContextScoreSnapshot>> {
         Some(Arc::new(FixedContextScore))
@@ -1196,16 +1182,14 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
         DictionaryEntry::new("们", "hao", 100),
     ]);
     let baseline = Engine::with_dictionary(dictionary.clone());
-    let mut no_history = baseline
-        .new_session("pinyin")
-        .expect("profile should exist");
+    let mut no_history = baseline.new_session().expect("session should create");
     type_code(&mut no_history, "nihao");
     let baseline_first = no_history.snapshot().candidates[0].text.clone();
 
     let learned = baseline
         .clone()
         .with_learning_sink(Arc::new(ContextRankingSink));
-    let mut with_history = learned.new_session("pinyin").expect("profile should exist");
+    let mut with_history = learned.new_session().expect("session should create");
     type_code(&mut with_history, "nihao");
 
     assert_eq!(baseline_first, "你们");
@@ -1215,8 +1199,8 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
         .with_learning_sink(Arc::new(ContextRankingSink))
         .with_decode_preferences(CandidatePreference::Balanced, 0, 32);
     let mut without_context_weight = context_disabled
-        .new_session("pinyin")
-        .expect("profile should exist");
+        .new_session()
+        .expect("session should create");
     type_code(&mut without_context_weight, "nihao");
     assert_eq!(
         without_context_weight.snapshot().candidates[0].text,
@@ -1233,13 +1217,7 @@ fn learning_bonus_reorders_equal_code_candidates() {
             true
         }
 
-        fn rank_bonus_q16(
-            &self,
-            _profile_id: &str,
-            _code: &str,
-            text: &str,
-            _timestamp_bucket: i64,
-        ) -> i32 {
+        fn rank_bonus_q16(&self, _code: &str, text: &str, _timestamp_bucket: i64) -> i32 {
             if text == "书" {
                 4_096
             } else {
@@ -1253,7 +1231,7 @@ fn learning_bonus_reorders_equal_code_candidates() {
         DictionaryEntry::new("书", "shu", 20),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     assert_eq!(session.snapshot().candidates[0].text, "书");
 }
@@ -1264,8 +1242,8 @@ fn sessions_share_dictionary_but_isolate_input_state() {
         DictionaryEntry::new("树", "shu", 80),
         DictionaryEntry::new("字", "ci", 80),
     ]));
-    let mut first = engine.new_session("pinyin").expect("profile should exist");
-    let mut second = engine.new_session("pinyin").expect("profile should exist");
+    let mut first = engine.new_session().expect("session should create");
+    let mut second = engine.new_session().expect("session should create");
     type_code(&mut first, "shu");
     assert_eq!(first.snapshot().preedit, "shu");
     assert_eq!(second.snapshot().preedit, "");
@@ -1282,7 +1260,7 @@ fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
         DictionaryEntry::new("界", "jie", 10),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "cijiex");
     assert_eq!(
         session
@@ -1306,7 +1284,7 @@ fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
         DictionaryEntry::new("数", "shua", 20),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "sh");
     assert_eq!(session.snapshot().candidates[0].text, "数");
     assert_eq!(
@@ -1325,7 +1303,7 @@ fn abbreviation_inputs_recall_and_commit_hello() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
     let engine = Engine::with_dictionary(dictionary);
     for input in ["nh", "nhao"] {
-        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        let mut session = engine.new_session().expect("session should create");
         type_code(&mut session, input);
         assert_eq!(session.snapshot().candidates[0].text, "你好");
         assert_eq!(
@@ -1356,7 +1334,7 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
         ("nhao", vec!["精确候选", "你好"]),
         ("nihao", vec!["你好"]),
     ] {
-        let mut session = engine.new_session("pinyin").expect("profile should exist");
+        let mut session = engine.new_session().expect("session should create");
         type_code(&mut session, input);
         let candidates = &session.snapshot().candidates;
         for text in expected {
@@ -1405,7 +1383,7 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
         DictionaryEntry::new("我去上班了", "woqushangbanle", 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "woqu");
 
     let candidates = &session.snapshot().candidates;
@@ -1440,7 +1418,7 @@ fn one_letter_input_only_displays_single_character_candidates() {
         DictionaryEntry::new("哇的一声哭出来", "wadeyishengkuchulai", 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "w");
 
     let candidates = &session.snapshot().candidates;
@@ -1463,7 +1441,7 @@ fn runtime_prefers_semantic_sentence_path_with_weak_dictionary_weights() {
         DictionaryEntry::new("天", "tian", 6_797_499),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "jintianshinide");
     assert_eq!(session.snapshot().candidates[0].text, "今天是你的");
 }
@@ -1475,7 +1453,7 @@ fn runtime_uses_beam_for_complete_multi_entry_input() {
         DictionaryEntry::new("界", "jie", 20),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "cijie");
     assert_eq!(session.snapshot().candidates[0].text, "词界");
     assert_eq!(
@@ -1545,8 +1523,8 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
         DictionaryEntry::new("丙", "b", 150),
     ]);
     let mut baseline = Engine::with_dictionary(dictionary.clone())
-        .new_session("pinyin")
-        .expect("profile should exist");
+        .new_session()
+        .expect("session should create");
     type_code(&mut baseline, "ab");
     assert_eq!(baseline.snapshot().candidates[0].text, "甲丙");
 
@@ -1562,8 +1540,8 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     );
     let mut ranked = Engine::with_dictionary(dictionary)
         .with_octagram_model(model)
-        .new_session("pinyin")
-        .expect("profile should exist");
+        .new_session()
+        .expect("session should create");
     type_code(&mut ranked, "ab");
 
     assert_eq!(ranked.snapshot().candidates[0].text, "甲乙");

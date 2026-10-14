@@ -13,9 +13,10 @@ fn layout_and_config_are_idempotent() {
     let root = DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
     assert_eq!(root.desired_config_path(), path.join("config.json"));
-    for name in ["profiles", "dictionaries", "octagram", "logs", "tmp"] {
+    for name in ["dictionaries", "octagram", "logs", "tmp"] {
         assert!(path.join(name).is_dir());
     }
+    assert_eq!(root.user_db(), path.join("user.db"));
 
     root.write_runtime_config(&RuntimeConfig::default())
         .unwrap();
@@ -134,8 +135,33 @@ fn runtime_config_rejects_older_protocol_version() {
 }
 
 #[test]
+fn runtime_config_rejects_unknown_fields() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-unknown-config-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+    let mut unknown = serde_json::to_value(RuntimeConfig::default()).unwrap();
+    unknown["unexpected"] = serde_json::Value::from(true);
+    std::fs::write(
+        root.desired_config_path(),
+        serde_json::to_vec_pretty(&unknown).unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(root.read_runtime_config(), Err(DataError::Parse));
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn runtime_config_defaults_and_validates_decode_preferences() {
     let defaults = RuntimeConfig::default();
+    assert_eq!(defaults.protocol_version, 1);
     assert_eq!(defaults.candidate_preference, CandidatePreference::Balanced);
     assert_eq!(defaults.user_context_weight_percent, 20);
     assert_eq!(defaults.boundary_penalty_units, 32);

@@ -4,7 +4,7 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-use yivacy_profile::InputProfile;
+use yivacy_pinyin::{contains_code_char, normalize_code_char, MAX_CODE_LENGTH};
 use yivacy_types::{ErrorCode, YivacyError};
 
 /// Severity of one build-time import diagnostic.
@@ -28,7 +28,6 @@ pub struct ImportDiagnostic {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RimeManifest {
     pub format_version: u16,
-    pub profile_id: String,
     pub importer_version: String,
     pub source_files: Vec<ManifestSource>,
     pub normalization_rules: String,
@@ -79,8 +78,7 @@ impl RimeImportReport {
 /// Rime stores a YAML metadata document followed by a `...` marker and a
 /// whitespace-delimited table. The metadata is parsed as YAML; rows retain
 /// their source line boundaries so diagnostics can identify the offending row.
-pub fn import_rime_path(path: &Path, profile_id: &str) -> Result<RimeImportReport, YivacyError> {
-    let profile = InputProfile::builtin(profile_id)?;
+pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
     let files = discover_rime_files(path)?;
     if files.is_empty() {
         return Err(YivacyError::new(ErrorCode::Parse));
@@ -105,7 +103,6 @@ pub fn import_rime_path(path: &Path, profile_id: &str) -> Result<RimeImportRepor
         parse_rime_file(
             &file,
             &contents,
-            &profile,
             &mut all_entries,
             &mut diagnostics,
             &mut seen,
@@ -123,7 +120,6 @@ pub fn import_rime_path(path: &Path, profile_id: &str) -> Result<RimeImportRepor
     Ok(RimeImportReport {
         manifest: RimeManifest {
             format_version: 1,
-            profile_id: profile.id,
             importer_version: env!("CARGO_PKG_VERSION").to_owned(),
             source_files: sources,
             normalization_rules: "trim_fields;nfc_not_applied;lowercase_code".to_owned(),
@@ -165,7 +161,6 @@ fn discover_rime_files(path: &Path) -> Result<Vec<PathBuf>, YivacyError> {
 fn parse_rime_file(
     path: &Path,
     contents: &str,
-    profile: &InputProfile,
     entries: &mut Vec<DictionaryEntry>,
     diagnostics: &mut Vec<ImportDiagnostic>,
     seen: &mut BTreeSet<(String, String)>,
@@ -237,7 +232,7 @@ fn parse_rime_file(
         let code: String = raw_code
             .chars()
             .filter(|ch| !ch.is_whitespace())
-            .map(|ch| profile.normalize_code_char(ch))
+            .map(normalize_code_char)
             .collect();
         if text.is_empty() || text.chars().count() > 256 {
             diagnostics.push(ImportDiagnostic {
@@ -249,14 +244,14 @@ fn parse_rime_file(
             continue;
         }
         if code.is_empty()
-            || code.chars().count() > usize::from(profile.max_code_length)
-            || code.chars().any(|ch| !profile.contains_code_char(ch))
+            || code.chars().count() > MAX_CODE_LENGTH
+            || code.chars().any(|ch| !contains_code_char(ch))
         {
             diagnostics.push(ImportDiagnostic {
                 file: file.clone(),
                 line: line_number as u32,
                 severity: DiagnosticSeverity::Error,
-                message: "code_is_invalid_for_profile".to_owned(),
+                message: "code_is_invalid_for_full_pinyin".to_owned(),
             });
             continue;
         }

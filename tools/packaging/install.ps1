@@ -119,17 +119,6 @@ function Remove-RetiredFiles {
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
-function Remove-LegacyVersionDirectories {
-    $legacyRoot = Join-Path $installedRoot "versions"
-    if (-not (Test-Path -LiteralPath $legacyRoot)) { return }
-    Remove-Item -LiteralPath $legacyRoot -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $legacyRoot) {
-        Write-Output "the retired version folders are still held by a running host: $legacyRoot"
-    } else {
-        Write-Output "removed the retired version folders: $legacyRoot"
-    }
-}
-
 function Start-InteractiveSetup {
     $taskName = "YivacyIME-Setup-$PID"
     $taskScript = Join-Path $installedRoot $installScriptName
@@ -258,7 +247,6 @@ if ($LASTEXITCODE -ne 0) {
 Write-RuntimeDiagnostics
 if ($runtimeRoot -eq $installedRoot) {
     Remove-RetiredFiles
-    Remove-LegacyVersionDirectories
 }
 Write-Output "activated Yivacy Pinyin from $runtimeRoot"
 Write-Output "the TSF bridge will start the server and candidate window from this directory"

@@ -569,7 +569,7 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-model",
     "yivacy-pack",
     "yivacy-input",
-    "yivacy-profile",
+    "yivacy-pinyin",
     "yivacy-user",
     "yivacy-compile",
     "yivacy-engine",

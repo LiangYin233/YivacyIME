@@ -93,8 +93,6 @@ const GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT: GUID =
 /// Windows 8+ capability category: the TIP participates in the system tray input indicator.
 const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: GUID =
     GUID::from_u128(0x25504fb4_7bab_4bc1_9c69_cf81890f0ef5);
-/// Built-in profile requested from the backend for the active document.
-const PROFILE_ID: &str = "pinyin";
 const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
 const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
 fn tsf_debug(message: &str) {
@@ -549,9 +547,7 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            let request = EngineRequest::Attach(AttachRequest {
-                profile_id: PROFILE_ID.to_owned(),
-            });
+            let request = EngineRequest::Attach(AttachRequest {});
             if key_path {
                 client.request_key_path(&request)
             } else {

@@ -75,7 +75,6 @@ fn connect(name: &str) -> PipeStream {
 
 fn config(ids: &[&str]) -> RuntimeConfig {
     RuntimeConfig {
-        profile_id: "pinyin".into(),
         dictionary_ids: ids.iter().map(|id| (*id).into()).collect(),
         learning_enabled: false,
         max_correction_edits: 2,
@@ -113,12 +112,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     let mut server = Server::start(&name, &path);
     let mut bridge = connect(&name);
     assert!(matches!(
-        exchange(
-            &mut bridge,
-            EngineRequest::Attach(AttachRequest {
-                profile_id: "pinyin".into(),
-            })
-        ),
+        exchange(&mut bridge, EngineRequest::Attach(AttachRequest {})),
         EngineResponse::Update(_)
     ));
 
@@ -173,12 +167,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     assert!(
         matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(status) if status.status.config_generation == 1)
     );
-    let attached = exchange(
-        &mut fresh,
-        EngineRequest::Attach(AttachRequest {
-            profile_id: "pinyin".into(),
-        }),
-    );
+    let attached = exchange(&mut fresh, EngineRequest::Attach(AttachRequest {}));
     let mut view = match attached {
         EngineResponse::Update(update) => update.view,
         other => panic!("expected an attached view, got {other:?}"),

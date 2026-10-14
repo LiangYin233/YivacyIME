@@ -34,8 +34,6 @@ pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 pub mod error_code {
     /// There is no active composition to commit.
     pub const NO_COMPOSITION: u32 = 2002;
-    /// The requested profile is unknown or unsupported.
-    pub const UNSUPPORTED_PROFILE: u32 = 1003;
     /// The candidate ordinal or id is not in the current page.
     pub const CANDIDATE_OUT_OF_RANGE: u32 = 1005;
     /// The action or input is malformed.
@@ -265,8 +263,8 @@ pub enum EngineRequest {
 
 /// Settings applied by the server. The server assigns the configuration generation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
-    pub profile_id: String,
     pub dictionary_ids: Vec<String>,
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
@@ -277,8 +275,7 @@ pub struct RuntimeConfig {
 
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.profile_id != "pinyin"
-            || self.dictionary_ids.len() > 64
+        if self.dictionary_ids.len() > 64
             || self.max_correction_edits > 2
             || self
                 .dictionary_ids
@@ -299,9 +296,8 @@ pub struct HelloRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct AttachRequest {
-    pub profile_id: String,
-}
+#[serde(deny_unknown_fields)]
+pub struct AttachRequest {}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputRequest {
@@ -418,7 +414,10 @@ pub struct EngineStatus {
     pub engine_commit: String,
     pub started_ms: u64,
     pub config_generation: u64,
-    pub profile_id: String,
+    pub learning_available: bool,
+    pub learning_accepted: u64,
+    pub learning_persisted: u64,
+    pub learning_pending: u64,
     #[serde(default)]
     pub pack_id: Option<String>,
     pub dictionary_size: usize,
@@ -465,12 +464,7 @@ impl EngineRequest {
                 }
                 Ok(())
             }
-            Self::Attach(attach) => {
-                if !crate::validate_identifier(&attach.profile_id) {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
-            }
+            Self::Attach(_) => Ok(()),
             Self::Input(input) => {
                 if matches!(input.action, EngineAction::Key(stroke) if !stroke.modifiers.is_valid())
                 {

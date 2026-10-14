@@ -48,7 +48,6 @@
       "message": {
         "kind": "attach",
         "payload": {
-          "profile_id": "pinyin"
         }
       }
     },
@@ -272,7 +271,6 @@
       "message": {
         "kind": "apply",
         "payload": {
-          "profile_id": "pinyin",
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
@@ -311,7 +309,10 @@
             "engine_commit": "abcdef0",
             "started_ms": 1791799200000,
             "config_generation": 7,
-            "profile_id": "pinyin",
+            "learning_available": true,
+            "learning_accepted": 12,
+            "learning_persisted": 11,
+            "learning_pending": 1,
             "pack_id": "example",
             "dictionary_size": 2,
             "session_count": 1,
@@ -776,7 +777,6 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {},
       "result": {
-        "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -805,7 +805,6 @@
         "path": "C:\\Models\\basic.gram"
       },
       "result": {
-        "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -834,7 +833,6 @@
         "enabled": true
       },
       "result": {
-        "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -869,7 +867,6 @@
         "id": "import-1"
       },
       "result": {
-        "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -891,7 +888,6 @@
         "boundaryPenaltyUnits": 32
       },
       "result": {
-        "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "sentence_first",
@@ -910,7 +906,6 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {
         "request": {
-          "profile_id": "pinyin",
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
@@ -925,7 +920,10 @@
         "engine_commit": "abcdef0",
         "started_ms": 1791799200000,
         "config_generation": 8,
-        "profile_id": "pinyin",
+        "learning_available": true,
+        "learning_accepted": 12,
+        "learning_persisted": 11,
+        "learning_pending": 1,
         "pack_id": null,
         "dictionary_size": 123,
         "session_count": 0,
@@ -1031,9 +1029,8 @@
       "label": "runtime-config-v6",
       "path": "config.json",
       "config": {
-        "protocol_version": 6,
+        "protocol_version": 1,
         "generation": 8,
-        "profile_id": "pinyin",
         "dictionary_ids": [],
         "octagram_model_id": null,
         "learning_enabled": true,

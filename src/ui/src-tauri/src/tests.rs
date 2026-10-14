@@ -730,7 +730,6 @@ macro_rules! yivacy_tests {
 
         fn dictionary_settings() -> SettingsStateStore {
             SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
-                profile_id: "pinyin".to_owned(),
                 learning_enabled: true,
                 max_correction_edits: 1,
                 candidate_preference: CandidatePreference::Balanced,
@@ -778,7 +777,7 @@ macro_rules! yivacy_tests {
                     .expect("dictionary id should be valid"),
             ).expect("imported pack should be readable");
             assert_eq!(installed, contents);
-            yivacy_pack::decode_for_profile_with_manifest("pinyin", Some(manifest_hash), &installed)
+            yivacy_pack::decode_with_manifest(Some(manifest_hash), &installed)
                 .expect("imported pack should retain its source manifest hash");
             let hash = format!("{:x}", Sha256::digest(&installed));
             assert_eq!(updated.dictionaries[0].hash, format!("sha256: {}…", &hash[..12]));
@@ -834,7 +833,6 @@ macro_rules! yivacy_tests {
                 .write_runtime_config(&StoredRuntimeConfig {
                     protocol_version: RUNTIME_CONFIG_VERSION,
                     generation: 1,
-                    profile_id: "pinyin".to_owned(),
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
                         .map(|index| format!("import-{index}"))
                         .collect(),
@@ -1051,7 +1049,6 @@ macro_rules! yivacy_tests {
         fn system_settings_persist_learning_log_correction_and_dictionary_config() {
             let temporary = TemporaryDataRoot::new();
             let state = SettingsState {
-                profile_id: "pinyin".to_owned(),
                 learning_enabled: true,
                 max_correction_edits: 1,
                 candidate_preference: CandidatePreference::Balanced,
@@ -1173,7 +1170,6 @@ macro_rules! yivacy_tests {
             temporary.root.write_runtime_config(&stored).unwrap();
 
             let settings = SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
-                profile_id: "pinyin".to_owned(),
                 learning_enabled: false,
                 max_correction_edits: 2,
                 candidate_preference: CandidatePreference::WordCharacterFirst,
@@ -1266,24 +1262,21 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn reset_removes_the_profile_database_and_sqlite_sidecars() {
+        fn reset_removes_the_user_database_and_sqlite_sidecars() {
             let temporary = TemporaryDataRoot::new();
-            let database = temporary
-                .root
-                .profile_db("pinyin")
-                .expect("profile database path should be valid");
+            let database = temporary.root.user_db();
             std::fs::create_dir_all(database.parent().expect("database parent should exist"))
-                .expect("profile directory should be created");
+                .expect("data directory should be created");
             let mut wal = database.clone();
             wal.set_extension("db-wal");
             let mut shared_memory = database.clone();
             shared_memory.set_extension("db-shm");
             for path in [&database, &wal, &shared_memory] {
-                std::fs::write(path, b"test").expect("profile data file should be created");
+                std::fs::write(path, b"test").expect("user data file should be created");
             }
 
-            remove_profile_database_files(&temporary.root, "pinyin")
-                .expect("profile learning data should be removed");
+            remove_user_database_files(&temporary.root)
+                .expect("user learning data should be removed");
 
             assert!(!database.exists());
             assert!(!wal.exists());

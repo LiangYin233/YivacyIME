@@ -15,7 +15,7 @@ fn core_can_drive_a_session_without_ipc_or_filesystem_setup() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
         "书", "shu", 100,
     )]));
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     for key in ['s', 'h', 'u'] {
         session
             .handle(Action::Key(KeyStroke::text(key)))
@@ -32,9 +32,8 @@ fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
         std::process::id(),
         NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
     ));
-    let mut store = LearningStore::open(&db_path).expect("user learning store should open");
+    let store = LearningStore::open(&db_path).expect("user learning store should open");
     let train = |token_path: Vec<LearningToken>| LearningEvent {
-        profile_id: "pinyin".to_owned(),
         code: "nihao".to_owned(),
         text: token_path
             .iter()
@@ -61,7 +60,7 @@ fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
         DictionaryEntry::new("们", "hao", 100),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(learning.clone());
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     for key in "nihao".chars() {
         session
             .handle(Action::Key(KeyStroke::text(key)))
@@ -81,7 +80,7 @@ fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
 #[test]
 fn core_session_applies_actions_in_arrival_order() {
     let engine = Engine::default();
-    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    let mut session = engine.new_session().expect("session should create");
     session
         .handle(Action::Key(KeyStroke::text('a')))
         .expect("first key should be accepted");
@@ -190,7 +189,7 @@ fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
         "是", "shi", 100,
     )]));
-    EngineSession::new(engine.new_session("pinyin").unwrap(), mappings)
+    EngineSession::new(engine.new_session().unwrap(), mappings)
 }
 
 fn routing_context() -> KeyRoutingContext {

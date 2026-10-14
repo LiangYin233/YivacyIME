@@ -77,7 +77,7 @@ YivacyStatus yivacy_engine_load(uint32_t abi_version, YivacyEngine **out_engine)
 YivacyStatus yivacy_engine_load_pack(uint32_t abi_version, const char *pack_path_utf8,
                                      YivacyEngine **out_engine);
 YivacyStatus yivacy_session_new(uint32_t abi_version, YivacyEngine *engine,
-                                const char *profile_utf8, YivacySession **out_session);
+                                YivacySession **out_session);
 YivacyStatus yivacy_session_handle(uint32_t abi_version, YivacySession *session,
                                    const YivacyAction *action,
                                    YivacySnapshotStorage **out_storage,

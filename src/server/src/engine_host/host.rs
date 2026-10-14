@@ -41,7 +41,6 @@ struct ActiveSession {
 /// Single-threaded owner of the engine and its active session.
 pub struct EngineHost {
     engine: Engine,
-    profile_id: String,
     pack_id: Option<String>,
     engine_commit: String,
     started_ms: u64,
@@ -52,15 +51,9 @@ pub struct EngineHost {
 
 impl EngineHost {
     /// Creates a host bound to one immutable engine snapshot.
-    pub fn new(
-        engine: Engine,
-        profile_id: impl Into<String>,
-        pack_id: Option<String>,
-        engine_commit: impl Into<String>,
-    ) -> Self {
+    pub fn new(engine: Engine, pack_id: Option<String>, engine_commit: impl Into<String>) -> Self {
         Self {
             engine,
-            profile_id: profile_id.into(),
             pack_id,
             engine_commit: engine_commit.into(),
             started_ms: now_ms(),
@@ -146,7 +139,10 @@ impl EngineHost {
             engine_commit: self.engine_commit.clone(),
             started_ms: self.started_ms,
             config_generation: 0,
-            profile_id: self.profile_id.clone(),
+            learning_available: false,
+            learning_accepted: 0,
+            learning_persisted: 0,
+            learning_pending: 0,
             pack_id: self.pack_id.clone(),
             dictionary_size: self.engine.dictionary_size(),
             session_count: self.session_count(),
@@ -175,11 +171,11 @@ impl EngineHost {
         })
     }
 
-    fn attach(&mut self, connection: ConnectionId, attach: AttachRequest) -> EngineResponse {
+    fn attach(&mut self, connection: ConnectionId, _attach: AttachRequest) -> EngineResponse {
         if !self.clients.contains_key(&connection) {
             return error(error_code::INVALID_INPUT);
         }
-        let session = match self.engine.new_session(&attach.profile_id) {
+        let session = match self.engine.new_session() {
             Ok(session) => session,
             Err(failure) => return error(failure.code().as_u32()),
         };

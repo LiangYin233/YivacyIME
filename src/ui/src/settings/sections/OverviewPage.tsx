@@ -72,12 +72,13 @@ export function OverviewPage() {
             <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_commit ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>配置代次</span><strong>{engineStatus?.config_generation.toLocaleString() ?? "—"}</strong></div></div>
+            <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>学习存储</span><strong>{engineStatus ? (!settings.learning_enabled ? "已关闭" : engineStatus.learning_available ? "可用" : "不可用") : "—"}</strong><small>{engineStatus ? `已落库 ${engineStatus.learning_persisted.toLocaleString()} / 已接收 ${engineStatus.learning_accepted.toLocaleString()} · 待写入 ${engineStatus.learning_pending.toLocaleString()}` : "等待引擎状态"}</small></div></div>
           </div>
         </section>
       </div>
       <aside className="overview-rail">
         <section className="rail-panel"><div className="rail-heading"><strong>隐私边界</strong><span>本机处理</span></div><p className="rail-copy">Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p><button className="text-button" onClick={() => setActiveSection("system")}>管理数据 <ArrowForwardOutlinedIcon fontSize="inherit" /></button></section>
-        <section className="rail-panel"><div className="rail-heading"><strong>当前方案</strong><span>{settings.profile_id}</span></div><div className="rail-detail"><span>已安装词库</span><strong>{settings.dictionaries.length}</strong></div><div className="rail-detail"><span>用户词条</span><strong>{settings.user_entries.length}</strong></div></section>
+        <section className="rail-panel"><div className="rail-heading"><strong>输入方案</strong><span>全拼</span></div><div className="rail-detail"><span>已安装词库</span><strong>{settings.dictionaries.length}</strong></div><div className="rail-detail"><span>用户词条</span><strong>{settings.user_entries.length}</strong></div></section>
         <button className="sync-callout" onClick={() => { void refresh(); void refreshEngineStatus(); }}><span><RefreshOutlinedIcon fontSize="inherit" /></span><div><strong>刷新设置状态</strong><small>从本地设置服务重新读取当前状态</small></div><b><ArrowForwardOutlinedIcon fontSize="inherit" /></b></button>
       </aside>
     </div>

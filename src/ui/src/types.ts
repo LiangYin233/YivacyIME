@@ -70,10 +70,13 @@ export type EngineRuntimeStatus = {
   config_generation: number;
   dictionary_size: number;
   session_count: number;
+  learning_available: boolean;
+  learning_accepted: number;
+  learning_persisted: number;
+  learning_pending: number;
 };
 
 export type SettingsState = {
-  profile_id: string;
   learning_enabled: boolean;
   max_correction_edits: number;
   candidate_preference: CandidatePreference;

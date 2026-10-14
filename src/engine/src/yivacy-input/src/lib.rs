@@ -1,6 +1,6 @@
 //! Unicode-safe code-buffer editing primitives for the core hot path.
 
-use yivacy_profile::InputProfile;
+use yivacy_pinyin::{normalize_code_char, MAX_CODE_LENGTH};
 use yivacy_types::{Action, ErrorCode, KeyStroke, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
@@ -63,10 +63,10 @@ impl InputBuffer {
     }
 
     /// Applies a textual key or one cursor/edit operation to a draft buffer.
-    pub fn apply(&mut self, profile: &InputProfile, action: &Action) -> Result<bool, YivacyError> {
+    pub fn apply(&mut self, action: &Action) -> Result<bool, YivacyError> {
         match action {
-            Action::Key(stroke) => self.insert_key(profile, *stroke),
-            Action::InsertText(text) => self.insert_text(profile, text),
+            Action::Key(stroke) => self.insert_key(*stroke),
+            Action::InsertText(text) => self.insert_text(text),
             Action::Backspace => Ok(self.backspace()),
             Action::Delete => Ok(self.delete()),
             Action::MoveCursor { delta } => Ok(self.move_cursor(*delta)),
@@ -112,41 +112,34 @@ impl InputBuffer {
         true
     }
 
-    fn insert_key(
-        &mut self,
-        profile: &InputProfile,
-        stroke: KeyStroke,
-    ) -> Result<bool, YivacyError> {
+    fn insert_key(&mut self, stroke: KeyStroke) -> Result<bool, YivacyError> {
         if stroke.modifiers.has_host_shortcut() {
             return Ok(false);
         }
         let Some(unicode) = stroke.unicode else {
             return Ok(false);
         };
-        self.insert_chars(profile, std::iter::once(unicode), 1)
+        self.insert_chars(std::iter::once(unicode), 1)
     }
 
-    fn insert_text(&mut self, profile: &InputProfile, text: &str) -> Result<bool, YivacyError> {
+    fn insert_text(&mut self, text: &str) -> Result<bool, YivacyError> {
         let count = text.chars().count();
-        self.insert_chars(profile, text.chars(), count)
+        self.insert_chars(text.chars(), count)
     }
 
     fn insert_chars(
         &mut self,
-        profile: &InputProfile,
         chars: impl Iterator<Item = char>,
         count: usize,
     ) -> Result<bool, YivacyError> {
         if count == 0 {
             return Ok(false);
         }
-        if self.symbols.len().saturating_add(count) > usize::from(profile.max_code_length) {
+        if self.symbols.len().saturating_add(count) > MAX_CODE_LENGTH {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        self.symbols.splice(
-            self.cursor..self.cursor,
-            chars.map(|ch| profile.normalize_code_char(ch)),
-        );
+        self.symbols
+            .splice(self.cursor..self.cursor, chars.map(normalize_code_char));
         self.cursor += count;
         Ok(true)
     }

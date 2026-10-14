@@ -3,7 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use yivacy_profile::{InputProfile, PinyinGraph};
+use yivacy_pinyin::{split_pinyin, PinyinGraph};
 use yivacy_types::{ErrorCode, YivacyError};
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
@@ -110,7 +110,6 @@ impl MemoryDictionary {
         let mut spelling_index = vec![SpellingNode::default()];
         let mut pinyin_code_index = vec![PinyinCodeNode::default()];
         let mut single_syllable_codes_by_initial = BTreeMap::<char, Vec<String>>::new();
-        let profile = InputProfile::pinyin();
         for code in entries.keys() {
             if code.bytes().all(|byte| byte.is_ascii_lowercase()) {
                 let mut node_index = 0;
@@ -131,7 +130,7 @@ impl MemoryDictionary {
                 }
                 pinyin_code_index[node_index].code = Some(code.clone());
             }
-            let Some(syllables) = profile.split_pinyin(code) else {
+            let Some(syllables) = split_pinyin(code) else {
                 continue;
             };
             if syllables.len() == 1 {

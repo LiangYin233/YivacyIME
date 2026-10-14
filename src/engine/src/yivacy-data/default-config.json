@@ -1,7 +1,6 @@
 {
-  "protocol_version": 6,
+  "protocol_version": 1,
   "generation": 0,
-  "profile_id": "pinyin",
   "dictionary_ids": [],
   "octagram_model_id": null,
   "learning_enabled": true,

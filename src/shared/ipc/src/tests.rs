@@ -338,7 +338,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn runtime_settings_use_the_engine_request_response_channel() {
             let config = RuntimeConfig {
-                profile_id: "pinyin".into(),
                 dictionary_ids: vec!["custom-1".into()],
                 learning_enabled: false,
                 max_correction_edits: 2,
@@ -431,7 +430,6 @@ macro_rules! yivacy_tests {
         #[test]
         fn runtime_settings_validate_the_correction_limit() {
             let config = RuntimeConfig {
-                profile_id: "pinyin".into(),
                 dictionary_ids: Vec::new(),
                 learning_enabled: true,
                 max_correction_edits: 3,
@@ -456,7 +454,10 @@ macro_rules! yivacy_tests {
                     engine_commit: "abcdef0".to_owned(),
                     started_ms: 42,
                     config_generation: 0,
-                    profile_id: "pinyin".to_owned(),
+                    learning_available: true,
+                    learning_accepted: 7,
+                    learning_persisted: 5,
+                    learning_pending: 2,
                     pack_id: None,
                     dictionary_size: 12,
                     session_count: 1,
@@ -497,14 +498,29 @@ macro_rules! yivacy_tests {
             );
             assert_eq!(
                 decode_engine_request(
-                    br#"{"kind":"attach","payload":{"profile_id":"../bad"}}"#
+                    br#"{"kind":"attach","payload":{"unexpected":"value"}}"#
                 ),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
+            assert_eq!(
+                decode_engine_request(br#"{"kind":"apply","payload":{"unexpected":"value","dictionary_ids":[],"learning_enabled":true,"max_correction_edits":0,"log_level":"warn","key_mappings":[]}}"#),
                 Err(ProtocolErrorCode::InvalidEngineMessage)
             );
             assert_eq!(
                 decode_engine_response(br#"{"kind":"unknown"}"#),
                 Err(ProtocolErrorCode::InvalidEngineMessage)
             );
+        }
+
+        #[test]
+        fn attach_has_an_empty_payload() {
+            let encoded = encode_engine_request(&EngineRequest::Attach(AttachRequest {}))
+                .expect("attach should encode");
+            assert_eq!(
+                String::from_utf8(encoded.clone()).unwrap(),
+                r#"{"kind":"attach","payload":{}}"#
+            );
+            assert_eq!(decode_engine_request(&encoded).unwrap(), EngineRequest::Attach(AttachRequest {}));
         }
 
         #[test]

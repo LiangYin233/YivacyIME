@@ -5,7 +5,7 @@ pub fn root() -> PathBuf {
 }
 
 pub fn ensure_layout(root: &Path) -> std::io::Result<()> {
-    for name in ["profiles", "dictionaries", "logs", "tmp"] {
+    for name in ["dictionaries", "logs", "tmp"] {
         std::fs::create_dir_all(root.join(name))?;
     }
     Ok(())

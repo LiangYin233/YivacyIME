@@ -16,9 +16,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, load_dictionary_pack_for_profile, CandidatePreference, ConfigKeyMapping,
-    DataRoot, Engine, ErrorCode, LearningSinkAdapter, LearningStore, MemoryDictionary,
-    OctagramModel, RuntimeConfig as StoredConfig, YivacyError, RUNTIME_CONFIG_VERSION,
+    built_in_entries, load_dictionary_pack, CandidatePreference, ConfigKeyMapping, DataRoot,
+    Engine, ErrorCode, LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
+    RuntimeConfig as StoredConfig, YivacyError, RUNTIME_CONFIG_VERSION,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
@@ -27,14 +27,9 @@ use yivacy_ipc::engine::{
 
 use super::host::{ConnectionId, EngineHost};
 
-/// Profile the backend serves when the caller does not name one.
-const DEFAULT_PROFILE: &str = "pinyin";
-
 /// Everything a backend needs before it can answer a request.
 #[derive(Clone, Debug)]
 pub struct BackendOptions {
-    /// Input profile this backend serves.
-    pub profile_id: String,
     /// Verified pack to load; `None` keeps the built-in exact-code entries.
     pub pack: Option<PathBuf>,
     /// User data root selected and supplied by the host.
@@ -61,7 +56,6 @@ impl BackendOptions {
     /// Creates options with the host-selected user data directory.
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
-            profile_id: DEFAULT_PROFILE.to_owned(),
             pack: None,
             data_dir,
             dictionary_ids: Vec::new(),
@@ -129,14 +123,14 @@ impl Backend {
         // The state keeps its own handle on the sink, so teardown can drain it.
         let learning = options
             .learning_enabled
-            .then(|| open_learning(&root, &options.profile_id))
+            .then(|| open_learning(&root))
             .flatten();
         let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref());
         let pack_id = options.pack.as_ref().and_then(|path| {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
         });
-        let host = EngineHost::new(engine, &options.profile_id, pack_id, &options.engine_commit)
+        let host = EngineHost::new(engine, pack_id, &options.engine_commit)
             .with_key_mappings(options.key_mappings.clone());
         Ok(Self {
             host,
@@ -189,7 +183,6 @@ impl Backend {
             return failure(error_code::RESOURCE_LIMIT);
         };
         let options = BackendOptions {
-            profile_id: config.profile_id.clone(),
             dictionary_ids: config.dictionary_ids.clone(),
             pack: None,
             config_generation: generation,
@@ -212,7 +205,6 @@ impl Backend {
         let stored = StoredConfig {
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation,
-            profile_id: options.profile_id.clone(),
             dictionary_ids: options.dictionary_ids.clone(),
             octagram_model_id: options.octagram_model_id.clone(),
             learning_enabled: options.learning_enabled,
@@ -227,10 +219,10 @@ impl Backend {
             return failure(error_code::INTERNAL);
         }
         if self.learning.is_none() && options.learning_enabled {
-            self.learning = open_learning(&self.root, &options.profile_id);
+            self.learning = open_learning(&self.root);
         }
         let engine = build_engine(&options, dictionary, octagram_model, self.learning.as_ref());
-        self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_commit)
+        self.host = EngineHost::new(engine, None, &options.engine_commit)
             .with_key_mappings(options.key_mappings.clone());
         self.options = options;
         self.config_generation = generation;
@@ -246,12 +238,22 @@ impl Backend {
 
     /// Reports engine identity and health without exposing user text.
     ///
-    /// This is the only way to read the state: it already carries the profile,
-    /// pack, dictionary size, session count and clients, so a front end never
+    /// This is the only way to read the state: it already carries the pack,
+    /// dictionary size, session count and clients, so a front end never
     /// needs a second set of accessors that could drift from it.
     pub fn status(&self) -> EngineStatus {
         let mut status = self.host.status();
         status.config_generation = self.config_generation;
+        if self.options.learning_enabled {
+            if let Some(learning) = &self.learning {
+                status.learning_available = learning.is_available();
+                if let Ok(stats) = learning.stats() {
+                    status.learning_accepted = stats.accepted;
+                    status.learning_persisted = stats.persisted;
+                    status.learning_pending = stats.pending;
+                }
+            }
+        }
         status
     }
 
@@ -384,22 +386,20 @@ pub struct EngineShutdown {
 /// Loads the built-in entries plus every requested installed dictionary.
 ///
 /// A named pack replaces the built-in entries entirely: the caller asked for
-/// exactly that dictionary, and the pack already carries its own profile.
+/// exactly that dictionary, and the pack carries its own format metadata.
 fn load_dictionary(
     options: &BackendOptions,
     root: &DataRoot,
 ) -> Result<MemoryDictionary, BackendError> {
     if let Some(path) = &options.pack {
-        return load_dictionary_pack_for_profile(&options.profile_id, path)
-            .map_err(dictionary_error);
+        return load_dictionary_pack(path).map_err(dictionary_error);
     }
     let mut entries = built_in_entries().entries().cloned().collect::<Vec<_>>();
     for id in &options.dictionary_ids {
         let path = root
             .dictionary_pack(id)
             .map_err(|_| BackendError::Dictionary(ErrorCode::InvalidInput.as_u32()))?;
-        let dictionary = load_dictionary_pack_for_profile(&options.profile_id, &path)
-            .map_err(dictionary_error)?;
+        let dictionary = load_dictionary_pack(&path).map_err(dictionary_error)?;
         entries.extend(dictionary.entries().cloned());
     }
     Ok(MemoryDictionary::new(entries))
@@ -428,8 +428,7 @@ fn load_octagram_model(
 ///
 /// A backend that cannot open its learning store still serves input; learning
 /// is additive and must never keep the algorithm from starting.
-fn open_learning(root: &DataRoot, profile_id: &str) -> Option<Arc<LearningSinkAdapter>> {
-    let path = root.profile_db(profile_id).ok()?;
-    let store = LearningStore::open(path).ok()?;
+fn open_learning(root: &DataRoot) -> Option<Arc<LearningSinkAdapter>> {
+    let store = LearningStore::open(root.user_db()).ok()?;
     Some(LearningSinkAdapter::new(store))
 }

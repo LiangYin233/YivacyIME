@@ -3,11 +3,14 @@ macro_rules! yivacy_tests {
         use super::{
             abbreviation_candidates, beam_candidates, best_segments,
             beam_candidates_with_octagram_cancellable,
+            beam_candidates_with_user_context_analysis,
             beam_candidates_with_user_context_settings, best_segments_cancellable,
+            best_segments_with_analysis_cancellable, correction_candidates_with_analysis,
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
-            exact_candidates, prefix_candidates, prefix_unit_candidates, BeamSearchSettings,
-            segment_edges, segment_edges_cancellable, ContextModel,
-            CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES,
+            exact_candidates, prefix_candidates, prefix_candidates_with_analysis,
+            prefix_unit_candidates, prefix_unit_candidates_with_analysis, BeamSearchSettings,
+            SegmentationAnalysis, segment_edges, segment_edges_cancellable, ContextModel,
+            CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_PREFIX_ENTRIES,
         };
         use std::sync::atomic::AtomicBool;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
@@ -235,6 +238,7 @@ macro_rules! yivacy_tests {
                             length_bonus_per_character_q16,
                             octagram_q16_per_score_point,
                         },
+                        None,
                         None,
                     )
                     .expect("offline benchmark search should complete");
@@ -575,6 +579,60 @@ macro_rules! yivacy_tests {
                     ("jie", SegmentKind::Exact),
                     ("x", SegmentKind::Raw)
                 ]
+            );
+        }
+
+        #[test]
+        fn shared_refresh_analysis_matches_independent_model_apis() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("书", "shu", 100),
+                DictionaryEntry::new("输", "shu", 90),
+                DictionaryEntry::new("入", "ru", 80),
+                DictionaryEntry::new("法", "fa", 70),
+                DictionaryEntry::new("输入", "shuru", 110),
+                DictionaryEntry::new("输入法", "shurufa", 130),
+            ]);
+            let code = "shurufa";
+            let analysis = SegmentationAnalysis::new(&dictionary, code, 1);
+            let cancellation = AtomicBool::new(false);
+            assert_eq!(
+                best_segments(&dictionary, code).unwrap(),
+                best_segments_with_analysis_cancellable(&analysis, &cancellation)
+                    .unwrap()
+                    .unwrap()
+            );
+            let settings = BeamSearchSettings::new(64, 16);
+            assert_eq!(
+                beam_candidates_with_user_context_settings(
+                    &dictionary,
+                    code,
+                    settings,
+                    None,
+                    &[],
+                    None,
+                ),
+                beam_candidates_with_user_context_analysis(
+                    &dictionary,
+                    &analysis,
+                    settings,
+                    None,
+                    &[],
+                    None,
+                )
+            );
+            assert_eq!(
+                prefix_candidates(&dictionary, code, MAX_PREFIX_ENTRIES),
+                prefix_candidates_with_analysis(&dictionary, &analysis, MAX_PREFIX_ENTRIES)
+            );
+            for kind in [CandidateKind::Word, CandidateKind::Character] {
+                assert_eq!(
+                    prefix_unit_candidates(&dictionary, code, kind, 8),
+                    prefix_unit_candidates_with_analysis(&dictionary, &analysis, kind, 8)
+                );
+            }
+            assert_eq!(
+                correction_candidates_with_context(&dictionary, code, 64, 8, 1, None),
+                correction_candidates_with_analysis(&dictionary, &analysis, 64, 8, 1, None)
             );
         }
 
@@ -952,6 +1010,7 @@ macro_rules! yivacy_tests {
                         length_bonus_per_character_q16: 16_384,
                         octagram_q16_per_score_point: scale,
                     },
+                    None,
                     None,
                 )
                 .expect("offline Octagram evaluation should complete");

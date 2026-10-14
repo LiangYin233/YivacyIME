@@ -7,7 +7,6 @@ const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
   : __YIVACY_PREVIEW_DATA_DIR__;
 
 const defaultSettings: SettingsState = {
-  profile_id: "pinyin",
   learning_enabled: true,
   max_correction_edits: 1,
   candidate_preference: "balanced",
@@ -43,7 +42,6 @@ function loadLocalSettings(): SettingsState {
       delete storedSettings.engine_status;
       delete storedSettings.tsf_status;
       const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
-      merged.profile_id = "pinyin";
       if (!hasTauri || !merged.data_dir || merged.data_dir.includes("%LOCALAPPDATA%")) {
         merged.data_dir = previewDataDirectory;
       }
@@ -147,7 +145,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         "settings_restart_engine",
         {
           request: {
-            profile_id: settings.profile_id,
             dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
             learning_enabled: settings.learning_enabled,
             max_correction_edits: settings.max_correction_edits,
@@ -168,7 +165,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [settings.profile_id, settings.dictionaries, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.candidate_preference, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
+  }, [settings.dictionaries, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.candidate_preference, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {
@@ -190,11 +187,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const clearUserData = useCallback(async () => {
     if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
-    await update("settings_reset_user_data", { profile_id: settings.profile_id }, (draft) => { draft.user_entries = []; }, "用户词典已清空");
-  }, [settings.profile_id, update]);
+    await update("settings_reset_user_data", {}, (draft) => { draft.user_entries = []; }, "用户词典已清空");
+  }, [update]);
 
   const exportUserData = useCallback(async () => {
-    const payload = JSON.stringify({ format_version: 1, schema_version: 1, entries: settings.user_entries }, null, 2);
+    const payload = JSON.stringify({ format_version: 1, schema_version: 1, entries: settings.user_entries.map(({ code, text, frequency, updated }) => ({ code, text, frequency, last_used: Math.floor(Date.parse(updated) / 60_000) || 0, source: "dictionary" })), context_unigrams: [], context_bigrams: [] }, null, 2);
     downloadJson("yivacy-user-data.json", payload);
     showToast("用户数据已导出");
   }, [settings.user_entries, showToast]);

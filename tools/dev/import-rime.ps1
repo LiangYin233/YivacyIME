@@ -7,9 +7,6 @@ param(
     [Parameter(Mandatory, Position = 1)]
     [string]$InputPath,
 
-    [Parameter(Mandatory)]
-    [string]$ProfileId,
-
     [string]$OutputPack,
     [switch]$Strict,
     [switch]$AllowInvalid
@@ -19,7 +16,7 @@ $resolvedInput = (Resolve-Path -LiteralPath $InputPath).Path
 $cargoVerb = if ($Action -eq 'check') { 'check' } else { 'import-rime' }
 $cargoArgs = @(
     'run', '--offline', '--locked', '--package', 'yivacy-cli', '--',
-    'dict', $cargoVerb, $resolvedInput, '--profile', $ProfileId
+    'dict', $cargoVerb, $resolvedInput
 )
 
 if ($Action -eq 'check') {

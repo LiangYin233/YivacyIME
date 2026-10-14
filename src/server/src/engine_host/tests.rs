@@ -95,7 +95,6 @@ fn default_options_open_the_builtin_dictionary() {
     assert_eq!(backend.config_generation(), 0);
 
     let status = backend.status();
-    assert_eq!(status.profile_id, "pinyin");
     assert_eq!(status.pack_id, None);
     assert_eq!(status.engine_commit, env!("YIVACY_ENGINE_COMMIT"));
     assert_eq!(status.dictionary_size, built_in_entries().entries().count());
@@ -109,6 +108,39 @@ fn default_options_open_the_builtin_dictionary() {
     assert_eq!(reported.started_ms, status.started_ms);
     assert_eq!(reported.dictionary_size, status.dictionary_size);
     assert_eq!(reported.engine_commit, status.engine_commit);
+}
+
+#[test]
+fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
+    let path = temp_root("learning-recovery");
+    std::fs::create_dir_all(&path).expect("data root should be created");
+    let database_path = path.join("user.db");
+    std::fs::create_dir(&database_path).expect("database path should be unusable");
+    let mut backend = Backend::open(BackendOptions::new(path.clone()))
+        .expect("learning storage failure must not stop the engine");
+    assert!(!backend.status().learning_available);
+
+    backend.handle(1, hello());
+    assert!(matches!(
+        backend.handle(1, attach()),
+        EngineResponse::Update(_)
+    ));
+    assert!(matches!(
+        backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s')))),
+        EngineResponse::Update(_)
+    ));
+
+    std::fs::remove_dir(&database_path).expect("database path should be released");
+    let mut config = runtime_config(&[]);
+    config.learning_enabled = true;
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(config)),
+        EngineResponse::Applied { generation: 1 }
+    );
+    assert!(backend.status().learning_available);
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(path);
 }
 
 #[test]
@@ -176,12 +208,7 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
         ),
         EngineResponse::Hello(_)
     ));
-    let attached = update(backend.handle(
-        1,
-        EngineRequest::Attach(AttachRequest {
-            profile_id: "pinyin".to_owned(),
-        }),
-    ));
+    let attached = update(backend.handle(1, EngineRequest::Attach(AttachRequest {})));
     assert!(!attached.composing);
     let mut view = attached;
     for key in ['s', 'h', 'u'] {
@@ -261,13 +288,10 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
     root.ensure_layout().expect("a fresh data root lays out");
 
     let path = root_path.join("facade.yvp");
-    std::fs::write(
-        &path,
-        yivacy_pack::encode_for_profile("pinyin", &fixture_dictionary()),
-    )
-    .expect("the curated pack should be written");
-    let loaded = yivacy_engine::load_dictionary_pack_for_profile("pinyin", &path)
-        .expect("the engine facade loads the pack");
+    std::fs::write(&path, yivacy_pack::encode(&fixture_dictionary()))
+        .expect("the curated pack should be written");
+    let loaded =
+        yivacy_engine::load_dictionary_pack(&path).expect("the engine facade loads the pack");
     assert_eq!(loaded.candidate_count(), 2);
 }
 
@@ -280,12 +304,7 @@ fn host() -> EngineHost {
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("树", "shu", 80),
     ]);
-    EngineHost::new(
-        Engine::with_dictionary(dictionary),
-        "pinyin",
-        None,
-        "abcdef0",
-    )
+    EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0")
 }
 
 fn hello() -> EngineRequest {
@@ -295,9 +314,7 @@ fn hello() -> EngineRequest {
 }
 
 fn attach() -> EngineRequest {
-    EngineRequest::Attach(AttachRequest {
-        profile_id: "pinyin".to_owned(),
-    })
+    EngineRequest::Attach(AttachRequest {})
 }
 
 fn input(action: EngineAction) -> EngineRequest {
@@ -337,7 +354,6 @@ fn hello_registers_the_client_and_reports_identity() {
     assert_eq!(status.clients.len(), 1);
     assert_eq!(status.clients[0].client_id, "client-1");
     assert_eq!(status.engine_commit, "abcdef0");
-    assert_eq!(status.profile_id, "pinyin");
     assert!(status.dictionary_size > 0);
 }
 
@@ -495,12 +511,7 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
         DictionaryEntry::new("你", "ni", 80),
         DictionaryEntry::new("我们你", "womenni", 1_000),
     ]);
-    let mut host = EngineHost::new(
-        Engine::with_dictionary(dictionary),
-        "pinyin",
-        None,
-        "abcdef0",
-    );
+    let mut host = EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0");
     host.handle(1, hello());
     host.handle(1, attach());
 
@@ -640,7 +651,6 @@ fn requests_before_hello_are_rejected() {
 
 fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
     yivacy_ipc::engine::RuntimeConfig {
-        profile_id: "pinyin".to_owned(),
         dictionary_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
         learning_enabled: false,
         max_correction_edits: 1,
@@ -1726,10 +1736,6 @@ fn internal_error_codes_match_the_wire_mirror() {
         error_code::NO_COMPOSITION
     );
     assert_eq!(
-        ErrorCode::UnsupportedProfile.as_u32(),
-        error_code::UNSUPPORTED_PROFILE
-    );
-    assert_eq!(
         ErrorCode::CandidateOutOfRange.as_u32(),
         error_code::CANDIDATE_OUT_OF_RANGE
     );
@@ -1758,7 +1764,7 @@ fn modifier_bits_match_the_internal_model() {
 #[test]
 fn composed_session_projects_preedit_candidates_and_cursor() {
     let engine = test_engine();
-    let mut session = engine.new_session("pinyin").expect("profile exists");
+    let mut session = engine.new_session().expect("session should create");
     for ch in ['s', 'h', 'u'] {
         session
             .handle(Action::Key(KeyStroke::text(ch)))
@@ -1828,7 +1834,7 @@ fn candidate_kinds_project_to_the_wire_contract_in_cascade_order() {
 #[test]
 fn commit_projects_utf16_and_ends_the_composition() {
     let engine = test_engine();
-    let mut session = engine.new_session("pinyin").expect("profile exists");
+    let mut session = engine.new_session().expect("session should create");
     for ch in ['s', 'h', 'u'] {
         session
             .handle(Action::Key(KeyStroke::text(ch)))
@@ -1851,7 +1857,7 @@ fn commit_projects_utf16_and_ends_the_composition() {
 #[test]
 fn emoji_preedit_uses_utf16_code_units() {
     let engine = test_engine();
-    let mut session = engine.new_session("pinyin").expect("profile exists");
+    let mut session = engine.new_session().expect("session should create");
     session
         .handle(Action::Key(KeyStroke::text('😀')))
         .expect("emoji should be accepted");

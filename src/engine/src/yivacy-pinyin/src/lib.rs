@@ -1,9 +1,7 @@
-//! Built-in profile definitions and their validation boundary.
+//! Full-Pinyin parsing, segmentation, and correction primitives.
 
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::LazyLock;
-use yivacy_types::{ErrorCode, YivacyError};
 
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = 6;
@@ -30,10 +28,10 @@ pub struct PinyinGraph {
 
 impl PinyinGraph {
     /// Builds every legal syllable path, preserving apostrophes as hard boundaries.
-    pub fn new(profile: &InputProfile, code: &str, max_correction_edits: u8) -> Self {
+    pub fn new(code: &str, max_correction_edits: u8) -> Self {
         let chars: Vec<char> = code.chars().collect();
         let mut edges_by_start = vec![Vec::new(); chars.len() + 1];
-        if profile.id != "pinyin" || max_correction_edits > 2 {
+        if max_correction_edits > 2 {
             return Self {
                 input_len: chars.len(),
                 edges_by_start,
@@ -166,207 +164,146 @@ fn qwerty_row_neighbors(byte: u8) -> ([u8; 2], usize) {
     ([0; 2], 0)
 }
 
-/// Validated input and dictionary policy used by the core session.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct InputProfile {
-    /// Stable, lowercase profile id.
-    pub id: String,
-    /// Allowed code characters.
-    pub alphabet: String,
-    /// Input-code length cap in Unicode scalars.
-    pub max_code_length: u16,
+/// Input code length cap, in Unicode scalar values.
+pub const MAX_CODE_LENGTH: usize = 64;
+
+/// Normalizes ASCII letters while leaving fallback text unchanged.
+pub fn normalize_code_char(ch: char) -> char {
+    if ch.is_ascii_alphabetic() {
+        ch.to_ascii_lowercase()
+    } else {
+        ch
+    }
 }
 
-impl InputProfile {
-    /// Returns the built-in full-pinyin profile.
-    pub fn pinyin() -> Self {
-        Self {
-            id: "pinyin".to_owned(),
-            alphabet: "abcdefghijklmnopqrstuvwxyz'".to_owned(),
-            max_code_length: 64,
-        }
-    }
+/// Returns whether a scalar belongs to full-Pinyin input.
+pub fn contains_code_char(ch: char) -> bool {
+    let ch = normalize_code_char(ch);
+    ch.is_ascii_lowercase() || ch == '\''
+}
 
-    /// Loads the built-in profile by its stable id and validates its contract.
-    pub fn builtin(id: &str) -> Result<Self, YivacyError> {
-        let profile = match id {
-            "pinyin" => Self::pinyin(),
-            _ => return Err(YivacyError::new(ErrorCode::UnsupportedProfile)),
-        };
-        profile.validate()?;
-        Ok(profile)
+/// Splits one normalized full-Pinyin code into its longest valid syllable path.
+pub fn split_pinyin(code: &str) -> Option<Vec<String>> {
+    if code.is_empty() || !code.chars().all(|ch| ch.is_ascii_lowercase()) {
+        return None;
     }
+    let mut memo = vec![None; code.len() + 1];
+    split_from(code, 0, &mut memo)
+}
 
-    /// Validates every bounded field before the profile enters a session.
-    pub fn validate(&self) -> Result<(), YivacyError> {
-        let valid_id = !self.id.is_empty()
-            && self.id.len() <= 64
-            && self.id.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte)
-            });
-        let mut seen = [false; 128];
-        let valid_alphabet = !self.alphabet.is_empty()
-            && self.alphabet.len() <= 64
-            && self.alphabet.bytes().all(|byte| {
-                let index = usize::from(byte);
-                let ascii = index < seen.len();
-                if !ascii || seen[index] || byte.is_ascii_whitespace() || byte.is_ascii_control() {
-                    return false;
+/// Normalizes supported legacy spellings to the dictionary's canonical codes.
+/// Apostrophes remain hard boundaries, so `lu'e` is never rewritten as `lve`.
+pub fn canonicalize_code(code: &str) -> String {
+    rewrite_pinyin_aliases(code, "lue", "lve", "nue", "nve").0
+}
+
+/// Returns the former dictionary spelling for a code that uses a supported alias.
+pub fn legacy_alias_code(code: &str) -> Option<String> {
+    let (legacy, changed) = rewrite_pinyin_aliases(code, "lve", "lue", "nve", "nue");
+    changed.then_some(legacy)
+}
+
+fn rewrite_pinyin_aliases(
+    code: &str,
+    first_from: &str,
+    first_to: &str,
+    second_from: &str,
+    second_to: &str,
+) -> (String, bool) {
+    let mut rewritten = String::with_capacity(code.len());
+    let mut changed = false;
+    let mut sections = code.split('\'').peekable();
+    while let Some(section) = sections.next() {
+        if let Some(syllables) = split_pinyin(section) {
+            for syllable in syllables {
+                let replacement = if syllable == first_from {
+                    Some(first_to)
+                } else if syllable == second_from {
+                    Some(second_to)
+                } else {
+                    None
+                };
+                if let Some(replacement) = replacement {
+                    rewritten.push_str(replacement);
+                    changed = true;
+                } else {
+                    rewritten.push_str(&syllable);
                 }
-                seen[index] = true;
-                true
-            });
-        if !valid_id || !valid_alphabet || self.max_code_length == 0 || self.max_code_length > 64 {
-            return Err(YivacyError::new(ErrorCode::InvalidProfile));
-        }
-        Ok(())
-    }
-
-    /// Normalizes one input scalar without changing the original fallback text.
-    pub fn normalize_code_char(&self, ch: char) -> char {
-        if !ch.is_ascii_alphabetic() {
-            return ch;
-        }
-        ch.to_ascii_lowercase()
-    }
-
-    /// Splits one normalized full-pinyin code into the longest valid syllable path.
-    pub fn split_pinyin(&self, code: &str) -> Option<Vec<String>> {
-        if self.id != "pinyin" || code.is_empty() || !code.chars().all(|ch| ch.is_ascii_lowercase())
-        {
-            return None;
-        }
-        let mut memo = vec![None; code.len() + 1];
-        split_from(code, 0, &mut memo)
-    }
-
-    /// Normalizes supported legacy spellings to the dictionary's canonical codes.
-    /// Apostrophes remain hard boundaries, so `lu'e` is never rewritten as `lve`.
-    pub fn canonicalize_code(&self, code: &str) -> String {
-        self.rewrite_pinyin_aliases(code, "lue", "lve", "nue", "nve")
-            .0
-    }
-
-    /// Returns the former dictionary spelling for a code that uses a supported alias.
-    pub fn legacy_alias_code(&self, code: &str) -> Option<String> {
-        if self.id != "pinyin" {
-            return None;
-        }
-        let (legacy, changed) = self.rewrite_pinyin_aliases(code, "lve", "lue", "nve", "nue");
-        changed.then_some(legacy)
-    }
-
-    fn rewrite_pinyin_aliases(
-        &self,
-        code: &str,
-        first_from: &str,
-        first_to: &str,
-        second_from: &str,
-        second_to: &str,
-    ) -> (String, bool) {
-        if self.id != "pinyin" {
-            return (code.to_owned(), false);
-        }
-        let mut rewritten = String::with_capacity(code.len());
-        let mut changed = false;
-        let mut sections = code.split('\'').peekable();
-        while let Some(section) = sections.next() {
-            if let Some(syllables) = self.split_pinyin(section) {
-                for syllable in syllables {
-                    let replacement = if syllable == first_from {
-                        Some(first_to)
-                    } else if syllable == second_from {
-                        Some(second_to)
-                    } else {
-                        None
-                    };
-                    if let Some(replacement) = replacement {
-                        rewritten.push_str(replacement);
-                        changed = true;
-                    } else {
-                        rewritten.push_str(&syllable);
-                    }
-                }
-            } else {
-                rewritten.push_str(section);
             }
-            if sections.peek().is_some() {
-                rewritten.push('\'');
-            }
+        } else {
+            rewritten.push_str(section);
         }
-        (rewritten, changed)
+        if sections.peek().is_some() {
+            rewritten.push('\'');
+        }
     }
+    (rewritten, changed)
+}
 
-    /// Returns whether a valid full syllable has exactly one written vowel final.
-    pub fn is_single_vowel_syllable(&self, syllable: &str) -> bool {
-        if self.id != "pinyin" || !PINYIN_SYLLABLES.contains(syllable) {
-            return false;
-        }
-        const INITIALS: &[&str] = &[
-            "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x",
-            "r", "z", "c", "s", "y", "w",
-        ];
-        let final_part = INITIALS
-            .iter()
-            .find_map(|initial| syllable.strip_prefix(initial))
-            .unwrap_or(syllable);
-        matches!(final_part, "a" | "o" | "e" | "i" | "u" | "v")
+/// Returns whether a valid full syllable has exactly one written vowel final.
+pub fn is_single_vowel_syllable(syllable: &str) -> bool {
+    if !PINYIN_SYLLABLES.contains(syllable) {
+        return false;
     }
+    const INITIALS: &[&str] = &[
+        "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x",
+        "r", "z", "c", "s", "y", "w",
+    ];
+    let final_part = INITIALS
+        .iter()
+        .find_map(|initial| syllable.strip_prefix(initial))
+        .unwrap_or(syllable);
+    matches!(final_part, "a" | "o" | "e" | "i" | "u" | "v")
+}
 
-    /// Returns whether the input has a complete path containing multiple syllables.
-    pub fn has_multi_syllable_path(&self, code: &str) -> bool {
-        if self.id != "pinyin" || code.is_empty() {
-            return false;
-        }
-        let graph = PinyinGraph::new(self, code, 0);
-        let mut reachable = vec![[false; 3]; graph.input_len() + 1];
-        reachable[0][0] = true;
-        for position in 0..graph.input_len() {
-            for edge in graph.edges_from(position) {
-                let increment = usize::from(edge.syllable.is_some());
-                for syllable_count in 0..3 {
-                    if reachable[position][syllable_count] {
-                        let next_count = (syllable_count + increment).min(2);
-                        reachable[edge.end][next_count] = true;
-                    }
+/// Returns whether the input has a complete path containing multiple syllables.
+pub fn has_multi_syllable_path(code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    let graph = PinyinGraph::new(code, 0);
+    let mut reachable = vec![[false; 3]; graph.input_len() + 1];
+    reachable[0][0] = true;
+    for position in 0..graph.input_len() {
+        for edge in graph.edges_from(position) {
+            let increment = usize::from(edge.syllable.is_some());
+            for syllable_count in 0..3 {
+                if reachable[position][syllable_count] {
+                    let next_count = (syllable_count + increment).min(2);
+                    reachable[edge.end][next_count] = true;
                 }
             }
         }
-        reachable[graph.input_len()][2]
     }
+    reachable[graph.input_len()][2]
+}
 
-    /// Returns bounded abbreviation forms: initials and initial-plus-tail hybrids.
-    pub fn abbreviation_forms(&self, code: &str) -> Vec<String> {
-        let Some(syllables) = self.split_pinyin(code) else {
-            return Vec::new();
-        };
-        if syllables.len() < 2 || syllables.len() > 8 {
-            return Vec::new();
-        }
-        let initials: String = syllables
-            .iter()
-            .filter_map(|syllable| syllable.chars().next())
-            .collect();
-        let mut forms = vec![initials];
-        for split in 1..syllables.len() {
-            let mut form = String::new();
-            for syllable in syllables.iter().take(split) {
-                if let Some(initial) = syllable.chars().next() {
-                    form.push(initial);
-                }
-            }
-            form.push_str(&syllables[split..].concat());
-            if !forms.contains(&form) {
-                forms.push(form);
+/// Returns bounded abbreviation forms: initials and initial-plus-tail hybrids.
+pub fn abbreviation_forms(code: &str) -> Vec<String> {
+    let Some(syllables) = split_pinyin(code) else {
+        return Vec::new();
+    };
+    if syllables.len() < 2 || syllables.len() > 8 {
+        return Vec::new();
+    }
+    let initials: String = syllables
+        .iter()
+        .filter_map(|syllable| syllable.chars().next())
+        .collect();
+    let mut forms = vec![initials];
+    for split in 1..syllables.len() {
+        let mut form = String::new();
+        for syllable in syllables.iter().take(split) {
+            if let Some(initial) = syllable.chars().next() {
+                form.push(initial);
             }
         }
-        forms
+        form.push_str(&syllables[split..].concat());
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
     }
-
-    /// Returns whether one scalar belongs to this profile's alphabet.
-    pub fn contains_code_char(&self, ch: char) -> bool {
-        self.alphabet.contains(self.normalize_code_char(ch))
-    }
+    forms
 }
 
 static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {

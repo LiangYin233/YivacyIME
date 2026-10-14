@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 pub use yivacy_types::CandidatePreference;
 
-pub const RUNTIME_CONFIG_VERSION: u16 = 6;
+pub const RUNTIME_CONFIG_VERSION: u16 = 1;
 const DEFAULT_RUNTIME_CONFIG_JSON: &str = include_str!("../default-config.json");
 pub const MAX_DICTIONARY_IDS: usize = 64;
 pub const MAX_KEY_MAPPINGS: usize = 256;
@@ -20,10 +20,10 @@ pub struct DataRoot {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     pub protocol_version: u16,
     pub generation: u64,
-    pub profile_id: String,
     pub dictionary_ids: Vec<String>,
     /// Optional Octagram `.gram` model selected for candidate reranking.
     #[serde(default)]
@@ -103,7 +103,6 @@ impl Default for RuntimeConfig {
         Self {
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation: 0,
-            profile_id: "pinyin".to_owned(),
             dictionary_ids: Vec::new(),
             octagram_model_id: None,
             learning_enabled: true,
@@ -120,7 +119,6 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
         if self.protocol_version != RUNTIME_CONFIG_VERSION
-            || self.profile_id != "pinyin"
             || self.dictionary_ids.len() > MAX_DICTIONARY_IDS
             || self.max_correction_edits > 2
             || self.user_context_weight_percent > 50
@@ -184,7 +182,6 @@ impl DataRoot {
 
     pub fn ensure_layout(&self) -> Result<(), DataError> {
         for directory in [
-            self.profiles_dir(),
             self.dictionaries_dir(),
             self.octagram_models_dir(),
             self.logs_dir(),
@@ -195,9 +192,6 @@ impl DataRoot {
         Ok(())
     }
 
-    pub fn profiles_dir(&self) -> PathBuf {
-        self.path.join("profiles")
-    }
     pub fn dictionaries_dir(&self) -> PathBuf {
         self.path.join("dictionaries")
     }
@@ -214,9 +208,8 @@ impl DataRoot {
         self.path.join("config.json")
     }
 
-    pub fn profile_db(&self, profile_id: &str) -> Result<PathBuf, DataError> {
-        self.checked_child(&self.profiles_dir(), profile_id)
-            .map(|path| path.join("user.db"))
+    pub fn user_db(&self) -> PathBuf {
+        self.path.join("user.db")
     }
 
     pub fn dictionary_pack(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {

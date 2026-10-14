@@ -5,7 +5,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use yivacy_dict::MemoryDictionary;
-use yivacy_profile::{InputProfile, PinyinGraph};
+use yivacy_pinyin::PinyinGraph;
 use yivacy_types::{
     Candidate, CandidateKind, CandidateSource, ContextScoreSnapshot, LearningToken, Segment,
     SegmentKind, YivacyError,
@@ -139,6 +139,69 @@ pub struct SegmentEdge {
     pub kind: SegmentKind,
     pub penalty_q16: i32,
     pub correction_edits: u8,
+}
+
+/// Shared segmentation results for one candidate refresh.
+///
+/// The analysis owns the exact segmentation edges and corrected pinyin edges so
+/// all candidate paths in one refresh see the same deterministic spelling graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SegmentationAnalysis {
+    code: String,
+    edges: Vec<SegmentEdge>,
+    correction_edges: Vec<SegmentEdge>,
+}
+
+impl SegmentationAnalysis {
+    /// Builds one bounded analysis for independent model callers.
+    pub fn new(dictionary: &MemoryDictionary, code: &str, max_correction_edits: u8) -> Self {
+        Self::new_inner(dictionary, code, max_correction_edits, None)
+            .expect("analysis without cancellation always completes")
+    }
+
+    /// Builds one analysis and returns `None` when the refresh is cancelled.
+    pub fn new_cancellable(
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        cancellation: &AtomicBool,
+    ) -> Option<Self> {
+        Self::new_inner(dictionary, code, max_correction_edits, Some(cancellation))
+    }
+
+    fn new_inner(
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Self> {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let graph = (code.contains('\'') || max_correction_edits > 0)
+            .then(|| PinyinGraph::new(code, max_correction_edits));
+        let edges = segment_edges_inner_with_graph(dictionary, code, graph.as_ref(), cancellation)?;
+        let correction_edges = if max_correction_edits == 0 {
+            Vec::new()
+        } else {
+            pinyin_code_edges_with_graph(
+                dictionary,
+                graph.as_ref().expect("correction graph was created"),
+                max_correction_edits,
+                cancellation,
+            )?
+        };
+        Some(Self {
+            code: code.to_owned(),
+            edges,
+            correction_edges,
+        })
+    }
+
+    /// Original query analyzed by this object.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
 }
 
 /// Converts one code query to immutable, deterministically sorted candidates.
@@ -306,6 +369,25 @@ pub fn prefix_candidates_cancellable(
     prefix_candidates_inner(dictionary, code, limit, Some(cancellation))
 }
 
+/// Recalls unfinished-syllable entries using a refresh's shared query analysis.
+pub fn prefix_candidates_with_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    limit: usize,
+) -> Vec<Candidate> {
+    prefix_candidates_inner(dictionary, analysis.code(), limit, None).unwrap_or_default()
+}
+
+/// Cancellable variant of [`prefix_candidates_with_analysis`].
+pub fn prefix_candidates_with_analysis_cancellable(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    limit: usize,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    prefix_candidates_inner(dictionary, analysis.code(), limit, Some(cancellation))
+}
+
 fn prefix_candidates_inner(
     dictionary: &MemoryDictionary,
     code: &str,
@@ -377,7 +459,7 @@ pub fn prefix_unit_candidates(
     kind: CandidateKind,
     limit: usize,
 ) -> Vec<Candidate> {
-    prefix_unit_candidates_inner(dictionary, code, kind, limit, None).unwrap_or_default()
+    prefix_unit_candidates_inner(dictionary, code, kind, limit, None, None).unwrap_or_default()
 }
 
 /// Cancellable variant of [`prefix_unit_candidates`].
@@ -388,7 +470,43 @@ pub fn prefix_unit_candidates_cancellable(
     limit: usize,
     cancellation: &AtomicBool,
 ) -> Option<Vec<Candidate>> {
-    prefix_unit_candidates_inner(dictionary, code, kind, limit, Some(cancellation))
+    prefix_unit_candidates_inner(dictionary, code, kind, limit, None, Some(cancellation))
+}
+
+/// Returns leading word or character choices from a refresh's shared analysis.
+pub fn prefix_unit_candidates_with_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    kind: CandidateKind,
+    limit: usize,
+) -> Vec<Candidate> {
+    prefix_unit_candidates_inner(
+        dictionary,
+        analysis.code(),
+        kind,
+        limit,
+        Some(analysis),
+        None,
+    )
+    .unwrap_or_default()
+}
+
+/// Cancellable variant of [`prefix_unit_candidates_with_analysis`].
+pub fn prefix_unit_candidates_with_analysis_cancellable(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    kind: CandidateKind,
+    limit: usize,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    prefix_unit_candidates_inner(
+        dictionary,
+        analysis.code(),
+        kind,
+        limit,
+        Some(analysis),
+        Some(cancellation),
+    )
 }
 
 fn prefix_unit_candidates_inner(
@@ -396,6 +514,7 @@ fn prefix_unit_candidates_inner(
     code: &str,
     kind: CandidateKind,
     limit: usize,
+    analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     if code.is_empty() || limit == 0 || kind == CandidateKind::Sentence {
@@ -411,9 +530,20 @@ fn prefix_unit_candidates_inner(
         CandidateKind::Character => limit.min(MAX_CHARACTER_CANDIDATES),
     };
     let mut by_identity = BTreeMap::<(String, u16), Candidate>::new();
-    let edges = segment_edges_inner(dictionary, code, cancellation)?;
+    let owned_analysis = if analysis.is_none() {
+        Some(SegmentationAnalysis::new_inner(
+            dictionary,
+            code,
+            0,
+            cancellation,
+        )?)
+    } else {
+        None
+    };
+    let analysis = analysis.or(owned_analysis.as_ref())?;
+    let edges = &analysis.edges;
     for edge in edges
-        .into_iter()
+        .iter()
         .filter(|edge| edge.start == 0 && edge.end < code_len && edge.kind == SegmentKind::Exact)
     {
         if is_cancelled(cancellation) {
@@ -467,7 +597,7 @@ fn prefix_unit_candidates_inner(
 }
 
 /// Generates exact, final-partial, and raw edges with a deterministic cap.
-/// Dictionary keys are used as the profile's compact syllable trie for now; the
+/// Dictionary keys are used as a compact pinyin syllable trie for now; the
 /// scan remains bounded in retained memory and never guesses polyphone readings.
 pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEdge> {
     segment_edges_inner(dictionary, code, None).unwrap_or_default()
@@ -485,6 +615,16 @@ pub fn segment_edges_cancellable(
 fn segment_edges_inner(
     dictionary: &MemoryDictionary,
     code: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<SegmentEdge>> {
+    let graph = code.contains('\'').then(|| PinyinGraph::new(code, 0));
+    segment_edges_inner_with_graph(dictionary, code, graph.as_ref(), cancellation)
+}
+
+fn segment_edges_inner_with_graph(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    graph: Option<&PinyinGraph>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
     if code.is_empty() {
@@ -553,7 +693,12 @@ fn segment_edges_inner(
         });
     }
     if code.contains('\'') {
-        edges.extend(pinyin_code_edges(dictionary, code, 0, cancellation)?);
+        edges.extend(pinyin_code_edges_with_graph(
+            dictionary,
+            graph.expect("apostrophe segmentation requires a pinyin graph"),
+            0,
+            cancellation,
+        )?);
     }
     if is_cancelled(cancellation) {
         return None;
@@ -576,16 +721,15 @@ fn segment_edges_inner(
     Some(ranked_edges)
 }
 
-fn pinyin_code_edges(
+fn pinyin_code_edges_with_graph(
     dictionary: &MemoryDictionary,
-    code: &str,
+    graph: &PinyinGraph,
     max_correction_edits: u8,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
     if is_cancelled(cancellation) {
         return None;
     }
-    let graph = PinyinGraph::new(&InputProfile::pinyin(), code, max_correction_edits);
     let matches = match cancellation {
         Some(token) => dictionary.codes_matching_pinyin_graph_cancellable(
             &graph,
@@ -649,12 +793,34 @@ fn best_segments_inner(
     if is_cancelled(cancellation) {
         return Ok(None);
     }
-    let chars: Vec<char> = code.chars().collect();
     let Some(edges) = segment_edges_inner(dictionary, code, cancellation) else {
         return Ok(None);
     };
+    best_segments_from_edges(code, &edges, cancellation)
+}
+
+/// Chooses segments from a candidate refresh's shared analysis.
+pub fn best_segments_with_analysis_cancellable(
+    analysis: &SegmentationAnalysis,
+    cancellation: &AtomicBool,
+) -> Result<Option<Vec<Segment>>, YivacyError> {
+    best_segments_from_edges(analysis.code(), &analysis.edges, Some(cancellation))
+}
+
+fn best_segments_from_edges(
+    code: &str,
+    edges: &[SegmentEdge],
+    cancellation: Option<&AtomicBool>,
+) -> Result<Option<Vec<Segment>>, YivacyError> {
+    if code.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if is_cancelled(cancellation) {
+        return Ok(None);
+    }
+    let chars: Vec<char> = code.chars().collect();
     let mut by_start = vec![Vec::new(); chars.len()];
-    for edge in edges {
+    for edge in edges.iter().cloned() {
         if edge.start < chars.len() {
             by_start[edge.start].push(edge);
         }
@@ -926,6 +1092,7 @@ pub fn beam_candidates_with_user_context_settings(
         },
         BeamModelSettings::new(settings),
         None,
+        None,
     )
     .unwrap_or_default()
 }
@@ -950,6 +1117,57 @@ pub fn beam_candidates_with_user_context_cancellable(
             user_context,
         },
         BeamModelSettings::new(settings),
+        None,
+        Some(cancellation),
+    )
+}
+
+/// Finds complete paths from an analysis shared by the current refresh.
+pub fn beam_candidates_with_user_context_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    settings: BeamSearchSettings,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+) -> Vec<DecodedCandidate> {
+    beam_candidates_with_model_settings(
+        dictionary,
+        analysis.code(),
+        BeamScoringContext {
+            context_model: None,
+            octagram,
+            initial_context,
+            user_context,
+        },
+        BeamModelSettings::new(settings),
+        Some(analysis),
+        None,
+    )
+    .unwrap_or_default()
+}
+
+/// Cancellable variant of [`beam_candidates_with_user_context_analysis`].
+pub fn beam_candidates_with_user_context_analysis_cancellable(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    settings: BeamSearchSettings,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: &AtomicBool,
+) -> Option<Vec<DecodedCandidate>> {
+    beam_candidates_with_model_settings(
+        dictionary,
+        analysis.code(),
+        BeamScoringContext {
+            context_model: None,
+            octagram,
+            initial_context,
+            user_context,
+        },
+        BeamModelSettings::new(settings),
+        Some(analysis),
         Some(cancellation),
     )
 }
@@ -995,6 +1213,7 @@ fn beam_candidates_with_defaults(
         code,
         scoring,
         BeamModelSettings::new(search),
+        None,
         cancellation,
     )
 }
@@ -1004,6 +1223,7 @@ fn beam_candidates_with_model_settings(
     code: &str,
     scoring: BeamScoringContext<'_>,
     settings: BeamModelSettings,
+    analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<DecodedCandidate>> {
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
@@ -1023,9 +1243,20 @@ fn beam_candidates_with_model_settings(
         length_bonus_per_character_q16,
         octagram_q16_per_score_point,
     } = settings;
+    let owned_analysis = if analysis.is_none() {
+        Some(SegmentationAnalysis::new_inner(
+            dictionary,
+            code,
+            0,
+            cancellation,
+        )?)
+    } else {
+        None
+    };
+    let analysis = analysis.or(owned_analysis.as_ref())?;
     let chars: Vec<char> = code.chars().collect();
     let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
-    for edge in segment_edges_inner(dictionary, code, cancellation)? {
+    for edge in analysis.edges.iter().cloned() {
         if is_cancelled(cancellation) {
             return None;
         }
@@ -1210,6 +1441,7 @@ pub fn correction_candidates_with_context(
         max_correction_edits,
         context,
         None,
+        None,
     )
     .unwrap_or_default()
 }
@@ -1231,6 +1463,51 @@ pub fn correction_candidates_with_context_cancellable(
         limit,
         max_correction_edits,
         context,
+        None,
+        Some(cancellation),
+    )
+}
+
+/// Finds corrected paths using a refresh's shared pinyin analysis.
+pub fn correction_candidates_with_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    beam_width: usize,
+    limit: usize,
+    max_correction_edits: u8,
+    context: Option<&ContextModel>,
+) -> Vec<Candidate> {
+    correction_candidates_inner(
+        dictionary,
+        analysis.code(),
+        beam_width,
+        limit,
+        max_correction_edits,
+        context,
+        Some(analysis),
+        None,
+    )
+    .unwrap_or_default()
+}
+
+/// Cancellable variant of [`correction_candidates_with_analysis`].
+pub fn correction_candidates_with_analysis_cancellable(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    beam_width: usize,
+    limit: usize,
+    max_correction_edits: u8,
+    context: Option<&ContextModel>,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    correction_candidates_inner(
+        dictionary,
+        analysis.code(),
+        beam_width,
+        limit,
+        max_correction_edits,
+        context,
+        Some(analysis),
         Some(cancellation),
     )
 }
@@ -1242,6 +1519,7 @@ fn correction_candidates_inner(
     limit: usize,
     max_correction_edits: u8,
     context: Option<&ContextModel>,
+    analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     if code.is_empty()
@@ -1259,15 +1537,28 @@ fn correction_candidates_inner(
     let chars: Vec<char> = code.chars().collect();
     let edit_levels = usize::from(max_correction_edits) + 1;
     let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
-    let exact_edges = segment_edges_inner(dictionary, code, cancellation)?;
-    let corrected_edges = pinyin_code_edges(dictionary, code, max_correction_edits, cancellation)?;
-    for edge in exact_edges
-        .into_iter()
+    let owned_analysis = if analysis.is_none() {
+        Some(SegmentationAnalysis::new_inner(
+            dictionary,
+            code,
+            max_correction_edits,
+            cancellation,
+        )?)
+    } else {
+        None
+    };
+    let analysis = analysis.or(owned_analysis.as_ref())?;
+    for edge in analysis
+        .edges
+        .iter()
         .filter(|edge| edge.kind == SegmentKind::Exact)
+        .cloned()
         .chain(
-            corrected_edges
-                .into_iter()
-                .filter(|edge| edge.correction_edits > 0),
+            analysis
+                .correction_edges
+                .iter()
+                .filter(|edge| edge.correction_edits > 0)
+                .cloned(),
         )
     {
         if is_cancelled(cancellation) {

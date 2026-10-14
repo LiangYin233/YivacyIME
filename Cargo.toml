@@ -6,7 +6,7 @@ members = [
     "src/engine/src/yivacy-types",
     "src/engine/src/yivacy-user",
     "src/engine/src/yivacy-data",
-    "src/engine/src/yivacy-profile",
+    "src/engine/src/yivacy-pinyin",
     "src/engine/src/yivacy-input",
     "src/engine/src/yivacy-dict",
     "src/engine/src/yivacy-model",
@@ -29,7 +29,7 @@ default-members = [
     "src/engine/src/yivacy-types",
     "src/engine/src/yivacy-user",
     "src/engine/src/yivacy-data",
-    "src/engine/src/yivacy-profile",
+    "src/engine/src/yivacy-pinyin",
     "src/engine/src/yivacy-input",
     "src/engine/src/yivacy-dict",
     "src/engine/src/yivacy-model",
@@ -55,7 +55,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 yivacy-types = { path = "src/engine/src/yivacy-types", version = "0.1.0" }
-yivacy-profile = { path = "src/engine/src/yivacy-profile", version = "0.1.0" }
+yivacy-pinyin = { path = "src/engine/src/yivacy-pinyin", version = "0.1.0" }
 yivacy-input = { path = "src/engine/src/yivacy-input", version = "0.1.0" }
 yivacy-dict = { path = "src/engine/src/yivacy-dict", version = "0.1.0" }
 yivacy-model = { path = "src/engine/src/yivacy-model", version = "0.1.0" }

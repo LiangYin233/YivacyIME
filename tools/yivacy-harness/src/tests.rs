@@ -27,11 +27,7 @@ fn scripted_key_sequence_matches_golden_candidate_and_commit() {
     actions.push(ScriptedAction {
         action: Action::Commit,
     });
-    let report = run(HarnessScript {
-        profile: "pinyin".into(),
-        actions,
-    })
-    .expect("harness should run");
+    let report = run(HarnessScript { actions }).expect("harness should run");
     assert_eq!(report.final_snapshot.preedit, "");
     assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
     assert_eq!(
@@ -47,7 +43,6 @@ fn scripted_key_sequence_matches_golden_candidate_and_commit() {
 #[test]
 fn empty_script_has_a_deterministic_idle_snapshot() {
     let report = run(HarnessScript {
-        profile: "pinyin".into(),
         actions: Vec::new(),
     })
     .expect("empty harness should run");
@@ -59,7 +54,6 @@ fn empty_script_has_a_deterministic_idle_snapshot() {
 #[test]
 fn structured_actions_apply_to_the_current_session_in_order() {
     let report = run(HarnessScript {
-        profile: "pinyin".into(),
         actions: vec![
             key('s'),
             ScriptedAction {
@@ -87,11 +81,7 @@ fn tsf_script_puts_a_numbered_candidate_on_screen() {
             ..TsfKeyEvent::default()
         },
     });
-    let report = run_tsf(TsfHarnessScript {
-        profile: "pinyin".to_owned(),
-        actions,
-    })
-    .expect("TSF script should run");
+    let report = run_tsf(TsfHarnessScript { actions }).expect("TSF script should run");
     assert!(report.events.iter().take(4).all(|event| event.consumed));
     assert_eq!(
         report.events[3]
@@ -128,11 +118,7 @@ fn tsf_script_commits_the_candidate_the_arrows_pick() {
             ..TsfKeyEvent::default()
         },
     });
-    let report = run_tsf(TsfHarnessScript {
-        profile: "pinyin".to_owned(),
-        actions,
-    })
-    .expect("TSF script should run");
+    let report = run_tsf(TsfHarnessScript { actions }).expect("TSF script should run");
     assert!(report.events.iter().all(|event| event.consumed));
     assert!(
         report.events[3].consumed,
@@ -157,7 +143,7 @@ fn tsf_script_commits_the_candidate_the_arrows_pick() {
 }
 
 #[test]
-fn tsf_script_ends_the_composition_for_a_text_key_the_profile_rejects() {
+fn tsf_script_ends_the_composition_for_an_unmapped_text_key() {
     let mut actions = tsf_keys("shu");
     actions.push(TsfScriptedAction {
         key: TsfKeyEvent {
@@ -165,11 +151,7 @@ fn tsf_script_ends_the_composition_for_a_text_key_the_profile_rejects() {
             ..TsfKeyEvent::default()
         },
     });
-    let report = run_tsf(TsfHarnessScript {
-        profile: "pinyin".to_owned(),
-        actions,
-    })
-    .expect("TSF script should run");
+    let report = run_tsf(TsfHarnessScript { actions }).expect("TSF script should run");
     assert!(!report.events.last().expect("an event").consumed);
     assert_eq!(
         report
@@ -218,11 +200,7 @@ fn tsf_script_keeps_letters_of_a_caps_locked_page_in_the_composition() {
             ..TsfKeyEvent::default()
         },
     });
-    let report = run_tsf(TsfHarnessScript {
-        profile: "pinyin".to_owned(),
-        actions,
-    })
-    .expect("TSF script should run");
+    let report = run_tsf(TsfHarnessScript { actions }).expect("TSF script should run");
     assert!(
         report.events.last().expect("an event").consumed,
         "caps mode keeps feeding an open composition"
@@ -234,7 +212,6 @@ fn tsf_script_keeps_letters_of_a_caps_locked_page_in_the_composition() {
 fn golden_fixture_matches_final_snapshot_contract() {
     #[derive(Deserialize)]
     struct Expected {
-        profile: String,
         preedit: String,
         cursor_utf16: u32,
         segments: Vec<Segment>,
@@ -251,7 +228,6 @@ fn golden_fixture_matches_final_snapshot_contract() {
             .expect("golden expectation should parse");
     let report = run(script).expect("golden script should run");
     let snapshot = report.final_snapshot;
-    assert_eq!(report.profile, expected.profile);
     assert_eq!(snapshot.preedit, expected.preedit);
     assert_eq!(snapshot.cursor_utf16, expected.cursor_utf16);
     assert_eq!(snapshot.segments, expected.segments);

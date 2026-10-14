@@ -4400,7 +4400,7 @@ name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
  "serde_json",
- "yivacy-profile",
+ "yivacy-pinyin",
  "yivacy-types",
 ]
 
@@ -4423,7 +4423,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-profile"
+name = "yivacy-pinyin"
 version = "0.1.0"
 dependencies = [
  "serde",

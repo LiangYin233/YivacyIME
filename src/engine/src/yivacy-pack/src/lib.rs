@@ -7,7 +7,7 @@
 use yivacy_dict::MemoryDictionary;
 use yivacy_types::{ErrorCode, YivacyError};
 
-/// Current minimal YVP container version.
+/// Current full-Pinyin YVP container version.
 pub const FORMAT_VERSION: u16 = 1;
 const HEADER_SIZE: usize = 64;
 const SECTION_TABLE_ENTRY_SIZE: usize = 36;
@@ -16,7 +16,6 @@ const SECTION_VERSION: u16 = 1;
 const SECTION_FLAG_REQUIRED: u32 = 1;
 const KNOWN_HEADER_FLAGS: u32 = 0;
 const MAGIC: &[u8; 4] = b"YVP1";
-const DEFAULT_PROFILE_ID: &str = "pinyin";
 
 #[derive(Clone, Copy, Debug)]
 struct Section {
@@ -31,18 +30,12 @@ struct Section {
 
 /// Builds a deterministic M0 YVP pack with one required entries section.
 pub fn encode(dictionary: &MemoryDictionary) -> Vec<u8> {
-    encode_for_profile(DEFAULT_PROFILE_ID, dictionary)
-}
-
-/// Builds a deterministic YVP pack tagged with one validated profile id.
-pub fn encode_for_profile(profile_id: &str, dictionary: &MemoryDictionary) -> Vec<u8> {
-    encode_for_profile_with_manifest(profile_id, [0; 32], dictionary)
+    encode_with_manifest([0; 32], dictionary)
 }
 
 /// Builds a deterministic YVP pack carrying the SHA-256 of its source manifest.
 /// A zero hash is reserved for self-contained development fixtures.
-pub fn encode_for_profile_with_manifest(
-    profile_id: &str,
+pub fn encode_with_manifest(
     source_manifest_hash: [u8; 32],
     dictionary: &MemoryDictionary,
 ) -> Vec<u8> {
@@ -60,7 +53,7 @@ pub fn encode_for_profile_with_manifest(
     output.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     output.extend_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
     output.extend_from_slice(&KNOWN_HEADER_FLAGS.to_le_bytes());
-    output.extend_from_slice(&profile_id_hash(profile_id).to_le_bytes());
+    output.extend_from_slice(&0u64.to_le_bytes());
     output.extend_from_slice(&source_manifest_hash);
     output.extend_from_slice(&1u16.to_le_bytes()); // section count
     output.extend_from_slice(&[0u8; 10]); // reserved
@@ -88,17 +81,11 @@ pub fn encode_for_profile_with_manifest(
 
 /// Opens and validates a memory pack before decoding dictionary entries.
 pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
-    decode_for_profile(DEFAULT_PROFILE_ID, bytes)
-}
-
-/// Validates and decodes a pack whose profile tag must match `profile_id`.
-pub fn decode_for_profile(profile_id: &str, bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
-    decode_for_profile_with_manifest(profile_id, None, bytes)
+    decode_with_manifest(None, bytes)
 }
 
 /// Validates a pack and, when supplied, its exact source manifest hash.
-pub fn decode_for_profile_with_manifest(
-    profile_id: &str,
+pub fn decode_with_manifest(
     expected_manifest_hash: Option<[u8; 32]>,
     bytes: &[u8],
 ) -> Result<MemoryDictionary, YivacyError> {
@@ -111,7 +98,8 @@ pub fn decode_for_profile_with_manifest(
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     let flags = read_u32(bytes, 8)?;
-    if flags & !KNOWN_HEADER_FLAGS != 0 || read_u64(bytes, 12)? != profile_id_hash(profile_id) {
+    let pinyin_tag = read_u64(bytes, 12)?;
+    if flags & !KNOWN_HEADER_FLAGS != 0 || pinyin_tag != 0 {
         return Err(YivacyError::new(ErrorCode::UnsupportedPack));
     }
     let embedded_manifest_hash: [u8; 32] = bytes
@@ -227,20 +215,11 @@ pub fn decode_for_profile_with_manifest(
 /// Opens a pack file through a read-only memory map and validates every section
 /// before returning its dictionary snapshot.
 pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError> {
-    load_file_for_profile(DEFAULT_PROFILE_ID, path)
-}
-
-/// Opens and validates a mapped pack for a specific profile.
-pub fn load_file_for_profile(
-    profile_id: &str,
-    path: &std::path::Path,
-) -> Result<MemoryDictionary, YivacyError> {
-    load_file_for_profile_with_manifest(profile_id, None, path)
+    load_file_with_manifest(None, path)
 }
 
 /// Opens and validates a mapped pack and optionally checks its source manifest hash.
-pub fn load_file_for_profile_with_manifest(
-    profile_id: &str,
+pub fn load_file_with_manifest(
     expected_manifest_hash: Option<[u8; 32]>,
     path: &std::path::Path,
 ) -> Result<MemoryDictionary, YivacyError> {
@@ -258,23 +237,15 @@ pub fn load_file_for_profile_with_manifest(
             .map(&file)
             .map_err(|_| YivacyError::new(ErrorCode::Io))?
     };
-    decode_for_profile_with_manifest(profile_id, expected_manifest_hash, &mapped)
+    decode_with_manifest(expected_manifest_hash, &mapped)
 }
 
 /// Loads the first verified pack in priority order, preserving the last error
 /// when every candidate is unavailable or corrupt.
 pub fn load_with_fallback(paths: &[&std::path::Path]) -> Result<MemoryDictionary, YivacyError> {
-    load_with_fallback_for_profile(DEFAULT_PROFILE_ID, paths)
-}
-
-/// Loads the first verified pack for a specific profile in priority order.
-pub fn load_with_fallback_for_profile(
-    profile_id: &str,
-    paths: &[&std::path::Path],
-) -> Result<MemoryDictionary, YivacyError> {
     let mut last_error = YivacyError::new(ErrorCode::Io);
     for path in paths {
-        match load_file_for_profile(profile_id, path) {
+        match load_file(path) {
             Ok(dictionary) => return Ok(dictionary),
             Err(error) => last_error = error,
         }
@@ -284,12 +255,6 @@ pub fn load_with_fallback_for_profile(
 
 fn align_to_eight(value: usize) -> usize {
     value.saturating_add(7) & !7
-}
-
-fn profile_id_hash(id: &str) -> u64 {
-    id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    })
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, YivacyError> {

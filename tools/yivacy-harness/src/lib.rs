@@ -13,8 +13,6 @@ use yivacy_tsf::{KeyEventPhase as TsfEventPhase, TsfKeyEvent};
 /// Versioned fixture script containing actions in processing order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HarnessScript {
-    /// Built-in profile id.
-    pub profile: String,
     /// Ordered actions. Each item is a JSON object matching a tagged `Action` variant.
     #[serde(default)]
     pub actions: Vec<ScriptedAction>,
@@ -39,8 +37,6 @@ pub struct HarnessEvent {
 /// Complete, stable JSON-compatible harness output.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct HarnessReport {
-    /// Script profile.
-    pub profile: String,
     /// Ordered per-action event sequence.
     pub events: Vec<HarnessEvent>,
     /// Final session snapshot.
@@ -50,7 +46,6 @@ pub struct HarnessReport {
 /// Versioned host-key script for exercising the TSF bridge without a GUI host.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TsfHarnessScript {
-    pub profile: String,
     #[serde(default)]
     pub actions: Vec<TsfScriptedAction>,
 }
@@ -69,7 +64,6 @@ pub struct TsfHarnessEvent {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct TsfHarnessReport {
-    pub profile: String,
     pub events: Vec<TsfHarnessEvent>,
     pub final_snapshot: Snapshot,
 }
@@ -86,8 +80,7 @@ fn harness_engine() -> Engine {
 
 /// Executes one parsed fixture against the deterministic harness dictionary.
 pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
-    let mut session = harness_engine().new_session(&script.profile)?;
-    let profile = script.profile;
+    let mut session = harness_engine().new_session()?;
     let mut events = Vec::with_capacity(script.actions.len());
     for scripted_action in script.actions {
         let HandleResult {
@@ -100,7 +93,6 @@ pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
         });
     }
     Ok(HarnessReport {
-        profile,
         events,
         final_snapshot: session.snapshot().clone(),
     })
@@ -117,8 +109,7 @@ pub fn run_file(path: &Path) -> Result<HarnessReport, Box<dyn std::error::Error>
 /// driving a real runtime session so the deterministic result does not depend on
 /// the backend process being available.
 pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError> {
-    let profile = script.profile;
-    let mut session = harness_session(&profile)?;
+    let mut session = harness_session()?;
     let mut events = Vec::with_capacity(script.actions.len());
     let mut input_mode = InputMode::Chinese;
     let mut selected_id = None;
@@ -178,18 +169,17 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
         session.refresh_candidates()?;
     }
     Ok(TsfHarnessReport {
-        profile,
         events,
         final_snapshot: session.snapshot().clone(),
     })
 }
 
-fn harness_session(profile: &str) -> Result<EngineSession, YivacyError> {
+fn harness_session() -> Result<EngineSession, YivacyError> {
     let key_mappings = default_runtime_config()
         .map_err(|_| YivacyError::new(ErrorCode::Internal))?
         .key_mappings;
     Ok(EngineSession::new(
-        harness_engine().new_session(profile)?,
+        harness_engine().new_session()?,
         key_mappings,
     ))
 }

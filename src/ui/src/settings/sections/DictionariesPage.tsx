@@ -135,7 +135,7 @@ export function DictionariesPage() {
         <section className="callout">
           <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
           <div><strong>导入前检查</strong><p>支持经过校验的 YVP 词库包。来源 hash 和许可证信息会随包一起记录。</p></div>
-          <button className="text-button" onClick={() => showToast("YVP 词库包需包含 profile、来源 hash 和许可证信息")}>了解格式 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
+          <button className="text-button" onClick={() => showToast("YVP 词库包需包含来源 hash 和许可证信息")}>了解格式 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
         </section>
       </div>
       {importing ? (

@@ -32,10 +32,9 @@ fn ffi_session_exports_utf16_candidates_and_segments() {
         unsafe { yivacy_engine_load(ABI_VERSION, &mut engine) }.code,
         0
     );
-    let profile = CString::new("pinyin").unwrap();
     let mut session: *mut YivacySession = std::ptr::null_mut();
     assert_eq!(
-        unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) }.code,
+        unsafe { yivacy_session_new(ABI_VERSION, engine, &mut session) }.code,
         0
     );
     let action = YivacyAction {
@@ -97,9 +96,8 @@ fn ffi_session_exports_utf16_candidates_and_segments() {
 fn host_can_commit_a_candidate_by_snapshot_id() {
     let mut engine: *mut YivacyEngine = std::ptr::null_mut();
     unsafe { yivacy_engine_load(ABI_VERSION, &mut engine) };
-    let profile = CString::new("pinyin").unwrap();
     let mut session: *mut YivacySession = std::ptr::null_mut();
-    unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) };
+    unsafe { yivacy_session_new(ABI_VERSION, engine, &mut session) };
     // The session owns the shared resources it needs after the engine handle closes.
     unsafe { yivacy_engine_free(engine) };
     let mut storage = std::ptr::null_mut();
@@ -149,10 +147,9 @@ fn host_can_load_a_verified_pack_through_the_abi() {
     let mut engine: *mut YivacyEngine = std::ptr::null_mut();
     let status = unsafe { yivacy_engine_load_pack(ABI_VERSION, path_text.as_ptr(), &mut engine) };
     assert_eq!(status.code, ErrorCode::Ok.as_u32());
-    let profile = CString::new("pinyin").unwrap();
     let mut session: *mut YivacySession = std::ptr::null_mut();
     assert_eq!(
-        unsafe { yivacy_session_new(ABI_VERSION, engine, profile.as_ptr(), &mut session) }.code,
+        unsafe { yivacy_session_new(ABI_VERSION, engine, &mut session) }.code,
         ErrorCode::Ok.as_u32()
     );
     let mut storage = std::ptr::null_mut();

@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
+//! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
 //! yivacy-server --validate-octagram <path.gram> [path.gram...]
 //! ```
 //!
@@ -42,7 +42,6 @@ const SERVER_MUTEX_NAME: &str = "Local\\YivacyIME-EngineServer-v4";
 struct Options {
     pipe_name: String,
     pack: Option<PathBuf>,
-    profile: String,
     log: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     dictionary_ids: Vec<String>,
@@ -94,7 +93,6 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
     let mut options = Options {
         pipe_name: ENGINE_PIPE_NAME.to_owned(),
         pack: None,
-        profile: "pinyin".to_owned(),
         log: None,
         data_dir: None,
         dictionary_ids: Vec::new(),
@@ -114,10 +112,6 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--pack" => {
                 options.pack = Some(PathBuf::from(value(index)?));
-                index += 2;
-            }
-            "--profile" => {
-                options.profile = value(index)?;
                 index += 2;
             }
             "--log" => {
@@ -140,7 +134,7 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
             }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-server [--pipe <name>] [--pack <path.yvp>] [--profile <id>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]"
+                    "usage: yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -191,7 +185,6 @@ fn run(options: Options) -> ExitCode {
     };
     let data_dir = options.data_dir.unwrap_or_else(host_data::default_data_dir);
     let mut backend_options = BackendOptions {
-        profile_id: options.profile,
         pack: options.pack,
         dictionary_ids: options.dictionary_ids,
         config_generation: options.config_generation,
@@ -217,7 +210,6 @@ fn run(options: Options) -> ExitCode {
         match root.read_or_create_runtime_config() {
             Ok(config) => {
                 server_options.log_level = config.log_level.clone();
-                backend_options.profile_id = config.profile_id;
                 backend_options.dictionary_ids = config.dictionary_ids;
                 backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.config_generation = config.generation;
@@ -260,12 +252,13 @@ fn run(options: Options) -> ExitCode {
     println!(
         "{}",
         log_timestamp::timestamped(&format!(
-            "yivacy-server commit {} profile {} generation {} dictionary {} pack {}",
+            "yivacy-server commit {} generation {} dictionary {} pack {} learning_available {} pending {}",
             status.engine_commit,
-            status.profile_id,
             backend.config_generation(),
             status.dictionary_size,
-            status.pack_id.as_deref().unwrap_or("builtin")
+            status.pack_id.as_deref().unwrap_or("builtin"),
+            status.learning_available,
+            status.learning_pending
         ))
     );
     match server::serve(backend, server_options) {

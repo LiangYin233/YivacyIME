@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 serde_json.workspace = true
-yivacy-profile.workspace = true
+yivacy-pinyin.workspace = true
 yivacy-types.workspace = true
 
 [lints]

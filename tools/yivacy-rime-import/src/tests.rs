@@ -17,9 +17,10 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
     let path = temporary_path("diagnostic", "yaml");
     let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n词 ci 3\n词 ci 7\n坏 invalid! 2\n缺少列\n";
     std::fs::write(&path, contents).expect("fixture should write");
-    let mut report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
+    let mut report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 7);
     assert_eq!(report.manifest.entry_count, 1);
+    assert_eq!(report.manifest.format_version, 1);
     assert_eq!(report.manifest.warning_count, 1);
     assert_eq!(report.manifest.error_count, 2);
     assert!(report.diagnostics.iter().any(|diagnostic| {
@@ -43,7 +44,7 @@ fn rime_import_joins_spaced_pinyin_and_accepts_tabbed_rows() {
     let path = temporary_path("spaced-pinyin", "yaml");
     let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n阿爸父\ta ba fu\t100\n输入法 shu ru fa\n";
     std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
+    let report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(report.dictionary.lookup("abafu", 9)[0].text, "阿爸父");
     assert_eq!(report.dictionary.lookup("abafu", 9)[0].weight, 100);
     assert_eq!(report.dictionary.lookup("shurufa", 9)[0].weight, 0);
@@ -56,7 +57,7 @@ fn rime_import_honors_custom_column_order_and_lowercases_codes() {
     let path = temporary_path("columns", "yaml");
     let contents = "---\nname: fixture\ncolumns: [code, weight, text]\n...\nCI 4 词\n";
     std::fs::write(&path, contents).expect("fixture should write");
-    let report = import_rime_path(&path, "pinyin").expect("rime fixture should parse");
+    let report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(report.dictionary.lookup("ci", 9)[0].text, "词");
     assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 4);
     assert!(report.diagnostics.is_empty());
@@ -67,7 +68,7 @@ fn rime_import_honors_custom_column_order_and_lowercases_codes() {
     ] {
         let contents = format!("---\nname: fixture\ncolumns: {columns}\n...\n词\tci\t7\t100\n");
         std::fs::write(&path, contents).expect("invalid column fixture should write");
-        let report = import_rime_path(&path, "pinyin").expect("header should produce diagnostics");
+        let report = import_rime_path(&path).expect("header should produce diagnostics");
         assert_eq!(report.manifest.entry_count, 0);
         assert!(report.has_errors(false));
         assert!(report

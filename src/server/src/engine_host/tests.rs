@@ -1950,6 +1950,46 @@ fn candidate_kinds_project_to_the_wire_contract_in_cascade_order() {
 }
 
 #[test]
+fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("高分词", "shufu", 100_000),
+        DictionaryEntry::new("低分词", "shufu", 1),
+        DictionaryEntry::new("书", "shu", 30_000),
+        DictionaryEntry::new("服", "fu", 100),
+    ]))
+    .with_max_correction_edits(0);
+    let mut session = engine.new_session().expect("session should create");
+    for ch in "shufu".chars() {
+        session
+            .handle(Action::Key(KeyStroke::text(ch)))
+            .expect("key should be accepted");
+    }
+
+    let view = session_view(session.snapshot(), session.candidates_current());
+    assert!(view
+        .candidates
+        .iter()
+        .any(|candidate| candidate.kind == yivacy_ipc::CandidateKind::Sentence));
+    assert!(view
+        .candidates
+        .iter()
+        .any(|candidate| candidate.kind == yivacy_ipc::CandidateKind::Word));
+    assert!(view
+        .candidates
+        .iter()
+        .any(|candidate| candidate.kind == yivacy_ipc::CandidateKind::Character));
+    assert!(view.candidates.windows(2).any(|pair| {
+        let rank = |kind| match kind {
+            yivacy_ipc::CandidateKind::Sentence => 0,
+            yivacy_ipc::CandidateKind::Word => 1,
+            yivacy_ipc::CandidateKind::Character => 2,
+        };
+        rank(pair[0].kind) > rank(pair[1].kind)
+    }));
+    assert!(view.validate().is_ok());
+}
+
+#[test]
 fn commit_projects_utf16_and_ends_the_composition() {
     let engine = test_engine();
     let mut session = engine.new_session().expect("session should create");

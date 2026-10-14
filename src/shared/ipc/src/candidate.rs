@@ -48,16 +48,6 @@ pub enum CandidateKind {
     Character,
 }
 
-impl CandidateKind {
-    const fn order(self) -> u8 {
-        match self {
-            Self::Sentence => 0,
-            Self::Word => 1,
-            Self::Character => 2,
-        }
-    }
-}
-
 /// One candidate row rendered by the candidate window.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateItem {
@@ -152,21 +142,18 @@ impl CandidateIntent {
     }
 }
 
-/// Validates one ordered candidate list, including the 1-based ordinals.
+/// Validates one ranked candidate list, including the 1-based ordinals.
 pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolErrorCode> {
     if candidates.len() > MAX_CANDIDATES {
         return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
     }
     let mut sentence_count = 0;
-    let mut previous_kind_order = 0;
     for (index, candidate) in candidates.iter().enumerate() {
-        let kind_order = candidate.kind.order();
         let is_single_character = candidate.text.chars().count() == 1;
         if candidate.kind == CandidateKind::Sentence {
             sentence_count += 1;
         }
         if candidate.ordinal != u16::try_from(index + 1).unwrap_or(u16::MAX)
-            || kind_order < previous_kind_order
             || sentence_count > MAX_SENTENCE_CANDIDATES
             || is_single_character != (candidate.kind == CandidateKind::Character)
             || candidate.text.is_empty()
@@ -179,7 +166,6 @@ pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolE
         {
             return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
         }
-        previous_kind_order = kind_order;
     }
     Ok(())
 }

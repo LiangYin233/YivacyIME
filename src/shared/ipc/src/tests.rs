@@ -64,7 +64,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_protocol_limits_and_orders_cascade_groups() {
+        fn candidate_protocol_limits_and_accepts_score_ranked_kinds() {
             let mut candidates = (0..=MAX_SENTENCE_CANDIDATES)
                 .map(|index| CandidateItem {
                     id: u32::try_from(index + 1).unwrap(),
@@ -96,14 +96,6 @@ macro_rules! yivacy_tests {
                 text: "词语".to_owned(),
                 annotation: None,
             });
-            assert_eq!(
-                validate_candidates(&candidates),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
-            candidates[1].kind = CandidateKind::Word;
-            candidates[1].text = "词语".to_owned();
-            candidates[2].kind = CandidateKind::Character;
-            candidates[2].text = "字".to_owned();
             assert_eq!(validate_candidates(&candidates), Ok(()));
 
             let full_snapshot: Vec<_> = (0..MAX_CANDIDATES)

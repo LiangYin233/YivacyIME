@@ -18,7 +18,10 @@ import {
   DEFAULT_WINDOW_MAX_WIDTH,
   measureRowWidths,
   pageRange,
+  sameCandidateWindowGeometry,
+  updateCandidateWindowLimits,
   type CandidateNavigationState,
+  type CandidateWindowGeometry,
 } from "./layout";
 import type { CandidateIntent, CandidateSnapshot, CandidateWindowLimits } from "../types";
 
@@ -34,6 +37,13 @@ const DEFAULT_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: DEFAULT_WINDOW_MAX_WIDTH,
   maxWindowHeight: 360,
 };
+// A compact first layout keeps the initial page usable while native display
+// metrics are loading or unavailable. Native geometry still clamps to the
+// actual work area.
+const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
+  maxWindowWidth: 320,
+  maxWindowHeight: 360,
+};
 
 /**
  * The candidate window owns pagination and the highlight.
@@ -45,10 +55,9 @@ const DEFAULT_WINDOW_LIMITS: CandidateWindowLimits = {
  */
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
-  const [windowLimitsState, setWindowLimitsState] = useState<{
-    snapshot: CandidateSnapshot;
-    limits: CandidateWindowLimits;
-  } | null>(null);
+  const [windowLimits, setWindowLimits] = useState<CandidateWindowLimits>(
+    hasTauri ? FALLBACK_WINDOW_LIMITS : DEFAULT_WINDOW_LIMITS,
+  );
   const [pageLayout, setPageLayout] = useState<{ snapshot: CandidateSnapshot; starts: number[] } | null>(null);
   const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
   const { pageIndex, selectedId, navigationId } = navigation;
@@ -56,9 +65,12 @@ export function CandidateApp() {
   const [intentEpoch, setIntentEpoch] = useState(0);
   const frameRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  const windowLimits = windowLimitsState?.snapshot === snapshot
-    ? windowLimitsState.limits
-    : DEFAULT_WINDOW_LIMITS;
+  const latestLimitsRequest = useRef(0);
+  const geometrySync = useRef<{
+    version: number;
+    pending: CandidateWindowGeometry | null;
+    applied: CandidateWindowGeometry | null;
+  }>({ version: 0, pending: null, applied: null });
   const surfaceMaxWidth = Math.max(1, windowLimits.maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
   const surfaceMinWidth = Math.min(280, surfaceMaxWidth);
   const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
@@ -68,26 +80,29 @@ export function CandidateApp() {
   stateRef.current = { snapshot, pageStarts, pageIndex, selectedId };
 
   useEffect(() => subscribeCandidate((next) => {
+    latestLimitsRequest.current += 1;
+    if (!next.visible) {
+      const currentGeometry = geometrySync.current;
+      geometrySync.current = {
+        version: currentGeometry.version + 1,
+        pending: null,
+        applied: null,
+      };
+    }
     stateRef.current = { ...stateRef.current, snapshot: next };
     setSnapshot(next);
   }), []);
 
   useEffect(() => {
-    if (!snapshot.visible) {
-      setWindowLimitsState(null);
-      return;
-    }
-    let active = true;
-    if (hasTauri) {
-      void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
-        if (active && limits) setWindowLimitsState({ snapshot, limits });
-      });
-    } else {
-      setWindowLimitsState({ snapshot, limits: DEFAULT_WINDOW_LIMITS });
-    }
-    return () => {
-      active = false;
-    };
+    if (!snapshot.visible || !hasTauri) return;
+    const request = latestLimitsRequest.current;
+    void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
+      setWindowLimits((current) => updateCandidateWindowLimits(
+        current,
+        limits,
+        request === latestLimitsRequest.current,
+      ));
+    });
   }, [snapshot]);
 
   // Measure every row and break pages to fit the anchor display's work area.
@@ -96,7 +111,6 @@ export function CandidateApp() {
       setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
     }
-    if (hasTauri && windowLimitsState?.snapshot !== snapshot) return;
     const starts = snapshot.candidates.length === 0
       ? []
       : computePageStarts(
@@ -105,24 +119,44 @@ export function CandidateApp() {
       );
     setPageLayout({ snapshot, starts });
     setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
-  }, [snapshot, windowLimits, windowLimitsState]);
+  }, [snapshot, windowLimits]);
 
   // Resize from the current page so both dimensions track changed content.
   useLayoutEffect(() => {
-    if (!hasTauri || !snapshot.visible || windowLimitsState?.snapshot !== snapshot
-      || pageLayout?.snapshot !== snapshot) return;
+    if (!hasTauri || !snapshot.visible || pageLayout?.snapshot !== snapshot) return;
     const frame = frameRef.current;
     if (!frame) return;
     const sync = () => {
       const bounds = frame.getBoundingClientRect();
-      const width = Math.ceil(bounds.width);
-      syncCandidateContentSize(width, Math.ceil(bounds.height), snapshot.anchor);
+      const geometry: CandidateWindowGeometry = {
+        width: Math.ceil(bounds.width),
+        height: Math.ceil(bounds.height),
+        anchor: snapshot.anchor,
+        limits: windowLimits,
+      };
+      const current = geometrySync.current;
+      if (
+        sameCandidateWindowGeometry(current.applied, geometry)
+        || sameCandidateWindowGeometry(current.pending, geometry)
+      ) return;
+
+      const version = current.version + 1;
+      geometrySync.current = { ...current, version, pending: geometry };
+      void syncCandidateContentSize(geometry.width, geometry.height, geometry.anchor).then((applied) => {
+        const latest = geometrySync.current;
+        if (latest.version !== version) return;
+        geometrySync.current = {
+          version,
+          pending: null,
+          applied: applied ? geometry : latest.applied,
+        };
+      });
     };
     const observer = new ResizeObserver(sync);
     observer.observe(frame);
     sync();
     return () => observer.disconnect();
-  }, [snapshot, pageLayout, windowLimitsState]);
+  }, [snapshot, pageLayout, windowLimits]);
 
   const pageCount = Math.max(pageStarts.length - 1, 0);
   const [pageStart, pageEnd] = pageRange(pageStarts, pageIndex);

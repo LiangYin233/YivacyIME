@@ -894,54 +894,97 @@ fn candidate_physical_size(
     )
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CandidateWindowGeometryPlan {
+    target_size: PhysicalSize<u32>,
+    safe_initial_size: Option<PhysicalSize<u32>>,
+    intermediate_position: PhysicalPosition<i32>,
+    final_position: PhysicalPosition<i32>,
+    resize: bool,
+    move_to_intermediate: bool,
+    move_to_final: bool,
+}
+
+fn candidate_window_geometry_plan(
+    display: CandidateDisplay,
+    current_size: PhysicalSize<u32>,
+    current_position: Option<PhysicalPosition<i32>>,
+    requested_size: PhysicalSize<u32>,
+) -> CandidateWindowGeometryPlan {
+    let maximum = PhysicalSize::new(
+        display.work_area.width().max(1),
+        display.work_area.height().max(1),
+    );
+    let target_size = PhysicalSize::new(
+        requested_size.width.min(maximum.width).max(1),
+        requested_size.height.min(maximum.height).max(1),
+    );
+    let safe_current_size = PhysicalSize::new(
+        current_size.width.min(maximum.width).max(1),
+        current_size.height.min(maximum.height).max(1),
+    );
+    let safe_initial_size = (current_size != safe_current_size).then_some(safe_current_size);
+    let intermediate_size = PhysicalSize::new(
+        safe_current_size.width.max(target_size.width),
+        safe_current_size.height.max(target_size.height),
+    );
+    let intermediate_position = candidate_window_position(
+        display.anchor,
+        display.work_area,
+        intermediate_size,
+        display.scale_factor,
+    );
+    let final_position = candidate_window_position(
+        display.anchor,
+        display.work_area,
+        target_size,
+        display.scale_factor,
+    );
+
+    CandidateWindowGeometryPlan {
+        target_size,
+        safe_initial_size,
+        intermediate_position,
+        final_position,
+        resize: safe_current_size != target_size,
+        move_to_intermediate: current_position != Some(intermediate_position),
+        move_to_final: intermediate_position != final_position,
+    }
+}
+
 fn apply_candidate_window_geometry(
     window: &WebviewWindow,
     display: CandidateDisplay,
     requested_size: PhysicalSize<u32>,
 ) -> Result<(), UiError> {
-    let maximum = PhysicalSize::new(
-        display.work_area.width().max(1),
-        display.work_area.height().max(1),
+    let plan = candidate_window_geometry_plan(
+        display,
+        window.outer_size().unwrap_or(requested_size),
+        window.outer_position().ok(),
+        requested_size,
     );
-    let target = PhysicalSize::new(
-        requested_size.width.min(maximum.width).max(1),
-        requested_size.height.min(maximum.height).max(1),
-    );
-    let current = window.outer_size().unwrap_or(target);
-    let safe_current = PhysicalSize::new(
-        current.width.min(maximum.width).max(1),
-        current.height.min(maximum.height).max(1),
-    );
-    if current.width != safe_current.width || current.height != safe_current.height {
+    if let Some(safe_size) = plan.safe_initial_size {
         window
-            .set_size(safe_current)
+            .set_size(safe_size)
             .map_err(|_| UiError::new("candidate_resize_failed"))?;
     }
-    let intermediate = PhysicalSize::new(
-        safe_current.width.max(target.width),
-        safe_current.height.max(target.height),
-    );
-    let intermediate_position = candidate_window_position(
-        display.anchor,
-        display.work_area,
-        intermediate,
-        display.scale_factor,
-    );
-    window
-        .set_position(Position::Physical(intermediate_position))
-        .map_err(|_| UiError::new("candidate_position_failed"))?;
-    window
-        .set_size(target)
-        .map_err(|_| UiError::new("candidate_resize_failed"))?;
-    let final_position = candidate_window_position(
-        display.anchor,
-        display.work_area,
-        target,
-        display.scale_factor,
-    );
-    window
-        .set_position(Position::Physical(final_position))
-        .map_err(|_| UiError::new("candidate_position_failed"))?;
+    let mut current_position = window.outer_position().ok();
+    if plan.move_to_intermediate && current_position != Some(plan.intermediate_position) {
+        window
+            .set_position(Position::Physical(plan.intermediate_position))
+            .map_err(|_| UiError::new("candidate_position_failed"))?;
+        current_position = Some(plan.intermediate_position);
+    }
+    if plan.resize {
+        window
+            .set_size(plan.target_size)
+            .map_err(|_| UiError::new("candidate_resize_failed"))?;
+    }
+    if plan.move_to_final && current_position != Some(plan.final_position) {
+        window
+            .set_position(Position::Physical(plan.final_position))
+            .map_err(|_| UiError::new("candidate_position_failed"))?;
+    }
     Ok(())
 }
 
@@ -1684,16 +1727,12 @@ fn current_candidate_snapshot(state: &CandidateState) -> Result<Option<Candidate
 #[tauri::command]
 fn candidate_window_limits(
     app: AppHandle,
-    state: State<'_, CandidateState>,
     anchor: ScreenRect,
 ) -> Result<CandidateWindowLimits, UiError> {
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    let snapshot = current_candidate_snapshot(&state)?
-        .filter(|snapshot| snapshot.visible && snapshot.anchor == anchor)
-        .ok_or_else(|| UiError::new("candidate_anchor_stale"))?;
-    let display = candidate_display(&window, snapshot.anchor)?;
+    let display = candidate_display(&window, anchor)?;
     Ok(candidate_window_limits_for_display(display))
 }
 
@@ -1716,7 +1755,8 @@ fn candidate_content_size(
     let display = candidate_display(&window, snapshot.anchor)?;
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
-    set_candidate_window_visible(&window, true).map_err(|_| UiError::new("candidate_show_failed"))
+    set_candidate_window_visible(&window, true)
+        .map_err(|_| UiError::new("candidate_show_failed"))
 }
 
 #[tauri::command]
@@ -1895,32 +1935,16 @@ fn set_candidate_snapshot_inner(
 
 /// Controls the candidate surface while keeping keyboard focus in the host.
 fn set_candidate_window_visible(window: &WebviewWindow, visible: bool) -> tauri::Result<()> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
-
-        let handle = window.hwnd()?;
-        // Use native calls for both transitions: Tao's visibility cache is not
-        // updated by ShowWindow, so mixing a native show with Tauri hide can
-        // leave the surface on screen. Its focus=false flag only covers creation.
-        // SAFETY: Tauri owns this live HWND and visibility changes run on the
-        // window thread. ShowWindow's result reports prior visibility, not failure.
-        unsafe {
-            let _ = ShowWindow(
-                HWND(handle.0),
-                if visible { SW_SHOWNOACTIVATE } else { SW_HIDE },
-            );
-        }
-        Ok(())
+    // Keep Tao's visibility state synchronized with the native window. Calling
+    // ShowWindow directly leaves Tao's cached state hidden, allowing a later
+    // window update to hide the candidate surface again.
+    if window.is_visible().ok() == Some(visible) {
+        return Ok(());
     }
-    #[cfg(not(windows))]
-    {
-        if visible {
-            window.show()
-        } else {
-            window.hide()
-        }
+    if visible {
+        window.show()
+    } else {
+        window.hide()
     }
 }
 
@@ -1931,17 +1955,20 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     if snapshot.visible {
         position_window(&window, snapshot.anchor)?;
     }
-    window
-        .emit("candidate-snapshot", snapshot)
-        .map_err(|_| UiError::new("snapshot_emit_failed"))?;
+    let emit_result = window.emit("candidate-snapshot", snapshot);
     // Visibility is an explicit surface instruction. Empty candidate pages
-    // remain visible while the composition is active.
-    if !snapshot.visible {
-        // Ended views may carry an empty screen anchor. Keep the original
-        // event-before-hide order while avoiding any relocation of the window.
-        set_candidate_window_visible(&window, false)
-            .map_err(|_| UiError::new("candidate_hide_failed"))?;
-    }
+    // remain visible while the composition is active. Attempt the visibility
+    // transition even when event delivery fails so a stale emit error cannot
+    // leave a visible snapshot hidden.
+    let visibility_result = set_candidate_window_visible(&window, snapshot.visible);
+    emit_result.map_err(|_| UiError::new("snapshot_emit_failed"))?;
+    visibility_result.map_err(|_| {
+        UiError::new(if snapshot.visible {
+            "candidate_show_failed"
+        } else {
+            "candidate_hide_failed"
+        })
+    })?;
     Ok(())
 }
 

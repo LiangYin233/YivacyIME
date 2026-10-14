@@ -4,7 +4,50 @@
  * The window owns pagination: it measures each rendered row and breaks the row
  * into pages that never exceed the surface's maximum width.
  */
-import type { CandidateItem, CandidateIntent, CandidateKind } from "../types";
+import type {
+  CandidateItem,
+  CandidateIntent,
+  CandidateKind,
+  CandidateWindowLimits,
+  ScreenRect,
+} from "../types";
+
+/** Keeps the last usable display limits until a current native response arrives. */
+export function updateCandidateWindowLimits(
+  current: CandidateWindowLimits,
+  resolved: CandidateWindowLimits | null,
+  isLatestRequest: boolean,
+): CandidateWindowLimits {
+  if (!isLatestRequest || !resolved) return current;
+  if (
+    current.maxWindowWidth === resolved.maxWindowWidth
+    && current.maxWindowHeight === resolved.maxWindowHeight
+  ) return current;
+  return resolved;
+}
+
+export type CandidateWindowGeometry = {
+  width: number;
+  height: number;
+  anchor: ScreenRect;
+  limits: CandidateWindowLimits;
+};
+
+/** Returns whether a native content-size request would repeat the same geometry. */
+export function sameCandidateWindowGeometry(
+  left: CandidateWindowGeometry | null,
+  right: CandidateWindowGeometry,
+): boolean {
+  return left !== null
+    && left.width === right.width
+    && left.height === right.height
+    && left.anchor.left === right.anchor.left
+    && left.anchor.top === right.anchor.top
+    && left.anchor.right === right.anchor.right
+    && left.anchor.bottom === right.anchor.bottom
+    && left.limits.maxWindowWidth === right.limits.maxWindowWidth
+    && left.limits.maxWindowHeight === right.limits.maxWindowHeight;
+}
 
 const CANDIDATE_KIND_LABELS: Record<CandidateKind, string> = {
   sentence: "句",

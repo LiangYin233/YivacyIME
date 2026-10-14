@@ -7,6 +7,8 @@ import {
   candidateKindTitle,
   computePageStarts,
   pageRange,
+  sameCandidateWindowGeometry,
+  updateCandidateWindowLimits,
 } from "./layout.ts";
 
 const items = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
@@ -58,6 +60,45 @@ test("the available work-area width reduces the candidate count per page", () =>
   assert.ok(wideBudget > narrowBudget);
   assert.ok(computePageStarts(widths, wideBudget).length < computePageStarts(widths, narrowBudget).length);
   assert.deepEqual(computePageStarts([500, 150], narrowBudget), [0, 1, 2]);
+});
+
+test("candidate window limits remain stable until a current display response arrives", () => {
+  const current = { maxWindowWidth: 1_200, maxWindowHeight: 800 };
+
+  assert.equal(updateCandidateWindowLimits(current, null, true), current);
+  assert.equal(
+    updateCandidateWindowLimits(current, { maxWindowWidth: 320, maxWindowHeight: 360 }, false),
+    current,
+  );
+  assert.equal(
+    updateCandidateWindowLimits(current, { maxWindowWidth: 1_200, maxWindowHeight: 800 }, true),
+    current,
+  );
+  assert.deepEqual(
+    updateCandidateWindowLimits(current, { maxWindowWidth: 700, maxWindowHeight: 600 }, true),
+    { maxWindowWidth: 700, maxWindowHeight: 600 },
+  );
+});
+
+test("identical candidate geometry is deduplicated while anchor or limits changes are retained", () => {
+  const geometry = {
+    width: 480,
+    height: 92,
+    anchor: { left: 100, top: 200, right: 120, bottom: 220 },
+    limits: { maxWindowWidth: 1_200, maxWindowHeight: 800 },
+  };
+
+  assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry }), true);
+  assert.equal(sameCandidateWindowGeometry(null, geometry), false);
+  assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry, width: 500 }), false);
+  assert.equal(sameCandidateWindowGeometry(geometry, {
+    ...geometry,
+    anchor: { ...geometry.anchor, left: 1_920, right: 1_940 },
+  }), false);
+  assert.equal(sameCandidateWindowGeometry(geometry, {
+    ...geometry,
+    limits: { ...geometry.limits, maxWindowWidth: 900 },
+  }), false);
 });
 
 test("candidate kinds have compact visible labels and full titles", () => {

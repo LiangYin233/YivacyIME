@@ -86,11 +86,18 @@ export function syncCandidateContentSize(
   width: number,
   height: number,
   anchor: CandidateSnapshot["anchor"],
-) {
-  if (hasTauri) {
-    void invoke("candidate_content_size", { width: Math.ceil(width), height: Math.ceil(height), anchor })
-      .catch((error) => uiDebug(`candidate resize failed: ${String(error)}`));
-  }
+): Promise<boolean> {
+  if (!hasTauri) return Promise.resolve(false);
+  return invoke<void>("candidate_content_size", {
+    width: Math.ceil(width),
+    height: Math.ceil(height),
+    anchor,
+  })
+    .then(() => true)
+    .catch((error) => {
+      uiDebug(`candidate resize failed: ${String(error)}`);
+      return false;
+    });
 }
 
 /**

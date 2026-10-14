@@ -413,8 +413,9 @@ macro_rules! yivacy_tests {
     };
     (candidate_window) => {
         use super::{
-            candidate_fallback_anchor, candidate_window_height, candidate_window_limits_for_display,
-            candidate_window_position, candidate_window_width, CandidateDisplay, CandidateWorkArea,
+            candidate_fallback_anchor, candidate_window_geometry_plan, candidate_window_height,
+            candidate_window_limits_for_display, candidate_window_position, candidate_window_width,
+            CandidateDisplay, CandidateWorkArea,
         };
         use yivacy_ipc::ScreenRect;
 
@@ -624,6 +625,76 @@ macro_rules! yivacy_tests {
             );
 
             assert_eq!((position.x, position.y), (970, 203));
+        }
+
+        #[test]
+        fn unchanged_candidate_geometry_does_not_schedule_window_updates() {
+            let display = CandidateDisplay {
+                work_area: CandidateWorkArea {
+                    left: -1_920,
+                    top: 40,
+                    right: 0,
+                    bottom: 1_040,
+                },
+                scale_factor: 1.0,
+                anchor: ScreenRect {
+                    left: -800,
+                    top: 400,
+                    right: -780,
+                    bottom: 420,
+                },
+            };
+            let size = tauri::PhysicalSize::new(420, 92);
+            let position = candidate_window_position(
+                display.anchor,
+                display.work_area,
+                size,
+                display.scale_factor,
+            );
+            let plan = candidate_window_geometry_plan(display, size, Some(position), size);
+
+            assert_eq!(plan.target_size, size);
+            assert_eq!(plan.safe_initial_size, None);
+            assert!(!plan.resize);
+            assert!(!plan.move_to_intermediate);
+            assert!(!plan.move_to_final);
+        }
+
+        #[test]
+        fn candidate_geometry_resizes_and_repositions_only_when_needed() {
+            let display = CandidateDisplay {
+                work_area: CandidateWorkArea {
+                    left: 0,
+                    top: 0,
+                    right: 1_000,
+                    bottom: 800,
+                },
+                scale_factor: 1.0,
+                anchor: ScreenRect {
+                    left: 950,
+                    top: 400,
+                    right: 970,
+                    bottom: 420,
+                },
+            };
+            let current_size = tauri::PhysicalSize::new(320, 92);
+            let current_position = tauri::PhysicalPosition::new(0, 0);
+            let target_size = tauri::PhysicalSize::new(600, 120);
+            let plan = candidate_window_geometry_plan(
+                display,
+                current_size,
+                Some(current_position),
+                target_size,
+            );
+
+            assert_eq!(plan.target_size, target_size);
+            assert!(plan.resize);
+            assert!(plan.move_to_intermediate);
+            assert_eq!(plan.intermediate_position, plan.final_position);
+            assert_eq!(
+                (plan.final_position.x, plan.final_position.y),
+                (390, 402),
+            );
         }
     };
     (dictionary_management) => {

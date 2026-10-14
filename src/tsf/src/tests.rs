@@ -1277,6 +1277,20 @@ macro_rules! yivacy_tests {
         }
 
     };
+    (edit_session) => {
+        use super::preedit_cursor_offset;
+
+        #[test]
+        fn preedit_cursor_offset_uses_utf16_units_and_clamps_to_text() {
+            let text = "a😀b".encode_utf16().collect::<Vec<_>>();
+            assert_eq!(text.len(), 4);
+            assert_eq!(preedit_cursor_offset(0, &text), 0);
+            assert_eq!(preedit_cursor_offset(1, &text), 1);
+            assert_eq!(preedit_cursor_offset(3, &text), 3);
+            assert_eq!(preedit_cursor_offset(4, &text), 4);
+            assert_eq!(preedit_cursor_offset(5, &text), 4);
+        }
+    };
     (windows_tsf) => {
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;

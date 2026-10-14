@@ -139,6 +139,10 @@ pub(super) fn should_skip_edit_without_composition(
     require_existing_composition && !has_existing_composition
 }
 
+fn preedit_cursor_offset(cursor_utf16: u32, preedit_utf16: &[u16]) -> i32 {
+    cursor_utf16.min(preedit_utf16.len() as u32) as i32
+}
+
 fn apply_update(
     context: &ITfContext,
     ec: u32,
@@ -220,11 +224,16 @@ fn apply_update(
             "Range.SetCompositionAttribute",
             apply_display_attribute(context, ec, &range),
         )?;
-        tsf_result("Range.Collapse", unsafe {
-            range.Collapse(ec, TF_ANCHOR_END)
+        let caret_range = unsafe { current.GetRange() }?;
+        let cursor_offset = preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16);
+        let mut shifted = 0;
+        tsf_result("Range.SetCaretPosition", unsafe {
+            caret_range.Collapse(ec, TF_ANCHOR_START)?;
+            caret_range.ShiftEnd(ec, cursor_offset, &mut shifted, std::ptr::null())?;
+            caret_range.Collapse(ec, TF_ANCHOR_END)
         })?;
         let selection = TF_SELECTION {
-            range: std::mem::ManuallyDrop::new(Some(range)),
+            range: std::mem::ManuallyDrop::new(Some(caret_range)),
             style: TF_SELECTIONSTYLE {
                 ase: TF_AE_NONE,
                 fInterimChar: false.into(),
@@ -247,4 +256,10 @@ fn apply_update(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    include!("../tests.rs");
+    yivacy_tests!(edit_session);
 }

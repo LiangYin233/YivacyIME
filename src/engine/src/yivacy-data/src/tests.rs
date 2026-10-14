@@ -53,7 +53,7 @@ fn v1_runtime_config_is_validated_before_migration_is_written() {
     let root = DataRoot::from_path(&path).unwrap();
 
     let mut valid = serde_json::to_value(RuntimeConfig::default()).unwrap();
-    valid["protocol_version"] = serde_json::json!(PREVIOUS_RUNTIME_CONFIG_VERSION);
+    valid["protocol_version"] = serde_json::json!(V1_RUNTIME_CONFIG_VERSION);
     valid.as_object_mut().unwrap().remove("key_mappings");
     std::fs::write(
         root.desired_config_path(),
@@ -69,13 +69,102 @@ fn v1_runtime_config_is_validated_before_migration_is_written() {
     assert_eq!(rewritten["key_mappings"], serde_json::json!([]));
 
     let mut invalid = serde_json::to_value(RuntimeConfig::default()).unwrap();
-    invalid["protocol_version"] = serde_json::json!(PREVIOUS_RUNTIME_CONFIG_VERSION);
+    invalid["protocol_version"] = serde_json::json!(V1_RUNTIME_CONFIG_VERSION);
     invalid["max_correction_edits"] = serde_json::json!(3);
     invalid.as_object_mut().unwrap().remove("key_mappings");
     let original = serde_json::to_vec(&invalid).unwrap();
     std::fs::write(root.desired_config_path(), &original).unwrap();
     assert_eq!(root.read_runtime_config(), Err(DataError::InvalidConfig));
     assert_eq!(std::fs::read(root.desired_config_path()).unwrap(), original);
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn v2_runtime_config_migration_preserves_existing_key_mappings() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-v2-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+
+    let mapping = KeyMapping {
+        key: KeyPattern {
+            virtual_key: 123,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: KeyModifiers::default(),
+            input_mode: Some(InputMode::Chinese),
+        },
+        output: KeyOutput::CommitText {
+            text: "用户自定义".to_owned(),
+        },
+    };
+    let mut legacy = RuntimeConfig::default();
+    legacy.protocol_version = V2_RUNTIME_CONFIG_VERSION;
+    legacy.key_mappings = vec![mapping.clone()];
+    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
+    legacy_json["protocol_version"] = serde_json::json!(V2_RUNTIME_CONFIG_VERSION);
+    std::fs::write(
+        root.desired_config_path(),
+        serde_json::to_vec(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let migrated = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(migrated.protocol_version, RUNTIME_CONFIG_VERSION);
+    assert_eq!(migrated.key_mappings, vec![mapping]);
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn first_runtime_config_creation_writes_json_defaults_once() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-first-config-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+
+    assert!(root.read_runtime_config().unwrap().is_none());
+    let expected: RuntimeConfig = serde_json::from_str(include_str!("../default-config.json"))
+        .expect("the default config JSON should be valid");
+    let created = root
+        .read_or_create_runtime_config()
+        .expect("the first runtime config should be created from its JSON template");
+    assert_eq!(created, expected);
+    assert_eq!(created.key_mappings.len(), 15);
+    assert!(created.key_mappings.iter().all(|mapping| {
+        mapping.key.input_mode == Some(InputMode::Chinese)
+            && matches!(mapping.output, KeyOutput::CommitTextAfterComposition { .. })
+    }));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &std::fs::read(root.desired_config_path()).unwrap()
+        )
+        .unwrap()["key_mappings"],
+        serde_json::to_value(&expected.key_mappings).unwrap()
+    );
+
+    let mut explicitly_empty = created;
+    explicitly_empty.key_mappings.clear();
+    root.write_runtime_config(&explicitly_empty).unwrap();
+    assert!(root
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings
+        .is_empty());
 
     let _ = std::fs::remove_dir_all(path);
 }

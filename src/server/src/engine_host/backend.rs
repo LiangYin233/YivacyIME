@@ -313,6 +313,9 @@ fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMappin
         output: match &mapping.output {
             KeyOutput::InsertCode { text } => StoredOutput::InsertCode { text: text.clone() },
             KeyOutput::CommitText { text } => StoredOutput::CommitText { text: text.clone() },
+            KeyOutput::CommitTextAfterComposition { text } => {
+                StoredOutput::CommitTextAfterComposition { text: text.clone() }
+            }
             KeyOutput::Backspace => StoredOutput::Backspace,
             KeyOutput::Delete => StoredOutput::Delete,
             KeyOutput::Cancel => StoredOutput::Cancel,

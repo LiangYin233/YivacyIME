@@ -6,8 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const RUNTIME_CONFIG_VERSION: u16 = 2;
-const PREVIOUS_RUNTIME_CONFIG_VERSION: u16 = 1;
+pub const RUNTIME_CONFIG_VERSION: u16 = 3;
+const V1_RUNTIME_CONFIG_VERSION: u16 = 1;
+const V2_RUNTIME_CONFIG_VERSION: u16 = 2;
+const LEGACY_RUNTIME_CONFIG_VERSIONS: [u16; 2] =
+    [V1_RUNTIME_CONFIG_VERSION, V2_RUNTIME_CONFIG_VERSION];
+const DEFAULT_RUNTIME_CONFIG_JSON: &str = include_str!("../default-config.json");
 pub const MAX_DICTIONARY_IDS: usize = 64;
 pub const MAX_KEY_MAPPINGS: usize = 256;
 pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
@@ -72,6 +76,7 @@ pub struct KeyMapping {
 pub enum KeyOutput {
     InsertCode { text: String },
     CommitText { text: String },
+    CommitTextAfterComposition { text: String },
     Backspace,
     Delete,
     Cancel,
@@ -217,7 +222,7 @@ impl DataRoot {
         let bytes = std::fs::read(path).map_err(|_| DataError::Io)?;
         let mut config: RuntimeConfig =
             serde_json::from_slice(&bytes).map_err(|_| DataError::Parse)?;
-        if config.protocol_version == PREVIOUS_RUNTIME_CONFIG_VERSION {
+        if LEGACY_RUNTIME_CONFIG_VERSIONS.contains(&config.protocol_version) {
             config.protocol_version = RUNTIME_CONFIG_VERSION;
             // Validate the migrated value before rewriting the user's file.
             config.validate()?;
@@ -226,6 +231,19 @@ impl DataRoot {
         }
         config.validate()?;
         Ok(Some(config))
+    }
+
+    /// Reads the runtime config, writing the JSON template to `config.json`
+    /// exactly once when the user data directory has no config yet.
+    pub fn read_or_create_runtime_config(&self) -> Result<RuntimeConfig, DataError> {
+        if let Some(config) = self.read_runtime_config()? {
+            return Ok(config);
+        }
+        let config: RuntimeConfig =
+            serde_json::from_str(DEFAULT_RUNTIME_CONFIG_JSON).map_err(|_| DataError::Parse)?;
+        config.validate()?;
+        self.write_runtime_config(&config)?;
+        Ok(config)
     }
 
     fn checked_child(&self, parent: &Path, id: &str) -> Result<PathBuf, DataError> {
@@ -259,7 +277,10 @@ fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
         {
             return false;
         }
-        if let KeyOutput::InsertCode { text } | KeyOutput::CommitText { text } = &mapping.output {
+        if let KeyOutput::InsertCode { text }
+        | KeyOutput::CommitText { text }
+        | KeyOutput::CommitTextAfterComposition { text } = &mapping.output
+        {
             if text.is_empty() || text.chars().count() > 256 || text.chars().any(char::is_control) {
                 return false;
             }

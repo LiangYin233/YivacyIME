@@ -139,7 +139,9 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         exchange(&mut settings, EngineRequest::Apply(config(&["missing"]))),
         EngineResponse::Error(_)
     ));
-    assert!(root.read_runtime_config().unwrap().is_none());
+    let unchanged = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(unchanged.generation, 0);
+    assert_eq!(unchanged.key_mappings.len(), 15);
     assert!(
         matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 1)
     );

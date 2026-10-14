@@ -183,6 +183,7 @@ pub struct KeyMapping {
 pub enum KeyOutput {
     InsertCode { text: String },
     CommitText { text: String },
+    CommitTextAfterComposition { text: String },
     Backspace,
     Delete,
     Cancel,
@@ -203,10 +204,23 @@ pub struct KeyContext {
     pub navigation_pending: bool,
 }
 
-/// One synchronous key-down routing request from the TSF callback.
+/// Which edge of a physical key press this request reports.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyEventPhase {
+    /// The key was pressed.
+    #[default]
+    Down,
+    /// The key was released.
+    Up,
+}
+
+/// One synchronous physical key event routing request from the TSF callback.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyRouteRequest {
     pub stroke: KeyStrokeView,
+    #[serde(default)]
+    pub phase: KeyEventPhase,
     #[serde(default)]
     pub context: KeyContext,
 }
@@ -232,8 +246,15 @@ pub enum EngineRequest {
     Detach,
     Input(InputRequest),
     Edit(EditRequest),
+    /// Compatibility route request for clients that report only key-down.
     RouteKey(KeyRouteRequest),
-    RefreshCandidates { refresh_id: u64 },
+    /// A complete key-down or key-up event for engine-side routing.
+    RouteKeyEvent(KeyRouteRequest),
+    /// Clears pressed-key routing state while preserving the active composition.
+    ResetKeyState,
+    RefreshCandidates {
+        refresh_id: u64,
+    },
     InputInterrupt(InputInterruptRequest),
     Apply(RuntimeConfig),
     Status,
@@ -455,7 +476,7 @@ impl EngineRequest {
                 }
                 Ok(())
             }
-            Self::RouteKey(route) => {
+            Self::RouteKey(route) | Self::RouteKeyEvent(route) => {
                 if !route.stroke.modifiers.is_valid()
                     || route.stroke.virtual_key > 0xff
                     || route.stroke.scan_code > 0xff
@@ -503,7 +524,7 @@ impl EngineRequest {
                 Ok(())
             }
             Self::Apply(config) => config.validate(),
-            Self::Detach | Self::Status | Self::Shutdown => Ok(()),
+            Self::Detach | Self::ResetKeyState | Self::Status | Self::Shutdown => Ok(()),
         }
     }
 }
@@ -529,7 +550,9 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
             return false;
         }
         match &mapping.output {
-            KeyOutput::InsertCode { text } | KeyOutput::CommitText { text } => {
+            KeyOutput::InsertCode { text }
+            | KeyOutput::CommitText { text }
+            | KeyOutput::CommitTextAfterComposition { text } => {
                 if text.is_empty()
                     || text.chars().count() > 256
                     || text.chars().any(char::is_control)

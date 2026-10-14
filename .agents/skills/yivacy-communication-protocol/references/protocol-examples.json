@@ -672,11 +672,11 @@
       }
     },
     {
-      "label": "route-key",
+      "label": "route-key-down",
       "channel": "engine",
       "direction": "TSF -> server",
       "message": {
-        "kind": "route_key",
+        "kind": "route_key_event",
         "payload": {
           "stroke": {
             "virtual_key": 39,
@@ -688,6 +688,7 @@
             "modifiers": 0,
             "timestamp_ms": 12345
           },
+          "phase": "down",
           "context": {
             "input_mode": "chinese",
             "viewport": {
@@ -703,6 +704,49 @@
             "navigation_pending": false
           }
         }
+      }
+    },
+    {
+      "label": "route-key-up",
+      "channel": "engine",
+      "direction": "TSF -> server",
+      "message": {
+        "kind": "route_key_event",
+        "payload": {
+          "stroke": {
+            "virtual_key": 39,
+            "scan_code": 0,
+            "extended": false,
+            "repeat": false,
+            "caps_lock": false,
+            "unicode": null,
+            "modifiers": 0,
+            "timestamp_ms": 12346
+          },
+          "phase": "up",
+          "context": {
+            "input_mode": "chinese",
+            "viewport": {
+              "navigation_id": 4,
+              "page_index": 1,
+              "page_count": 2,
+              "visible_ids": [
+                2,
+                3
+              ],
+              "selected_id": 2
+            },
+            "navigation_pending": false
+          }
+        }
+      }
+    },
+    {
+      "label": "reset-key-state",
+      "channel": "engine",
+      "direction": "TSF -> server",
+      "message": {
+        "kind": "reset_key_state"
       }
     },
     {
@@ -946,10 +990,10 @@
   ],
   "runtime_config_examples": [
     {
-      "label": "key-mappings-v2",
+      "label": "key-mappings-v3",
       "path": "config.json",
       "config": {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "generation": 8,
         "profile_id": "pinyin",
         "dictionary_ids": [],
@@ -1002,6 +1046,20 @@
                   "delta": -1
                 }
               }
+            }
+          },
+          {
+            "key": {
+              "virtual_key": 188,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "commit_text_after_composition",
+              "text": "，"
             }
           }
         ]

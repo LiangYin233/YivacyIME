@@ -286,6 +286,58 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn key_event_phases_and_key_state_reset_round_trip_and_validate() {
+            let route = |phase| EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                stroke: KeyStrokeView {
+                    virtual_key: 0xbc,
+                    scan_code: 0x33,
+                    extended: false,
+                    repeat: false,
+                    caps_lock: false,
+                    unicode: Some('<'),
+                    modifiers: KeyModifiers(KeyModifiers::SHIFT),
+                    timestamp_ms: 12345,
+                },
+                phase,
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: None,
+                    navigation_pending: false,
+                },
+            });
+
+            for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                let request = route(phase);
+                let encoded = encode_engine_request(&request).expect("key event should encode");
+                let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+                assert_eq!(json["kind"], "route_key_event");
+                assert_eq!(json["payload"]["phase"], match phase {
+                    KeyEventPhase::Down => "down",
+                    KeyEventPhase::Up => "up",
+                });
+                assert_eq!(decode_engine_request(&encoded).unwrap(), request);
+                assert_eq!(request.validate(), Ok(()));
+            }
+
+            let mut invalid_release = route(KeyEventPhase::Up);
+            let EngineRequest::RouteKeyEvent(route) = &mut invalid_release else {
+                unreachable!();
+            };
+            route.stroke.virtual_key = 0;
+            route.stroke.unicode = None;
+            assert_eq!(
+                invalid_release.validate(),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
+
+            let reset = EngineRequest::ResetKeyState;
+            let encoded = encode_engine_request(&reset).expect("reset should encode");
+            assert_eq!(String::from_utf8(encoded.clone()).unwrap(), r#"{"kind":"reset_key_state"}"#);
+            assert_eq!(decode_engine_request(&encoded).unwrap(), reset);
+            assert_eq!(reset.validate(), Ok(()));
+        }
+
+        #[test]
         fn runtime_settings_use_the_engine_request_response_channel() {
             let config = RuntimeConfig {
                 profile_id: "pinyin".into(),

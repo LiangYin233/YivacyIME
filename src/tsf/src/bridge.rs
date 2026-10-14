@@ -1,14 +1,9 @@
-//! Platform-neutral TSF key policy and engine-view adaptation.
+//! Platform-neutral TSF event and engine-view adaptation.
 //!
 //! The Windows COM adapter owns `ITfContext` and edit-session lifetimes. This
-//! module owns only the deterministic key policy and the projection of one
-//! immutable backend view onto the candidate-window wire value, so the same
+//! module owns only normalized event values and the projection of one immutable
+//! backend view onto the candidate-window wire value, so the same
 //! `TsfKeyEvent` contract can be exercised without a host application.
-//!
-//! The policy answers two questions for every host key: does the bridge claim
-//! it, and what happens to a live composition when it does not. A key the
-//! profile cannot accept never leaves a composition behind: the pending
-//! pre-edit is inserted verbatim and the key continues to the host.
 //!
 //! This module compiles against `yivacy-ipc` only: the TSF bridge must not link
 //! algorithm crates, otherwise an algorithm change would force a bridge rebuild
@@ -17,10 +12,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
-use yivacy_ipc::{
-    CandidateNav, CandidateSnapshot, CandidateViewport, ProtocolErrorCode, ScreenRect,
-};
+use yivacy_ipc::engine::{KeyEventPhase, KeyModifiers, SessionView};
+use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ProtocolErrorCode, ScreenRect};
 
 /// Quiet interval before the latest composition input is ranked.
 pub(crate) const CANDIDATE_REFRESH_DEBOUNCE_MS: u32 = 150;
@@ -71,54 +64,6 @@ impl CandidateNavigation {
         viewport.filter(|viewport| !self.pending() && viewport.navigation_id == self.navigation_id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn key_state(
-        &self,
-        view: &SessionView,
-        viewport: Option<&CandidateViewport>,
-    ) -> CompositionState {
-        if self.pending() {
-            return CompositionState {
-                composing: view.composing,
-                page_ordinals: 9,
-                selected_ordinal: 0,
-                candidates_selectable: view.candidates_selectable,
-            };
-        }
-        let viewport = self.current_viewport(viewport);
-        CompositionState {
-            composing: view.composing,
-            page_ordinals: viewport.map_or(view.candidates.len() as u16, |viewport| {
-                viewport.visible_ids.len() as u16
-            }),
-            selected_ordinal: viewport
-                .and_then(|viewport| {
-                    viewport.selected_id.and_then(|selected| {
-                        viewport.visible_ids.iter().position(|id| *id == selected)
-                    })
-                })
-                .map_or(0, |index| (index + 1) as u16),
-            candidates_selectable: view.candidates_selectable,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn candidate_id(
-        &self,
-        view: &SessionView,
-        viewport: Option<&CandidateViewport>,
-        ordinal: u16,
-    ) -> Option<u32> {
-        if self.pending() {
-            return None;
-        }
-        let index = usize::from(ordinal).checked_sub(1)?;
-        match self.current_viewport(viewport) {
-            Some(viewport) => viewport.visible_ids.get(index).copied(),
-            None => view.candidates.get(index).map(|candidate| candidate.id),
-        }
-    }
-
     pub(crate) fn begin(&mut self, navigation_id: u32) {
         self.navigation_id = navigation_id;
         self.waiting_since = Some(Instant::now());
@@ -149,6 +94,22 @@ impl CandidateNavigation {
         true
     }
 
+    pub(crate) fn has_queued_key_down(&self, event: TsfKeyEvent) -> bool {
+        event.phase == KeyEventPhase::Up
+            && self.keys.iter().any(|queued| {
+                queued.phase == KeyEventPhase::Down
+                    && queued.virtual_key == event.virtual_key
+                    && queued.scan_code == event.scan_code
+                    && queued.extended == event.extended
+            })
+    }
+
+    pub(crate) fn has_queued_shifted_key_down(&self) -> bool {
+        self.keys.iter().any(|queued| {
+            queued.phase == KeyEventPhase::Down && queued.modifiers.0 & KeyModifiers::SHIFT != 0
+        })
+    }
+
     pub(crate) fn take_ready_keys(&mut self) -> Vec<TsfKeyEvent> {
         if self.pending() {
             Vec::new()
@@ -170,6 +131,9 @@ impl CandidateNavigation {
     /// Preserve typed text when the UI or owning context disappears mid-navigation.
     pub(crate) fn append_fallback_text(&mut self, text: &mut Vec<u16>) {
         for event in self.keys.drain(..) {
+            if event.phase == KeyEventPhase::Up {
+                continue;
+            }
             if event.virtual_key == virtual_key::BACKSPACE {
                 if text
                     .pop()
@@ -249,9 +213,11 @@ pub mod virtual_key {
     pub const RIGHT_SHIFT: u16 = 0xa1;
 }
 
-/// One key event normalized by the TSF adapter before policy evaluation.
+/// One key event normalized by the TSF adapter before engine evaluation.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TsfKeyEvent {
+    #[serde(default)]
+    pub phase: KeyEventPhase,
     pub virtual_key: u16,
     pub scan_code: u16,
     pub extended: bool,
@@ -268,6 +234,7 @@ pub struct TsfKeyEvent {
 impl TsfKeyEvent {
     pub const fn text(unicode: char) -> Self {
         Self {
+            phase: KeyEventPhase::Down,
             virtual_key: 0,
             scan_code: 0,
             extended: false,
@@ -280,267 +247,12 @@ impl TsfKeyEvent {
     }
 }
 
-/// Actions which the bridge can route into one backend session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TsfAction {
-    Key(KeyStrokeView),
-    Backspace,
-    Delete,
-    Commit,
-    Cancel,
-    /// Forward one navigation key to the candidate window, which owns the page
-    /// breaks and the highlight.
-    Navigate {
-        nav: CandidateNav,
-    },
-    /// Commit the candidate the shown page numbers `ordinal`.
-    ///
-    /// The adapter resolves the ordinal against the viewport the window
-    /// reported, so the session still rejects an id that is gone.
-    CommitCandidate {
-        ordinal: u16,
-    },
-}
-
-/// Cached facts about one document context that a key decision needs.
-///
-/// Every field is read from state the bridge already holds, so a decision never
-/// needs an engine round trip.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct CompositionState {
-    /// True while the backend session holds an uncommitted code buffer.
-    pub composing: bool,
-    /// Highest ordinal the shown candidate page exposes.
-    pub page_ordinals: u16,
-    /// Ordinal the highlight is on, or zero while the page's first candidate is
-    /// only implicitly current.
-    pub selected_ordinal: u16,
-    /// False while the displayed rows are retained from the prior input.
-    pub candidates_selectable: bool,
-}
-
-/// What the bridge does with one host key event.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyRoute {
-    /// The host owns the key and any live composition is left alone.
-    PassThrough,
-    /// The bridge claims the key and routes `action` into the session.
-    Action(TsfAction),
-    /// Consume a submit key whose candidate result is still pending.
-    Drop,
-    /// Toggle the Chinese/English input mode and consume the key.
-    ToggleMode,
-    /// The profile cannot accept the key. The bridge ends the live composition
-    /// (the pending pre-edit is inserted verbatim) and leaves the key to the
-    /// host, which types the character it produced.
-    EndComposition,
-}
-
 /// Current text-input mode projected by the Windows language bar.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum InputMode {
     #[default]
     Chinese,
     English,
-}
-
-/// Routes a key according to the selected input mode.
-///
-/// English mode deliberately leaves every key to the host application. This
-/// keeps the TSF layer from creating a composition or consuming editing keys
-/// while the indicator says `英`.
-pub fn route_for_mode(mode: InputMode, event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
-    if matches!(
-        event.virtual_key,
-        virtual_key::SHIFT | virtual_key::LEFT_SHIFT | virtual_key::RIGHT_SHIFT
-    ) {
-        return KeyRoute::ToggleMode;
-    }
-    match mode {
-        InputMode::Chinese => route_for_key(event, state),
-        InputMode::English => KeyRoute::PassThrough,
-    }
-}
-
-/// Routes one host key event.
-///
-/// The built-in pinyin profile fixes what this policy accepts: a lowercase
-/// letter typed with CapsLock off starts and extends a composition, the number
-/// keys `1`-`9` put the candidate they number on screen, the arrow keys move the
-/// candidate highlight, and every other key that types text ends the composition
-/// rather than extending it.
-///
-/// An open composition keeps taking letters whatever CapsLock says, so caps mode
-/// never pushes pending input on screen: it only decides whether a letter starts
-/// a composition at all.
-///
-/// This is a pure function over cached state: it never touches the backend, the
-/// document, or the candidate window, which is what lets `OnTestKeyDown` answer
-/// without an inter-process round trip.
-pub fn route_for_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
-    if event.modifiers.has_host_shortcut() {
-        return KeyRoute::PassThrough;
-    }
-    match event.virtual_key {
-        virtual_key::BACKSPACE => claim(TsfAction::Backspace, state.composing),
-        virtual_key::DELETE => claim(TsfAction::Delete, state.composing),
-        virtual_key::ESCAPE => claim(TsfAction::Cancel, state.composing),
-        virtual_key::ENTER => enter_route(state),
-        // PageUp/PageDown and the arrow pairs are navigation, and the window owns
-        // the page breaks; the bridge forwards the raw direction and lets the
-        // window decide whether the highlight moves or the page turns.
-        virtual_key::PAGE_UP => move_selection(state, -1, PageStep::Page),
-        virtual_key::PAGE_DOWN => move_selection(state, 1, PageStep::Page),
-        virtual_key::UP | virtual_key::LEFT => move_selection(state, -1, PageStep::Row),
-        virtual_key::DOWN | virtual_key::RIGHT => move_selection(state, 1, PageStep::Row),
-        // The Shift key ends the composition instead of extending it, so the
-        // symbol it produces (`!`, `@`, `+`) reaches the host with no candidate
-        // number key left to claim it.
-        virtual_key::SHIFT | virtual_key::LEFT_SHIFT | virtual_key::RIGHT_SHIFT => {
-            end_or_pass(state.composing)
-        }
-        _ => route_text_key(event, state),
-    }
-}
-
-/// Which navigation unit one key moves by.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PageStep {
-    Row,
-    Page,
-}
-
-/// Editing keys act on the composition, so they are claimed only while it lives.
-const fn claim(action: TsfAction, composing: bool) -> KeyRoute {
-    if composing {
-        KeyRoute::Action(action)
-    } else {
-        KeyRoute::PassThrough
-    }
-}
-
-/// A key that ends a live composition and belongs to the host otherwise.
-const fn end_or_pass(composing: bool) -> KeyRoute {
-    if composing {
-        KeyRoute::EndComposition
-    } else {
-        KeyRoute::PassThrough
-    }
-}
-
-/// Enter commits the row the window reports as highlighted, or the first row
-/// when nothing is highlighted. The window resolves the ordinal to a candidate
-/// id; a plain commit is the fallback while no page is shown.
-fn enter_route(state: CompositionState) -> KeyRoute {
-    if !state.composing {
-        return KeyRoute::PassThrough;
-    }
-    if !state.candidates_selectable {
-        return KeyRoute::Drop;
-    }
-    if state.page_ordinals == 0 {
-        return KeyRoute::Action(TsfAction::Commit);
-    }
-    KeyRoute::Action(TsfAction::CommitCandidate {
-        ordinal: state.selected_ordinal.max(1),
-    })
-}
-
-/// Forwards one navigation key to the window.
-///
-/// The window owns the page breaks, so the bridge never clamps or turns a page:
-/// it only reports the direction while a page is on screen.
-fn move_selection(state: CompositionState, delta: i8, step: PageStep) -> KeyRoute {
-    if !state.composing || state.page_ordinals == 0 {
-        // Nothing to pick: the arrow keeps its host meaning.
-        return KeyRoute::PassThrough;
-    }
-    let nav = match step {
-        PageStep::Row => CandidateNav::Move { delta },
-        PageStep::Page => CandidateNav::Page { delta },
-    };
-    KeyRoute::Action(TsfAction::Navigate { nav })
-}
-
-/// Routes one key that may type text.
-fn route_text_key(event: TsfKeyEvent, state: CompositionState) -> KeyRoute {
-    match typed_key(event) {
-        None => KeyRoute::PassThrough,
-        Some(TypedKey::Char(character)) if ('1'..='9').contains(&character) => {
-            if !state.composing {
-                // Without a composition a digit belongs to the host.
-                return KeyRoute::PassThrough;
-            }
-            if event.modifiers.0 & KeyModifiers::SHIFT != 0 {
-                // A shifted digit types a symbol, so it cannot number a
-                // candidate.
-                return KeyRoute::EndComposition;
-            }
-            let ordinal = character as u16 - '0' as u16;
-            if ordinal <= state.page_ordinals {
-                if state.candidates_selectable {
-                    KeyRoute::Action(TsfAction::CommitCandidate { ordinal })
-                } else {
-                    KeyRoute::Drop
-                }
-            } else {
-                // A number the page does not number is plain text: it cannot
-                // pick a candidate, so it ends the composition.
-                KeyRoute::EndComposition
-            }
-        }
-        Some(TypedKey::Char(character)) if character.is_ascii_alphabetic() => {
-            if !state.composing && !starts_composition(event, character) {
-                // CapsLock on, or Shift held, makes the letter English text, so
-                // the host types it and no composition starts.
-                return KeyRoute::PassThrough;
-            }
-            KeyRoute::Action(TsfAction::Key(KeyStrokeView {
-                virtual_key: event.virtual_key,
-                scan_code: event.scan_code,
-                extended: event.extended,
-                repeat: event.repeat,
-                caps_lock: event.caps_lock,
-                unicode: Some(character.to_ascii_lowercase()),
-                modifiers: event.modifiers,
-                timestamp_ms: event.timestamp_ms,
-            }))
-        }
-        Some(_) => end_or_pass(state.composing),
-    }
-}
-
-/// Returns true when a letter may start a code composition.
-///
-/// The code alphabet only takes a lowercase letter typed with CapsLock off and
-/// Shift released; with either one the key types English text, which belongs to
-/// the host. A live composition never consults this: it keeps taking letters, so
-/// caps mode cannot push pending input on screen.
-fn starts_composition(event: TsfKeyEvent, character: char) -> bool {
-    character.is_ascii_lowercase()
-        && !event.caps_lock
-        && event.modifiers.0 & KeyModifiers::SHIFT == 0
-}
-
-/// How one key event produces text.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TypedKey {
-    /// A character this crate can name from the event itself.
-    Char(char),
-    /// A key the host layout resolves to text this crate cannot name without
-    /// translating the layout, such as an OEM punctuation key.
-    Unnamed,
-}
-
-/// Classifies the text one key event produces.
-fn typed_key(event: TsfKeyEvent) -> Option<TypedKey> {
-    if let Some(unicode) = event.unicode {
-        return Some(TypedKey::Char(unicode));
-    }
-    if let Some(unicode) = ascii_from_virtual_key(event.virtual_key) {
-        return Some(TypedKey::Char(unicode));
-    }
-    is_text_key(event.virtual_key).then_some(TypedKey::Unnamed)
 }
 
 /// Returns the ASCII character a virtual key types when the mapping is
@@ -570,26 +282,6 @@ pub fn letter_from_virtual_key(virtual_key: u16, shift: bool, capital: bool) -> 
     } else {
         lowercase
     })
-}
-
-/// Returns true when the layout resolves this virtual key to text.
-///
-/// Only the key ranges that type text are listed, so every other key - a
-/// modifier, an arrow, a function key, CapsLock itself - is handed to the host
-/// untouched and stays outside the composition lifetime.
-const fn is_text_key(virtual_key: u16) -> bool {
-    matches!(
-        virtual_key,
-        // space, digits 0-9, letters A-Z
-        0x20 | 0x30..=0x39 | 0x41..=0x5a
-        // numpad digits and operators: the adapter names no character for these
-        // keys, so they are host text that ends a composition like `0` does
-        | 0x60..=0x6f
-        // OEM punctuation: ; = , - . / ` [ \ ] '
-        | 0xba..=0xc0 | 0xdb..=0xde
-        // the extra key of ISO layouts
-        | 0xe2
-    )
 }
 
 /// Returns true when the bridge must end live compositions and forget its

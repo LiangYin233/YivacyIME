@@ -10,15 +10,15 @@
 
 ## 引擎通道
 
-`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKey；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。RouteKey 返回消费或交还宿主的决定、可选 session 视图和候选导航意图。候选排序仍由 RefreshCandidates 更新。
+`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down 和 key-up（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKeyEvent；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。`src/engine` 中的 `EngineSession` 根据阶段和映射决定消费或交还宿主、提交视图、模式切换或候选导航；server 只适配 IPC 请求与响应。key-up 不匹配 JSON 映射也不生成文本输出。候选排序仍由 RefreshCandidates 更新。
 
 Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 
 Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello 并 Attach。Status 也用于存活探测。Detach 返回 Ack，Shutdown 的确认在进程退出前发送。
 
-RouteKey 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode、修饰键和单调时间戳。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，引擎先返回提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。
+RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode、修饰键和单调时间戳。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
 
-用户映射保存在数据目录的 `config.json`（`protocol_version: 2`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。设置页只读显示引擎当前加载的映射 JSON；修改文件后重启引擎生效。
+用户映射保存在数据目录的 `config.json`（`protocol_version: 3`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。首次创建配置时，运行时会把源码中的 `src/engine/src/yivacy-data/default-config.json` 写入用户数据目录；模板只为中文模式设置常用标点转换（逗号、句号、顿号、问号、感叹号、分号、冒号、书名号、括号和方括号），字母输入和英文模式保持原样。已有配置不会自动插入这些映射。映射输出 `commit_text_after_composition` 会先提交当前候选，再输出映射文本；候选刷新或导航尚未完成时则保留原拼音再输出，避免丢失输入。设置页只读显示引擎当前加载的映射 JSON；修改文件后重启引擎生效。
 
 ### hello — TSF/tool -> server
 
@@ -125,11 +125,11 @@ RouteKey 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、Cap
 }
 ```
 
-### route-key — TSF -> server
+### route-key-down — TSF -> server
 
 ```json
 {
-  "kind": "route_key",
+  "kind": "route_key_event",
   "payload": {
     "stroke": {
       "virtual_key": 39,
@@ -141,6 +141,7 @@ RouteKey 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、Cap
       "modifiers": 0,
       "timestamp_ms": 12345
     },
+    "phase": "down",
     "context": {
       "input_mode": "chinese",
       "viewport": {
@@ -153,6 +154,48 @@ RouteKey 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、Cap
       "navigation_pending": false
     }
   }
+}
+```
+
+### route-key-up — TSF -> server
+
+```json
+{
+  "kind": "route_key_event",
+  "payload": {
+    "stroke": {
+      "virtual_key": 39,
+      "scan_code": 0,
+      "extended": false,
+      "repeat": false,
+      "caps_lock": false,
+      "unicode": null,
+      "modifiers": 0,
+      "timestamp_ms": 12346
+    },
+    "phase": "up",
+    "context": {
+      "input_mode": "chinese",
+      "viewport": {
+        "navigation_id": 4,
+        "page_index": 1,
+        "page_count": 2,
+        "visible_ids": [2, 3],
+        "selected_id": 2
+      },
+      "navigation_pending": false
+    }
+  }
+}
+```
+
+### reset-key-state — TSF -> server
+
+key-up 路由失败时，TSF 发送此请求清理配对状态，同时保留活动组合。
+
+```json
+{
+  "kind": "reset_key_state"
 }
 ```
 
@@ -294,8 +337,8 @@ TSF 将该导航意图发给候选 UI，并等待带相同 `navigation_id` 的 v
 
 This request uses a separate pipe connection, so the server can cancel a
 matching refresh while the main engine connection is still waiting for its
-response. The server cancels only when the key appends input under the active
-runtime mappings.
+response. The server uses the `src/engine` classifier and cancels only when the
+key appends input under the active runtime mappings.
 
 ```json
 {
@@ -779,11 +822,11 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 }
 ```
 
-### runtime-config-v2 — data directory `config.json`
+### runtime-config-v3 — data directory `config.json`
 
 ```json
 {
-  "protocol_version": 2,
+  "protocol_version": 3,
   "generation": 8,
   "profile_id": "pinyin",
   "dictionary_ids": [],
@@ -836,6 +879,20 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
             "delta": -1
           }
         }
+      }
+    },
+    {
+      "key": {
+        "virtual_key": 188,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": {
+        "type": "commit_text_after_composition",
+        "text": "，"
       }
     }
   ]

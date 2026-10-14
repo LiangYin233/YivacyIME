@@ -383,7 +383,7 @@ fn validate_response(
         | (EngineRequest::Edit(_), EngineResponse::Update(_))
         | (EngineRequest::RefreshCandidates { .. }, EngineResponse::Update(_))
         | (EngineRequest::InputInterrupt(_), EngineResponse::InputInterrupt(_))
-        | (EngineRequest::Detach, EngineResponse::Ack)
+        | (EngineRequest::Detach | EngineRequest::ResetKeyState, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
         | (EngineRequest::Shutdown, EngineResponse::Shutdown) => true,
@@ -391,6 +391,14 @@ fn validate_response(
             .view
             .as_ref()
             .is_none_or(|view| view.validate().is_ok()),
+        (EngineRequest::RouteKeyEvent(route), EngineResponse::KeyDecision(decision)) => {
+            decision
+                .view
+                .as_ref()
+                .is_none_or(|view| view.validate().is_ok())
+                && (route.phase == yivacy_ipc::engine::KeyEventPhase::Down
+                    || decision.view.is_none())
+        }
         _ => false,
     };
     if valid {

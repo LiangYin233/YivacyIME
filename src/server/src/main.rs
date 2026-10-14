@@ -214,8 +214,8 @@ fn run(options: Options) -> ExitCode {
                 return ExitCode::from(EXIT_USAGE);
             }
         };
-        match root.read_runtime_config() {
-            Ok(Some(config)) => {
+        match root.read_or_create_runtime_config() {
+            Ok(config) => {
                 server_options.log_level = config.log_level.clone();
                 backend_options.profile_id = config.profile_id;
                 backend_options.dictionary_ids = config.dictionary_ids;
@@ -225,7 +225,6 @@ fn run(options: Options) -> ExitCode {
                 backend_options.max_correction_edits = config.max_correction_edits;
                 backend_options.key_mappings = config.key_mappings;
             }
-            Ok(None) => {}
             Err(error) => {
                 eprintln!(
                     "{}",

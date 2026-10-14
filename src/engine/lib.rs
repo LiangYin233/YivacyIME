@@ -22,5 +22,11 @@ pub use yivacy_types::{
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore};
 
+mod key_routing;
+pub use key_routing::{
+    input_appends_to_composition, EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect,
+    KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, PhysicalKeyStroke,
+};
+
 #[cfg(test)]
 mod tests;

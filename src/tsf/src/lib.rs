@@ -29,9 +29,9 @@ mod transport;
 
 pub use bridge::{
     ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-    letter_from_virtual_key, route_for_key, route_for_mode, virtual_key, CompositionState,
-    InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+    letter_from_virtual_key, virtual_key, InputMode, TsfKeyEvent,
 };
+pub use yivacy_ipc::engine::KeyEventPhase;
 pub use yivacy_ipc::CandidateNav;
 
 #[cfg(not(windows))]

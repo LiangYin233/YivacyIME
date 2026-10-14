@@ -68,8 +68,8 @@ use windows::Win32::UI::TextServices::{
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, AttachRequest, EngineAction, EngineRequest,
     EngineResponse, HelloRequest, InputMode as IpcInputMode, InputRequest, KeyContext,
-    KeyDecisionResponse, KeyDisposition, KeyModifiers, KeyRouteRequest, KeyStrokeView, SessionView,
-    ENGINE_PIPE_NAME,
+    KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyModifiers, KeyRouteRequest,
+    KeyStrokeView, SessionView, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage, CandidateNav,
@@ -913,7 +913,19 @@ impl SharedState {
 
     fn apply_engine_key(&self, context: &ITfContext, key: usize, event: TsfKeyEvent) -> bool {
         if self.navigation_pending(key) {
-            if safe_to_defer_text_key(event) {
+            let should_defer = self
+                .active_context
+                .borrow()
+                .as_ref()
+                .filter(|state| state.key == key)
+                .is_some_and(|state| {
+                    safe_to_defer_text_key(event)
+                        || (event.phase == KeyEventPhase::Up
+                            && (state.navigation.has_queued_key_down(event)
+                                || (matches!(event.virtual_key, 0x10 | 0xa0 | 0xa1)
+                                    && state.navigation.has_queued_shifted_key_down())))
+                });
+            if should_defer {
                 let queued = self
                     .active_context
                     .borrow_mut()
@@ -926,7 +938,7 @@ impl SharedState {
             }
         }
         if !self.attach_context_for_key(context, key) {
-            self.fail_key_to_host(key);
+            self.fail_key_event_to_host(key, event.phase);
             return false;
         }
         let (viewport, navigation_pending) = self
@@ -970,41 +982,44 @@ impl SharedState {
             .as_ref()
             .filter(|state| state.key == key)
             .and_then(|state| state.active_refresh.as_ref().map(|refresh| refresh.id));
-        if let Some(refresh_id) = active_refresh_id {
-            let interrupt = self
-                .engine
-                .borrow()
-                .as_ref()
-                .map(|client| client.interrupt_input(refresh_id, stroke, input_mode));
-            match interrupt {
-                Some(Ok(response)) if response.appends_input => {
-                    if let Some(state) = self
-                        .active_context
-                        .borrow_mut()
-                        .as_mut()
-                        .filter(|state| state.key == key)
-                    {
-                        if state
-                            .active_refresh
-                            .as_ref()
-                            .is_some_and(|refresh| refresh.id == refresh_id)
+        if event.phase == KeyEventPhase::Down {
+            if let Some(refresh_id) = active_refresh_id {
+                let interrupt = self
+                    .engine
+                    .borrow()
+                    .as_ref()
+                    .map(|client| client.interrupt_input(refresh_id, stroke, input_mode));
+                match interrupt {
+                    Some(Ok(response)) if response.appends_input => {
+                        if let Some(state) = self
+                            .active_context
+                            .borrow_mut()
+                            .as_mut()
+                            .filter(|state| state.key == key)
                         {
-                            state.active_refresh = None;
-                            state.candidate_refresh.cancel();
+                            if state
+                                .active_refresh
+                                .as_ref()
+                                .is_some_and(|refresh| refresh.id == refresh_id)
+                            {
+                                state.active_refresh = None;
+                                state.candidate_refresh.cancel();
+                            }
+                        }
+                        if let Some(waker) = self.debounce_waker.get() {
+                            waker.cancel_debounce_timer();
                         }
                     }
-                    if let Some(waker) = self.debounce_waker.get() {
-                        waker.cancel_debounce_timer();
+                    Some(Err(_)) => {
+                        tsf_debug("input interrupt request failed; stale refresh will be discarded after routing");
                     }
+                    _ => {}
                 }
-                Some(Err(_)) => {
-                    tsf_debug("input interrupt request failed; stale refresh will be discarded after routing");
-                }
-                _ => {}
             }
         }
-        let request = EngineRequest::RouteKey(KeyRouteRequest {
+        let request = EngineRequest::RouteKeyEvent(KeyRouteRequest {
             stroke,
+            phase: event.phase,
             context: KeyContext {
                 input_mode,
                 viewport,
@@ -1022,20 +1037,20 @@ impl SharedState {
             }
             Some(Ok(EngineResponse::Error(error))) => {
                 tsf_debug(&format!("key routing rejected ({})", error.code));
-                self.fail_key_to_host(key);
+                self.fail_key_event_to_host(key, event.phase);
                 false
             }
             Some(Ok(_)) => {
-                self.fail_key_to_host(key);
+                self.fail_key_event_to_host(key, event.phase);
                 false
             }
             Some(Err(error)) => {
                 tsf_debug(&format!("key routing failed: {error}"));
-                self.fail_key_to_host(key);
+                self.fail_key_event_to_host(key, event.phase);
                 false
             }
             None => {
-                self.fail_key_to_host(key);
+                self.fail_key_event_to_host(key, event.phase);
                 false
             }
         }
@@ -1072,6 +1087,24 @@ impl SharedState {
         self.detach_context_for_key(key);
     }
 
+    fn fail_key_event_to_host(&self, key: usize, phase: KeyEventPhase) {
+        match phase {
+            KeyEventPhase::Down => self.fail_key_to_host(key),
+            KeyEventPhase::Up => {
+                if let Some(client) = self.engine.borrow().as_ref() {
+                    match client.request_key_path(&EngineRequest::ResetKeyState) {
+                        Ok(EngineResponse::Ack) => {}
+                        Ok(EngineResponse::Error(error)) => {
+                            tsf_debug(&format!("key state reset rejected ({})", error.code))
+                        }
+                        Ok(_) => tsf_debug("key state reset returned an unexpected response"),
+                        Err(error) => tsf_debug(&format!("key state reset failed: {error}")),
+                    }
+                }
+            }
+        }
+    }
+
     fn apply_deferred_keys(&self) {
         let prepared = {
             let mut active = self.active_context.borrow_mut();
@@ -1094,8 +1127,9 @@ impl SharedState {
                 // Only unmodified text keys are deferred. If the engine passes
                 // one through after acknowledgement, its normalized Unicode is
                 // the exact text Windows would have inserted for this key-down.
-                if let Some(ch) = event
-                    .unicode
+                if let Some(ch) = (event.phase == KeyEventPhase::Down)
+                    .then_some(event.unicode)
+                    .flatten()
                     .filter(|ch| !ch.is_control() && !event.modifiers.has_host_shortcut())
                 {
                     let update = literal_commit_view(ch.encode_utf16(&mut [0; 2]).to_vec(), 0);
@@ -1247,9 +1281,10 @@ impl SharedState {
 }
 
 fn safe_to_defer_text_key(event: TsfKeyEvent) -> bool {
-    event
-        .unicode
-        .is_some_and(|character| !character.is_control())
+    event.phase == KeyEventPhase::Down
+        && event
+            .unicode
+            .is_some_and(|character| !character.is_control())
         && !event.modifiers.has_host_shortcut()
 }
 
@@ -1285,6 +1320,7 @@ fn normalize_key(
         modifiers |= KeyModifiers::SUPER;
     }
     TsfKeyEvent {
+        phase: KeyEventPhase::Down,
         virtual_key,
         scan_code,
         extended,

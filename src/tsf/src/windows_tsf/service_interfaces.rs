@@ -166,9 +166,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        // Claim every key for the semantic engine router. The actual decision
-        // is made synchronously in OnKeyDown; this callback must stay local so
-        // TSF can always proceed without waiting for IPC.
+        // Claim every key event so the engine can return its route decision in
+        // OnKeyDown. This callback stays local to avoid an extra IPC round trip.
         let _busy = self.enter_callback();
         self.reconcile();
         if context.ok().is_err() {
@@ -184,7 +183,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         _wparam: windows::Win32::Foundation::WPARAM,
         _lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        Ok(false.into())
+        Ok(true.into())
     }
 
     fn OnKeyDown(
@@ -196,7 +195,8 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         let _busy = self.enter_callback();
         self.reconcile();
         self.apply_pending_candidate_actions();
-        let event = normalize_key(wparam, lparam);
+        let mut event = normalize_key(wparam, lparam);
+        event.phase = KeyEventPhase::Down;
         let context = context.ok()?.clone();
         let key = edit_session::context_key(&context);
         Ok(self.apply_engine_key(&context, key, event).into())
@@ -204,11 +204,18 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnKeyUp(
         &self,
-        _context: Ref<ITfContext>,
-        _wparam: windows::Win32::Foundation::WPARAM,
-        _lparam: windows::Win32::Foundation::LPARAM,
+        context: Ref<ITfContext>,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        Ok(false.into())
+        let _busy = self.enter_callback();
+        self.reconcile();
+        self.apply_pending_candidate_actions();
+        let mut event = normalize_key(wparam, lparam);
+        event.phase = KeyEventPhase::Up;
+        let context = context.ok()?.clone();
+        let key = edit_session::context_key(&context);
+        Ok(self.apply_engine_key(&context, key, event).into())
     }
 
     fn OnPreservedKey(

@@ -1,0 +1,177 @@
+{
+  "protocol_version": 3,
+  "generation": 0,
+  "profile_id": "pinyin",
+  "dictionary_ids": [],
+  "octagram_model_id": null,
+  "learning_enabled": true,
+  "max_correction_edits": 1,
+  "log_level": "warn",
+  "key_mappings": [
+    {
+      "key": {
+        "virtual_key": 188,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "，" }
+    },
+    {
+      "key": {
+        "virtual_key": 188,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "《" }
+    },
+    {
+      "key": {
+        "virtual_key": 190,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "。" }
+    },
+    {
+      "key": {
+        "virtual_key": 190,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "》" }
+    },
+    {
+      "key": {
+        "virtual_key": 191,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "、" }
+    },
+    {
+      "key": {
+        "virtual_key": 191,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "？" }
+    },
+    {
+      "key": {
+        "virtual_key": 186,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "；" }
+    },
+    {
+      "key": {
+        "virtual_key": 186,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "：" }
+    },
+    {
+      "key": {
+        "virtual_key": 49,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "！" }
+    },
+    {
+      "key": {
+        "virtual_key": 57,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "（" }
+    },
+    {
+      "key": {
+        "virtual_key": 48,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "）" }
+    },
+    {
+      "key": {
+        "virtual_key": 219,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "【" }
+    },
+    {
+      "key": {
+        "virtual_key": 219,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "『" }
+    },
+    {
+      "key": {
+        "virtual_key": 221,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "】" }
+    },
+    {
+      "key": {
+        "virtual_key": 221,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "commit_text_after_composition", "text": "』" }
+    }
+  ]
+}

@@ -17,7 +17,8 @@ use yivacy_engine::{
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
     EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyContext,
-    KeyDecisionResponse, KeyDisposition, KeyModifiers, KeyRouteRequest, KeyStrokeView, SessionView,
+    KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyModifiers, KeyRouteRequest,
+    KeyStrokeView, SessionView,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -644,7 +645,23 @@ fn routed_key(
     modifiers: KeyModifiers,
     viewport: Option<yivacy_ipc::CandidateViewport>,
 ) -> EngineRequest {
-    EngineRequest::RouteKey(KeyRouteRequest {
+    routed_key_phase(
+        virtual_key,
+        unicode,
+        modifiers,
+        viewport,
+        KeyEventPhase::Down,
+    )
+}
+
+fn routed_key_phase(
+    virtual_key: u16,
+    unicode: Option<char>,
+    modifiers: KeyModifiers,
+    viewport: Option<yivacy_ipc::CandidateViewport>,
+    phase: KeyEventPhase,
+) -> EngineRequest {
+    EngineRequest::RouteKeyEvent(KeyRouteRequest {
         stroke: KeyStrokeView {
             virtual_key,
             scan_code: 0,
@@ -655,6 +672,7 @@ fn routed_key(
             modifiers,
             timestamp_ms: 1,
         },
+        phase,
         context: KeyContext {
             input_mode: InputMode::Chinese,
             viewport,
@@ -663,19 +681,42 @@ fn routed_key(
     })
 }
 
+fn routed_key_up(
+    virtual_key: u16,
+    unicode: Option<char>,
+    modifiers: KeyModifiers,
+) -> EngineRequest {
+    routed_key_phase(virtual_key, unicode, modifiers, None, KeyEventPhase::Up)
+}
+
+fn routed_key_with_mode(
+    virtual_key: u16,
+    unicode: Option<char>,
+    modifiers: KeyModifiers,
+    input_mode: InputMode,
+) -> EngineRequest {
+    let EngineRequest::RouteKeyEvent(mut request) =
+        routed_key(virtual_key, unicode, modifiers, None)
+    else {
+        unreachable!();
+    };
+    request.context.input_mode = input_mode;
+    EngineRequest::RouteKeyEvent(request)
+}
+
 fn routed_key_while_navigation_pending(
     virtual_key: u16,
     unicode: Option<char>,
     modifiers: KeyModifiers,
     viewport: Option<yivacy_ipc::CandidateViewport>,
 ) -> EngineRequest {
-    let EngineRequest::RouteKey(mut request) =
+    let EngineRequest::RouteKeyEvent(mut request) =
         routed_key(virtual_key, unicode, modifiers, viewport)
     else {
         unreachable!();
     };
     request.context.navigation_pending = true;
-    EngineRequest::RouteKey(request)
+    EngineRequest::RouteKeyEvent(request)
 }
 
 fn routed_key_with_caps(
@@ -684,12 +725,13 @@ fn routed_key_with_caps(
     modifiers: KeyModifiers,
     caps_lock: bool,
 ) -> EngineRequest {
-    let EngineRequest::RouteKey(mut request) = routed_key(virtual_key, unicode, modifiers, None)
+    let EngineRequest::RouteKeyEvent(mut request) =
+        routed_key(virtual_key, unicode, modifiers, None)
     else {
         unreachable!();
     };
     request.stroke.caps_lock = caps_lock;
-    EngineRequest::RouteKey(request)
+    EngineRequest::RouteKeyEvent(request)
 }
 
 fn key_decision(response: EngineResponse) -> KeyDecisionResponse {
@@ -806,6 +848,346 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
         String::from_utf16(&view.commit_utf16.unwrap()).unwrap(),
         "直接文本"
     );
+}
+
+#[test]
+fn default_punctuation_mapping_appends_after_the_selected_candidate() {
+    let root = temp_root("mapped-punctuation");
+    let pack_path = root.join("dictionary.yvp");
+    let data_dir = root.join("data");
+    write_pack(&pack_path);
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
+    let mut backend = Backend::open(BackendOptions {
+        pack: Some(pack_path),
+        key_mappings,
+        learning_enabled: false,
+        ..BackendOptions::new(data_dir)
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    for (virtual_key, character) in [(b'S', 's'), (b'H', 'h'), (b'U', 'u')] {
+        let decision = key_decision(backend.handle(
+            1,
+            routed_key(
+                u16::from(virtual_key),
+                Some(character),
+                KeyModifiers(0),
+                None,
+            ),
+        ));
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+    }
+    let _ = backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 });
+
+    let punctuation =
+        key_decision(backend.handle(1, routed_key(0xbc, Some(','), KeyModifiers(0), None)));
+    let committed = String::from_utf16(
+        &punctuation
+            .view
+            .expect("mapped punctuation returns the committed view")
+            .commit_utf16
+            .expect("the candidate and punctuation should be committed together"),
+    )
+    .unwrap();
+    assert_eq!(committed, "书，");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn default_shifted_punctuation_mapping_does_not_toggle_input_mode() {
+    let root = temp_root("mapped-shifted-punctuation");
+    let pack_path = root.join("dictionary.yvp");
+    let data_dir = root.join("data");
+    write_pack(&pack_path);
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
+    let mut backend = Backend::open(BackendOptions {
+        pack: Some(pack_path),
+        key_mappings,
+        learning_enabled: false,
+        ..BackendOptions::new(data_dir)
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    for (virtual_key, character) in [(b'S', 's'), (b'H', 'h'), (b'U', 'u')] {
+        let decision = key_decision(backend.handle(
+            1,
+            routed_key(
+                u16::from(virtual_key),
+                Some(character),
+                KeyModifiers(0),
+                None,
+            ),
+        ));
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+    }
+    let _ = backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 });
+
+    let shift_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0x10,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(shift_down.disposition, KeyDisposition::PassThrough);
+    assert!(shift_down.effect.is_none());
+
+    let punctuation_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0xbc,
+            Some('<'),
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(punctuation_down.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(
+            &punctuation_down
+                .view
+                .expect("the JSON mapping commits through the engine")
+                .commit_utf16
+                .expect("the mapped symbol is committed")
+        )
+        .unwrap(),
+        "书《"
+    );
+
+    let punctuation_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0xbc,
+            Some('<'),
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Up,
+        ),
+    ));
+    assert_eq!(punctuation_up.disposition, KeyDisposition::Consume);
+    assert!(punctuation_up.view.is_none());
+    assert!(punctuation_up.effect.is_none());
+
+    let shift_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+    ));
+    assert_eq!(shift_up.disposition, KeyDisposition::PassThrough);
+    assert!(shift_up.effect.is_none());
+
+    let next_chinese_key = key_decision(backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    ));
+    assert_eq!(next_chinese_key.disposition, KeyDisposition::Consume);
+    assert!(next_chinese_key.view.unwrap().composing);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn key_up_pairs_down_disposition_without_reapplying_the_mapping() {
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: 0x7b,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        output: ConfigKeyOutput::ToggleInputMode,
+    };
+    let mut backend = Backend::open(BackendOptions {
+        key_mappings: vec![mapping],
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-key-pair"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    let down = key_decision(backend.handle(1, routed_key(0x7b, None, KeyModifiers(0), None)));
+    assert_eq!(down.disposition, KeyDisposition::Consume);
+    assert!(matches!(
+        down.effect,
+        Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)
+    ));
+
+    let up = key_decision(backend.handle(1, routed_key_up(0x7b, None, KeyModifiers(0))));
+    assert_eq!(up.disposition, KeyDisposition::Consume);
+    assert!(up.effect.is_none());
+    assert!(up.view.is_none());
+}
+
+#[test]
+fn standalone_shift_toggles_on_release_but_a_shift_chord_does_not() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-shift-gesture"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    let standalone_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0x10,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(standalone_down.disposition, KeyDisposition::PassThrough);
+    assert!(standalone_down.effect.is_none());
+    let standalone_up = key_decision(backend.handle(1, routed_key_up(0x10, None, KeyModifiers(0))));
+    assert_eq!(standalone_up.disposition, KeyDisposition::PassThrough);
+    assert!(matches!(
+        standalone_up.effect,
+        Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)
+    ));
+
+    let chord_shift_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0x10,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(chord_shift_down.disposition, KeyDisposition::PassThrough);
+    let chord_key_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            u16::from(b'A'),
+            Some('A'),
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(chord_key_down.disposition, KeyDisposition::PassThrough);
+    let chord_shift_up =
+        key_decision(backend.handle(1, routed_key_up(0x10, None, KeyModifiers(0))));
+    assert_eq!(chord_shift_up.disposition, KeyDisposition::PassThrough);
+    assert!(chord_shift_up.effect.is_none());
+}
+
+#[test]
+fn reset_key_state_clears_pending_pairs_without_ending_composition() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-reset-key-state"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let first = key_decision(backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    ));
+    assert_eq!(first.disposition, KeyDisposition::Consume);
+
+    let shift_down = key_decision(backend.handle(
+        1,
+        routed_key_phase(
+            0x10,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+            KeyEventPhase::Down,
+        ),
+    ));
+    assert_eq!(shift_down.disposition, KeyDisposition::PassThrough);
+    assert_eq!(
+        backend.handle(1, EngineRequest::ResetKeyState),
+        EngineResponse::Ack
+    );
+
+    let shift_up = key_decision(backend.handle(1, routed_key_up(0x10, None, KeyModifiers(0))));
+    assert_eq!(shift_up.disposition, KeyDisposition::PassThrough);
+    assert!(shift_up.effect.is_none());
+    let first_up = key_decision(backend.handle(
+        1,
+        routed_key_up(u16::from(b'S'), Some('s'), KeyModifiers(0)),
+    ));
+    assert_eq!(first_up.disposition, KeyDisposition::PassThrough);
+    assert!(first_up.view.is_none());
+
+    let next = key_decision(backend.handle(
+        1,
+        routed_key(u16::from(b'H'), Some('h'), KeyModifiers(0), None),
+    ));
+    assert_eq!(next.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&next.view.unwrap().preedit_utf16).unwrap(),
+        "sh"
+    );
+}
+
+#[test]
+fn english_mode_passes_text_to_the_host_and_pairs_key_up() {
+    let mut backend = Backend::open(BackendOptions {
+        learning_enabled: false,
+        ..BackendOptions::new(temp_root("route-english-mode"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let composing = key_decision(backend.handle(
+        1,
+        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
+    ));
+    assert_eq!(composing.disposition, KeyDisposition::Consume);
+
+    let english_down = key_decision(backend.handle(
+        1,
+        routed_key_with_mode(
+            u16::from(b'A'),
+            Some('a'),
+            KeyModifiers(0),
+            InputMode::English,
+        ),
+    ));
+    assert_eq!(english_down.disposition, KeyDisposition::PassThrough);
+    assert_eq!(
+        String::from_utf16(
+            &english_down
+                .view
+                .expect("the raw pre-edit is submitted before English text")
+                .commit_utf16
+                .expect("the raw pre-edit is kept")
+        )
+        .unwrap(),
+        "s"
+    );
+
+    let english_up = key_decision(backend.handle(
+        1,
+        routed_key_up(u16::from(b'A'), Some('a'), KeyModifiers(0)),
+    ));
+    assert_eq!(english_up.disposition, KeyDisposition::PassThrough);
+    assert!(english_up.view.is_none());
+    assert!(english_up.effect.is_none());
 }
 
 #[test]
@@ -942,13 +1324,19 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
     );
     let _ = backend.handle(1, refresh());
 
-    let shifted = key_decision(backend.handle(
+    let shifted_down = key_decision(backend.handle(
         1,
         routed_key_while_navigation_pending(0x10, None, KeyModifiers(KeyModifiers::SHIFT), None),
     ));
-    assert_eq!(shifted.disposition, KeyDisposition::Consume);
+    assert_eq!(shifted_down.disposition, KeyDisposition::PassThrough);
+    assert!(shifted_down.effect.is_none());
+    let shifted_up = key_decision(backend.handle(
+        1,
+        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+    ));
+    assert_eq!(shifted_up.disposition, KeyDisposition::PassThrough);
     assert!(matches!(
-        shifted.effect,
+        shifted_up.effect,
         Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)
     ));
 

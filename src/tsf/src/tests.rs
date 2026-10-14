@@ -48,13 +48,43 @@ macro_rules! yivacy_tests {
     (bridge) => {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-            letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
-            CandidateDebounce, CandidateNavigation,
-            CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
+            letter_from_virtual_key, literal_commit_view, virtual_key, CandidateDebounce,
+            CandidateNavigation, CandidateVisibility, TsfKeyEvent,
         };
-        use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
-        use yivacy_ipc::{CandidateItem, CandidateKind, CandidateNav, CandidateViewport, ScreenRect};
+        use yivacy_ipc::engine::{KeyEventPhase, SessionView};
+        use yivacy_ipc::{CandidateItem, CandidateKind, CandidateViewport, ScreenRect};
         use std::time::{Duration, Instant};
+
+        fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
+            CandidateItem {
+                id,
+                ordinal,
+                kind: if text.chars().count() == 1 {
+                    CandidateKind::Character
+                } else {
+                    CandidateKind::Word
+                },
+                text: text.to_owned(),
+                annotation: None,
+            }
+        }
+
+        fn view(composing: bool, candidates: Vec<CandidateItem>) -> SessionView {
+            let preedit_utf16 = if composing {
+                "shu".encode_utf16().collect()
+            } else {
+                Vec::new()
+            };
+            SessionView {
+                composing,
+                cursor_utf16: preedit_utf16.len() as u32,
+                preedit_utf16,
+                commit_utf16: None,
+                end_composition: !composing,
+                candidates_selectable: true,
+                candidates,
+            }
+        }
 
         #[test]
         fn candidate_refresh_debounce_resets_from_the_latest_edit() {
@@ -109,10 +139,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn navigation_waits_for_the_new_page_before_resolving_enter_or_digits() {
-            let view = view(true, (1..=12).map(|id| CandidateItem {
-                id, ordinal: id as u16, kind: CandidateKind::Character,
-                text: id.to_string(), annotation: None,
-            }).collect());
             let old = CandidateViewport {
                 navigation_id: 0, page_index: 0, page_count: 2,
                 visible_ids: vec![1, 2], selected_id: Some(2),
@@ -121,10 +147,31 @@ macro_rules! yivacy_tests {
             navigation.begin(1);
             let enter = TsfKeyEvent { virtual_key: virtual_key::ENTER, ..Default::default() };
             assert!(navigation.push(enter));
-            assert!(navigation.push(TsfKeyEvent::text('1')));
+            let typed_down = TsfKeyEvent::text('1');
+            assert!(navigation.push(typed_down));
+            let typed_up = TsfKeyEvent {
+                phase: KeyEventPhase::Up,
+                ..typed_down
+            };
+            assert!(navigation.push(typed_up));
+            assert!(navigation.has_queued_key_down(typed_up));
+            let shifted_down = TsfKeyEvent {
+                phase: KeyEventPhase::Down,
+                virtual_key: 0xbc,
+                unicode: Some('<'),
+                modifiers: yivacy_ipc::engine::KeyModifiers(yivacy_ipc::engine::KeyModifiers::SHIFT),
+                ..Default::default()
+            };
+            assert!(navigation.push(shifted_down));
+            let shift_up = TsfKeyEvent {
+                phase: KeyEventPhase::Up,
+                virtual_key: virtual_key::SHIFT,
+                ..Default::default()
+            };
+            assert!(navigation.has_queued_shifted_key_down());
+            assert!(navigation.push(shift_up));
             assert!(!navigation.acknowledge(old.navigation_id));
             assert!(navigation.take_ready_keys().is_empty());
-            assert_eq!(navigation.candidate_id(&view, Some(&old), 1), None);
 
             let new = CandidateViewport {
                 navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
@@ -132,15 +179,15 @@ macro_rules! yivacy_tests {
             };
             assert!(navigation.acknowledge(new.navigation_id));
             let keys = navigation.take_ready_keys();
-            assert_eq!(keys, vec![enter, TsfKeyEvent::text('1')]);
-            assert_eq!(route_for_key(keys[0], navigation.key_state(&view, Some(&new))),
-                KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 2 }));
-            assert_eq!(navigation.candidate_id(&view, Some(&new), 2), Some(11));
-            assert_eq!(navigation.candidate_id(&view, Some(&new), 1), Some(10));
+            assert_eq!(
+                keys,
+                vec![enter, typed_down, typed_up, shifted_down, shift_up]
+            );
+            assert_eq!(navigation.current_viewport(Some(&new)), Some(&new));
 
             navigation.begin(2);
             assert!(!navigation.acknowledge(new.navigation_id));
-            assert_eq!(navigation.candidate_id(&view, Some(&new), 1), None);
+            assert_eq!(navigation.current_viewport(Some(&new)), None);
             assert!(navigation.acknowledge(2));
         }
 
@@ -159,316 +206,6 @@ macro_rules! yivacy_tests {
             navigation.clear();
             assert!(navigation.take_ready_keys().is_empty());
             assert!(!navigation.pending());
-        }
-
-        const IDLE: CompositionState = CompositionState {
-            composing: false,
-            page_ordinals: 0,
-            selected_ordinal: 0,
-            candidates_selectable: false,
-        };
-
-        fn composing(page_ordinals: u16) -> CompositionState {
-            CompositionState {
-                composing: true,
-                page_ordinals,
-                selected_ordinal: 0,
-                candidates_selectable: true,
-            }
-        }
-
-        fn highlighted(page_ordinals: u16, selected_ordinal: u16) -> CompositionState {
-            CompositionState {
-                composing: true,
-                page_ordinals,
-                selected_ordinal,
-                candidates_selectable: true,
-            }
-        }
-
-        #[test]
-        fn enter_and_numbered_selection_are_dropped_while_candidates_are_stale() {
-            let pending = CompositionState {
-                candidates_selectable: false,
-                ..composing(3)
-            };
-            assert_eq!(
-                route_for_key(key(virtual_key::ENTER), pending),
-                KeyRoute::Drop
-            );
-            assert_eq!(route_for_key(key(b'2' as u16), pending), KeyRoute::Drop);
-            assert_eq!(
-                route_for_key(TsfKeyEvent::text('a'), pending),
-                KeyRoute::Action(TsfAction::Key(KeyStrokeView::text('a')))
-            );
-        }
-
-        fn key(code: u16) -> TsfKeyEvent {
-            TsfKeyEvent {
-                virtual_key: code,
-                ..TsfKeyEvent::default()
-            }
-        }
-
-        fn shifted(code: u16) -> TsfKeyEvent {
-            TsfKeyEvent {
-                virtual_key: code,
-                modifiers: KeyModifiers(KeyModifiers::SHIFT),
-                ..TsfKeyEvent::default()
-            }
-        }
-
-        fn caps_locked(character: char) -> TsfKeyEvent {
-            TsfKeyEvent {
-                unicode: Some(character),
-                caps_lock: true,
-                ..TsfKeyEvent::default()
-            }
-        }
-
-        /// CapsLock on and Shift held, which types a lowercase letter.
-        fn caps_locked_shifted(character: char) -> TsfKeyEvent {
-            TsfKeyEvent {
-                unicode: Some(character),
-                modifiers: KeyModifiers(KeyModifiers::SHIFT),
-                caps_lock: true,
-                ..TsfKeyEvent::default()
-            }
-        }
-
-        fn view(composing: bool, candidates: Vec<CandidateItem>) -> SessionView {
-            SessionView {
-                composing,
-                preedit_utf16: if composing {
-                    "shu".encode_utf16().collect()
-                } else {
-                    Vec::new()
-                },
-                cursor_utf16: if composing { 3 } else { 0 },
-                commit_utf16: None,
-                end_composition: !composing,
-                candidates_selectable: composing,
-                candidates,
-            }
-        }
-
-        fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
-            CandidateItem {
-                id,
-                ordinal,
-                kind: if text.chars().count() == 1 {
-                    CandidateKind::Character
-                } else {
-                    CandidateKind::Word
-                },
-                text: text.to_owned(),
-                annotation: None,
-            }
-        }
-
-        #[test]
-        fn host_shortcuts_and_control_keys_are_never_claimed() {
-            for state in [IDLE, composing(9)] {
-                assert_eq!(
-                    route_for_key(TsfKeyEvent::text('s'), state),
-                    KeyRoute::Action(TsfAction::Key(KeyStrokeView::text('s')))
-                );
-                for modifier in [
-                    KeyModifiers::CONTROL,
-                    KeyModifiers::ALT,
-                    KeyModifiers::SUPER,
-                ] {
-                    assert_eq!(
-                        route_for_key(
-                            TsfKeyEvent {
-                                unicode: Some('a'),
-                                modifiers: KeyModifiers(modifier),
-                                ..TsfKeyEvent::default()
-                            },
-                            state
-                        ),
-                        KeyRoute::PassThrough
-                    );
-                }
-                // An unassigned function key types no text at all.
-                assert_eq!(route_for_key(key(0x70), state), KeyRoute::PassThrough);
-            }
-        }
-
-        #[test]
-        fn input_mode_switch_controls_key_consumption() {
-            assert!(matches!(
-                route_for_mode(InputMode::Chinese, TsfKeyEvent::text('a'), IDLE),
-                KeyRoute::Action(TsfAction::Key(_))
-            ));
-            assert_eq!(
-                route_for_mode(InputMode::English, TsfKeyEvent::text('a'), IDLE),
-                KeyRoute::PassThrough
-            );
-            assert_eq!(
-                route_for_mode(
-                    InputMode::English,
-                    key(virtual_key::BACKSPACE),
-                    composing(9)
-                ),
-                KeyRoute::PassThrough
-            );
-            assert_eq!(
-                route_for_mode(InputMode::Chinese, key(virtual_key::SHIFT), composing(9)),
-                KeyRoute::ToggleMode
-            );
-            assert_eq!(
-                route_for_mode(InputMode::English, key(virtual_key::SHIFT), IDLE),
-                KeyRoute::ToggleMode
-            );
-        }
-
-        #[test]
-        fn editing_keys_are_claimed_only_while_composing() {
-            for (code, action) in [
-                (virtual_key::BACKSPACE, TsfAction::Backspace),
-                (virtual_key::DELETE, TsfAction::Delete),
-                (virtual_key::ESCAPE, TsfAction::Cancel),
-            ] {
-                assert_eq!(route_for_key(key(code), IDLE), KeyRoute::PassThrough);
-                assert_eq!(
-                    route_for_key(key(code), composing(9)),
-                    KeyRoute::Action(action)
-                );
-            }
-            // Enter and the navigation keys depend on the page the window reports, so
-            // they are covered separately.
-            assert_eq!(
-                route_for_key(key(virtual_key::ENTER), IDLE),
-                KeyRoute::PassThrough
-            );
-            assert_eq!(
-                route_for_key(key(virtual_key::ENTER), composing(9)),
-                KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 1 })
-            );
-        }
-
-        #[test]
-        fn page_keys_and_arrows_forward_navigation_to_the_window() {
-            for (code, nav) in [
-                (virtual_key::PAGE_UP, CandidateNav::Page { delta: -1 }),
-                (virtual_key::PAGE_DOWN, CandidateNav::Page { delta: 1 }),
-                (virtual_key::LEFT, CandidateNav::Move { delta: -1 }),
-                (virtual_key::UP, CandidateNav::Move { delta: -1 }),
-                (virtual_key::RIGHT, CandidateNav::Move { delta: 1 }),
-                (virtual_key::DOWN, CandidateNav::Move { delta: 1 }),
-            ] {
-                // Without a live page the key keeps its host meaning.
-                assert_eq!(route_for_key(key(code), IDLE), KeyRoute::PassThrough);
-                assert_eq!(
-                    route_for_key(key(code), composing(0)),
-                    KeyRoute::PassThrough
-                );
-                assert_eq!(
-                    route_for_key(key(code), composing(9)),
-                    KeyRoute::Action(TsfAction::Navigate { nav })
-                );
-            }
-        }
-
-        #[test]
-        fn number_keys_put_the_candidate_they_number_on_screen() {
-            assert_eq!(
-                route_for_key(key(b'3' as u16), composing(9)),
-                KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 3 })
-            );
-            // A digit the page does not number cannot pick a candidate.
-            assert_eq!(
-                route_for_key(key(b'3' as u16), composing(2)),
-                KeyRoute::EndComposition
-            );
-            // Without a composition a digit belongs to the host.
-            assert_eq!(route_for_key(key(b'3' as u16), IDLE), KeyRoute::PassThrough);
-            // Shift turns the digit into a symbol, which ends the composition.
-            assert_eq!(
-                route_for_key(shifted(b'3' as u16), composing(9)),
-                KeyRoute::EndComposition
-            );
-        }
-
-        #[test]
-        fn enter_commits_the_row_the_window_reports_highlighted() {
-            assert_eq!(
-                route_for_key(key(virtual_key::ENTER), highlighted(9, 4)),
-                KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 4 })
-            );
-            // With no highlight the first row is the implicit commit target.
-            assert_eq!(
-                route_for_key(key(virtual_key::ENTER), composing(9)),
-                KeyRoute::Action(TsfAction::CommitCandidate { ordinal: 1 })
-            );
-            // Without a page there is nothing to resolve, so the engine picks.
-            assert_eq!(
-                route_for_key(key(virtual_key::ENTER), composing(0)),
-                KeyRoute::Action(TsfAction::Commit)
-            );
-        }
-
-        #[test]
-        fn shift_ends_the_composition() {
-            for code in [
-                virtual_key::SHIFT,
-                virtual_key::LEFT_SHIFT,
-                virtual_key::RIGHT_SHIFT,
-            ] {
-                assert_eq!(
-                    route_for_key(key(code), composing(9)),
-                    KeyRoute::EndComposition
-                );
-                assert_eq!(route_for_key(key(code), IDLE), KeyRoute::PassThrough);
-            }
-        }
-
-        #[test]
-        fn text_keys_outside_the_code_alphabet_end_the_composition() {
-            // `0`, an OEM punctuation key, an apostrophe, and the space bar all type
-            // text the pinyin code alphabet does not contain.
-            for event in [
-                key(b'0' as u16),
-                key(0xbb),
-                key(0xde),
-                key(0x20),
-                TsfKeyEvent::text('😀'),
-            ] {
-                assert_eq!(
-                    route_for_key(event, composing(9)),
-                    KeyRoute::EndComposition,
-                    "{event:?} must end the composition"
-                );
-                assert_eq!(
-                    route_for_key(event, IDLE),
-                    KeyRoute::PassThrough,
-                    "{event:?} belongs to the host while nothing is composing"
-                );
-            }
-        }
-
-        #[test]
-        fn a_letter_only_starts_a_composition_when_the_code_alphabet_takes_it() {
-            assert_eq!(
-                route_for_key(TsfKeyEvent::text('a'), IDLE),
-                KeyRoute::Action(TsfAction::Key(KeyStrokeView::text('a')))
-            );
-            // CapsLock on, or Shift held, types English text: the host gets the
-            // letter and no composition starts. CapsLock decides on its own, so a
-            // shifted letter under CapsLock is host text as well.
-            for event in [
-                TsfKeyEvent::text('A'),
-                caps_locked('A'),
-                caps_locked('a'),
-                caps_locked_shifted('a'),
-            ] {
-                assert_eq!(
-                    route_for_key(event, IDLE),
-                    KeyRoute::PassThrough,
-                    "{event:?}"
-                );
-            }
         }
 
         #[test]
@@ -494,27 +231,6 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn caps_mode_never_pushes_a_live_composition_on_screen() {
-            // A letter in caps mode keeps feeding the open code buffer instead of
-            // ending the composition.
-            for event in [caps_locked('A'), caps_locked('a')] {
-                assert_eq!(
-                    route_for_key(event, composing(9)),
-                    KeyRoute::Action(TsfAction::Key(KeyStrokeView {
-                        caps_lock: true,
-                        ..KeyStrokeView::text('a')
-                    })),
-                    "{event:?}"
-                );
-            }
-            // CapsLock itself types no text, so the composition stays untouched.
-            assert_eq!(
-                route_for_key(key(0x14), composing(9)),
-                KeyRoute::PassThrough
-            );
-        }
-
-        #[test]
         fn letter_case_follows_the_uppercase_state() {
             assert_eq!(letter_from_virtual_key(0x41, false, false), Some('a'));
             assert_eq!(letter_from_virtual_key(0x41, true, false), Some('A'));
@@ -524,17 +240,6 @@ macro_rules! yivacy_tests {
             assert_eq!(ascii_from_virtual_key(0x41), Some('a'));
             assert_eq!(ascii_from_virtual_key(b'7' as u16), Some('7'));
             assert_eq!(ascii_from_virtual_key(0xbb), None);
-        }
-
-        #[test]
-        fn keys_that_type_no_text_stay_outside_the_composition() {
-            // Tab, Home, End, Insert, and function keys keep their host meaning.
-            for code in [0x09, 0x23, 0x24, 0x2d, 0x70] {
-                assert_eq!(
-                    route_for_key(key(code), composing(9)),
-                    KeyRoute::PassThrough
-                );
-            }
         }
 
         #[test]
@@ -624,7 +329,8 @@ macro_rules! yivacy_tests {
         use std::time::Instant;
         use yivacy_ipc::engine::{
             decode_engine_request, encode_engine_response, EngineStatus, HelloResponse,
-            InputInterruptRequest, InputInterruptResponse, InputMode, KeyStrokeView,
+            InputInterruptRequest, InputInterruptResponse, InputMode, KeyContext,
+            KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyRouteRequest, KeyStrokeView,
             SessionView, StatusResponse, UpdateResponse,
         };
 
@@ -714,6 +420,72 @@ macro_rules! yivacy_tests {
                 ),
                 Err(EngineClientError::Contract(_))
             ));
+        }
+
+        #[test]
+        fn key_route_client_forwards_both_phases_and_accepts_engine_dispositions() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let make_request = |phase| {
+                EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                    stroke: KeyStrokeView {
+                        virtual_key: 0xbc,
+                        scan_code: 0x33,
+                        extended: false,
+                        repeat: false,
+                        caps_lock: false,
+                        unicode: Some('<'),
+                        modifiers: yivacy_ipc::engine::KeyModifiers(
+                            yivacy_ipc::engine::KeyModifiers::SHIFT,
+                        ),
+                        timestamp_ms: 12345,
+                    },
+                    phase,
+                    context: KeyContext {
+                        input_mode: InputMode::Chinese,
+                        viewport: None,
+                        navigation_pending: false,
+                    },
+                })
+            };
+            let server_down = make_request(KeyEventPhase::Down);
+            let server_up = make_request(KeyEventPhase::Up);
+            let server = thread::spawn(move || {
+                let mut stream = accept(&server_name, true);
+                greet(&mut stream);
+                for expected in [server_down, server_up] {
+                    assert_eq!(read_request(&mut stream), expected);
+                    write_response(
+                        &mut stream,
+                        &EngineResponse::KeyDecision(KeyDecisionResponse {
+                            disposition: KeyDisposition::Consume,
+                            effect: None,
+                            view: None,
+                        }),
+                    );
+                }
+            });
+
+            let client = EngineClient::start_on_pipe(
+                "key-phase-test",
+                Duration::from_secs(2),
+                name,
+            )
+            .expect("start client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                assert_eq!(
+                    client.route_key(&make_request(phase)).unwrap(),
+                    EngineResponse::KeyDecision(KeyDecisionResponse {
+                        disposition: KeyDisposition::Consume,
+                        effect: None,
+                        view: None,
+                    })
+                );
+            }
+
+            drop(client);
+            server.join().unwrap();
         }
 
         #[test]

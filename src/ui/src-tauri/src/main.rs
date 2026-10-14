@@ -210,9 +210,8 @@ fn default_settings() -> SettingsState {
     let root = default_data_root();
     let _ = root.ensure_layout();
     let config = root
-        .read_runtime_config()
+        .read_or_create_runtime_config()
         .ok()
-        .flatten()
         .unwrap_or_default();
     let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
     let octagram_models = discover_octagram_models(&root, config.octagram_model_id.as_deref());
@@ -575,9 +574,8 @@ fn restart_engine(
         Err(error) => return Err(error),
     };
     let existing = root
-        .read_runtime_config()
-        .map_err(|_| UiError::new("runtime_config_read_failed"))?
-        .unwrap_or_default();
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     let generation = engine_status
         .as_ref()
         .map(|status| status.config_generation)
@@ -1035,10 +1033,15 @@ async fn settings_restart_engine(
 fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result<(), UiError> {
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let existing = root
+    let existing = match root
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
-        .unwrap_or_default();
+    {
+        Some(existing) => existing,
+        None => root
+            .read_or_create_runtime_config()
+            .map_err(|_| UiError::new("runtime_config_write_failed"))?,
+    };
     let generation = existing
         .generation
         .checked_add(1)
@@ -1074,9 +1077,8 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
 
 fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
     let config = root
-        .read_runtime_config()
-        .map_err(|_| UiError::new("runtime_config_read_failed"))?
-        .unwrap_or_default();
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     serde_json::to_string_pretty(&config.key_mappings)
         .map_err(|_| UiError::new("runtime_config_read_failed"))
 }
@@ -1257,9 +1259,8 @@ fn import_octagram_model_from_path(
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
     let mut runtime_config = root
-        .read_runtime_config()
-        .map_err(|_| UiError::new("octagram_config_read_failed"))?
-        .unwrap_or_default();
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("octagram_config_read_failed"))?;
 
     let mut serial = 1u64;
     let (id, target) = loop {
@@ -1412,9 +1413,8 @@ fn remove_octagram_model_paused(
         .octagram_model(id)
         .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
     let mut runtime_config = root
-        .read_runtime_config()
-        .map_err(|_| UiError::new("octagram_config_read_failed"))?
-        .unwrap_or_default();
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("octagram_config_read_failed"))?;
     let original_config = runtime_config.clone();
     if runtime_config.octagram_model_id.as_deref() == Some(id) {
         runtime_config.octagram_model_id = None;
@@ -1498,9 +1498,8 @@ fn import_dictionary_from_path(
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
 
     let mut runtime_config = root
-        .read_runtime_config()
-        .map_err(|_| UiError::new("dictionary_config_read_failed"))?
-        .unwrap_or_default();
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
     if runtime_config.dictionary_ids.len() >= MAX_DICTIONARY_IDS {
         return Err(UiError::new("dictionary_limit_reached"));
     }
@@ -1592,9 +1591,8 @@ fn remove_dictionary(
         .dictionary_pack(id)
         .map_err(|_| UiError::new("invalid_dictionary_id"))?;
     let mut runtime_config = root
-        .read_runtime_config()
-        .map_err(|_| UiError::new("dictionary_config_read_failed"))?
-        .unwrap_or_default();
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
     let original_config = runtime_config.clone();
     runtime_config
         .dictionary_ids

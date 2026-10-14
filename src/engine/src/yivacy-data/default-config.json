@@ -1,11 +1,14 @@
 {
-  "protocol_version": 5,
+  "protocol_version": 6,
   "generation": 0,
   "profile_id": "pinyin",
   "dictionary_ids": [],
   "octagram_model_id": null,
   "learning_enabled": true,
   "max_correction_edits": 1,
+  "candidate_preference": "balanced",
+  "user_context_weight_percent": 20,
+  "boundary_penalty_units": 32,
   "log_level": "warn",
   "key_mappings": [
     {

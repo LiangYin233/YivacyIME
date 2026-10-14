@@ -16,9 +16,10 @@ pub use yivacy_model::{validate_octagram_file, OctagramModel};
 pub use yivacy_pack::load_file_for_profile as load_dictionary_pack_for_profile;
 pub use yivacy_runtime::{Engine, Session};
 pub use yivacy_types::{
-    Action, Candidate, CandidateKind, CandidateSource, CommitResult, ContextScoreSnapshot,
-    ErrorCode, HandleResult, KeyStroke, LearningEvent, LearningSink, LearningToken, Modifiers,
-    Segment, SegmentKind, Snapshot, SnapshotStatus, YivacyError,
+    Action, Candidate, CandidateKind, CandidatePreference, CandidateQuotas, CandidateSource,
+    CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, KeyStroke, LearningEvent,
+    LearningSink, LearningToken, Modifiers, Segment, SegmentKind, Snapshot, SnapshotStatus,
+    YivacyError,
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore};
 

@@ -18,7 +18,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode、修饰键和单调时间戳。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
 
-用户映射保存在数据目录的 `config.json`（`protocol_version: 5`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、`alternate_text_after_composition`、`move_cursor`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。首次创建配置时，运行时会把源码中的 `src/engine/src/yivacy-data/default-config.json` 写入用户数据目录；模板为中文模式设置左/右方向键移动预编辑光标、上/下方向键切换候选，以及常用标点转换，包括不带 Shift 的引号键按次序交替输出中文弯单引号（先 `‘`，再 `’`），Shift+引号键按次序交替输出中文弯双引号（先 `“`，再 `”`），以及中文弯括号、书名号、方括号引号和逗号、句号、顿号、问号、感叹号、分号、冒号。字母输入和英文模式保持原样。配置升级会保留已有映射，不会自动补入新的方向键映射；设置页提供重置默认映射的按钮。文本映射会先提交当前候选，再输出映射文本；候选刷新或导航尚未完成时则保留原拼音再输出，避免丢失输入。设置页显示引擎当前加载的映射 JSON；修改文件或重置默认映射后重启引擎生效。
+用户映射保存在数据目录的 `config.json`（`protocol_version: 6`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、`alternate_text_after_composition`、`move_cursor`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。首次创建配置时，运行时会把源码中的 `src/engine/src/yivacy-data/default-config.json` 写入用户数据目录；模板为中文模式设置左/右方向键移动预编辑光标、上/下方向键切换候选，以及常用标点转换，包括不带 Shift 的引号键按次序交替输出中文弯单引号（先 `‘`，再 `’`），Shift+引号键按次序交替输出中文弯双引号（先 `“`，再 `”`），以及中文弯括号、书名号、方括号引号和逗号、句号、顿号、问号、感叹号、分号、冒号。字母输入和英文模式保持原样。配置升级会保留已有映射，不会自动补入新的方向键映射；设置页提供重置默认映射的按钮。文本映射会先提交当前候选，再输出映射文本；候选刷新或导航尚未完成时则保留原拼音再输出，避免丢失输入。设置页显示引擎当前加载的映射 JSON；修改文件或重置默认映射后重启引擎生效。
 
 ### hello — TSF/tool -> server
 
@@ -805,6 +805,9 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "profile_id": "pinyin",
   "learning_enabled": true,
   "max_correction_edits": 1,
+  "candidate_preference": "balanced",
+  "user_context_weight_percent": 20,
+  "boundary_penalty_units": 32,
   "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
   "log_level": "warn",
   "dictionaries": [],
@@ -822,17 +825,20 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 }
 ```
 
-### runtime-config-v4 — data directory `config.json`
+### runtime-config-v6 — data directory `config.json`
 
 ```json
 {
-  "protocol_version": 5,
+  "protocol_version": 6,
   "generation": 8,
   "profile_id": "pinyin",
   "dictionary_ids": [],
   "octagram_model_id": null,
   "learning_enabled": true,
   "max_correction_edits": 1,
+  "candidate_preference": "balanced",
+  "user_context_weight_percent": 20,
+  "boundary_penalty_units": 32,
   "log_level": "warn",
   "key_mappings": [
     {
@@ -1017,6 +1023,9 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
     "dictionary_ids": [],
     "learning_enabled": true,
     "max_correction_edits": 1,
+    "candidate_preference": "balanced",
+    "user_context_weight_percent": 20,
+    "boundary_penalty_units": 32,
     "log_level": "warn",
     "octagram_model_id": "import-1"
   }
@@ -1037,6 +1046,18 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "clients": []
 }
 ```
+
+### settings_set_decode_preferences — WebView invoke -> Rust
+
+```json
+{
+  "candidatePreference": "sentence_first",
+  "userContextWeightPercent": 20,
+  "boundaryPenaltyUnits": 32
+}
+```
+
+成功返回完整 `SettingsState`；设置写入本地 `config.json`，重启引擎后生效。
 
 ### candidate_window_limits — WebView invoke -> Rust
 

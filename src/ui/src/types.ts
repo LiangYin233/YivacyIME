@@ -63,6 +63,7 @@ export type OctagramModelItem = {
 };
 
 export type UserEntry = { id: string; text: string; code: string; frequency: number; updated: string };
+export type CandidatePreference = "balanced" | "sentence_first" | "word_character_first";
 
 export type EngineRuntimeStatus = {
   engine_commit: string;
@@ -75,6 +76,9 @@ export type SettingsState = {
   profile_id: string;
   learning_enabled: boolean;
   max_correction_edits: number;
+  candidate_preference: CandidatePreference;
+  user_context_weight_percent: number;
+  boundary_penalty_units: number;
   data_dir: string;
   log_level: string;
   dictionaries: DictionaryItem[];
@@ -84,4 +88,4 @@ export type SettingsState = {
   key_mapping_json: string;
 };
 
-export type SettingsSection = "overview" | "dictionaries" | "octagram" | "user" | "system";
+export type SettingsSection = "overview" | "decoding" | "dictionaries" | "octagram" | "user" | "system";

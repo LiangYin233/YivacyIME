@@ -201,6 +201,15 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
 .key-mapping-json { max-height: 360px; margin: 12px 0 0; padding: 13px; overflow: auto; border: 1px solid #e3eee7; border-radius: 9px; color: #3f6250; background: #f6faf7; font-family: Consolas, monospace; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .setting-line select { width: 92px; height: 29px; padding: 0 7px; font-size: 10px; }
 .setting-line input[type="number"] { width: 64px; height: 29px; padding: 0 7px; font-size: 10px; }
+.decode-preference-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 17px; }
+.decode-preference-card { display: grid; gap: 7px; min-height: 119px; padding: 14px; border: 1px solid #e1eee6; border-radius: 11px; background: #fbfefc; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
+.decode-preference-card:hover { border-color: #9bc9ab; }
+.decode-preference-card.selected { border-color: #4b9c68; background: #f1faf4; box-shadow: 0 0 0 2px #d9f0df; }
+.decode-preference-card input { accent-color: #168b55; }
+.decode-preference-title { color: #315e45; font-size: 12px; font-weight: 650; }
+.decode-preference-description { min-height: 30px; color: #81988b; font-size: 9px; line-height: 1.5; }
+.decode-preference-quota { color: #4a8060; font-size: 9px; font-variant-numeric: tabular-nums; }
+.decode-setting-list { margin-top: 8px; }
 .correction-setting { min-height: 72px; }
 .correction-control { flex: 0 1 218px; min-width: 166px; }
 .correction-slider-row { display: flex; align-items: center; gap: 9px; }
@@ -262,4 +271,9 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
   .octagram-main { min-width: calc(100% - 48px); }
   .octagram-status { margin-left: 43px; text-align: left; }
   .octagram-remove { margin-left: auto; }
+  .decode-preference-grid { grid-template-columns: minmax(0, 1fr); }
+  .decode-preference-card { min-height: 0; }
+  .setting-line.correction-setting { align-items: flex-start; flex-direction: column; padding: 12px 0; }
+  .setting-line.correction-setting small { max-width: none; white-space: normal; }
+  .setting-line.correction-setting .correction-control { width: 100%; flex-basis: auto; }
 }

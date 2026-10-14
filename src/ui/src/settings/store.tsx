@@ -10,6 +10,9 @@ const defaultSettings: SettingsState = {
   profile_id: "pinyin",
   learning_enabled: true,
   max_correction_edits: 1,
+  candidate_preference: "balanced",
+  user_context_weight_percent: 20,
+  boundary_penalty_units: 32,
   data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [],
@@ -148,6 +151,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
             learning_enabled: settings.learning_enabled,
             max_correction_edits: settings.max_correction_edits,
+            candidate_preference: settings.candidate_preference,
+            user_context_weight_percent: settings.user_context_weight_percent,
+            boundary_penalty_units: settings.boundary_penalty_units,
             log_level: settings.log_level,
             octagram_model_id: settings.octagram_models.find((item) => item.enabled)?.id ?? null,
           },
@@ -162,7 +168,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [settings.profile_id, settings.dictionaries, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.log_level, refresh, showToast]);
+  }, [settings.profile_id, settings.dictionaries, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.candidate_preference, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {

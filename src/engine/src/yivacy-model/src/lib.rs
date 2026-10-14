@@ -1,7 +1,7 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
 use std::cmp::Ordering;
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use yivacy_dict::MemoryDictionary;
@@ -45,8 +45,9 @@ pub const SPELLING_OMISSION_PENALTY_Q16: i32 = 1 << 12;
 pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
 /// Additional penalty when an unfinished code continues past an exact dictionary code.
 pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 = 1 << 18;
-/// Penalty for adding another word boundary in an unmodeled sentence path.
-const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = 131_072;
+/// Default penalty for adding another word boundary in an unmodeled sentence path.
+const DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS: u8 = 32;
+const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS as i32 * 4_096;
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
@@ -58,8 +59,10 @@ const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
 /// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
 const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 1_024.0;
-/// User-history context contributes one fifth of its log-ratio score.
-const USER_CONTEXT_WEIGHT_DIVISOR: i32 = 5;
+const DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16: i32 = 16_384;
+/// Default contribution from user-history context, in percent.
+const DEFAULT_USER_CONTEXT_WEIGHT_PERCENT: u8 = 20;
+const Q16_SCORE_UNIT: i32 = 4_096;
 /// Candidate label for paths that received a net positive Octagram contribution.
 pub const OCTAGRAM_ANNOTATION: &str = "gram";
 /// Missing-context penalty used after unigram fallback.
@@ -825,7 +828,35 @@ pub fn beam_candidates_with_user_context(
     initial_context: &[LearningToken],
     user_context: Option<&dyn ContextScoreSnapshot>,
 ) -> Vec<DecodedCandidate> {
-    beam_candidates_with_models(
+    beam_candidates_with_user_context_settings(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        octagram,
+        initial_context,
+        user_context,
+        DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
+        DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+        MAX_SENTENCE_CANDIDATES,
+    )
+}
+
+/// Finds complete paths with configurable context weight, boundary penalty and
+/// per-context path diversity.
+pub fn beam_candidates_with_user_context_settings(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
+    paths_per_context: usize,
+) -> Vec<DecodedCandidate> {
+    beam_candidates_with_model_settings(
         dictionary,
         code,
         beam_width,
@@ -834,6 +865,11 @@ pub fn beam_candidates_with_user_context(
         octagram,
         initial_context,
         user_context,
+        user_context_weight_percent,
+        boundary_penalty_units,
+        paths_per_context,
+        DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
+        OCTAGRAM_Q16_PER_SCORE_POINT,
         None,
     )
     .unwrap_or_default()
@@ -850,7 +886,36 @@ pub fn beam_candidates_with_user_context_cancellable(
     user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: &AtomicBool,
 ) -> Option<Vec<DecodedCandidate>> {
-    beam_candidates_with_models(
+    beam_candidates_with_user_context_settings_cancellable(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        octagram,
+        initial_context,
+        user_context,
+        DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
+        DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+        MAX_SENTENCE_CANDIDATES,
+        cancellation,
+    )
+}
+
+/// Cancellable variant of [`beam_candidates_with_user_context_settings`].
+pub fn beam_candidates_with_user_context_settings_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
+    paths_per_context: usize,
+    cancellation: &AtomicBool,
+) -> Option<Vec<DecodedCandidate>> {
+    beam_candidates_with_model_settings(
         dictionary,
         code,
         beam_width,
@@ -859,6 +924,11 @@ pub fn beam_candidates_with_user_context_cancellable(
         octagram,
         initial_context,
         user_context,
+        user_context_weight_percent,
+        boundary_penalty_units,
+        paths_per_context,
+        DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
+        OCTAGRAM_Q16_PER_SCORE_POINT,
         Some(cancellation),
     )
 }
@@ -900,6 +970,40 @@ fn beam_candidates_with_models(
     octagram: Option<&OctagramModel>,
     initial_context: &[LearningToken],
     user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<DecodedCandidate>> {
+    beam_candidates_with_model_settings(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        context,
+        octagram,
+        initial_context,
+        user_context,
+        DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
+        DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+        MAX_SENTENCE_CANDIDATES,
+        DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
+        OCTAGRAM_Q16_PER_SCORE_POINT,
+        cancellation,
+    )
+}
+
+fn beam_candidates_with_model_settings(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    context: Option<&ContextModel>,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
+    paths_per_context: usize,
+    length_bonus_per_character_q16: i32,
+    octagram_q16_per_score_point: f64,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<DecodedCandidate>> {
     if code.is_empty() || beam_width == 0 || limit == 0 {
@@ -979,29 +1083,35 @@ fn beam_candidates_with_models(
                                         format!("{}{}", path.previous_word, path.last_word)
                                     }
                                 };
-                            octagram_score_q16(model.score(
-                                &context,
-                                &entry.text,
-                                end == chars.len(),
-                            ))
+                            octagram_score_q16_with_scale(
+                                model.score(&context, &entry.text, end == chars.len()),
+                                octagram_q16_per_score_point,
+                            )
                         });
                     beams[end].push(PartialPath {
                         text,
                         score_q16: path
                             .score_q16
-                            .saturating_add(entry_score_q16(entry.weight, &entry.text))
+                            .saturating_add(entry_score_q16_with_length_bonus(
+                                entry.weight,
+                                &entry.text,
+                                length_bonus_per_character_q16,
+                            ))
                             .saturating_add(context.map_or(0, |model| {
                                 model.score_q16(&path.previous_word, &path.last_word, &entry.text)
                             }))
                             .saturating_add(user_context.map_or(0, |model| {
-                                model.score_q16(&path.last_word, &entry.text)
-                                    / USER_CONTEXT_WEIGHT_DIVISOR
+                                model
+                                    .score_q16(&path.last_word, &entry.text)
+                                    .saturating_mul(i32::from(user_context_weight_percent.min(50)))
+                                    / 100
                             }))
                             .saturating_add(octagram_score)
                             .saturating_sub(if path.edge_count == 0 {
                                 0
                             } else {
-                                SEGMENT_BOUNDARY_PENALTY_Q16
+                                i32::from(boundary_penalty_units.min(64))
+                                    .saturating_mul(Q16_SCORE_UNIT)
                             })
                             .saturating_sub(edge.penalty_q16),
                         octagram_score_q16: path.octagram_score_q16.saturating_add(octagram_score),
@@ -1013,7 +1123,7 @@ fn beam_candidates_with_models(
                         previous_word: path.last_word.clone(),
                         token_path,
                     });
-                    prune_paths(&mut beams[end], beam_width);
+                    prune_paths(&mut beams[end], beam_width, paths_per_context);
                 }
             }
         }
@@ -1022,9 +1132,12 @@ fn beam_candidates_with_models(
     let mut complete = beams[chars.len()].clone();
     complete.sort_by(path_order);
     let mut candidates: Vec<DecodedCandidate> = Vec::new();
-    for path in complete.into_iter().take(limit.min(MAX_CANDIDATES)) {
+    for path in complete {
         if is_cancelled(cancellation) {
             return None;
+        }
+        if candidates.len() >= limit.min(MAX_CANDIDATES) {
+            break;
         }
         if candidates
             .iter()
@@ -1050,8 +1163,8 @@ fn beam_candidates_with_models(
     Some(candidates)
 }
 
-fn octagram_score_q16(score: f64) -> i32 {
-    let scaled = score * OCTAGRAM_Q16_PER_SCORE_POINT;
+fn octagram_score_q16_with_scale(score: f64, q16_per_score_point: f64) -> i32 {
+    let scaled = score * q16_per_score_point;
     if scaled.is_nan() {
         return 0;
     }
@@ -1225,7 +1338,7 @@ fn correction_candidates_inner(
                             previous_word: path.last_word.clone(),
                             token_path: Vec::new(),
                         });
-                        prune_paths(&mut beams[edge.end][usize::from(next_edits)], beam_width);
+                        prune_paths(&mut beams[edge.end][usize::from(next_edits)], beam_width, 1);
                     }
                 }
             }
@@ -1300,15 +1413,22 @@ fn path_order(left: &PartialPath, right: &PartialPath) -> Ordering {
         .then_with(|| left.previous_word.cmp(&right.previous_word))
 }
 
-fn prune_paths(paths: &mut Vec<PartialPath>, beam_width: usize) {
+fn prune_paths(paths: &mut Vec<PartialPath>, beam_width: usize, paths_per_context: usize) {
     paths.sort_by(path_order);
     let mut unique = Vec::with_capacity(paths.len().min(beam_width));
+    let mut context_counts = BTreeMap::<(String, String), usize>::new();
+    let mut context_texts = BTreeSet::<(String, String, String)>::new();
+    let paths_per_context = paths_per_context.max(1);
     for path in paths.drain(..) {
-        if unique.iter().any(|kept: &PartialPath| {
-            kept.last_word == path.last_word && kept.previous_word == path.previous_word
-        }) {
+        let context = (path.previous_word.clone(), path.last_word.clone());
+        if !context_texts.insert((context.0.clone(), context.1.clone(), path.text.clone())) {
             continue;
         }
+        let count = context_counts.entry(context).or_default();
+        if *count >= paths_per_context {
+            continue;
+        }
+        *count += 1;
         unique.push(path);
         if unique.len() == beam_width {
             break;
@@ -1327,7 +1447,12 @@ fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
 }
 
 fn entry_score_q16(weight: i32, text: &str) -> i32 {
-    let length_bonus = text.chars().count().saturating_sub(1).min(8) as i32 * 16_384;
+    entry_score_q16_with_length_bonus(weight, text, DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16)
+}
+
+fn entry_score_q16_with_length_bonus(weight: i32, text: &str, bonus_per_character_q16: i32) -> i32 {
+    let length_bonus =
+        text.chars().count().saturating_sub(1).min(8) as i32 * bonus_per_character_q16;
     weight_q16(weight).saturating_add(length_bonus)
 }
 

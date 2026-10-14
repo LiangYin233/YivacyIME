@@ -1,6 +1,54 @@
 //! Stable, side-effect-free values shared across the Yivacy IME workspace.
 
 use serde::{Deserialize, Serialize};
+
+/// Candidate category quotas selected by the user's presentation preference.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidatePreference {
+    /// Keep sentence, word, and character choices in a balanced mix.
+    Balanced,
+    /// Reserve more of the 64 visible choices for complete sentences.
+    SentenceFirst,
+    /// Reserve more choices for leading words and characters.
+    WordCharacterFirst,
+}
+
+impl Default for CandidatePreference {
+    fn default() -> Self {
+        Self::Balanced
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CandidateQuotas {
+    pub sentences: usize,
+    pub words: usize,
+    pub characters: usize,
+}
+
+impl CandidatePreference {
+    /// Returns fixed category caps whose total is the 64-candidate snapshot limit.
+    pub const fn quotas(self) -> CandidateQuotas {
+        match self {
+            Self::Balanced => CandidateQuotas {
+                sentences: 3,
+                words: 32,
+                characters: 29,
+            },
+            Self::SentenceFirst => CandidateQuotas {
+                sentences: 5,
+                words: 24,
+                characters: 35,
+            },
+            Self::WordCharacterFirst => CandidateQuotas {
+                sentences: 1,
+                words: 32,
+                characters: 31,
+            },
+        }
+    }
+}
 use std::fmt;
 use std::sync::Arc;
 

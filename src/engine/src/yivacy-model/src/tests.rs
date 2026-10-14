@@ -2,7 +2,8 @@ macro_rules! yivacy_tests {
     (model) => {
         use super::{
             abbreviation_candidates, beam_candidates, best_segments,
-            beam_candidates_with_octagram_cancellable, best_segments_cancellable,
+            beam_candidates_with_octagram_cancellable,
+            beam_candidates_with_user_context_settings, best_segments_cancellable,
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
             exact_candidates, prefix_candidates, prefix_unit_candidates,
             segment_edges, segment_edges_cancellable, ContextModel,
@@ -10,7 +11,7 @@ macro_rules! yivacy_tests {
         };
         use std::sync::atomic::AtomicBool;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_types::{CandidateKind, SegmentKind};
+        use yivacy_types::{CandidateKind, ContextScoreSnapshot, SegmentKind};
 
         #[test]
         fn cancelled_model_search_stops_before_returning_partial_results() {
@@ -43,6 +44,334 @@ macro_rules! yivacy_tests {
                 &cancellation,
             )
             .is_none());
+        }
+
+        struct PairContextScore(i32);
+
+        impl ContextScoreSnapshot for PairContextScore {
+            fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
+                if previous_word == "你" && next_word == "好" {
+                    self.0
+                } else {
+                    0
+                }
+            }
+        }
+
+        #[test]
+        fn context_weight_is_an_independent_percentage_control() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("你", "ni", 100),
+                DictionaryEntry::new("好", "hao", 100),
+            ]);
+            let context = PairContextScore(50_000);
+            let score_at_zero = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                64,
+                8,
+                None,
+                &[],
+                Some(&context),
+                0,
+                32,
+                3,
+            )[0]
+                .candidate
+                .score_q16;
+            let score_at_twenty = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                64,
+                8,
+                None,
+                &[],
+                Some(&context),
+                20,
+                32,
+                3,
+            )[0]
+                .candidate
+                .score_q16;
+            assert_eq!(score_at_twenty - score_at_zero, 10_000);
+        }
+
+        #[test]
+        fn boundary_penalty_controls_the_preferred_segmentation() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲乙", "nihao", 100),
+                DictionaryEntry::new("甲", "ni", 100),
+                DictionaryEntry::new("乙", "hao", 100),
+            ]);
+            let without_penalty = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                64,
+                8,
+                None,
+                &[],
+                None,
+                20,
+                0,
+                3,
+            );
+            let with_high_penalty = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                64,
+                8,
+                None,
+                &[],
+                None,
+                20,
+                64,
+                3,
+            );
+            assert_eq!(without_penalty[0].candidate.text, "甲乙");
+            assert_eq!(without_penalty[0].token_path.len(), 2);
+            assert_eq!(with_high_penalty[0].candidate.text, "甲乙");
+            assert_eq!(with_high_penalty[0].token_path.len(), 1);
+        }
+
+        #[test]
+        fn beam_keeps_multiple_text_paths_for_each_two_word_context() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("你", "ni", 100),
+                DictionaryEntry::new("泥", "ni", 100),
+                DictionaryEntry::new("好", "hao", 100),
+                DictionaryEntry::new("中", "zhong", 100),
+                DictionaryEntry::new("国", "guo", 100),
+            ]);
+            let candidates = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihaozhongguo",
+                64,
+                64,
+                None,
+                &[],
+                None,
+                20,
+                32,
+                2,
+            );
+            let texts = candidates
+                .iter()
+                .map(|candidate| candidate.candidate.text.as_str())
+                .collect::<Vec<_>>();
+            assert!(texts.contains(&"你好中国"));
+            assert!(texts.contains(&"泥好中国"));
+            assert!(candidates.len() >= 2);
+        }
+
+        struct BenchmarkContext {
+            previous: String,
+            next: String,
+            score_q16: i32,
+        }
+
+        impl ContextScoreSnapshot for BenchmarkContext {
+            fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
+                if previous_word == self.previous && next_word == self.next {
+                    self.score_q16
+                } else {
+                    0
+                }
+            }
+        }
+
+        #[test]
+        fn hand_labeled_decoder_benchmark_selects_balanced_scoring_parameters() {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!(
+                "../tests/fixtures/decoder-benchmark.json"
+            ))
+            .expect("decoder benchmark fixture should be valid JSON");
+            let cases = fixture["cases"]
+                .as_array()
+                .expect("benchmark cases should be an array");
+            assert!(cases.len() >= 30);
+            for tag in ["homophone", "segmentation", "context"] {
+                assert!(cases.iter().filter(|case| case["tag"] == tag).count() >= 6);
+            }
+
+            fn evaluate(
+                cases: &[serde_json::Value],
+                paths_per_context: usize,
+                context_weight_percent: u8,
+                boundary_penalty_units: u8,
+                length_bonus_per_character_q16: i32,
+                octagram_q16_per_score_point: f64,
+            ) -> (usize, usize, usize, usize) {
+                let mut top1 = 0;
+                let mut top3 = 0;
+                let mut preferred_paths = 0;
+                let mut diverse_texts = 0;
+                for case in cases {
+                    let entries = case["entries"]
+                        .as_array()
+                        .expect("each case should include dictionary entries")
+                        .iter()
+                        .map(|entry| {
+                            DictionaryEntry::new(
+                                entry[0].as_str().unwrap().to_owned(),
+                                entry[1].as_str().unwrap().to_owned(),
+                                i32::try_from(entry[2].as_i64().unwrap()).unwrap(),
+                            )
+                        });
+                    let dictionary = MemoryDictionary::new(entries);
+                    let history = case["history"]
+                        .as_array()
+                        .map(|history| {
+                            history
+                                .iter()
+                                .map(|word| super::LearningToken {
+                                    code: String::new(),
+                                    text: word.as_str().unwrap().to_owned(),
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let context = case.get("boost").map(|boost| BenchmarkContext {
+                        previous: boost["previous"].as_str().unwrap().to_owned(),
+                        next: boost["next"].as_str().unwrap().to_owned(),
+                        score_q16: i32::try_from(boost["score_q16"].as_i64().unwrap()).unwrap(),
+                    });
+                    let candidates = super::beam_candidates_with_model_settings(
+                        &dictionary,
+                        case["code"].as_str().unwrap(),
+                        64,
+                        64,
+                        None,
+                        None,
+                        &history,
+                        context
+                            .as_ref()
+                            .map(|context| context as &dyn ContextScoreSnapshot),
+                        context_weight_percent,
+                        boundary_penalty_units,
+                        paths_per_context,
+                        length_bonus_per_character_q16,
+                        octagram_q16_per_score_point,
+                        None,
+                    )
+                    .expect("offline benchmark search should complete");
+                    let preferred = case["preferred"].as_str().unwrap();
+                    if candidates
+                        .first()
+                        .is_some_and(|candidate| candidate.candidate.text == preferred)
+                    {
+                        top1 += 1;
+                    }
+                    if let Some(preferred_path) = case["preferred_path"].as_array() {
+                        if candidates.first().is_some_and(|candidate| {
+                            candidate
+                                .token_path
+                                .iter()
+                                .map(|token| token.text.as_str())
+                                .eq(preferred_path.iter().filter_map(serde_json::Value::as_str))
+                        }) {
+                            preferred_paths += 1;
+                        }
+                    }
+                    let acceptable = case["acceptable_top3"].as_array().unwrap();
+                    if candidates.iter().take(3).any(|candidate| {
+                        acceptable.iter().any(|text| {
+                            text.as_str() == Some(candidate.candidate.text.as_str())
+                        })
+                    }) {
+                        top3 += 1;
+                    }
+                    diverse_texts += candidates
+                        .iter()
+                        .take(3)
+                        .map(|candidate| candidate.candidate.text.as_str())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len();
+                }
+                (top1, top3, preferred_paths, diverse_texts)
+            }
+
+            const DEFAULT_CONTEXT_WEIGHT: u8 = 20;
+            const DEFAULT_BOUNDARY_PENALTY: u8 = 32;
+            const DEFAULT_LENGTH_BONUS: i32 = 16_384;
+            const DEFAULT_OCTAGRAM_SCALE: f64 = 1_024.0;
+            let baseline = evaluate(
+                cases,
+                1,
+                DEFAULT_CONTEXT_WEIGHT,
+                DEFAULT_BOUNDARY_PENALTY,
+                DEFAULT_LENGTH_BONUS,
+                DEFAULT_OCTAGRAM_SCALE,
+            );
+
+            let mut best: Option<(
+                (usize, usize, usize, usize, std::cmp::Reverse<u64>),
+                (u8, u8, i32),
+                (usize, usize, usize, usize),
+            )> = None;
+            for context_weight in [0, 10, 20, 30, 40, 50] {
+                for boundary_penalty in [0, 16, 32, 48, 64] {
+                    for length_bonus in [0, 8_192, 16_384, 24_576, 32_768] {
+                        let metrics = evaluate(
+                            cases,
+                            3,
+                            context_weight,
+                            boundary_penalty,
+                            length_bonus,
+                            DEFAULT_OCTAGRAM_SCALE,
+                        );
+                        if metrics.0 < baseline.0 || metrics.1 < baseline.1 {
+                            continue;
+                        }
+                        let default_distance = u64::from(context_weight.abs_diff(DEFAULT_CONTEXT_WEIGHT))
+                            * 64
+                            * 32_768
+                            + u64::from(boundary_penalty.abs_diff(DEFAULT_BOUNDARY_PENALTY))
+                                * 50
+                                * 32_768
+                            + u64::from(length_bonus.abs_diff(DEFAULT_LENGTH_BONUS)) * 50 * 64;
+                        let rank = (
+                            metrics.1,
+                            metrics.2,
+                            metrics.3,
+                            metrics.0,
+                            std::cmp::Reverse(default_distance),
+                        );
+                        if best.as_ref().is_none_or(|(best_rank, _, _)| rank > *best_rank) {
+                            best = Some((
+                                rank,
+                                (context_weight, boundary_penalty, length_bonus),
+                                metrics,
+                            ));
+                        }
+                    }
+                }
+            }
+            let (_, selected, calibrated) = best.expect("a quality-preserving scoring set exists");
+            eprintln!(
+                "[decoder-benchmark] cases={} baseline_top1={}/{} baseline_top3={}/{} baseline_preferred_paths={}/6 selected_context_weight={} selected_boundary_penalty={} selected_length_bonus_q16={} calibrated_top1={}/{} calibrated_top3={}/{} calibrated_preferred_paths={}/6 top3_unique_texts={}/{} -> {}/{}",
+                cases.len(),
+                baseline.0,
+                cases.len(),
+                baseline.1,
+                cases.len(),
+                baseline.2,
+                selected.0,
+                selected.1,
+                selected.2,
+                calibrated.0,
+                cases.len(),
+                calibrated.1,
+                cases.len(),
+                calibrated.2,
+                baseline.3,
+                cases.len() * 3,
+                calibrated.3,
+                cases.len() * 3,
+            );
+            assert!(calibrated.0 >= baseline.0);
+            assert!(calibrated.1 >= baseline.1);
+            assert!(calibrated.2 >= baseline.2);
+            assert!(calibrated.3 >= baseline.3);
         }
 
         #[test]
@@ -610,6 +939,92 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn octagram_scale_sweep_keeps_the_default_among_quality_ties() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲", "a", 100),
+                DictionaryEntry::new("乙", "a", 100),
+                DictionaryEntry::new("丙", "b", 100),
+                DictionaryEntry::new("丁", "b", 100),
+            ]);
+            let (_file, model) = fixture_model(&[("乙", "丙", 300_000)]);
+
+            fn evaluate(
+                dictionary: &MemoryDictionary,
+                model: &OctagramModel,
+                scale: f64,
+            ) -> (usize, usize, usize) {
+                let candidates = super::super::beam_candidates_with_model_settings(
+                    dictionary,
+                    "ab",
+                    64,
+                    64,
+                    None,
+                    Some(model),
+                    &[],
+                    None,
+                    20,
+                    32,
+                    3,
+                    16_384,
+                    scale,
+                    None,
+                )
+                .expect("offline Octagram evaluation should complete");
+                let preferred = candidates
+                    .first()
+                    .is_some_and(|candidate| candidate.candidate.text == "乙丙");
+                let top3 = candidates
+                    .iter()
+                    .take(3)
+                    .any(|candidate| candidate.candidate.text == "乙丙");
+                let diversity = candidates
+                    .iter()
+                    .take(3)
+                    .map(|candidate| candidate.candidate.text.as_str())
+                    .collect::<HashSet<_>>()
+                    .len();
+                (usize::from(preferred), usize::from(top3), diversity)
+            }
+
+            const DEFAULT_SCALE: f64 = 1_024.0;
+            let baseline = evaluate(&dictionary, &model, 0.0);
+            let mut best: Option<(
+                (usize, usize, usize, std::cmp::Reverse<u64>),
+                f64,
+                (usize, usize, usize),
+            )> = None;
+            for scale in [0.0, 256.0, 512.0, 768.0, 1_024.0, 1_280.0, 1_536.0] {
+                let metrics = evaluate(&dictionary, &model, scale);
+                if metrics.0 < baseline.0 || metrics.1 < baseline.1 {
+                    continue;
+                }
+                let rank = (
+                    metrics.0,
+                    metrics.1,
+                    metrics.2,
+                    std::cmp::Reverse((scale - DEFAULT_SCALE).abs() as u64),
+                );
+                if best.as_ref().is_none_or(|(best_rank, _, _)| rank > *best_rank) {
+                    best = Some((rank, scale, metrics));
+                }
+            }
+            let (_, selected_scale, calibrated) =
+                best.expect("a quality-preserving Octagram scale exists");
+            eprintln!(
+                "[octagram-scale-benchmark] baseline_top1={}/1 baseline_top3={}/1 selected_scale={} calibrated_top1={}/1 calibrated_top3={}/1 top3_unique_texts={}/3",
+                baseline.0,
+                baseline.1,
+                selected_scale,
+                calibrated.0,
+                calibrated.1,
+                calibrated.2,
+            );
+            assert_eq!(selected_scale, DEFAULT_SCALE);
+            assert!(calibrated.0 >= baseline.0);
+            assert!(calibrated.1 >= baseline.1);
+        }
+
+        #[test]
         fn negative_net_octagram_contribution_does_not_annotate_candidate() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::new("甲", "a", 100),
@@ -624,7 +1039,9 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn octagram_q16_conversion_rounds_and_saturates() {
-            let convert = super::super::octagram_score_q16;
+            let convert = |score| {
+                super::super::octagram_score_q16_with_scale(score, 1_024.0)
+            };
             assert_eq!(convert(1.5), 1_536);
             assert_eq!(convert(-1.5), -1_536);
             assert_eq!(convert(0.5), 512);

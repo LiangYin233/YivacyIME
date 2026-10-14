@@ -214,6 +214,40 @@ fn v4_runtime_config_migration_preserves_existing_key_mappings() {
 }
 
 #[test]
+fn v5_runtime_config_migration_uses_balanced_decode_defaults() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-v5-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+    let mut legacy = serde_json::to_value(RuntimeConfig::default()).unwrap();
+    legacy["protocol_version"] = serde_json::json!(V5_RUNTIME_CONFIG_VERSION);
+    let object = legacy.as_object_mut().unwrap();
+    object.remove("candidate_preference");
+    object.remove("user_context_weight_percent");
+    object.remove("boundary_penalty_units");
+    std::fs::write(
+        root.desired_config_path(),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+
+    let migrated = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(migrated.protocol_version, RUNTIME_CONFIG_VERSION);
+    assert_eq!(migrated.candidate_preference, CandidatePreference::Balanced);
+    assert_eq!(migrated.user_context_weight_percent, 20);
+    assert_eq!(migrated.boundary_penalty_units, 32);
+    assert_eq!(migrated.key_mappings, RuntimeConfig::default().key_mappings);
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn first_runtime_config_creation_writes_json_defaults_once() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-first-config-test-{}-{}",
@@ -331,6 +365,26 @@ fn runtime_config_rejects_correction_limits_above_two() {
         ..RuntimeConfig::default()
     };
     assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
+}
+
+#[test]
+fn runtime_config_defaults_and_validates_decode_preferences() {
+    let defaults = RuntimeConfig::default();
+    assert_eq!(defaults.candidate_preference, CandidatePreference::Balanced);
+    assert_eq!(defaults.user_context_weight_percent, 20);
+    assert_eq!(defaults.boundary_penalty_units, 32);
+    assert_eq!(defaults.validate(), Ok(()));
+
+    let invalid_context = RuntimeConfig {
+        user_context_weight_percent: 51,
+        ..defaults.clone()
+    };
+    assert_eq!(invalid_context.validate(), Err(DataError::InvalidConfig));
+    let invalid_boundary = RuntimeConfig {
+        boundary_penalty_units: 65,
+        ..defaults
+    };
+    assert_eq!(invalid_boundary.validate(), Err(DataError::InvalidConfig));
 }
 
 #[test]

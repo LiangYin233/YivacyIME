@@ -630,6 +630,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "yivacy-types",
 ]
 
 [[package]]
@@ -706,6 +707,7 @@ name = "yivacy-model"
 version = "0.1.0"
 dependencies = [
  "memmap2",
+ "serde_json",
  "yivacy-dict",
  "yivacy-profile",
  "yivacy-types",

@@ -120,6 +120,9 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
     let mut backend = Backend::open(BackendOptions {
         octagram_model_id: Some("import-1".to_owned()),
         learning_enabled: false,
+        candidate_preference: yivacy_engine::CandidatePreference::SentenceFirst,
+        user_context_weight_percent: 42,
+        boundary_penalty_units: 12,
         ..BackendOptions::new(path)
     })
     .expect("the selected model should load through the engine facade");
@@ -138,6 +141,13 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
         Some("import-1"),
         "the unchanged Named Pipe apply shape must preserve the loaded Octagram selection"
     );
+    let stored = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(
+        stored.candidate_preference,
+        yivacy_engine::CandidatePreference::SentenceFirst
+    );
+    assert_eq!(stored.user_context_weight_percent, 42);
+    assert_eq!(stored.boundary_penalty_units, 12);
 }
 
 #[test]

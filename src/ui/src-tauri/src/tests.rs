@@ -733,6 +733,9 @@ macro_rules! yivacy_tests {
                 profile_id: "pinyin".to_owned(),
                 learning_enabled: true,
                 max_correction_edits: 1,
+                candidate_preference: CandidatePreference::Balanced,
+                user_context_weight_percent: 20,
+                boundary_penalty_units: 32,
                 data_dir: "test-data".to_owned(),
                 log_level: "warn".to_owned(),
                 dictionaries: Vec::new(),
@@ -838,6 +841,9 @@ macro_rules! yivacy_tests {
                     octagram_model_id: None,
                     learning_enabled: true,
                     max_correction_edits: 1,
+                    candidate_preference: CandidatePreference::Balanced,
+                    user_context_weight_percent: 20,
+                    boundary_penalty_units: 32,
                     log_level: "warn".to_owned(),
                     key_mappings: Vec::new(),
                 })
@@ -1048,6 +1054,9 @@ macro_rules! yivacy_tests {
                 profile_id: "pinyin".to_owned(),
                 learning_enabled: true,
                 max_correction_edits: 1,
+                candidate_preference: CandidatePreference::Balanced,
+                user_context_weight_percent: 20,
+                boundary_penalty_units: 32,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
                 log_level: "warn".to_owned(),
                 dictionaries: vec![DictionaryItem {
@@ -1069,6 +1078,9 @@ macro_rules! yivacy_tests {
                 .update_runtime(&temporary.root, |state| {
                     state.learning_enabled = false;
                     state.max_correction_edits = 2;
+                    state.candidate_preference = CandidatePreference::SentenceFirst;
+                    state.user_context_weight_percent = 37;
+                    state.boundary_penalty_units = 44;
                     state.log_level = "info".to_owned();
                     state.dictionaries[0].enabled = true;
                     Ok(())
@@ -1088,6 +1100,9 @@ macro_rules! yivacy_tests {
             assert_eq!(stored.generation, 1);
             assert!(!stored.learning_enabled);
             assert_eq!(stored.max_correction_edits, 2);
+            assert_eq!(stored.candidate_preference, CandidatePreference::SentenceFirst);
+            assert_eq!(stored.user_context_weight_percent, 37);
+            assert_eq!(stored.boundary_penalty_units, 44);
             assert_eq!(stored.log_level, "info");
             assert_eq!(stored.dictionary_ids, ["import-sample"]);
         }
@@ -1136,6 +1151,9 @@ macro_rules! yivacy_tests {
             let mut stored = StoredRuntimeConfig::default();
             stored.generation = 7;
             stored.learning_enabled = false;
+            stored.candidate_preference = CandidatePreference::WordCharacterFirst;
+            stored.user_context_weight_percent = 43;
+            stored.boundary_penalty_units = 45;
             stored.log_level = "info".to_owned();
             stored.dictionary_ids = vec!["custom".to_owned()];
             stored.key_mappings = serde_json::from_value(serde_json::json!([
@@ -1158,6 +1176,9 @@ macro_rules! yivacy_tests {
                 profile_id: "pinyin".to_owned(),
                 learning_enabled: false,
                 max_correction_edits: 2,
+                candidate_preference: CandidatePreference::WordCharacterFirst,
+                user_context_weight_percent: 43,
+                boundary_penalty_units: 45,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
                 log_level: "info".to_owned(),
                 dictionaries: Vec::new(),
@@ -1174,6 +1195,9 @@ macro_rules! yivacy_tests {
 
             assert_eq!(reread.generation, 8);
             assert!(!reread.learning_enabled);
+            assert_eq!(reread.candidate_preference, CandidatePreference::WordCharacterFirst);
+            assert_eq!(reread.user_context_weight_percent, 43);
+            assert_eq!(reread.boundary_penalty_units, 45);
             assert_eq!(reread.log_level, "info");
             assert_eq!(reread.dictionary_ids, ["custom"]);
             assert_eq!(reread.key_mappings, defaults.key_mappings);

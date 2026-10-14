@@ -80,7 +80,10 @@ fn ui_debug(message: &str) {
     }
 }
 use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
-use yivacy_data::{default_runtime_config, DataRoot, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION};
+use yivacy_data::{
+    default_runtime_config, CandidatePreference, DataRoot, MAX_DICTIONARY_IDS,
+    RUNTIME_CONFIG_VERSION,
+};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
     HelloRequest, RuntimeConfig, ENGINE_PIPE_NAME,
@@ -129,6 +132,12 @@ struct SettingsState {
     profile_id: String,
     learning_enabled: bool,
     max_correction_edits: u8,
+    #[serde(default)]
+    candidate_preference: CandidatePreference,
+    #[serde(default = "default_user_context_weight_percent")]
+    user_context_weight_percent: u8,
+    #[serde(default = "default_boundary_penalty_units")]
+    boundary_penalty_units: u8,
     data_dir: String,
     log_level: String,
     dictionaries: Vec<DictionaryItem>,
@@ -146,11 +155,20 @@ struct SettingsRuntimeRequest {
     octagram_model_id: Option<String>,
     learning_enabled: bool,
     max_correction_edits: u8,
+    #[serde(default)]
+    candidate_preference: CandidatePreference,
+    #[serde(default = "default_user_context_weight_percent")]
+    user_context_weight_percent: u8,
+    #[serde(default = "default_boundary_penalty_units")]
+    boundary_penalty_units: u8,
     log_level: String,
 }
 
 impl SettingsRuntimeRequest {
     fn validate(&self) -> Result<(), yivacy_ipc::ProtocolErrorCode> {
+        if self.user_context_weight_percent > 50 || self.boundary_penalty_units > 64 {
+            return Err(yivacy_ipc::ProtocolErrorCode::InvalidRequest);
+        }
         RuntimeConfig {
             profile_id: self.profile_id.clone(),
             dictionary_ids: self.dictionary_ids.clone(),
@@ -161,6 +179,14 @@ impl SettingsRuntimeRequest {
         }
         .validate()
     }
+}
+
+const fn default_user_context_weight_percent() -> u8 {
+    20
+}
+
+const fn default_boundary_penalty_units() -> u8 {
+    32
 }
 
 #[derive(Clone, Default)]
@@ -246,6 +272,9 @@ fn default_settings() -> SettingsState {
         profile_id: config.profile_id,
         learning_enabled: config.learning_enabled,
         max_correction_edits: config.max_correction_edits,
+        candidate_preference: config.candidate_preference,
+        user_context_weight_percent: config.user_context_weight_percent,
+        boundary_penalty_units: config.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level,
         dictionaries,
@@ -616,6 +645,9 @@ fn restart_engine(
         octagram_model_id: request.octagram_model_id.clone(),
         learning_enabled: request.learning_enabled,
         max_correction_edits: request.max_correction_edits,
+        candidate_preference: request.candidate_preference,
+        user_context_weight_percent: request.user_context_weight_percent,
+        boundary_penalty_units: request.boundary_penalty_units,
         log_level: request.log_level.clone(),
         key_mappings: existing.key_mappings.clone(),
     };
@@ -625,6 +657,9 @@ fn restart_engine(
         state.profile_id = request.profile_id;
         state.learning_enabled = request.learning_enabled;
         state.max_correction_edits = request.max_correction_edits;
+        state.candidate_preference = request.candidate_preference;
+        state.user_context_weight_percent = request.user_context_weight_percent;
+        state.boundary_penalty_units = request.boundary_penalty_units;
         state.log_level = request.log_level;
         state.key_mapping_json = serde_json::to_string_pretty(&existing.key_mappings)
             .unwrap_or_else(|_| "[]".to_owned());
@@ -1104,6 +1139,9 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         octagram_model_id: enabled_octagram_models.into_iter().next(),
         learning_enabled: state.learning_enabled,
         max_correction_edits: state.max_correction_edits,
+        candidate_preference: state.candidate_preference,
+        user_context_weight_percent: state.user_context_weight_percent,
+        boundary_penalty_units: state.boundary_penalty_units,
         log_level: state.log_level.clone(),
         key_mappings: existing.key_mappings,
     };
@@ -1163,6 +1201,24 @@ fn settings_set_max_correction_edits(
             return Err(UiError::new("invalid_max_correction_edits"));
         }
         state.max_correction_edits = max_correction_edits;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn settings_set_decode_preferences(
+    settings: State<'_, SettingsStateStore>,
+    candidate_preference: CandidatePreference,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
+) -> Result<SettingsState, UiError> {
+    settings.update_runtime(&default_data_root(), |state| {
+        if user_context_weight_percent > 50 || boundary_penalty_units > 64 {
+            return Err(UiError::new("invalid_decode_preferences"));
+        }
+        state.candidate_preference = candidate_preference;
+        state.user_context_weight_percent = user_context_weight_percent;
+        state.boundary_penalty_units = boundary_penalty_units;
         Ok(())
     })
 }
@@ -2031,6 +2087,7 @@ fn main() {
             settings_reset_key_mappings,
             settings_set_learning,
             settings_set_max_correction_edits,
+            settings_set_decode_preferences,
             settings_set_log_level,
             settings_set_dictionary_enabled,
             settings_set_octagram_model_enabled,

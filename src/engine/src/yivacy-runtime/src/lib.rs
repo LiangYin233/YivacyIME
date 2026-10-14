@@ -9,14 +9,16 @@ use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_input::InputBuffer;
 use yivacy_profile::InputProfile;
 use yivacy_types::{
-    Action, Candidate, CandidateKind, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    LearningEvent, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    Action, Candidate, CandidateKind, CandidatePreference, CandidateSource, CommitResult,
+    ErrorCode, HandleResult, LearningEvent, LearningSink, LearningToken, Snapshot, SnapshotStatus,
+    YivacyError,
 };
 
 const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
 const CORRECTION_ANNOTATION: &str = "纠错";
 const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
+const INCOMPLETE_CODE_PENALTY_Q16: i32 = 131_072;
 type CandidatePathKey = (CandidateKind, u16, String);
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
@@ -30,6 +32,9 @@ pub struct Engine {
     octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     learning_sink: Option<Arc<dyn LearningSink>>,
     max_correction_edits: u8,
+    candidate_preference: CandidatePreference,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
 }
 
 impl Engine {
@@ -45,12 +50,28 @@ impl Engine {
             octagram_model: None,
             learning_sink: None,
             max_correction_edits: 1,
+            candidate_preference: CandidatePreference::Balanced,
+            user_context_weight_percent: 20,
+            boundary_penalty_units: 32,
         }
     }
 
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
         self.max_correction_edits = max_correction_edits.min(2);
+        self
+    }
+
+    /// Sets the candidate quotas and advanced path scoring preferences.
+    pub fn with_decode_preferences(
+        mut self,
+        candidate_preference: CandidatePreference,
+        user_context_weight_percent: u8,
+        boundary_penalty_units: u8,
+    ) -> Self {
+        self.candidate_preference = candidate_preference;
+        self.user_context_weight_percent = user_context_weight_percent.min(50);
+        self.boundary_penalty_units = boundary_penalty_units.min(64);
         self
     }
 
@@ -77,6 +98,9 @@ impl Engine {
             octagram_model: self.octagram_model.clone(),
             learning_sink: self.learning_sink.clone(),
             max_correction_edits: self.max_correction_edits,
+            candidate_preference: self.candidate_preference,
+            user_context_weight_percent: self.user_context_weight_percent,
+            boundary_penalty_units: self.boundary_penalty_units,
             profile,
             owner_thread: thread::current().id(),
             input: InputBuffer::new(),
@@ -116,6 +140,9 @@ pub struct Session {
     octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     learning_sink: Option<Arc<dyn LearningSink>>,
     max_correction_edits: u8,
+    candidate_preference: CandidatePreference,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
     profile: InputProfile,
     owner_thread: ThreadId,
     input: InputBuffer,
@@ -518,6 +545,7 @@ impl Session {
             .learning_sink
             .as_ref()
             .and_then(|sink| sink.context_score_snapshot(&self.profile.id, timestamp_bucket));
+        let quotas = self.candidate_preference.quotas();
         let initial_context = selected_token_context(prior_selections);
         let legacy_code = self.profile.legacy_alias_code(&canonical_code);
         let single_final_query = !code.contains('\'')
@@ -550,7 +578,7 @@ impl Session {
             }
         }
         let Some(decoded_sentences) = (match cancellation {
-            Some(token) => yivacy_model::beam_candidates_with_user_context_cancellable(
+            Some(token) => yivacy_model::beam_candidates_with_user_context_settings_cancellable(
                 &self.dictionary,
                 &canonical_code,
                 64,
@@ -558,9 +586,12 @@ impl Session {
                 self.octagram_model.as_deref(),
                 &initial_context,
                 user_context_snapshot.as_deref(),
+                self.user_context_weight_percent,
+                self.boundary_penalty_units,
+                quotas.sentences,
                 token,
             ),
-            None => Some(yivacy_model::beam_candidates_with_user_context(
+            None => Some(yivacy_model::beam_candidates_with_user_context_settings(
                 &self.dictionary,
                 &canonical_code,
                 64,
@@ -568,6 +599,9 @@ impl Session {
                 self.octagram_model.as_deref(),
                 &initial_context,
                 user_context_snapshot.as_deref(),
+                self.user_context_weight_percent,
+                self.boundary_penalty_units,
+                quotas.sentences,
             )),
         }) else {
             return Ok(None);
@@ -750,21 +784,13 @@ impl Session {
         });
         full_span_characters.retain(|candidate| !direct_texts.contains(&candidate.text));
         sentences.retain(|candidate| candidate.kind == CandidateKind::Sentence);
-        let direct_candidate_count = exact_words.len() + exact_characters.len();
-        let sentence_capacity = MAX_CANDIDATES_PER_SNAPSHOT
-            .saturating_sub(direct_candidate_count)
-            .min(yivacy_model::MAX_SENTENCE_CANDIDATES);
-        sentences = append_correction_candidates(sentences, corrections, sentence_capacity);
+        sentences = append_correction_candidates(sentences, corrections, quotas.sentences);
 
-        let word_limit = if single_final_query {
-            0
-        } else {
-            yivacy_model::MAX_WORD_CANDIDATES
-        };
+        let word_limit = if single_final_query { 0 } else { quotas.words };
         let character_limit = if single_final_query {
             0
         } else {
-            yivacy_model::MAX_CHARACTER_CANDIDATES
+            quotas.characters
         };
         let Some(mut words) = (match cancellation {
             Some(token) => yivacy_model::prefix_unit_candidates_cancellable(
@@ -817,26 +843,29 @@ impl Session {
         }
         words.retain(|candidate| !direct_texts.contains(&candidate.text));
         characters.retain(|candidate| !direct_texts.contains(&candidate.text));
+        words.extend(exact_words);
         words.sort_by(candidate_order);
-        exact_words.sort_by(candidate_order);
-        exact_characters.sort_by(candidate_order);
+        words.truncate(quotas.words);
+        characters.extend(exact_characters);
         characters.extend(full_span_characters);
         characters.extend(correction_characters);
         characters.sort_by(candidate_order);
-        let word_capacity = MAX_CANDIDATES_PER_SNAPSHOT
-            .saturating_sub(direct_candidate_count)
-            .saturating_sub(sentences.len());
-        words.truncate(word_capacity.min(yivacy_model::MAX_WORD_CANDIDATES));
-        let character_capacity = MAX_CANDIDATES_PER_SNAPSHOT
-            .saturating_sub(direct_candidate_count)
-            .saturating_sub(sentences.len())
-            .saturating_sub(words.len());
-        characters.truncate(character_capacity.min(yivacy_model::MAX_CHARACTER_CANDIDATES));
+        characters.truncate(quotas.characters);
         let mut ranked = sentences;
-        ranked.extend(exact_words);
         ranked.extend(words);
-        ranked.extend(exact_characters);
         ranked.extend(characters);
+        let input_code_len = canonical_code.chars().count();
+        for candidate in &mut ranked {
+            apply_incomplete_code_penalty(candidate, input_code_len);
+        }
+        let (mut corrections, mut regular): (Vec<_>, Vec<_>) =
+            ranked.into_iter().partition(|candidate| {
+                has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+            });
+        regular.sort_by(candidate_order);
+        corrections.sort_by(candidate_order);
+        regular.extend(corrections);
+        let mut ranked = regular;
         let mut candidate_paths = BTreeMap::new();
         for candidate in &mut ranked {
             if is_cancelled(cancellation) {
@@ -1165,6 +1194,14 @@ fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
     let penalty = i32::try_from(extra_characters)
         .unwrap_or(i32::MAX)
         .saturating_mul(MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16);
+    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
+}
+
+fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_code_len: usize) {
+    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len));
+    let penalty = i32::try_from(uncovered)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(INCOMPLETE_CODE_PENALTY_Q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 

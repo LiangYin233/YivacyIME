@@ -276,6 +276,9 @@
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
+          "candidate_preference": "balanced",
+          "user_context_weight_percent": 20,
+          "boundary_penalty_units": 32,
           "key_mappings": [],
           "log_level": "warn"
         }
@@ -779,6 +782,9 @@
         "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
+        "candidate_preference": "balanced",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
         "log_level": "warn",
         "dictionaries": [],
@@ -805,6 +811,9 @@
         "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
+        "candidate_preference": "balanced",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
         "log_level": "warn",
         "dictionaries": [],
@@ -831,6 +840,9 @@
         "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
+        "candidate_preference": "balanced",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
         "log_level": "warn",
         "dictionaries": [],
@@ -863,11 +875,37 @@
         "profile_id": "pinyin",
         "learning_enabled": true,
         "max_correction_edits": 1,
+        "candidate_preference": "balanced",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
         "log_level": "warn",
         "dictionaries": [],
         "octagram_models": [],
         "user_entries": []
+      }
+    },
+    {
+      "name": "settings_set_decode_preferences",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "candidatePreference": "sentence_first",
+        "userContextWeightPercent": 20,
+        "boundaryPenaltyUnits": 32
+      },
+      "result": {
+        "profile_id": "pinyin",
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "candidate_preference": "sentence_first",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
+        "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+        "log_level": "warn",
+        "dictionaries": [],
+        "octagram_models": [],
+        "user_entries": [],
+        "key_mapping_json": "[]"
       }
     },
     {
@@ -879,6 +917,9 @@
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
+          "candidate_preference": "balanced",
+          "user_context_weight_percent": 20,
+          "boundary_penalty_units": 32,
           "log_level": "warn",
           "octagram_model_id": "import-1"
         }
@@ -990,16 +1031,19 @@
   ],
   "runtime_config_examples": [
     {
-      "label": "key-mappings-v5",
+      "label": "runtime-config-v6",
       "path": "config.json",
       "config": {
-        "protocol_version": 5,
+        "protocol_version": 6,
         "generation": 8,
         "profile_id": "pinyin",
         "dictionary_ids": [],
         "octagram_model_id": null,
         "learning_enabled": true,
         "max_correction_edits": 1,
+        "candidate_preference": "balanced",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
         "log_level": "warn",
         "key_mappings": [
           {

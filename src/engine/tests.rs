@@ -1,10 +1,14 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
-    Action, ConfigInputMode, ConfigKeyMapping, ConfigKeyModifiers, ConfigKeyOutput,
-    ConfigKeyPattern, Engine, EngineSession, KeyDisposition, KeyEffect, KeyEventPhase,
-    KeyInputEvent, KeyRoutingContext, KeyStroke, PhysicalKeyStroke,
+    Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyModifiers,
+    ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession, KeyDisposition, KeyEffect,
+    KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent, LearningSinkAdapter,
+    LearningStore, LearningToken, PhysicalKeyStroke,
 };
+
+static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
 
 #[test]
 fn core_can_drive_a_session_without_ipc_or_filesystem_setup() {
@@ -19,6 +23,59 @@ fn core_can_drive_a_session_without_ipc_or_filesystem_setup() {
     }
     assert_eq!(session.snapshot().preedit, "shu");
     assert_eq!(session.snapshot().candidates[0].text, "书");
+}
+
+#[test]
+fn persisted_user_bigram_changes_ambiguous_sentence_ranking() {
+    let db_path = std::env::temp_dir().join(format!(
+        "yivacy-engine-context-{}-{}.db",
+        std::process::id(),
+        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut store = LearningStore::open(&db_path).expect("user learning store should open");
+    let train = |token_path: Vec<LearningToken>| LearningEvent {
+        profile_id: "pinyin".to_owned(),
+        code: "nihao".to_owned(),
+        text: token_path
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<String>(),
+        source: CandidateSource::Dictionary,
+        timestamp_bucket: 42,
+        token_path,
+    };
+    let token = |code: &str, text: &str| LearningToken {
+        code: code.to_owned(),
+        text: text.to_owned(),
+    };
+    for _ in 0..20 {
+        store.record(train(vec![token("ni", "你"), token("hao", "好")]));
+        store.record(train(vec![token("ni", "我"), token("hao", "们")]));
+    }
+    store.flush().expect("training rows should reach SQLite");
+    let learning = LearningSinkAdapter::new(store);
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 100),
+        DictionaryEntry::new("我", "ni", 100),
+        DictionaryEntry::new("好", "hao", 100),
+        DictionaryEntry::new("们", "hao", 100),
+    ]);
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(learning.clone());
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    for key in "nihao".chars() {
+        session
+            .handle(Action::Key(KeyStroke::text(key)))
+            .expect("input key should be accepted");
+    }
+
+    assert_eq!(session.snapshot().candidates[0].text, "你好");
+
+    drop(session);
+    drop(engine);
+    drop(learning);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
 }
 
 #[test]

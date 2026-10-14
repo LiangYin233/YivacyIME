@@ -4,8 +4,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
-    Action, Candidate, CandidateKind, CandidateSource, ErrorCode, KeyStroke, LearningEvent,
-    LearningSink, SnapshotStatus,
+    Action, Candidate, CandidateKind, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke,
+    LearningEvent, LearningSink, LearningToken, SnapshotStatus,
 };
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ fn dictionary_engine() -> Engine {
 
 #[test]
 fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
-    let engine = dictionary_engine();
+    let engine = dictionary_engine().with_learning_sink(Arc::new(ContextRankingSink));
     let mut session = engine.new_session("pinyin").expect("profile should exist");
     type_code(&mut session, "shu");
     let before_edit_candidates = session.snapshot().candidates.clone();
@@ -974,6 +974,110 @@ fn learning_event_uses_key_timestamp_bucket() {
     session.handle(Action::Commit).expect("commit should work");
     let events = sink.0.lock().expect("sink lock should work");
     assert_eq!(events[0].timestamp_bucket, 2);
+}
+
+#[test]
+fn learning_event_combines_partial_selection_and_final_decoded_path() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("中", "zhong", 100),
+        DictionaryEntry::new("国", "guo", 100),
+        DictionaryEntry::new("中国", "zhongguo", 100),
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "zhongguo");
+    let first_word = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.kind == CandidateKind::Character
+                && candidate.text == "中"
+                && candidate.consumed_code_len == 5
+        })
+        .expect("the first word should be selectable")
+        .id;
+    session
+        .commit_candidate(first_word)
+        .expect("partial word selection should extend composition");
+    let final_word = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "国")
+        .expect("the suffix word should be available")
+        .id;
+    session
+        .commit_candidate(final_word)
+        .expect("the suffix word should commit");
+
+    let events = sink.0.lock().expect("sink lock should work");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].token_path,
+        vec![
+            LearningToken {
+                code: "zhong".to_owned(),
+                text: "中".to_owned(),
+            },
+            LearningToken {
+                code: "guo".to_owned(),
+                text: "国".to_owned(),
+            },
+        ]
+    );
+}
+
+struct FixedContextScore;
+
+impl ContextScoreSnapshot for FixedContextScore {
+    fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
+        if previous_word == "你" && next_word == "好" {
+            50_000
+        } else {
+            0
+        }
+    }
+}
+
+struct ContextRankingSink;
+
+impl LearningSink for ContextRankingSink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        true
+    }
+
+    fn context_score_snapshot(
+        &self,
+        _profile_id: &str,
+        _timestamp_bucket: i64,
+    ) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(Arc::new(FixedContextScore))
+    }
+}
+
+#[test]
+fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 100),
+        DictionaryEntry::new("我", "ni", 100),
+        DictionaryEntry::new("好", "hao", 100),
+        DictionaryEntry::new("们", "hao", 100),
+    ]);
+    let baseline = Engine::with_dictionary(dictionary.clone());
+    let mut no_history = baseline
+        .new_session("pinyin")
+        .expect("profile should exist");
+    type_code(&mut no_history, "nihao");
+    let baseline_first = no_history.snapshot().candidates[0].text.clone();
+
+    let learned = baseline.with_learning_sink(Arc::new(ContextRankingSink));
+    let mut with_history = learned.new_session("pinyin").expect("profile should exist");
+    type_code(&mut with_history, "nihao");
+
+    assert_eq!(baseline_first, "你们");
+    assert_eq!(with_history.snapshot().candidates[0].text, "你好");
 }
 
 #[test]

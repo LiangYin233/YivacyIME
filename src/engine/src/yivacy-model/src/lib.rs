@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use yivacy_dict::MemoryDictionary;
 use yivacy_profile::{InputProfile, PinyinGraph};
-use yivacy_types::{Candidate, CandidateKind, CandidateSource, Segment, SegmentKind, YivacyError};
+use yivacy_types::{
+    Candidate, CandidateKind, CandidateSource, ContextScoreSnapshot, LearningToken, Segment,
+    SegmentKind, YivacyError,
+};
 
 mod octagram;
 pub use octagram::{validate_octagram_file, OctagramModel};
@@ -55,6 +58,8 @@ const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
 /// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
 const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 1_024.0;
+/// User-history context contributes one fifth of its log-ratio score.
+const USER_CONTEXT_WEIGHT_DIVISOR: i32 = 5;
 /// Candidate label for paths that received a net positive Octagram contribution.
 pub const OCTAGRAM_ANNOTATION: &str = "gram";
 /// Missing-context penalty used after unigram fallback.
@@ -735,6 +740,14 @@ struct PartialPath {
     correction_edits: u8,
     last_word: String,
     previous_word: String,
+    token_path: Vec<LearningToken>,
+}
+
+/// A decoded candidate paired with its internal word-level path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedCandidate {
+    pub candidate: Candidate,
+    pub token_path: Vec<LearningToken>,
 }
 
 /// Finds complete multi-entry paths through a code string with a fixed beam.
@@ -757,8 +770,21 @@ pub fn beam_candidates_with_context(
     limit: usize,
     context: Option<&ContextModel>,
 ) -> Vec<Candidate> {
-    beam_candidates_with_models(dictionary, code, beam_width, limit, context, None, None)
-        .unwrap_or_default()
+    beam_candidates_with_models(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        context,
+        None,
+        &[],
+        None,
+        None,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|decoded| decoded.candidate)
+    .collect()
 }
 
 /// Finds complete paths with Octagram collocation scores added during path expansion.
@@ -772,8 +798,69 @@ pub fn beam_candidates_with_octagram(
     limit: usize,
     octagram: Option<&OctagramModel>,
 ) -> Vec<Candidate> {
-    beam_candidates_with_models(dictionary, code, beam_width, limit, None, octagram, None)
-        .unwrap_or_default()
+    beam_candidates_with_models(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        None,
+        octagram,
+        &[],
+        None,
+        None,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .map(|decoded| decoded.candidate)
+    .collect()
+}
+
+/// Finds complete paths with Octagram and immutable user-context scores.
+pub fn beam_candidates_with_user_context(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+) -> Vec<DecodedCandidate> {
+    beam_candidates_with_models(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        None,
+        octagram,
+        initial_context,
+        user_context,
+        None,
+    )
+    .unwrap_or_default()
+}
+
+/// Cancellable variant of [`beam_candidates_with_user_context`].
+pub fn beam_candidates_with_user_context_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: &AtomicBool,
+) -> Option<Vec<DecodedCandidate>> {
+    beam_candidates_with_models(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        None,
+        octagram,
+        initial_context,
+        user_context,
+        Some(cancellation),
+    )
 }
 
 /// Cancellable variant of [`beam_candidates_with_octagram`].
@@ -792,8 +879,16 @@ pub fn beam_candidates_with_octagram_cancellable(
         limit,
         None,
         octagram,
+        &[],
+        None,
         Some(cancellation),
     )
+    .map(|decoded| {
+        decoded
+            .into_iter()
+            .map(|decoded| decoded.candidate)
+            .collect()
+    })
 }
 
 fn beam_candidates_with_models(
@@ -803,8 +898,10 @@ fn beam_candidates_with_models(
     limit: usize,
     context: Option<&ContextModel>,
     octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
+) -> Option<Vec<DecodedCandidate>> {
     if code.is_empty() || beam_width == 0 || limit == 0 {
         return Some(Vec::new());
     }
@@ -832,8 +929,15 @@ fn beam_candidates_with_models(
         octagram_score_q16: 0,
         edge_count: 0,
         correction_edits: 0,
-        last_word: String::new(),
-        previous_word: String::new(),
+        last_word: initial_context
+            .last()
+            .map_or_else(String::new, |token| token.text.clone()),
+        previous_word: initial_context
+            .iter()
+            .rev()
+            .nth(1)
+            .map_or_else(String::new, |token| token.text.clone()),
+        token_path: Vec::new(),
     });
     for position in 0..chars.len() {
         if is_cancelled(cancellation) {
@@ -858,6 +962,11 @@ fn beam_candidates_with_models(
                     let end = edge.end;
                     let mut text = path.text.clone();
                     text.push_str(&entry.text);
+                    let mut token_path = path.token_path.clone();
+                    token_path.push(LearningToken {
+                        code: edge.code.clone(),
+                        text: entry.text.clone(),
+                    });
                     let octagram_score = octagram
                         .filter(|_| !(path.edge_count == 0 && end == chars.len()))
                         .map_or(0, |model| {
@@ -884,6 +993,10 @@ fn beam_candidates_with_models(
                             .saturating_add(context.map_or(0, |model| {
                                 model.score_q16(&path.previous_word, &path.last_word, &entry.text)
                             }))
+                            .saturating_add(user_context.map_or(0, |model| {
+                                model.score_q16(&path.last_word, &entry.text)
+                                    / USER_CONTEXT_WEIGHT_DIVISOR
+                            }))
                             .saturating_add(octagram_score)
                             .saturating_sub(if path.edge_count == 0 {
                                 0
@@ -898,6 +1011,7 @@ fn beam_candidates_with_models(
                             .saturating_add(edge.correction_edits),
                         last_word: entry.text.clone(),
                         previous_word: path.last_word.clone(),
+                        token_path,
                     });
                     prune_paths(&mut beams[end], beam_width);
                 }
@@ -907,27 +1021,30 @@ fn beam_candidates_with_models(
 
     let mut complete = beams[chars.len()].clone();
     complete.sort_by(path_order);
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<DecodedCandidate> = Vec::new();
     for path in complete.into_iter().take(limit.min(MAX_CANDIDATES)) {
         if is_cancelled(cancellation) {
             return None;
         }
         if candidates
             .iter()
-            .any(|candidate: &Candidate| candidate.text == path.text)
+            .any(|candidate| candidate.candidate.text == path.text)
         {
             continue;
         }
         let kind = full_span_candidate_kind(&path.text);
-        candidates.push(Candidate {
-            id: (candidates.len() as u32).saturating_add(1),
-            text: path.text,
-            kind,
-            consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
-            code: code.to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: path.score_q16,
-            annotation: (path.octagram_score_q16 > 0).then(|| OCTAGRAM_ANNOTATION.to_owned()),
+        candidates.push(DecodedCandidate {
+            candidate: Candidate {
+                id: (candidates.len() as u32).saturating_add(1),
+                text: path.text,
+                kind,
+                consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
+                code: code.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: path.score_q16,
+                annotation: (path.octagram_score_q16 > 0).then(|| OCTAGRAM_ANNOTATION.to_owned()),
+            },
+            token_path: path.token_path,
         });
     }
     Some(candidates)
@@ -1051,6 +1168,7 @@ fn correction_candidates_inner(
         correction_edits: 0,
         last_word: String::new(),
         previous_word: String::new(),
+        token_path: Vec::new(),
     });
     for position in 0..chars.len() {
         if is_cancelled(cancellation) {
@@ -1105,6 +1223,7 @@ fn correction_candidates_inner(
                             correction_edits: next_edits,
                             last_word: entry.text.clone(),
                             previous_word: path.last_word.clone(),
+                            token_path: Vec::new(),
                         });
                         prune_paths(&mut beams[edge.end][usize::from(next_edits)], beam_width);
                     }

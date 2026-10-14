@@ -320,12 +320,15 @@ macro_rules! yivacy_tests {
         }
     };
     (octagram) => {
-        use super::super::{validate_octagram_file, OctagramModel};
+        use super::super::{
+            beam_candidates_with_user_context, validate_octagram_file, OctagramModel,
+        };
         use std::collections::{BTreeMap, HashSet, VecDeque};
         use std::fs;
         use std::path::{Path, PathBuf};
         use std::sync::atomic::{AtomicU64, Ordering};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+        use yivacy_types::ContextScoreSnapshot;
 
         static NEXT_GRAM_FILE: AtomicU64 = AtomicU64::new(0);
 
@@ -544,6 +547,66 @@ macro_rules! yivacy_tests {
                 "three default -12 scores and a +28 match net +4 points"
             );
             assert_eq!(scored[0].annotation.as_deref(), Some("gram"));
+        }
+
+        #[test]
+        fn octagram_and_user_context_scores_compose_in_the_same_beam() {
+            struct PreferredContext;
+            impl ContextScoreSnapshot for PreferredContext {
+                fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
+                    if previous_word == "甲" && next_word == "乙" {
+                        5_000
+                    } else {
+                        0
+                    }
+                }
+            }
+
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲", "a", 100),
+                DictionaryEntry::new("丙", "a", 100),
+                DictionaryEntry::new("乙", "b", 100),
+                DictionaryEntry::new("丁", "b", 100),
+            ]);
+            let (_file, octagram) = fixture_model(&[("甲", "乙", 300_000)]);
+            let octagram_only = beam_candidates_with_user_context(
+                &dictionary,
+                "ab",
+                8,
+                8,
+                Some(&octagram),
+                &[],
+                None,
+            );
+            let combined = beam_candidates_with_user_context(
+                &dictionary,
+                "ab",
+                8,
+                8,
+                Some(&octagram),
+                &[],
+                Some(&PreferredContext),
+            );
+            let gram_score = octagram_only
+                .iter()
+                .find(|candidate| candidate.candidate.text == "甲乙")
+                .expect("Octagram should retain its matching path")
+                .candidate
+                .score_q16;
+            let combined_candidate = combined
+                .iter()
+                .find(|candidate| candidate.candidate.text == "甲乙")
+                .expect("combined scorer should retain its matching path");
+            assert_eq!(combined_candidate.candidate.text, "甲乙");
+            assert_eq!(combined_candidate.candidate.score_q16, gram_score + 1_000);
+            assert_eq!(
+                combined_candidate
+                    .token_path
+                    .iter()
+                    .map(|token| token.text.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["甲", "乙"]
+            );
         }
 
         #[test]

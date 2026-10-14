@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::Arc;
 
 /// Current version of the public C ABI.
 pub const ABI_VERSION: u32 = 2;
@@ -289,6 +290,15 @@ pub struct LearningEvent {
     pub text: String,
     pub source: CandidateSource,
     pub timestamp_bucket: i64,
+    /// Word-level decode selected for this commit, in composition order.
+    pub token_path: Vec<LearningToken>,
+}
+
+/// One dictionary word retained from an internal decoded path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LearningToken {
+    pub code: String,
+    pub text: String,
 }
 
 impl LearningEvent {
@@ -305,8 +315,28 @@ impl LearningEvent {
             text: commit.text.clone(),
             source: commit.source,
             timestamp_bucket,
+            token_path: Vec::new(),
         }
     }
+
+    /// Creates a commit event with the selected word-level decode path.
+    pub fn from_commit_with_tokens(
+        profile_id: impl Into<String>,
+        code: impl Into<String>,
+        commit: &CommitResult,
+        timestamp_bucket: i64,
+        token_path: Vec<LearningToken>,
+    ) -> Self {
+        let mut event = Self::from_commit(profile_id, code, commit, timestamp_bucket);
+        event.token_path = token_path;
+        event
+    }
+}
+
+/// Immutable user-context scorer acquired once before a beam search.
+pub trait ContextScoreSnapshot: Send + Sync {
+    /// Returns an unweighted, fixed-point log probability-ratio score.
+    fn score_q16(&self, previous_word: &str, next_word: &str) -> i32;
 }
 
 /// Thread-safe, non-blocking consumer for successful commit events.
@@ -323,6 +353,16 @@ pub trait LearningSink: Send + Sync {
         _timestamp_bucket: i64,
     ) -> i32 {
         0
+    }
+
+    /// Builds an immutable snapshot for one candidate refresh. Implementations
+    /// should avoid blocking; the beam only calls the returned in-memory scorer.
+    fn context_score_snapshot(
+        &self,
+        _profile_id: &str,
+        _timestamp_bucket: i64,
+    ) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        None
     }
 }
 

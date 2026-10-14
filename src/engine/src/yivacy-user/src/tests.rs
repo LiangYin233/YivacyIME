@@ -1,6 +1,6 @@
 use super::{LearningEvent, LearningSinkAdapter, LearningStore, UserDataExport};
 use std::sync::atomic::{AtomicU64, Ordering};
-use yivacy_types::{CandidateSource, CommitResult};
+use yivacy_types::{CandidateSource, CommitResult, ContextScoreSnapshot, LearningToken};
 
 fn path(label: &str) -> std::path::PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -18,7 +18,21 @@ fn event() -> LearningEvent {
         text: "数".to_owned(),
         source: CandidateSource::Dictionary,
         timestamp_bucket: 42,
+        token_path: Vec::new(),
     }
+}
+
+fn event_with_path(tokens: &[(&str, &str)], timestamp_bucket: i64) -> LearningEvent {
+    let mut event = event();
+    event.timestamp_bucket = timestamp_bucket;
+    event.token_path = tokens
+        .iter()
+        .map(|(code, text)| LearningToken {
+            code: (*code).to_owned(),
+            text: (*text).to_owned(),
+        })
+        .collect();
+    event
 }
 
 #[test]
@@ -73,13 +87,24 @@ fn commit_conversion_copies_only_committed_text() {
 fn clear_profile_keeps_other_profile_data() {
     let path = path("clear");
     let mut store = LearningStore::open(&path).expect("store should open");
-    let mut other = event();
+    let local = event_with_path(&[("a", "甲"), ("b", "乙")], 42);
+    let mut other = event_with_path(&[("c", "丙"), ("d", "丁")], 42);
     other.profile_id = "alt".to_owned();
-    store.record(event());
+    store.record(local);
     store.record(other);
     store.clear_profile("pinyin").expect("profile should clear");
     assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 0);
     assert_eq!(store.overlay().frequency("alt", "shu", "数"), 1);
+    assert!(store
+        .overlay()
+        .context_unigrams
+        .keys()
+        .all(|(profile, _)| profile == "alt"));
+    assert!(store
+        .overlay()
+        .context_bigrams
+        .keys()
+        .all(|(profile, _, _)| profile == "alt"));
     drop(store);
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("db-wal"));
@@ -98,6 +123,7 @@ fn runtime_sink_adapter_forwards_commit_events_to_store() {
             text: "数".to_owned(),
             source: CandidateSource::Dictionary,
             timestamp_bucket: 1,
+            token_path: Vec::new(),
         }
     ));
     adapter.flush().expect("adapter should flush");
@@ -113,12 +139,14 @@ fn export_import_round_trip_is_versioned_and_replaces_rows_transactionally() {
     let source_path = path("export-source");
     let target_path = path("export-target");
     let mut source = LearningStore::open(&source_path).expect("source should open");
-    source.record(event());
+    source.record(event_with_path(&[("jia", "甲"), ("yi", "乙")], 42));
     source.flush().expect("source should flush");
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
     assert_eq!(exported.format_version, super::USER_DATA_FORMAT_VERSION);
     assert_eq!(exported.entries.len(), 1);
+    assert_eq!(exported.context_unigrams.len(), 2);
+    assert_eq!(exported.context_bigrams.len(), 1);
 
     let mut target = LearningStore::open(&target_path).expect("target should open");
     let mut other = event();
@@ -129,6 +157,13 @@ fn export_import_round_trip_is_versioned_and_replaces_rows_transactionally() {
         .expect("import should replace rows");
     assert_eq!(target.overlay().frequency("pinyin", "shu", "数"), 1);
     assert_eq!(target.overlay().frequency("alt", "shu", "数"), 0);
+    assert!(
+        target
+            .overlay()
+            .context_snapshot("pinyin", 42)
+            .score_q16("甲", "乙")
+            > 0
+    );
 
     drop(source);
     drop(target);
@@ -148,6 +183,8 @@ fn invalid_import_is_rejected_without_mutating_existing_overlay() {
         format_version: super::USER_DATA_FORMAT_VERSION,
         schema_version: 999,
         entries: Vec::new(),
+        context_unigrams: Vec::new(),
+        context_bigrams: Vec::new(),
     })
     .expect("invalid fixture should serialize");
     assert_eq!(
@@ -172,6 +209,99 @@ fn decay_uses_timestamp_buckets_and_half_life() {
     );
     let decayed = overlay.decayed_frequency("pinyin", "shu", "数", 52, 10);
     assert!((decayed - 1.0).abs() < 1e-9);
+    assert!((super::decayed_count(2, 42, 1_482) - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn contextual_counts_use_add_one_smoothing_and_profile_scoping() {
+    let mut overlay = super::UserOverlay::default();
+    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")], 42));
+    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")], 42));
+    overlay.increment(&event_with_path(&[("c", "丙"), ("b", "乙")], 42));
+    overlay.increment(&event_with_path(&[("d", "丁")], 42));
+
+    let snapshot = overlay.context_snapshot("pinyin", 42);
+    assert!(snapshot.score_q16("甲", "乙") > 0);
+    assert!(snapshot.score_q16("甲", "未见词") > 0);
+    assert!(snapshot.score_q16("甲", "丙") < 0);
+    assert_eq!(
+        overlay.context_snapshot("other", 42).score_q16("甲", "乙"),
+        0
+    );
+    assert_eq!(
+        overlay.context_snapshot("pinyin", 42).score_q16("", "乙"),
+        0
+    );
+}
+
+#[test]
+fn v1_database_migrates_to_v2_without_losing_frequency_rows() {
+    let path = path("v1-migration");
+    {
+        let connection = rusqlite::Connection::open(&path).expect("database should open");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
+                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 1);\
+                 CREATE TABLE user_entry (\
+                   profile_id TEXT NOT NULL, code TEXT NOT NULL, text TEXT NOT NULL,\
+                   frequency INTEGER NOT NULL, last_used INTEGER NOT NULL, source INTEGER NOT NULL,\
+                   PRIMARY KEY(profile_id, code, text)\
+                 );\
+                 INSERT INTO user_entry VALUES ('pinyin', 'shu', '数', 7, 42, 1);",
+            )
+            .expect("v1 fixture should be created");
+    }
+    let store = LearningStore::open(&path).expect("v1 database should migrate");
+    assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 7);
+    assert!(store.overlay().context_unigrams.is_empty());
+    drop(store);
+    let connection = rusqlite::Connection::open(&path).expect("database should remain openable");
+    let version: i32 = connection
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema version should be queryable");
+    assert_eq!(version, 2);
+    drop(connection);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
+#[test]
+fn v1_user_export_import_keeps_word_rows_and_starts_without_context() {
+    let path = path("v1-import");
+    let mut store = LearningStore::open(&path).expect("store should open");
+    let v1 = r#"{
+      "format_version": 1,
+      "schema_version": 1,
+      "entries": [{
+        "profile_id": "pinyin",
+        "code": "shu",
+        "text": "数",
+        "frequency": 3,
+        "last_used": 42,
+        "source": "dictionary"
+      }]
+    }"#
+    .as_bytes();
+    store.import_json(v1).expect("v1 export should import");
+    assert_eq!(store.overlay().frequency("pinyin", "shu", "数"), 3);
+    assert!(store.overlay().context_unigrams.is_empty());
+    assert!(store.overlay().context_bigrams.is_empty());
+    let current: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("v2 export should work"))
+            .expect("v2 export should deserialize");
+    assert_eq!(current.format_version, 2);
+    assert!(current.context_unigrams.is_empty());
+    assert!(current.context_bigrams.is_empty());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
 }
 
 #[test]
@@ -190,6 +320,7 @@ fn rank_bonus_is_non_blocking_and_uses_decayed_overlay() {
             text: "数".to_owned(),
             source: CandidateSource::Dictionary,
             timestamp_bucket: 42,
+            token_path: Vec::new(),
         }
     ));
     assert_eq!(

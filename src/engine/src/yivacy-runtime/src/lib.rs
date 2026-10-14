@@ -10,13 +10,14 @@ use yivacy_input::InputBuffer;
 use yivacy_profile::InputProfile;
 use yivacy_types::{
     Action, Candidate, CandidateKind, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    LearningEvent, LearningSink, Snapshot, SnapshotStatus, YivacyError,
+    LearningEvent, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
 };
 
 const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
 const CORRECTION_ANNOTATION: &str = "纠错";
 const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
+type CandidatePathKey = (CandidateKind, u16, String);
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
@@ -82,6 +83,7 @@ impl Engine {
             selected_text: String::new(),
             selected_code: String::new(),
             selection_history: Vec::new(),
+            candidate_paths: BTreeMap::new(),
             timestamp_bucket: 0,
             next_candidate_id: 1,
             candidates_current: true,
@@ -120,6 +122,7 @@ pub struct Session {
     selected_text: String,
     selected_code: String,
     selection_history: Vec<PartialSelection>,
+    candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
     timestamp_bucket: i64,
     next_candidate_id: u32,
     candidates_current: bool,
@@ -132,6 +135,8 @@ struct PartialSelection {
     code: String,
     source: CandidateSource,
     candidate_id: u32,
+    token_path: Vec<LearningToken>,
+    is_correction: bool,
 }
 
 impl Session {
@@ -189,8 +194,13 @@ impl Session {
             return Ok(None);
         }
         let code = self.input.as_string();
-        let (segments, candidates, next_candidate_id) = if code.is_empty() {
-            (Vec::new(), Vec::new(), self.next_candidate_id)
+        let (segments, candidates, next_candidate_id, candidate_paths) = if code.is_empty() {
+            (
+                Vec::new(),
+                Vec::new(),
+                self.next_candidate_id,
+                BTreeMap::new(),
+            )
         } else {
             let canonical_code = self.profile.canonicalize_code(&code);
             let Some(segments) = yivacy_model::best_segments_cancellable(
@@ -201,16 +211,18 @@ impl Session {
             else {
                 return Ok(None);
             };
-            let Some((candidates, next_candidate_id)) = self.rank_candidates_inner(
-                &code,
-                self.timestamp_bucket,
-                self.next_candidate_id,
-                Some(cancellation),
-            )?
+            let Some((candidates, next_candidate_id, candidate_paths)) = self
+                .rank_candidates_inner(
+                    &code,
+                    self.timestamp_bucket,
+                    self.next_candidate_id,
+                    &self.selection_history,
+                    Some(cancellation),
+                )?
             else {
                 return Ok(None);
             };
-            (segments, candidates, next_candidate_id)
+            (segments, candidates, next_candidate_id, candidate_paths)
         };
         if cancellation.load(AtomicOrdering::Acquire) {
             return Ok(None);
@@ -233,6 +245,7 @@ impl Session {
             None,
         );
         self.next_candidate_id = next_candidate_id;
+        self.candidate_paths = candidate_paths;
         self.candidates_current = true;
         self.snapshot = snapshot.clone();
         Ok(Some(HandleResult {
@@ -259,6 +272,7 @@ impl Session {
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let mut committed_is_correction = false;
+        let mut learning_token_path = Vec::new();
         let code_before_action = format!("{}{}", selected_code, draft_input.as_string());
         let mut timestamp_bucket = self.timestamp_bucket;
 
@@ -314,6 +328,22 @@ impl Session {
                 if let Some(selected) = selected {
                     committed_is_correction =
                         has_annotation(selected.annotation.as_deref(), CORRECTION_ANNOTATION);
+                    committed_is_correction |= selection_history
+                        .iter()
+                        .any(|selection| selection.is_correction);
+                    if !committed_is_correction {
+                        learning_token_path.extend(
+                            selection_history
+                                .iter()
+                                .flat_map(|selection| selection.token_path.clone()),
+                        );
+                        learning_token_path.extend(
+                            self.candidate_paths
+                                .get(&selected.id)
+                                .cloned()
+                                .unwrap_or_else(|| candidate_learning_path(selected)),
+                        );
+                    }
                     committed = Some(CommitResult {
                         text: format!("{}{}", selected_text, selected.text),
                         source: selected.source,
@@ -321,6 +351,16 @@ impl Session {
                     });
                 } else if input_code.is_empty() {
                     let last_selection = selection_history.last();
+                    committed_is_correction = selection_history
+                        .iter()
+                        .any(|selection| selection.is_correction);
+                    if !committed_is_correction {
+                        learning_token_path.extend(
+                            selection_history
+                                .iter()
+                                .flat_map(|selection| selection.token_path.clone()),
+                        );
+                    }
                     committed = Some(CommitResult {
                         text: selected_text.clone(),
                         source: last_selection
@@ -365,27 +405,41 @@ impl Session {
         let code = draft_input.as_string();
         let canonical_code = self.profile.canonicalize_code(&code);
         let composing = !code.is_empty() || !selected_text.is_empty();
-        let (segments, candidates, candidates_current) = if !composing {
-            (Vec::new(), Vec::new(), true)
+        let (segments, candidates, candidates_current, candidate_paths) = if !composing {
+            (Vec::new(), Vec::new(), true, BTreeMap::new())
         } else if !refresh_candidates {
             // Edits arrive on the foreground key path. Keep that path bounded:
             // both segmentation and candidate ranking run once the input has
             // settled in `refresh_candidates`.
-            (Vec::new(), self.snapshot.candidates.clone(), false)
+            (
+                Vec::new(),
+                self.snapshot.candidates.clone(),
+                false,
+                self.candidate_paths.clone(),
+            )
         } else if code.is_empty() {
-            (Vec::new(), Vec::new(), true)
+            (Vec::new(), Vec::new(), true, BTreeMap::new())
         } else if code == self.input.as_string()
             && selected_text == self.selected_text
             && self.candidates_current
         {
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
-            (segments, self.snapshot.candidates.clone(), true)
+            (
+                segments,
+                self.snapshot.candidates.clone(),
+                true,
+                self.candidate_paths.clone(),
+            )
         } else {
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
-            let (candidates, next_id) =
-                self.rank_candidates(&code, timestamp_bucket, next_candidate_id)?;
+            let (candidates, next_id, candidate_paths) = self.rank_candidates(
+                &code,
+                timestamp_bucket,
+                next_candidate_id,
+                &selection_history,
+            )?;
             next_candidate_id = next_id;
-            (segments, candidates, true)
+            (segments, candidates, true, candidate_paths)
         };
         let status = if !composing {
             SnapshotStatus::Idle
@@ -410,15 +464,17 @@ impl Session {
         self.timestamp_bucket = timestamp_bucket;
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = candidates_current;
+        self.candidate_paths = candidate_paths;
         self.snapshot = snapshot.clone();
 
         if !committed_is_correction {
             if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
-                let _ = sink.record(LearningEvent::from_commit(
+                let _ = sink.record(LearningEvent::from_commit_with_tokens(
                     &self.profile.id,
                     code_before_action,
                     commit,
                     timestamp_bucket,
+                    learning_token_path,
                 ));
             }
         }
@@ -434,9 +490,16 @@ impl Session {
         code: &str,
         timestamp_bucket: i64,
         next_candidate_id: u32,
-    ) -> Result<(Vec<Candidate>, u32), YivacyError> {
-        self.rank_candidates_inner(code, timestamp_bucket, next_candidate_id, None)?
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+        prior_selections: &[PartialSelection],
+    ) -> Result<(Vec<Candidate>, u32, BTreeMap<u32, Vec<LearningToken>>), YivacyError> {
+        self.rank_candidates_inner(
+            code,
+            timestamp_bucket,
+            next_candidate_id,
+            prior_selections,
+            None,
+        )?
+        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
     fn rank_candidates_inner(
@@ -444,12 +507,18 @@ impl Session {
         code: &str,
         timestamp_bucket: i64,
         mut next_candidate_id: u32,
+        prior_selections: &[PartialSelection],
         cancellation: Option<&AtomicBool>,
-    ) -> Result<Option<(Vec<Candidate>, u32)>, YivacyError> {
+    ) -> Result<Option<(Vec<Candidate>, u32, BTreeMap<u32, Vec<LearningToken>>)>, YivacyError> {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
         let canonical_code = self.profile.canonicalize_code(code);
+        let user_context_snapshot = self
+            .learning_sink
+            .as_ref()
+            .and_then(|sink| sink.context_score_snapshot(&self.profile.id, timestamp_bucket));
+        let initial_context = selected_token_context(prior_selections);
         let legacy_code = self.profile.legacy_alias_code(&canonical_code);
         let single_final_query = !code.contains('\'')
             && self
@@ -480,25 +549,36 @@ impl Session {
                 exact_words.push(candidate);
             }
         }
-        let Some(mut sentences) = (match cancellation {
-            Some(token) => yivacy_model::beam_candidates_with_octagram_cancellable(
+        let Some(decoded_sentences) = (match cancellation {
+            Some(token) => yivacy_model::beam_candidates_with_user_context_cancellable(
                 &self.dictionary,
                 &canonical_code,
                 64,
                 MAX_CANDIDATES_PER_SNAPSHOT,
                 self.octagram_model.as_deref(),
+                &initial_context,
+                user_context_snapshot.as_deref(),
                 token,
             ),
-            None => Some(yivacy_model::beam_candidates_with_octagram(
+            None => Some(yivacy_model::beam_candidates_with_user_context(
                 &self.dictionary,
                 &canonical_code,
                 64,
                 MAX_CANDIDATES_PER_SNAPSHOT,
                 self.octagram_model.as_deref(),
+                &initial_context,
+                user_context_snapshot.as_deref(),
             )),
         }) else {
             return Ok(None);
         };
+        let mut decoded_paths = BTreeMap::<CandidatePathKey, Vec<LearningToken>>::new();
+        let mut sentences = Vec::with_capacity(decoded_sentences.len());
+        for decoded in decoded_sentences {
+            let key = candidate_path_key(&decoded.candidate);
+            decoded_paths.insert(key, decoded.token_path);
+            sentences.push(decoded.candidate);
+        }
         let Some(abbreviations) = (match cancellation {
             Some(token) => yivacy_model::abbreviation_candidates_cancellable(
                 &self.dictionary,
@@ -757,16 +837,28 @@ impl Session {
         ranked.extend(words);
         ranked.extend(exact_characters);
         ranked.extend(characters);
+        let mut candidate_paths = BTreeMap::new();
         for candidate in &mut ranked {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
             candidate.id = next_candidate_id;
+            if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+                && candidate.source == CandidateSource::Dictionary
+            {
+                let token_path = decoded_paths
+                    .get(&candidate_path_key(candidate))
+                    .cloned()
+                    .unwrap_or_else(|| candidate_learning_path(candidate));
+                if !token_path.is_empty() {
+                    candidate_paths.insert(candidate.id, token_path);
+                }
+            }
             next_candidate_id = next_candidate_id
                 .checked_add(1)
                 .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
         }
-        Ok(Some((ranked, next_candidate_id)))
+        Ok(Some((ranked, next_candidate_id, candidate_paths)))
     }
 
     fn apply_learning_bonus(
@@ -830,6 +922,17 @@ impl Session {
             .find(|candidate| candidate.id == candidate_id)
             .cloned()
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let candidate_token_path = self
+            .candidate_paths
+            .get(&candidate.id)
+            .cloned()
+            .unwrap_or_else(|| candidate_learning_path(&candidate));
+        let committed_is_correction =
+            has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+                || self
+                    .selection_history
+                    .iter()
+                    .any(|selection| selection.is_correction);
         let remaining_len = self.input.len();
         let consumed_len = usize::from(candidate.consumed_code_len);
         if consumed_len == 0
@@ -844,54 +947,79 @@ impl Session {
             .consume_prefix(consumed_len)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
         let original_code = format!("{}{}", self.selected_code, self.input.as_string());
+        let mut learning_token_path: Vec<_> = self
+            .selection_history
+            .iter()
+            .flat_map(|selection| selection.token_path.clone())
+            .collect();
+        learning_token_path.extend(candidate_token_path.clone());
         let mut next_candidate_id = self.next_candidate_id;
-        let (selected_text, selected_code, selection_history, segments, candidates, status, commit) =
-            if consumed_len == remaining_len {
-                let commit = CommitResult {
-                    text: format!("{}{}", self.selected_text, candidate.text),
-                    source: candidate.source,
-                    candidate_id: candidate.id,
-                };
-                (
-                    String::new(),
-                    String::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    SnapshotStatus::Idle,
-                    Some(commit),
-                )
-            } else {
-                if candidate.kind == CandidateKind::Sentence {
-                    return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
-                }
-                let mut selected_text = self.selected_text.clone();
-                selected_text.push_str(&candidate.text);
-                let mut selected_code = self.selected_code.clone();
-                selected_code.push_str(&consumed_code);
-                let mut selection_history = self.selection_history.clone();
-                selection_history.push(PartialSelection {
-                    text: candidate.text.clone(),
-                    code: consumed_code,
-                    source: candidate.source,
-                    candidate_id: candidate.id,
-                });
-                let suffix = draft_input.as_string();
-                let canonical_suffix = self.profile.canonicalize_code(&suffix);
-                let segments = yivacy_model::best_segments(&self.dictionary, &canonical_suffix)?;
-                let (candidates, next_id) =
-                    self.rank_candidates(&suffix, self.timestamp_bucket, next_candidate_id)?;
-                next_candidate_id = next_id;
-                (
-                    selected_text,
-                    selected_code,
-                    selection_history,
-                    segments,
-                    candidates,
-                    SnapshotStatus::CandidateVisible,
-                    None,
-                )
+        let (
+            selected_text,
+            selected_code,
+            selection_history,
+            segments,
+            candidates,
+            candidate_paths,
+            status,
+            commit,
+        ) = if consumed_len == remaining_len {
+            let commit = CommitResult {
+                text: format!("{}{}", self.selected_text, candidate.text),
+                source: candidate.source,
+                candidate_id: candidate.id,
             };
+            (
+                String::new(),
+                String::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                BTreeMap::new(),
+                SnapshotStatus::Idle,
+                Some(commit),
+            )
+        } else {
+            if candidate.kind == CandidateKind::Sentence {
+                return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+            }
+            let mut selected_text = self.selected_text.clone();
+            selected_text.push_str(&candidate.text);
+            let mut selected_code = self.selected_code.clone();
+            selected_code.push_str(&consumed_code);
+            let mut selection_history = self.selection_history.clone();
+            selection_history.push(PartialSelection {
+                text: candidate.text.clone(),
+                code: consumed_code,
+                source: candidate.source,
+                candidate_id: candidate.id,
+                token_path: candidate_token_path.clone(),
+                is_correction: has_annotation(
+                    candidate.annotation.as_deref(),
+                    CORRECTION_ANNOTATION,
+                ),
+            });
+            let suffix = draft_input.as_string();
+            let canonical_suffix = self.profile.canonicalize_code(&suffix);
+            let segments = yivacy_model::best_segments(&self.dictionary, &canonical_suffix)?;
+            let (candidates, next_id, candidate_paths) = self.rank_candidates(
+                &suffix,
+                self.timestamp_bucket,
+                next_candidate_id,
+                &selection_history,
+            )?;
+            next_candidate_id = next_id;
+            (
+                selected_text,
+                selected_code,
+                selection_history,
+                segments,
+                candidates,
+                candidate_paths,
+                SnapshotStatus::CandidateVisible,
+                None,
+            )
+        };
         let snapshot = make_snapshot(
             &selected_text,
             &draft_input,
@@ -904,18 +1032,20 @@ impl Session {
         self.selected_text = selected_text;
         self.selected_code = selected_code;
         self.selection_history = selection_history;
+        self.candidate_paths = candidate_paths;
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = true;
         self.snapshot = snapshot.clone();
 
         if let Some(commit) = &commit {
-            if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION) {
+            if !committed_is_correction {
                 if let Some(sink) = &self.learning_sink {
-                    let _ = sink.record(LearningEvent::from_commit(
+                    let _ = sink.record(LearningEvent::from_commit_with_tokens(
                         &self.profile.id,
                         original_code,
                         commit,
                         self.timestamp_bucket,
+                        learning_token_path,
                     ));
                 }
             }
@@ -992,6 +1122,42 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
     result.sort_by(candidate_order);
     result.truncate(limit);
     result
+}
+
+fn candidate_path_key(candidate: &Candidate) -> CandidatePathKey {
+    (
+        candidate.kind,
+        candidate.consumed_code_len,
+        candidate.text.clone(),
+    )
+}
+
+fn candidate_learning_path(candidate: &Candidate) -> Vec<LearningToken> {
+    if candidate.source == CandidateSource::Dictionary
+        && !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+    {
+        vec![LearningToken {
+            code: candidate.code.clone(),
+            text: candidate.text.clone(),
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken> {
+    let mut context = Vec::with_capacity(2);
+    for selection in selections.iter().rev() {
+        for token in selection.token_path.iter().rev() {
+            context.push(token.clone());
+            if context.len() == 2 {
+                context.reverse();
+                return context;
+            }
+        }
+    }
+    context.reverse();
+    context
 }
 
 fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {

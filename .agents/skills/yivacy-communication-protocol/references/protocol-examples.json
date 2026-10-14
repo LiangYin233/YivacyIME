@@ -569,7 +569,45 @@
       "channel": "engine",
       "direction": "TSF -> server",
       "message": {
-        "kind": "refresh_candidates"
+        "kind": "refresh_candidates",
+        "payload": {
+          "refresh_id": 41
+        }
+      }
+    },
+    {
+      "label": "input-interrupt",
+      "channel": "engine",
+      "direction": "TSF sideband -> server",
+      "message": {
+        "kind": "input_interrupt",
+        "payload": {
+          "client_id": "tsf-2a-1",
+          "refresh_id": 41,
+          "stroke": {
+            "virtual_key": 72,
+            "scan_code": 0,
+            "extended": false,
+            "repeat": false,
+            "caps_lock": false,
+            "unicode": "h",
+            "modifiers": 0,
+            "timestamp_ms": 12346
+          },
+          "input_mode": "chinese"
+        }
+      }
+    },
+    {
+      "label": "input-interrupt-result",
+      "channel": "engine",
+      "direction": "server -> TSF sideband",
+      "message": {
+        "kind": "input_interrupt",
+        "payload": {
+          "appends_input": true,
+          "cancellation_requested": true
+        }
       }
     },
     {

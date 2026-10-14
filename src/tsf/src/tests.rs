@@ -49,7 +49,7 @@ macro_rules! yivacy_tests {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, route_for_key, route_for_mode, virtual_key,
-            should_refresh_candidates_immediately, CandidateDebounce, CandidateNavigation,
+            CandidateDebounce, CandidateNavigation,
             CandidateVisibility, CompositionState, InputMode, KeyRoute, TsfAction, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyModifiers, KeyStrokeView, SessionView};
@@ -81,22 +81,19 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn first_letter_refreshes_immediately_once_per_new_composition() {
-            assert!(should_refresh_candidates_immediately(false, true, false));
-            assert!(!should_refresh_candidates_immediately(true, true, false));
-            assert!(!should_refresh_candidates_immediately(false, true, true));
-            assert!(!should_refresh_candidates_immediately(false, false, false));
-
-            // Once the composition ends, the next one gets the same first-letter behavior.
-            assert!(should_refresh_candidates_immediately(false, true, false));
-        }
-
-        #[test]
-        fn immediate_first_letter_refresh_leaves_later_edits_debounced() {
+        fn first_and_followup_input_both_wait_for_the_trailing_debounce() {
             let started = Instant::now();
             let mut debounce = CandidateDebounce::default();
-            debounce.schedule_immediately(started);
-            assert_eq!(debounce.due_deadline(started), Some(started));
+            debounce.schedule(started);
+            assert_eq!(debounce.due_deadline(started), None);
+            assert_eq!(
+                debounce.due_deadline(started + Duration::from_millis(149)),
+                None
+            );
+            assert_eq!(
+                debounce.due_deadline(started + Duration::from_millis(150)),
+                Some(started + Duration::from_millis(150))
+            );
 
             let later_edit = started + Duration::from_millis(10);
             debounce.schedule(later_edit);
@@ -627,7 +624,8 @@ macro_rules! yivacy_tests {
         use std::time::Instant;
         use yivacy_ipc::engine::{
             decode_engine_request, encode_engine_response, EngineStatus, HelloResponse,
-            StatusResponse,
+            InputInterruptRequest, InputInterruptResponse, InputMode, KeyStrokeView,
+            SessionView, StatusResponse, UpdateResponse,
         };
 
         #[test]
@@ -716,6 +714,86 @@ macro_rules! yivacy_tests {
                 ),
                 Err(EngineClientError::Contract(_))
             ));
+        }
+
+        #[test]
+        fn sideband_interrupt_runs_while_a_refresh_owns_the_main_connection() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let server = thread::spawn(move || {
+                let mut main = accept(&server_name, true);
+                greet(&mut main);
+                assert!(matches!(
+                    read_request(&mut main),
+                    EngineRequest::RefreshCandidates { refresh_id: 9 }
+                ));
+
+                let mut sideband = accept(&server_name, false);
+                assert_eq!(
+                    read_request(&mut sideband),
+                    EngineRequest::InputInterrupt(InputInterruptRequest {
+                        client_id: "sideband-test".to_owned(),
+                        refresh_id: 9,
+                        stroke: KeyStrokeView {
+                            virtual_key: u16::from(b'A'),
+                            unicode: Some('a'),
+                            ..KeyStrokeView::default()
+                        },
+                        input_mode: InputMode::Chinese,
+                    })
+                );
+                write_response(
+                    &mut sideband,
+                    &EngineResponse::InputInterrupt(InputInterruptResponse {
+                        appends_input: true,
+                        cancellation_requested: true,
+                    }),
+                );
+                write_response(
+                    &mut main,
+                    &EngineResponse::Update(UpdateResponse {
+                        view: SessionView {
+                            composing: true,
+                            preedit_utf16: "shu".encode_utf16().collect(),
+                            cursor_utf16: 3,
+                            commit_utf16: None,
+                            end_composition: false,
+                            candidates_selectable: false,
+                            candidates: Vec::new(),
+                        },
+                    }),
+                );
+            });
+
+            let client = EngineClient::start_on_pipe(
+                "sideband-test",
+                Duration::from_secs(2),
+                name,
+            )
+            .expect("start client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let handle = client.request_handle();
+            let refresh = thread::spawn(move || {
+                handle.request(&EngineRequest::RefreshCandidates { refresh_id: 9 })
+            });
+
+            let interrupted = client
+                .interrupt_input(
+                    9,
+                    KeyStrokeView {
+                        virtual_key: u16::from(b'A'),
+                        unicode: Some('a'),
+                        ..KeyStrokeView::default()
+                    },
+                    InputMode::Chinese,
+                )
+                .expect("sideband request should bypass the refresh lock");
+            assert!(interrupted.appends_input);
+            assert!(interrupted.cancellation_requested);
+            assert!(matches!(refresh.join().unwrap(), Ok(EngineResponse::Update(_))));
+
+            drop(client);
+            server.join().unwrap();
         }
 
         fn wait_for_generation(client: &EngineClient, generation: u64) -> bool {
@@ -1443,9 +1521,9 @@ macro_rules! yivacy_tests {
     (windows_tsf) => {
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;
-        use super::{
-            DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE,
-        };
+        use super::{refresh_result_is_current, ActiveRefresh, CandidateDebounce, SessionView};
+        use super::{DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE};
+        use std::time::{Duration, Instant};
         use windows::Win32::Foundation::{S_FALSE, S_OK};
 
         #[test]
@@ -1465,6 +1543,64 @@ macro_rules! yivacy_tests {
             assert!(should_skip_edit_without_composition(true, false));
             assert!(!should_skip_edit_without_composition(true, true));
             assert!(!should_skip_edit_without_composition(false, false));
+        }
+
+        #[test]
+        fn late_refresh_results_are_rejected_after_new_input_or_composition_end() {
+            let started = Instant::now();
+            let mut debounce = CandidateDebounce::default();
+            debounce.schedule(started);
+            let refresh = ActiveRefresh {
+                id: 7,
+                deadline: started + Duration::from_millis(150),
+                preedit_utf16: "shu".encode_utf16().collect(),
+            };
+            let view = SessionView {
+                composing: true,
+                preedit_utf16: "shu".encode_utf16().collect(),
+                cursor_utf16: 3,
+                commit_utf16: None,
+                end_composition: false,
+                candidates_selectable: false,
+                candidates: Vec::new(),
+            };
+            assert!(refresh_result_is_current(
+                1,
+                &refresh,
+                true,
+                1,
+                Some(&refresh),
+                &debounce,
+                Some(&view),
+            ));
+
+            let appended_view = SessionView {
+                preedit_utf16: "shua".encode_utf16().collect(),
+                cursor_utf16: 4,
+                ..view.clone()
+            };
+            assert!(!refresh_result_is_current(
+                1,
+                &refresh,
+                true,
+                1,
+                Some(&refresh),
+                &debounce,
+                Some(&appended_view),
+            ));
+            let ended_view = SessionView {
+                composing: false,
+                ..view.clone()
+            };
+            assert!(!refresh_result_is_current(
+                1,
+                &refresh,
+                true,
+                1,
+                Some(&refresh),
+                &debounce,
+                Some(&ended_view),
+            ));
         }
 
     };

@@ -2,8 +2,13 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_profile::{InputProfile, PinyinGraph};
 use yivacy_types::{ErrorCode, YivacyError};
+
+fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
+}
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -195,6 +200,28 @@ impl MemoryDictionary {
         max_states: usize,
         limit: usize,
     ) -> Vec<SpellingCodeMatch> {
+        self.codes_matching_spelling_inner(spelling, max_states, limit, None)
+            .unwrap_or_default()
+    }
+
+    /// Bounded spelling lookup that stops when candidate refresh is cancelled.
+    pub fn codes_matching_spelling_cancellable(
+        &self,
+        spelling: &str,
+        max_states: usize,
+        limit: usize,
+        cancellation: &AtomicBool,
+    ) -> Option<Vec<SpellingCodeMatch>> {
+        self.codes_matching_spelling_inner(spelling, max_states, limit, Some(cancellation))
+    }
+
+    fn codes_matching_spelling_inner(
+        &self,
+        spelling: &str,
+        max_states: usize,
+        limit: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<SpellingCodeMatch>> {
         if spelling.is_empty()
             || max_states == 0
             || limit == 0
@@ -203,7 +230,10 @@ impl MemoryDictionary {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'\'')
         {
-            return Vec::new();
+            return Some(Vec::new());
+        }
+        if is_cancelled(cancellation) {
+            return None;
         }
 
         let bytes = spelling.as_bytes();
@@ -215,6 +245,9 @@ impl MemoryDictionary {
         let mut scheduled_states = 1usize;
 
         while let Some(Reverse((omitted_letters, node_index, input_offset))) = pending.pop() {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             if best_seen
                 .get(&(node_index, input_offset))
                 .is_some_and(|best| *best < omitted_letters)
@@ -243,6 +276,9 @@ impl MemoryDictionary {
             }
 
             for (syllable, child_index) in &self.spelling_index[node_index].children {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
                 let syllable_bytes = syllable.as_bytes();
                 let first_letter = syllable_bytes[0];
                 let mut queue_match = |consumed: usize| {
@@ -294,7 +330,7 @@ impl MemoryDictionary {
                 .then_with(|| left.code.cmp(&right.code))
         });
         result.truncate(limit);
-        result
+        Some(result)
     }
 
     /// Intersects legal pinyin syllable paths with the canonical code prefix index.
@@ -309,17 +345,53 @@ impl MemoryDictionary {
         max_states_per_start: usize,
         limit: usize,
     ) -> Vec<PinyinCodeMatch> {
+        self.codes_matching_pinyin_graph_inner(graph, max_edits, max_states_per_start, limit, None)
+            .unwrap_or_default()
+    }
+
+    /// Bounded pinyin graph lookup that stops when candidate refresh is cancelled.
+    pub fn codes_matching_pinyin_graph_cancellable(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+        cancellation: &AtomicBool,
+    ) -> Option<Vec<PinyinCodeMatch>> {
+        self.codes_matching_pinyin_graph_inner(
+            graph,
+            max_edits,
+            max_states_per_start,
+            limit,
+            Some(cancellation),
+        )
+    }
+
+    fn codes_matching_pinyin_graph_inner(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<PinyinCodeMatch>> {
         if self.pinyin_code_index.is_empty()
             || graph.input_len() == 0
             || max_edits > 2
             || max_states_per_start == 0
             || limit == 0
         {
-            return Vec::new();
+            return Some(Vec::new());
+        }
+        if is_cancelled(cancellation) {
+            return None;
         }
 
         let mut matches = BTreeMap::<(usize, usize, String), u8>::new();
         for start in 0..graph.input_len() {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let mut pending = BinaryHeap::new();
             pending.push(Reverse((0u8, start, 0usize)));
             let mut best_seen = BTreeMap::from([((start, 0usize), 0u8)]);
@@ -327,6 +399,9 @@ impl MemoryDictionary {
             let mut visited = 0usize;
 
             while let Some(Reverse((edits, position, node_index))) = pending.pop() {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
                 if best_seen
                     .get(&(position, node_index))
                     .is_some_and(|best| *best < edits)
@@ -339,6 +414,9 @@ impl MemoryDictionary {
                 visited += 1;
 
                 for edge in graph.edges_from(position) {
+                    if is_cancelled(cancellation) {
+                        return None;
+                    }
                     let next_edits = edits.saturating_add(edge.correction_edits);
                     if next_edits > max_edits {
                         continue;
@@ -358,6 +436,9 @@ impl MemoryDictionary {
                     let mut next_node = node_index;
                     let mut matched = true;
                     for byte in syllable.bytes() {
+                        if is_cancelled(cancellation) {
+                            return None;
+                        }
                         let Some(child) = self.pinyin_code_index[next_node]
                             .children
                             .get(&byte)
@@ -407,7 +488,7 @@ impl MemoryDictionary {
                 .then_with(|| left.code.cmp(&right.code))
         });
         result.truncate(limit);
-        result
+        Some(result)
     }
 
     /// Returns all normalized codes in deterministic byte order for model

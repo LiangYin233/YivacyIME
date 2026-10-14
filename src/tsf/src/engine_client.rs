@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, error_code, EngineRequest, EngineResponse,
-    HelloRequest, ENGINE_PIPE_NAME,
+    HelloRequest, InputInterruptRequest, InputInterruptResponse, InputMode, KeyStrokeView,
+    ENGINE_PIPE_NAME,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 
@@ -33,6 +34,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_STEP: Duration = Duration::from_millis(5);
 /// Budget for the idle liveness probe.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(150);
+/// Bounded foreground budget for a sideband refresh interrupt.
+const INTERRUPT_TIMEOUT: Duration = Duration::from_millis(100);
 /// Connection polls between two liveness probes.
 const POLLS_PER_PROBE: u32 = 8;
 
@@ -83,6 +86,7 @@ struct Shared {
     pipe_name: String,
     client_id: String,
     connection: Mutex<Option<Connection>>,
+    interrupt_connection: Mutex<Option<Connection>>,
     /// Lets health checks return promptly even while a request or probe owns the pipe.
     connected: AtomicBool,
     generation: AtomicU64,
@@ -95,6 +99,13 @@ struct Shared {
 pub struct EngineClient {
     shared: Arc<Shared>,
     worker: Option<thread::JoinHandle<()>>,
+    request_timeout: Duration,
+}
+
+/// Cloneable request handle for candidate refresh worker threads.
+#[derive(Clone)]
+pub struct EngineRequestHandle {
+    shared: Arc<Shared>,
     request_timeout: Duration,
 }
 
@@ -127,6 +138,7 @@ impl EngineClient {
             pipe_name,
             client_id: client_id.into(),
             connection: Mutex::new(None),
+            interrupt_connection: Mutex::new(None),
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             stop: AtomicBool::new(false),
@@ -176,6 +188,25 @@ impl EngineClient {
         self.request_key_path(request)
     }
 
+    /// Returns a lightweight clone that can issue requests from a worker thread.
+    pub fn request_handle(&self) -> EngineRequestHandle {
+        EngineRequestHandle {
+            shared: Arc::clone(&self.shared),
+            request_timeout: self.request_timeout,
+        }
+    }
+
+    /// Sends a key classification and cancellation command over the sideband pipe.
+    pub fn interrupt_input(
+        &self,
+        refresh_id: u64,
+        stroke: KeyStrokeView,
+        input_mode: InputMode,
+    ) -> Result<InputInterruptResponse, EngineClientError> {
+        self.request_handle()
+            .interrupt_input(refresh_id, stroke, input_mode)
+    }
+
     /// Performs another bounded engine exchange needed to resolve one key,
     /// such as the first Attach or cleanup after a failed route.
     pub fn request_key_path(
@@ -190,33 +221,93 @@ impl EngineClient {
         request: &EngineRequest,
         timeout: Duration,
     ) -> Result<EngineResponse, EngineClientError> {
-        let deadline = Instant::now() + timeout;
-        let bytes = encode_engine_request(request)
-            .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
-        let mut guard = lock_until(&self.shared.connection, deadline)?;
-        let Some(connection) = guard.as_mut() else {
-            return Err(EngineClientError::NotConnected);
-        };
+        request_shared(&self.shared, request, timeout)
+    }
+}
 
-        let result = connection
+impl EngineRequestHandle {
+    /// Performs one bounded request on the shared main engine connection.
+    pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
+        request_shared(&self.shared, request, self.request_timeout)
+    }
+
+    /// Sends a key classification and cancellation command over the sideband pipe.
+    pub fn interrupt_input(
+        &self,
+        refresh_id: u64,
+        stroke: KeyStrokeView,
+        input_mode: InputMode,
+    ) -> Result<InputInterruptResponse, EngineClientError> {
+        let request = EngineRequest::InputInterrupt(InputInterruptRequest {
+            client_id: self.shared.client_id.clone(),
+            refresh_id,
+            stroke,
+            input_mode,
+        });
+        let bytes = encode_engine_request(&request)
+            .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
+        let deadline = Instant::now() + INTERRUPT_TIMEOUT;
+        let mut guard = lock_until(&self.shared.interrupt_connection, deadline)?;
+        if guard.is_none() {
+            let stream = PipeStream::connect(&self.shared.pipe_name, remaining(deadline)?)
+                .map_err(map_pipe_error)?;
+            *guard = Some(Connection { stream });
+        }
+        let result = guard
+            .as_mut()
+            .expect("interrupt connection was just opened")
             .round_trip(&bytes, deadline)
             .and_then(|frame| {
                 decode_engine_response(&frame)
                     .map_err(|error| EngineClientError::Contract(error.as_u32()))
             })
-            .and_then(|response| validate_response(request, response));
-        match result {
-            Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
-                disconnect(&self.shared, &mut guard);
-                Err(EngineClientError::Backend(error.code))
+            .and_then(|response| match response {
+                EngineResponse::InputInterrupt(result) => Ok(result),
+                EngineResponse::Error(error) => Err(EngineClientError::Backend(error.code)),
+                _ => Err(EngineClientError::Contract(
+                    yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage.as_u32(),
+                )),
+            });
+        if result.is_err() {
+            if let Some(connection) = guard.take() {
+                connection.stream.shutdown();
             }
-            Ok(response) => Ok(response),
-            Err(error) => {
-                // A failed exchange cannot be resumed: a late reply could
-                // otherwise be mistaken for the answer to the next request.
-                disconnect(&self.shared, &mut guard);
-                Err(error)
-            }
+        }
+        result
+    }
+}
+
+fn request_shared(
+    shared: &Shared,
+    request: &EngineRequest,
+    timeout: Duration,
+) -> Result<EngineResponse, EngineClientError> {
+    let deadline = Instant::now() + timeout;
+    let bytes = encode_engine_request(request)
+        .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
+    let mut guard = lock_until(&shared.connection, deadline)?;
+    let Some(connection) = guard.as_mut() else {
+        return Err(EngineClientError::NotConnected);
+    };
+
+    let result = connection
+        .round_trip(&bytes, deadline)
+        .and_then(|frame| {
+            decode_engine_response(&frame)
+                .map_err(|error| EngineClientError::Contract(error.as_u32()))
+        })
+        .and_then(|response| validate_response(request, response));
+    match result {
+        Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
+            disconnect(shared, &mut guard);
+            Err(EngineClientError::Backend(error.code))
+        }
+        Ok(response) => Ok(response),
+        Err(error) => {
+            // A failed exchange cannot be resumed: a late reply could
+            // otherwise be mistaken for the answer to the next request.
+            disconnect(shared, &mut guard);
+            Err(error)
         }
     }
 }
@@ -290,7 +381,8 @@ fn validate_response(
         (EngineRequest::Attach(_), EngineResponse::Update(_))
         | (EngineRequest::Input(_), EngineResponse::Update(_))
         | (EngineRequest::Edit(_), EngineResponse::Update(_))
-        | (EngineRequest::RefreshCandidates, EngineResponse::Update(_))
+        | (EngineRequest::RefreshCandidates { .. }, EngineResponse::Update(_))
+        | (EngineRequest::InputInterrupt(_), EngineResponse::InputInterrupt(_))
         | (EngineRequest::Detach, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })

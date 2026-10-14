@@ -202,9 +202,10 @@ pub enum CandidateSource {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CandidateKind {
-    /// Multi-character candidate covers the complete remaining input.
+    /// Multi-character candidate in the full-input sentence group.
     Sentence,
-    /// Multi-character word covers a prefix of the remaining input.
+    /// Multi-character dictionary word covering part or all of the remaining input, including
+    /// exact full-code matches.
     Word,
     /// Single-character candidate; it may cover all or part of the remaining input.
     Character,

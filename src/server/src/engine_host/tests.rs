@@ -5,7 +5,8 @@
 //! so the helpers live here once instead of in three per-module test folders.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use yivacy_engine::{
     built_in_entries, Action, Candidate, CandidateKind as EngineCandidateKind, CandidateSource,
@@ -297,7 +298,7 @@ fn edit(action: EditAction) -> EngineRequest {
 }
 
 fn refresh() -> EngineRequest {
-    EngineRequest::RefreshCandidates
+    EngineRequest::RefreshCandidates { refresh_id: 1 }
 }
 
 fn view_of(response: EngineResponse) -> SessionView {
@@ -360,6 +361,32 @@ fn edit_retains_disabled_candidates_until_current_input_refreshes() {
         "shu".encode_utf16().collect::<Vec<_>>()
     );
     assert_eq!(fresh.candidates[0].text, "书");
+}
+
+#[test]
+fn cancelled_refresh_returns_the_existing_view_as_nonselectable() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for ch in ['s', 'h', 'u'] {
+        host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch))));
+    }
+    let stale = update(host.handle(1, edit(EditAction::Key(KeyStrokeView::text('a')))));
+    assert!(!stale.candidates_selectable);
+    let cancellation = Arc::new(AtomicBool::new(true));
+
+    let cancelled = update(host.handle_with_refresh_cancellation(
+        1,
+        EngineRequest::RefreshCandidates { refresh_id: 2 },
+        Some(cancellation),
+    ));
+
+    assert_eq!(
+        cancelled.preedit_utf16,
+        "shua".encode_utf16().collect::<Vec<_>>()
+    );
+    assert_eq!(cancelled.candidates, stale.candidates);
+    assert!(!cancelled.candidates_selectable);
 }
 
 #[test]
@@ -913,7 +940,7 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
         1,
         routed_key(u16::from(b'U'), Some('u'), KeyModifiers(0), None),
     );
-    let _ = backend.handle(1, EngineRequest::RefreshCandidates);
+    let _ = backend.handle(1, refresh());
 
     let shifted = key_decision(backend.handle(
         1,
@@ -965,7 +992,7 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
         1,
         routed_key(u16::from(b'U'), Some('u'), KeyModifiers(0), None),
     );
-    let _ = backend.handle(1, EngineRequest::RefreshCandidates);
+    let _ = backend.handle(1, refresh());
     let viewport = yivacy_ipc::CandidateViewport {
         navigation_id: 4,
         page_index: 1,

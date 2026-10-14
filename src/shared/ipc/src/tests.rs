@@ -107,6 +107,21 @@ macro_rules! yivacy_tests {
             candidates[2].kind = CandidateKind::Character;
             candidates[2].text = "字".to_owned();
             assert_eq!(validate_candidates(&candidates), Ok(()));
+
+            let full_snapshot: Vec<_> = (0..MAX_CANDIDATES)
+                .map(|index| CandidateItem {
+                    id: u32::try_from(index + 1).unwrap(),
+                    ordinal: u16::try_from(index + 1).unwrap(),
+                    kind: if index < MAX_SENTENCE_CANDIDATES {
+                        CandidateKind::Sentence
+                    } else {
+                        CandidateKind::Word
+                    },
+                    text: format!("候选{index}"),
+                    annotation: None,
+                })
+                .collect();
+            assert_eq!(validate_candidates(&full_snapshot), Ok(()));
         }
 
         #[test]
@@ -251,11 +266,23 @@ macro_rules! yivacy_tests {
                 EngineRequest::Edit(EditRequest {
                     action: EditAction::Key(KeyStrokeView::text('s')),
                 }),
-                EngineRequest::RefreshCandidates,
+                EngineRequest::RefreshCandidates { refresh_id: 17 },
+                EngineRequest::InputInterrupt(InputInterruptRequest {
+                    client_id: "3f9a".to_owned(),
+                    refresh_id: 17,
+                    stroke: KeyStrokeView::text('h'),
+                    input_mode: InputMode::Chinese,
+                }),
             ] {
                 let encoded = encode_engine_request(&request).expect("deferred request encodes");
                 assert_eq!(decode_engine_request(&encoded).unwrap(), request);
             }
+            let response = EngineResponse::InputInterrupt(InputInterruptResponse {
+                appends_input: true,
+                cancellation_requested: true,
+            });
+            let encoded = encode_engine_response(&response).expect("interrupt response encodes");
+            assert_eq!(decode_engine_response(&encoded).unwrap(), response);
         }
 
         #[test]
@@ -410,6 +437,27 @@ macro_rules! yivacy_tests {
             assert!(KeyModifiers(KeyModifiers::SUPER | KeyModifiers::SHIFT).has_host_shortcut());
             assert!(!KeyModifiers(KeyModifiers::SHIFT).has_host_shortcut());
             assert!(!KeyModifiers(0x10).is_valid());
+        }
+
+        #[test]
+        fn refresh_and_interrupt_requests_validate_ids_and_client_identity() {
+            assert!(encode_engine_request(&EngineRequest::RefreshCandidates { refresh_id: 0 }).is_err());
+            for request in [
+                InputInterruptRequest {
+                    client_id: "../bad".to_owned(),
+                    refresh_id: 1,
+                    stroke: KeyStrokeView::text('a'),
+                    input_mode: InputMode::Chinese,
+                },
+                InputInterruptRequest {
+                    client_id: "client".to_owned(),
+                    refresh_id: 0,
+                    stroke: KeyStrokeView::text('a'),
+                    input_mode: InputMode::Chinese,
+                },
+            ] {
+                assert!(encode_engine_request(&EngineRequest::InputInterrupt(request)).is_err());
+            }
         }
     };
     (ui) => {

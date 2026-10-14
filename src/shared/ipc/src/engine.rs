@@ -211,6 +211,18 @@ pub struct KeyRouteRequest {
     pub context: KeyContext,
 }
 
+/// A sideband notification that one key may append to the active composition.
+///
+/// The server classifies the key with the current runtime mappings and only
+/// interrupts the matching refresh when this key inserts code.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct InputInterruptRequest {
+    pub client_id: String,
+    pub refresh_id: u64,
+    pub stroke: KeyStrokeView,
+    pub input_mode: InputMode,
+}
+
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -221,7 +233,8 @@ pub enum EngineRequest {
     Input(InputRequest),
     Edit(EditRequest),
     RouteKey(KeyRouteRequest),
-    RefreshCandidates,
+    RefreshCandidates { refresh_id: u64 },
+    InputInterrupt(InputInterruptRequest),
     Apply(RuntimeConfig),
     Status,
     Shutdown,
@@ -291,7 +304,16 @@ pub enum EngineResponse {
     },
     /// The request changed backend state without producing a session view.
     Ack,
+    /// Result of a sideband input-interrupt request.
+    InputInterrupt(InputInterruptResponse),
     Shutdown,
+}
+
+/// Whether a key appends input and whether it interrupted the named refresh.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct InputInterruptResponse {
+    pub appends_input: bool,
+    pub cancellation_requested: bool,
 }
 
 /// Whether the host key should be eaten after applying the optional engine view.
@@ -462,7 +484,24 @@ impl EngineRequest {
                 }
                 Ok(())
             }
-            Self::RefreshCandidates => Ok(()),
+            Self::RefreshCandidates { refresh_id } => {
+                if *refresh_id == 0 {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::InputInterrupt(interrupt) => {
+                if !validate_client_id(&interrupt.client_id)
+                    || interrupt.refresh_id == 0
+                    || !interrupt.stroke.modifiers.is_valid()
+                    || interrupt.stroke.virtual_key > 0xff
+                    || interrupt.stroke.scan_code > 0xff
+                {
+                    return Err(ProtocolErrorCode::InvalidEngineMessage);
+                }
+                Ok(())
+            }
             Self::Apply(config) => config.validate(),
             Self::Detach | Self::Status | Self::Shutdown => Ok(()),
         }

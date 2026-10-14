@@ -24,12 +24,15 @@ use super::notify::{ThreadNotifier, ThreadWaker};
 use super::transport::CandidateTransport;
 use language_bar::{LanguageBarItem, LanguageBarRegistration, LanguageBarState};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
 use windows::Win32::Foundation::{
@@ -168,6 +171,8 @@ struct SharedState {
     engine: RefCell<Option<EngineClient>>,
     generation: Cell<u64>,
     active_context: RefCell<Option<ContextState>>,
+    refresh_completions: Arc<Mutex<VecDeque<RefreshCompletion>>>,
+    next_refresh_id: Cell<u64>,
     candidate_visibility: Cell<CandidateVisibility>,
     debounce_waker: Cell<Option<ThreadWaker>>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
@@ -207,7 +212,41 @@ struct ContextState {
     viewport: Option<CandidateViewport>,
     navigation: CandidateNavigation,
     candidate_refresh: CandidateDebounce,
+    active_refresh: Option<ActiveRefresh>,
     composition: Rc<RefCell<CompositionSlot>>,
+}
+
+#[derive(Clone)]
+struct ActiveRefresh {
+    id: u64,
+    deadline: Instant,
+    preedit_utf16: Vec<u16>,
+}
+
+struct RefreshCompletion {
+    key: usize,
+    refresh: ActiveRefresh,
+    result: Result<EngineResponse, EngineClientError>,
+}
+
+fn refresh_result_is_current(
+    key: usize,
+    refresh: &ActiveRefresh,
+    attached: bool,
+    current_key: usize,
+    current_refresh: Option<&ActiveRefresh>,
+    debounce: &CandidateDebounce,
+    view: Option<&SessionView>,
+) -> bool {
+    attached
+        && key == current_key
+        && debounce.matches(refresh.deadline)
+        && view.is_some_and(|view| view.composing && view.preedit_utf16 == refresh.preedit_utf16)
+        && current_refresh.is_some_and(|current| {
+            current.id == refresh.id
+                && current.deadline == refresh.deadline
+                && current.preedit_utf16 == refresh.preedit_utf16
+        })
 }
 
 impl ContextState {
@@ -229,6 +268,7 @@ impl SharedState {
             .filter(|state| state.key == key)
         {
             state.candidate_refresh.cancel();
+            state.active_refresh = None;
         }
         if let Some(waker) = self.debounce_waker.get() {
             waker.cancel_debounce_timer();
@@ -552,6 +592,7 @@ impl SharedState {
             viewport: None,
             navigation: CandidateNavigation::default(),
             candidate_refresh: CandidateDebounce::default(),
+            active_refresh: None,
             composition: Rc::new(RefCell::new(CompositionSlot::default())),
         };
         self.active_context.borrow_mut().replace(state);
@@ -592,10 +633,10 @@ impl SharedState {
                 state
                     .view
                     .as_ref()
-                    .is_some_and(|previous| previous.composing),
+                    .map(|previous| (previous.composing, previous.preedit_utf16.clone())),
             )
         };
-        let (context, composition, was_composing) = prepared;
+        let (context, composition, previous_input) = prepared;
         let anchor = match edit_session::request_update(
             &context,
             self.thread_id.get(),
@@ -622,13 +663,15 @@ impl SharedState {
             bottom: anchor.bottom,
         };
         let composing = view.composing;
+        let preedit_utf16 = view.preedit_utf16.clone();
         let candidate_refresh_pending = composing && !view.candidates_selectable;
-        let refresh_immediately = super::bridge::should_refresh_candidates_immediately(
-            was_composing,
-            composing,
-            view.candidates_selectable,
-        );
         let snapshot = candidate_snapshot(&view, anchor).ok();
+        let input_changed =
+            previous_input
+                .as_ref()
+                .is_none_or(|(was_composing, previous_preedit)| {
+                    *was_composing != composing || *previous_preedit != preedit_utf16
+                });
         self.store_view(key, view);
         if let Some(state) = self
             .active_context
@@ -637,21 +680,18 @@ impl SharedState {
             .filter(|state| state.key == key)
         {
             if candidate_refresh_pending {
-                let now = Instant::now();
-                if refresh_immediately {
-                    state.candidate_refresh.schedule_immediately(now);
-                } else {
-                    state.candidate_refresh.schedule(now);
+                if input_changed {
+                    state.active_refresh = None;
                 }
+                state.candidate_refresh.schedule(Instant::now());
             } else {
                 state.candidate_refresh.cancel();
+                state.active_refresh = None;
             }
         }
         if let Some(waker) = self.debounce_waker.get() {
             if candidate_refresh_pending {
-                if refresh_immediately {
-                    waker.cancel_debounce_timer();
-                } else if !waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS) {
+                if !waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS) {
                     tsf_debug("candidate debounce timer could not be armed");
                 }
             } else {
@@ -664,9 +704,6 @@ impl SharedState {
             self.candidate_visibility.set(visibility);
             self.send_candidate_snapshot(snapshot);
         }
-        if refresh_immediately {
-            self.apply_debounced_candidate_refresh();
-        }
         true
     }
 
@@ -676,6 +713,7 @@ impl SharedState {
     /// Runs both from the key callbacks and from the wake window, so a click
     /// lands immediately instead of waiting for the next key press.
     fn apply_pending_candidate_actions(&self) {
+        self.apply_refresh_completions();
         let (actions, viewports) = {
             let transport = self.transport.borrow();
             match transport.as_ref() {
@@ -695,53 +733,152 @@ impl SharedState {
 
     fn apply_debounced_candidate_refresh(&self) {
         let now = Instant::now();
-        let target = {
-            let active = self.active_context.borrow();
-            active.as_ref().and_then(|state| {
-                let view = state.view.as_ref()?;
-                let deadline = state.candidate_refresh.due_deadline(now)?;
-                (state.attached && view.composing).then_some((state.key, deadline))
-            })
-        };
-        let Some((key, deadline)) = target else {
+        let target =
+            {
+                let active = self.active_context.borrow();
+                active.as_ref().and_then(|state| {
+                    let view = state.view.as_ref()?;
+                    let deadline = state.candidate_refresh.due_deadline(now)?;
+                    (state.attached && view.composing && state.active_refresh.is_none())
+                        .then_some((state.key, deadline, view.preedit_utf16.clone()))
+                })
+            };
+        let Some((key, deadline, preedit_utf16)) = target else {
             return;
         };
-        // Candidate ranking runs after the typing debounce and can cost more
-        // than the short foreground key-routing budget for long compositions.
-        let response = self
+        let handle = self
             .engine
             .borrow()
             .as_ref()
-            .map(|client| client.request(&EngineRequest::RefreshCandidates));
-        let Some(response) = response else {
+            .map(EngineClient::request_handle);
+        let Some(handle) = handle else {
             self.degrade_all(false);
             return;
         };
-        match response {
-            Ok(EngineResponse::Update(update)) => {
-                let still_current = self.active_context.borrow().as_ref().is_some_and(|state| {
-                    state.key == key
-                        && state.candidate_refresh.matches(deadline)
-                        && state.view.as_ref().is_some_and(|view| view.composing)
+        let refresh_id = self.next_refresh_id.get().wrapping_add(1).max(1);
+        self.next_refresh_id.set(refresh_id);
+        let refresh = ActiveRefresh {
+            id: refresh_id,
+            deadline,
+            preedit_utf16,
+        };
+        let marked = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| {
+                state.key == key
+                    && state.attached
+                    && state.candidate_refresh.matches(deadline)
+                    && state.active_refresh.is_none()
+            })
+            .is_some_and(|state| {
+                state.active_refresh = Some(refresh.clone());
+                true
+            });
+        if !marked {
+            return;
+        }
+        if let Some(waker) = self.debounce_waker.get() {
+            waker.cancel_debounce_timer();
+        }
+
+        let completions = Arc::clone(&self.refresh_completions);
+        let waker = self.debounce_waker.get();
+        let worker_refresh = refresh.clone();
+        let spawned = thread::Builder::new()
+            .name("yivacy-candidate-refresh".to_owned())
+            .spawn(move || {
+                let result = handle.request(&EngineRequest::RefreshCandidates {
+                    refresh_id: worker_refresh.id,
                 });
-                if still_current && update.view.candidates_selectable {
-                    let _ = self.apply_view(key, update.view);
-                } else if still_current {
-                    tsf_debug("candidate refresh response did not make candidates selectable");
-                    self.degrade_all(false);
+                if let Ok(mut queue) = completions.lock() {
+                    queue.push_back(RefreshCompletion {
+                        key,
+                        refresh: worker_refresh,
+                        result,
+                    });
+                }
+                if let Some(waker) = waker {
+                    let _ = waker.wake();
+                }
+            });
+        if let Err(error) = spawned {
+            tsf_debug(&format!(
+                "candidate refresh worker failed to start: {error}"
+            ));
+            if let Some(state) = self
+                .active_context
+                .borrow_mut()
+                .as_mut()
+                .filter(|state| state.key == key)
+            {
+                if state
+                    .active_refresh
+                    .as_ref()
+                    .is_some_and(|active| active.id == refresh_id)
+                {
+                    state.active_refresh = None;
                 }
             }
-            Ok(EngineResponse::Error(error)) => {
-                tsf_debug(&format!("candidate refresh rejected ({})", error.code));
-                self.degrade_all(false);
+            if let Some(waker) = self.debounce_waker.get() {
+                let _ = waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS);
             }
-            Ok(_) => {
-                tsf_debug("candidate refresh returned an unexpected response");
-                self.degrade_all(false);
+        }
+    }
+
+    fn apply_refresh_completions(&self) {
+        let completions = self
+            .refresh_completions
+            .lock()
+            .map(|mut queue| queue.drain(..).collect::<Vec<_>>())
+            .unwrap_or_default();
+        for completion in completions {
+            let current = self.active_context.borrow().as_ref().is_some_and(|state| {
+                refresh_result_is_current(
+                    completion.key,
+                    &completion.refresh,
+                    state.attached,
+                    state.key,
+                    state.active_refresh.as_ref(),
+                    &state.candidate_refresh,
+                    state.view.as_ref(),
+                )
+            });
+            if !current {
+                continue;
             }
-            Err(error) => {
-                tsf_debug(&format!("candidate refresh failed: {error}"));
-                self.degrade_all(false);
+            if let Some(state) = self
+                .active_context
+                .borrow_mut()
+                .as_mut()
+                .filter(|state| state.key == completion.key)
+            {
+                state.active_refresh = None;
+                state.candidate_refresh.cancel();
+            }
+            if let Some(waker) = self.debounce_waker.get() {
+                waker.cancel_debounce_timer();
+            }
+            match completion.result {
+                Ok(EngineResponse::Update(update)) if update.view.candidates_selectable => {
+                    let _ = self.apply_view(completion.key, update.view);
+                }
+                Ok(EngineResponse::Update(_)) => {
+                    tsf_debug("current candidate refresh returned a nonselectable view");
+                }
+                Ok(EngineResponse::Error(error)) => {
+                    tsf_debug(&format!("candidate refresh rejected ({})", error.code));
+                    self.degrade_all(false);
+                }
+                Ok(_) => {
+                    tsf_debug("candidate refresh returned an unexpected response");
+                    self.degrade_all(false);
+                }
+                Err(error) => {
+                    tsf_debug(&format!("candidate refresh failed: {error}"));
+                    self.degrade_all(false);
+                }
             }
         }
     }
@@ -813,22 +950,63 @@ impl SharedState {
                 }
             })
             .unwrap_or((None, false));
+        let input_mode = match self.mode.mode() {
+            InputMode::Chinese => IpcInputMode::Chinese,
+            InputMode::English => IpcInputMode::English,
+        };
+        let stroke = KeyStrokeView {
+            virtual_key: event.virtual_key,
+            scan_code: event.scan_code,
+            extended: event.extended,
+            repeat: event.repeat,
+            caps_lock: event.caps_lock,
+            unicode: event.unicode,
+            modifiers: event.modifiers,
+            timestamp_ms: event.timestamp_ms,
+        };
+        let active_refresh_id = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .and_then(|state| state.active_refresh.as_ref().map(|refresh| refresh.id));
+        if let Some(refresh_id) = active_refresh_id {
+            let interrupt = self
+                .engine
+                .borrow()
+                .as_ref()
+                .map(|client| client.interrupt_input(refresh_id, stroke, input_mode));
+            match interrupt {
+                Some(Ok(response)) if response.appends_input => {
+                    if let Some(state) = self
+                        .active_context
+                        .borrow_mut()
+                        .as_mut()
+                        .filter(|state| state.key == key)
+                    {
+                        if state
+                            .active_refresh
+                            .as_ref()
+                            .is_some_and(|refresh| refresh.id == refresh_id)
+                        {
+                            state.active_refresh = None;
+                            state.candidate_refresh.cancel();
+                        }
+                    }
+                    if let Some(waker) = self.debounce_waker.get() {
+                        waker.cancel_debounce_timer();
+                    }
+                }
+                Some(Err(_)) => {
+                    tsf_debug("input interrupt request failed; stale refresh will be discarded after routing");
+                }
+                _ => {}
+            }
+        }
         let request = EngineRequest::RouteKey(KeyRouteRequest {
-            stroke: KeyStrokeView {
-                virtual_key: event.virtual_key,
-                scan_code: event.scan_code,
-                extended: event.extended,
-                repeat: event.repeat,
-                caps_lock: event.caps_lock,
-                unicode: event.unicode,
-                modifiers: event.modifiers,
-                timestamp_ms: event.timestamp_ms,
-            },
+            stroke,
             context: KeyContext {
-                input_mode: match self.mode.mode() {
-                    InputMode::Chinese => IpcInputMode::Chinese,
-                    InputMode::English => IpcInputMode::English,
-                },
+                input_mode,
                 viewport,
                 navigation_pending,
             },
@@ -957,6 +1135,15 @@ impl SharedState {
     /// a second edit session. Those actions stay queued for the next drain.
     fn apply_woken_candidate_actions(&self) {
         if self.busy.replace(true) {
+            let has_refresh_completion = self
+                .refresh_completions
+                .lock()
+                .is_ok_and(|queue| !queue.is_empty());
+            if has_refresh_completion {
+                if let Some(waker) = self.debounce_waker.get() {
+                    let _ = waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS);
+                }
+            }
             return;
         }
         let _busy = CallbackGuard(&self.busy);

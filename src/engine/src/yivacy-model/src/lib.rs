@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{btree_map::Entry, BTreeMap};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use yivacy_dict::MemoryDictionary;
 use yivacy_profile::{InputProfile, PinyinGraph};
@@ -20,7 +21,7 @@ pub const MAX_PREFIX_ENTRIES: usize = 16;
 pub const MAX_PREFIX_CODES: usize = 64;
 /// Hard limit for one visible candidate snapshot.
 pub const MAX_CANDIDATES: usize = 64;
-/// Maximum number of complete-input candidates shown before partial choices.
+/// Maximum number of full-input candidates retained in the sentence group.
 pub const MAX_SENTENCE_CANDIDATES: usize = 3;
 /// Maximum number of leading word choices retained in a candidate snapshot.
 pub const MAX_WORD_CANDIDATES: usize = 32;
@@ -43,6 +44,10 @@ pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
 pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 = 1 << 18;
 /// Penalty for adding another word boundary in an unmodeled sentence path.
 const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = 131_072;
+
+fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
+}
 const MAX_PINYIN_GRAPH_STATES_PER_START: usize = 4_096;
 const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
 
@@ -131,13 +136,17 @@ pub struct SegmentEdge {
 /// Converts one code query to immutable, deterministically sorted candidates.
 pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize) -> Vec<Candidate> {
     dictionary
-        .lookup(code, limit.min(MAX_EDGE_ENTRIES))
+        .lookup(code, limit.min(MAX_CANDIDATES))
         .iter()
         .enumerate()
         .map(|(index, entry)| Candidate {
             id: (index as u32).saturating_add(1),
             text: entry.text.clone(),
-            kind: full_span_candidate_kind(&entry.text),
+            kind: if entry.text.chars().count() == 1 {
+                CandidateKind::Character
+            } else {
+                CandidateKind::Word
+            },
             consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
             code: entry.code.clone(),
             source: CandidateSource::Dictionary,
@@ -153,9 +162,31 @@ pub fn abbreviation_candidates(
     abbreviation: &str,
     limit: usize,
 ) -> Vec<Candidate> {
+    abbreviation_candidates_inner(dictionary, abbreviation, limit, None).unwrap_or_default()
+}
+
+/// Cancellable variant of [`abbreviation_candidates`].
+pub fn abbreviation_candidates_cancellable(
+    dictionary: &MemoryDictionary,
+    abbreviation: &str,
+    limit: usize,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    abbreviation_candidates_inner(dictionary, abbreviation, limit, Some(cancellation))
+}
+
+fn abbreviation_candidates_inner(
+    dictionary: &MemoryDictionary,
+    abbreviation: &str,
+    limit: usize,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
     let limit = limit.min(MAX_PREFIX_ENTRIES);
     if abbreviation.is_empty() || limit == 0 {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
     let mut candidates = Vec::new();
     if abbreviation.chars().count() == 1 {
@@ -164,9 +195,15 @@ pub fn abbreviation_candidates(
                 .single_syllable_codes_for_initial(initial)
                 .take(MAX_ABBREVIATION_CODES)
             {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
                 let omitted = i32::try_from(code.len().saturating_sub(1)).unwrap_or(i32::MAX);
                 let spelling_penalty = omitted.saturating_mul(SPELLING_OMISSION_PENALTY_Q16);
                 for entry in dictionary.lookup(code, MAX_EDGE_ENTRIES) {
+                    if is_cancelled(cancellation) {
+                        return None;
+                    }
                     if entry.text.chars().count() != 1 {
                         continue;
                     }
@@ -190,14 +227,32 @@ pub fn abbreviation_candidates(
             }
         }
     }
-    for spelling_match in dictionary.codes_matching_spelling(
-        abbreviation,
-        MAX_SPELLING_STATES,
-        MAX_ABBREVIATION_CODES,
-    ) {
+    let spelling_matches = match cancellation {
+        Some(token) => dictionary.codes_matching_spelling_cancellable(
+            abbreviation,
+            MAX_SPELLING_STATES,
+            MAX_ABBREVIATION_CODES,
+            token,
+        )?,
+        None => dictionary.codes_matching_spelling(
+            abbreviation,
+            MAX_SPELLING_STATES,
+            MAX_ABBREVIATION_CODES,
+        ),
+    };
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    for spelling_match in spelling_matches {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let omitted = i32::try_from(spelling_match.omitted_letters).unwrap_or(i32::MAX);
         let spelling_penalty = omitted.saturating_mul(SPELLING_OMISSION_PENALTY_Q16);
         for entry in dictionary.lookup(&spelling_match.code, MAX_EDGE_ENTRIES) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             if abbreviation.chars().count() == 1 && entry.text.chars().count() != 1 {
                 continue;
             }
@@ -219,7 +274,7 @@ pub fn abbreviation_candidates(
         }
     }
     candidates.sort_by(candidate_order);
-    candidates
+    Some(candidates)
 }
 
 /// Recalls dictionary entries whose complete code begins with an unfinished input.
@@ -230,9 +285,31 @@ pub fn prefix_candidates(
     code: &str,
     limit: usize,
 ) -> Vec<Candidate> {
+    prefix_candidates_inner(dictionary, code, limit, None).unwrap_or_default()
+}
+
+/// Cancellable variant of [`prefix_candidates`].
+pub fn prefix_candidates_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    limit: usize,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    prefix_candidates_inner(dictionary, code, limit, Some(cancellation))
+}
+
+fn prefix_candidates_inner(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    limit: usize,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
     let limit = limit.min(MAX_PREFIX_ENTRIES);
     if code.is_empty() || limit == 0 {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
 
     let mut candidates = Vec::new();
@@ -251,7 +328,13 @@ pub fn prefix_candidates(
             .collect::<Vec<_>>()
     };
     for full_code in &full_codes {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         for entry in dictionary.lookup(full_code, MAX_EDGE_ENTRIES) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             if single_initial && entry.text.chars().count() != 1 {
                 continue;
             }
@@ -272,7 +355,7 @@ pub fn prefix_candidates(
         }
     }
     candidates.sort_by(candidate_order);
-    candidates
+    Some(candidates)
 }
 
 /// Returns dictionary entries that can consume one leading word or character.
@@ -286,8 +369,32 @@ pub fn prefix_unit_candidates(
     kind: CandidateKind,
     limit: usize,
 ) -> Vec<Candidate> {
+    prefix_unit_candidates_inner(dictionary, code, kind, limit, None).unwrap_or_default()
+}
+
+/// Cancellable variant of [`prefix_unit_candidates`].
+pub fn prefix_unit_candidates_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    kind: CandidateKind,
+    limit: usize,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    prefix_unit_candidates_inner(dictionary, code, kind, limit, Some(cancellation))
+}
+
+fn prefix_unit_candidates_inner(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    kind: CandidateKind,
+    limit: usize,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
     if code.is_empty() || limit == 0 || kind == CandidateKind::Sentence {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
     let code_len = code.chars().count();
     let limit = match kind {
@@ -296,12 +403,19 @@ pub fn prefix_unit_candidates(
         CandidateKind::Character => limit.min(MAX_CHARACTER_CANDIDATES),
     };
     let mut by_identity = BTreeMap::<(String, u16), Candidate>::new();
-    for edge in segment_edges(dictionary, code)
+    let edges = segment_edges_inner(dictionary, code, cancellation)?;
+    for edge in edges
         .into_iter()
         .filter(|edge| edge.start == 0 && edge.end < code_len && edge.kind == SegmentKind::Exact)
     {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let consumed_code_len = u16::try_from(edge.end).unwrap_or(u16::MAX);
         for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let text_len = entry.text.chars().count();
             let matches_kind = match kind {
                 CandidateKind::Word => text_len > 1,
@@ -341,22 +455,48 @@ pub fn prefix_unit_candidates(
             .then_with(|| left.consumed_code_len.cmp(&right.consumed_code_len))
     });
     candidates.truncate(limit);
-    candidates
+    Some(candidates)
 }
 
 /// Generates exact, final-partial, and raw edges with a deterministic cap.
 /// Dictionary keys are used as the profile's compact syllable trie for now; the
 /// scan remains bounded in retained memory and never guesses polyphone readings.
 pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEdge> {
+    segment_edges_inner(dictionary, code, None).unwrap_or_default()
+}
+
+/// Returns segmentation edges unless cancellation is requested while scanning.
+pub fn segment_edges_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    cancellation: &AtomicBool,
+) -> Option<Vec<SegmentEdge>> {
+    segment_edges_inner(dictionary, code, Some(cancellation))
+}
+
+fn segment_edges_inner(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<SegmentEdge>> {
     if code.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
     let chars: Vec<char> = code.chars().collect();
     let mut edges = Vec::new();
     for start in 0..chars.len() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let mut has_exact_tail = false;
         let mut key = String::with_capacity(chars.len() - start);
         for end in (start + 1)..=chars.len() {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             key.push(chars[end - 1]);
             let exact = !dictionary.lookup(&key, 1).is_empty();
             if !exact && dictionary.codes_with_prefix(&key).next().is_none() {
@@ -405,7 +545,10 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
         });
     }
     if code.contains('\'') {
-        edges.extend(pinyin_code_edges(dictionary, code, 0));
+        edges.extend(pinyin_code_edges(dictionary, code, 0, cancellation)?);
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
     edges.sort_by(edge_order);
     let mut raw_edges = Vec::new();
@@ -422,33 +565,51 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
     ranked_edges.truncate(MAX_SEGMENT_EDGES);
-    ranked_edges
+    Some(ranked_edges)
 }
 
 fn pinyin_code_edges(
     dictionary: &MemoryDictionary,
     code: &str,
     max_correction_edits: u8,
-) -> Vec<SegmentEdge> {
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<SegmentEdge>> {
+    if is_cancelled(cancellation) {
+        return None;
+    }
     let graph = PinyinGraph::new(&InputProfile::pinyin(), code, max_correction_edits);
-    dictionary
-        .codes_matching_pinyin_graph(
+    let matches = match cancellation {
+        Some(token) => dictionary.codes_matching_pinyin_graph_cancellable(
             &graph,
             max_correction_edits,
             MAX_PINYIN_GRAPH_STATES_PER_START,
             MAX_PINYIN_CODE_MATCHES,
-        )
-        .into_iter()
-        .map(|matched| SegmentEdge {
-            start: matched.start,
-            end: matched.end,
-            code: matched.code,
-            kind: SegmentKind::Exact,
-            penalty_q16: i32::from(matched.correction_edits)
-                .saturating_mul(CORRECTION_EDIT_PENALTY_Q16),
-            correction_edits: matched.correction_edits,
-        })
-        .collect()
+            token,
+        )?,
+        None => dictionary.codes_matching_pinyin_graph(
+            &graph,
+            max_correction_edits,
+            MAX_PINYIN_GRAPH_STATES_PER_START,
+            MAX_PINYIN_CODE_MATCHES,
+        ),
+    };
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    Some(
+        matches
+            .into_iter()
+            .map(|matched| SegmentEdge {
+                start: matched.start,
+                end: matched.end,
+                code: matched.code,
+                kind: SegmentKind::Exact,
+                penalty_q16: i32::from(matched.correction_edits)
+                    .saturating_mul(CORRECTION_EDIT_PENALTY_Q16),
+                correction_edits: matched.correction_edits,
+            })
+            .collect(),
+    )
 }
 
 /// Chooses one stable full-coverage view of the DAG for a snapshot.
@@ -456,11 +617,34 @@ pub fn best_segments(
     dictionary: &MemoryDictionary,
     code: &str,
 ) -> Result<Vec<Segment>, YivacyError> {
+    best_segments_inner(dictionary, code, None)?
+        .ok_or_else(|| YivacyError::new(yivacy_types::ErrorCode::Internal))
+}
+
+/// Chooses segments while allowing a refresh to stop cooperatively.
+pub fn best_segments_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    cancellation: &AtomicBool,
+) -> Result<Option<Vec<Segment>>, YivacyError> {
+    best_segments_inner(dictionary, code, Some(cancellation))
+}
+
+fn best_segments_inner(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    cancellation: Option<&AtomicBool>,
+) -> Result<Option<Vec<Segment>>, YivacyError> {
     if code.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
+    }
+    if is_cancelled(cancellation) {
+        return Ok(None);
     }
     let chars: Vec<char> = code.chars().collect();
-    let edges = segment_edges(dictionary, code);
+    let Some(edges) = segment_edges_inner(dictionary, code, cancellation) else {
+        return Ok(None);
+    };
     let mut by_start = vec![Vec::new(); chars.len()];
     for edge in edges {
         if edge.start < chars.len() {
@@ -468,6 +652,9 @@ pub fn best_segments(
         }
     }
     for values in &mut by_start {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         values.sort_by(edge_order);
     }
 
@@ -482,10 +669,16 @@ pub fn best_segments(
         edge_indexes: Vec::new(),
     });
     for start in 0..chars.len() {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let Some(state) = states[start].clone() else {
             continue;
         };
         for (edge_index, edge) in by_start[start].iter().enumerate() {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
             let next = edge.end;
             if next > chars.len() {
                 continue;
@@ -511,10 +704,13 @@ pub fn best_segments(
     }
 
     let Some(state) = states[chars.len()].as_ref() else {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     };
     let mut segments = Vec::with_capacity(state.edge_indexes.len());
     for (start, edge_index) in &state.edge_indexes {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let edge = &by_start[*start][*edge_index];
         segments.push(Segment {
             start: u16::try_from(edge.start)
@@ -527,7 +723,7 @@ pub fn best_segments(
             kind: edge.kind,
         });
     }
-    Ok(segments)
+    Ok(Some(segments))
 }
 
 #[derive(Clone, Debug)]
@@ -561,7 +757,8 @@ pub fn beam_candidates_with_context(
     limit: usize,
     context: Option<&ContextModel>,
 ) -> Vec<Candidate> {
-    beam_candidates_with_models(dictionary, code, beam_width, limit, context, None)
+    beam_candidates_with_models(dictionary, code, beam_width, limit, context, None, None)
+        .unwrap_or_default()
 }
 
 /// Finds complete paths with Octagram collocation scores added during path expansion.
@@ -575,7 +772,28 @@ pub fn beam_candidates_with_octagram(
     limit: usize,
     octagram: Option<&OctagramModel>,
 ) -> Vec<Candidate> {
-    beam_candidates_with_models(dictionary, code, beam_width, limit, None, octagram)
+    beam_candidates_with_models(dictionary, code, beam_width, limit, None, octagram, None)
+        .unwrap_or_default()
+}
+
+/// Cancellable variant of [`beam_candidates_with_octagram`].
+pub fn beam_candidates_with_octagram_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    octagram: Option<&OctagramModel>,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    beam_candidates_with_models(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        None,
+        octagram,
+        Some(cancellation),
+    )
 }
 
 fn beam_candidates_with_models(
@@ -585,13 +803,20 @@ fn beam_candidates_with_models(
     limit: usize,
     context: Option<&ContextModel>,
     octagram: Option<&OctagramModel>,
-) -> Vec<Candidate> {
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
     if code.is_empty() || beam_width == 0 || limit == 0 {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
     let chars: Vec<char> = code.chars().collect();
     let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
-    for edge in segment_edges(dictionary, code) {
+    for edge in segment_edges_inner(dictionary, code, cancellation)? {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         if edge.kind == SegmentKind::Exact && edge.start < chars.len() {
             edges_by_start[edge.start].push(edge);
         }
@@ -611,13 +836,25 @@ fn beam_candidates_with_models(
         previous_word: String::new(),
     });
     for position in 0..chars.len() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         let current = std::mem::take(&mut beams[position]);
         if current.is_empty() {
             continue;
         }
         for path in current {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             for edge in &edges_by_start[position] {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
                 for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
+                    if is_cancelled(cancellation) {
+                        return None;
+                    }
                     let end = edge.end;
                     let mut text = path.text.clone();
                     text.push_str(&entry.text);
@@ -672,6 +909,9 @@ fn beam_candidates_with_models(
     complete.sort_by(path_order);
     let mut candidates = Vec::new();
     for path in complete.into_iter().take(limit.min(MAX_CANDIDATES)) {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         if candidates
             .iter()
             .any(|candidate: &Candidate| candidate.text == path.text)
@@ -690,7 +930,7 @@ fn beam_candidates_with_models(
             annotation: (path.octagram_score_q16 > 0).then(|| OCTAGRAM_ANNOTATION.to_owned()),
         });
     }
-    candidates
+    Some(candidates)
 }
 
 fn octagram_score_q16(score: f64) -> i32 {
@@ -719,32 +959,85 @@ pub fn correction_candidates_with_context(
     max_correction_edits: u8,
     context: Option<&ContextModel>,
 ) -> Vec<Candidate> {
+    correction_candidates_inner(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        max_correction_edits,
+        context,
+        None,
+    )
+    .unwrap_or_default()
+}
+
+/// Cancellable variant of [`correction_candidates_with_context`].
+pub fn correction_candidates_with_context_cancellable(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    max_correction_edits: u8,
+    context: Option<&ContextModel>,
+    cancellation: &AtomicBool,
+) -> Option<Vec<Candidate>> {
+    correction_candidates_inner(
+        dictionary,
+        code,
+        beam_width,
+        limit,
+        max_correction_edits,
+        context,
+        Some(cancellation),
+    )
+}
+
+fn correction_candidates_inner(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    beam_width: usize,
+    limit: usize,
+    max_correction_edits: u8,
+    context: Option<&ContextModel>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
     if code.is_empty()
         || beam_width == 0
         || limit == 0
         || max_correction_edits == 0
         || max_correction_edits > 2
     {
-        return Vec::new();
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
     }
 
     let chars: Vec<char> = code.chars().collect();
     let edit_levels = usize::from(max_correction_edits) + 1;
     let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
-    for edge in segment_edges(dictionary, code)
+    let exact_edges = segment_edges_inner(dictionary, code, cancellation)?;
+    let corrected_edges = pinyin_code_edges(dictionary, code, max_correction_edits, cancellation)?;
+    for edge in exact_edges
         .into_iter()
         .filter(|edge| edge.kind == SegmentKind::Exact)
         .chain(
-            pinyin_code_edges(dictionary, code, max_correction_edits)
+            corrected_edges
                 .into_iter()
                 .filter(|edge| edge.correction_edits > 0),
         )
     {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         if edge.start < chars.len() {
             edges_by_start[edge.start].push(edge);
         }
     }
     for edges in &mut edges_by_start {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         edges.sort_by(edge_order);
     }
 
@@ -760,18 +1053,33 @@ pub fn correction_candidates_with_context(
         previous_word: String::new(),
     });
     for position in 0..chars.len() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         for edits_used in 0..edit_levels {
+            if is_cancelled(cancellation) {
+                return None;
+            }
             let current = std::mem::take(&mut beams[position][edits_used]);
             if current.is_empty() {
                 continue;
             }
             for path in current {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
                 for edge in &edges_by_start[position] {
+                    if is_cancelled(cancellation) {
+                        return None;
+                    }
                     let next_edits = path.correction_edits.saturating_add(edge.correction_edits);
                     if usize::from(next_edits) >= edit_levels {
                         continue;
                     }
                     for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
+                        if is_cancelled(cancellation) {
+                            return None;
+                        }
                         let mut text = path.text.clone();
                         text.push_str(&entry.text);
                         beams[edge.end][usize::from(next_edits)].push(PartialPath {
@@ -816,6 +1124,9 @@ pub fn correction_candidates_with_context(
         .into_iter()
         .take(limit.min(MAX_CORRECTION_CANDIDATES))
     {
+        if is_cancelled(cancellation) {
+            return None;
+        }
         if candidates
             .iter()
             .any(|candidate: &Candidate| candidate.text == path.text)
@@ -834,7 +1145,7 @@ pub fn correction_candidates_with_context(
             annotation: Some("纠错".to_owned()),
         });
     }
-    candidates
+    Some(candidates)
 }
 
 fn kind_rank(kind: SegmentKind) -> u8 {

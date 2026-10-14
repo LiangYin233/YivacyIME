@@ -2,12 +2,48 @@ macro_rules! yivacy_tests {
     (model) => {
         use super::{
             abbreviation_candidates, beam_candidates, best_segments,
-            correction_candidates_with_context, exact_candidates, prefix_candidates,
-            prefix_unit_candidates, segment_edges, ContextModel, CORRECTION_EDIT_PENALTY_Q16,
-            MAX_CORRECTION_CANDIDATES,
+            beam_candidates_with_octagram_cancellable, best_segments_cancellable,
+            correction_candidates_with_context, correction_candidates_with_context_cancellable,
+            exact_candidates, prefix_candidates, prefix_unit_candidates,
+            segment_edges, segment_edges_cancellable, ContextModel,
+            CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES,
         };
+        use std::sync::atomic::AtomicBool;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{CandidateKind, SegmentKind};
+
+        #[test]
+        fn cancelled_model_search_stops_before_returning_partial_results() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("中", "zhong", 100),
+                DictionaryEntry::new("国", "guo", 90),
+            ]);
+            let cancellation = AtomicBool::new(true);
+
+            assert!(segment_edges_cancellable(&dictionary, "zhongguo", &cancellation).is_none());
+            assert!(best_segments_cancellable(&dictionary, "zhongguo", &cancellation)
+                .unwrap()
+                .is_none());
+            assert!(beam_candidates_with_octagram_cancellable(
+                &dictionary,
+                "zhongguo",
+                64,
+                64,
+                None,
+                &cancellation,
+            )
+            .is_none());
+            assert!(correction_candidates_with_context_cancellable(
+                &dictionary,
+                "zhongguo",
+                64,
+                8,
+                1,
+                None,
+                &cancellation,
+            )
+            .is_none());
+        }
 
         #[test]
         fn candidate_order_and_scores_are_independent_of_insertion_order() {
@@ -124,6 +160,19 @@ macro_rules! yivacy_tests {
             assert_eq!(candidates[0].text, "你");
             assert_eq!(candidates[0].kind, CandidateKind::Character);
             assert_eq!(candidates[0].consumed_code_len, 2);
+        }
+
+        #[test]
+        fn exact_lookup_can_return_more_than_one_edge_expansion() {
+            let dictionary = MemoryDictionary::new(
+                (0..40)
+                    .map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index)),
+            );
+            let candidates = exact_candidates(&dictionary, "shufu", 64);
+            assert_eq!(candidates.len(), 40);
+            assert!(candidates
+                .iter()
+                .all(|candidate| candidate.kind == CandidateKind::Word));
         }
 
         #[test]

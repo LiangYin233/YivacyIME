@@ -283,7 +283,50 @@ TSF 将该导航意图发给候选 UI，并等待带相同 `navigation_id` 的 v
 
 ```json
 {
-  "kind": "refresh_candidates"
+  "kind": "refresh_candidates",
+  "payload": {
+    "refresh_id": 41
+  }
+}
+```
+
+### input-interrupt — TSF sideband -> server
+
+This request uses a separate pipe connection, so the server can cancel a
+matching refresh while the main engine connection is still waiting for its
+response. The server cancels only when the key appends input under the active
+runtime mappings.
+
+```json
+{
+  "kind": "input_interrupt",
+  "payload": {
+    "client_id": "tsf-2a-1",
+    "refresh_id": 41,
+    "stroke": {
+      "virtual_key": 72,
+      "scan_code": 0,
+      "extended": false,
+      "repeat": false,
+      "caps_lock": false,
+      "unicode": "h",
+      "modifiers": 0,
+      "timestamp_ms": 12346
+    },
+    "input_mode": "chinese"
+  }
+}
+```
+
+### input-interrupt-result — server -> TSF sideband
+
+```json
+{
+  "kind": "input_interrupt",
+  "payload": {
+    "appends_input": true,
+    "cancellation_requested": true
+  }
 }
 ```
 
@@ -510,7 +553,7 @@ TSF 将该导航意图发给候选 UI，并等待带相同 `navigation_id` 的 v
 
 `\\.\pipe\YivacyIme.Ui` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
-Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列，拼句候选最多 3 项，随后是拼词和拼字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
+Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列。完整拼音码直接命中的多字词条归入“词”组，不计入拼句上限；拼句组中的全跨度多字候选（例如由多个词条组合的结果）最多 3 项，其后显示词和字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
 
 每份 Snapshot 的初始 viewport 使用 `navigation_id=0`。TSF 给导航分配递增的 `navigation_id`，viewport 回传最后应用的编号。TSF 暂存导航之后的按键，直到匹配 `navigation_id` 的报告到达；旧编号报告不能恢复旧页缓存。即使导航被页边界夹住，UI 也必须报告其编号。等待超过 500 ms 时，下一次键回调将结束组合并保留原始预编辑及暂存的输入文本。
 

@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 
 /// Maximum number of candidate rows in one snapshot.
 pub const MAX_CANDIDATES: usize = 64;
-/// Maximum number of full-span sentence candidates before partial candidates.
+/// Maximum number of full-input candidates in the sentence group, excluding exact-code words.
 pub const MAX_SENTENCE_CANDIDATES: usize = 3;
 /// Maximum UTF-8 length of one candidate text or annotation.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;

@@ -1,6 +1,10 @@
 use super::{log_level_value, LogSeverity, Logger, ServerOptions};
 use std::sync::atomic::{AtomicU64, Ordering};
+use yivacy_engine::{
+    ConfigInputMode, ConfigKeyMapping, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
+};
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
+use yivacy_ipc::engine::{InputInterruptRequest, InputMode, KeyModifiers, KeyStrokeView};
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
 
@@ -75,4 +79,98 @@ fn log_timestamp_has_millisecond_precision() {
         crate::log_timestamp::format_fields(2024, 1, 2, 3, 4, 5, 6),
         "2024-01-02 03:04:05.006"
     );
+}
+
+#[test]
+fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
+    let control = crate::server::RefreshControl::new(Vec::new());
+    let client_a_old = control.register("client-a", 41);
+    let client_a_current = control.register("client-a", 42);
+    let client_b = control.register("client-b", 41);
+
+    let stale = control.interrupt(InputInterruptRequest {
+        client_id: "client-a".to_owned(),
+        refresh_id: 41,
+        stroke: text_key('a'),
+        input_mode: InputMode::Chinese,
+    });
+    assert!(stale.appends_input);
+    assert!(!stale.cancellation_requested);
+    assert!(client_a_old.load(Ordering::Acquire));
+    assert!(!client_a_current.load(Ordering::Acquire));
+
+    let other_client = control.interrupt(InputInterruptRequest {
+        client_id: "client-b".to_owned(),
+        refresh_id: 41,
+        stroke: text_key('b'),
+        input_mode: InputMode::Chinese,
+    });
+    assert!(other_client.cancellation_requested);
+    assert!(client_b.load(Ordering::Acquire));
+
+    let current = control.interrupt(InputInterruptRequest {
+        client_id: "client-a".to_owned(),
+        refresh_id: 42,
+        stroke: text_key('c'),
+        input_mode: InputMode::Chinese,
+    });
+    assert!(current.cancellation_requested);
+    assert!(client_a_current.load(Ordering::Acquire));
+}
+
+#[test]
+fn non_appending_keys_do_not_cancel_candidate_refreshes() {
+    let control = crate::server::RefreshControl::new(Vec::new());
+    for (index, virtual_key) in [0x08, 0x2e, 0x25, 0x0d, 0x1b].into_iter().enumerate() {
+        let client_id = format!("client-{index}");
+        let token = control.register(&client_id, 1);
+        let response = control.interrupt(InputInterruptRequest {
+            client_id,
+            refresh_id: 1,
+            stroke: KeyStrokeView {
+                virtual_key,
+                modifiers: KeyModifiers(0),
+                ..KeyStrokeView::default()
+            },
+            input_mode: InputMode::Chinese,
+        });
+        assert!(!response.appends_input);
+        assert!(!response.cancellation_requested);
+        assert!(!token.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn mapped_insert_code_is_classified_as_appended_input() {
+    let control = crate::server::RefreshControl::new(vec![ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: u16::from(b'X'),
+            scan_code: None,
+            extended: None,
+            unicode: Some('x'),
+            modifiers: ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        output: ConfigKeyOutput::InsertCode {
+            text: "shu".to_owned(),
+        },
+    }]);
+    let token = control.register("client", 8);
+    let response = control.interrupt(InputInterruptRequest {
+        client_id: "client".to_owned(),
+        refresh_id: 8,
+        stroke: text_key('x'),
+        input_mode: InputMode::Chinese,
+    });
+    assert!(response.appends_input);
+    assert!(response.cancellation_requested);
+    assert!(token.load(Ordering::Acquire));
+}
+
+fn text_key(character: char) -> KeyStrokeView {
+    KeyStrokeView {
+        virtual_key: u16::from(character.to_ascii_uppercase() as u8),
+        unicode: Some(character),
+        ..KeyStrokeView::default()
+    }
 }

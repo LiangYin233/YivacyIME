@@ -34,6 +34,8 @@ impl IClassFactory_Impl for ClassFactory_Impl {
             engine: RefCell::new(None),
             generation: Cell::new(0),
             active_context: RefCell::new(None),
+            refresh_completions: Arc::new(Mutex::new(VecDeque::new())),
+            next_refresh_id: Cell::new(0),
             candidate_visibility: Cell::new(CandidateVisibility::default()),
             debounce_waker: Cell::new(None),
             thread_manager: RefCell::new(None),

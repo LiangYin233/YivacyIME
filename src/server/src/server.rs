@@ -6,9 +6,9 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -17,14 +17,103 @@ mod engine_host;
 
 use engine_host::ConnectionId;
 pub use engine_host::{Backend, BackendError, BackendOptions};
+use yivacy_engine::ConfigKeyMapping;
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, EngineRequest, EngineResponse,
+    InputInterruptRequest, InputInterruptResponse,
 };
 use yivacy_ipc::transport::{
     read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
 };
 
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub(super) struct RefreshControl {
+    active: Mutex<std::collections::HashMap<String, (u64, Arc<AtomicBool>)>>,
+    mappings: RwLock<Vec<ConfigKeyMapping>>,
+}
+
+impl RefreshControl {
+    pub(super) fn new(mappings: Vec<ConfigKeyMapping>) -> Self {
+        Self {
+            active: Mutex::new(std::collections::HashMap::new()),
+            mappings: RwLock::new(mappings),
+        }
+    }
+
+    pub(super) fn register(&self, client_id: &str, refresh_id: u64) -> Arc<AtomicBool> {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, previous)) =
+            active.insert(client_id.to_owned(), (refresh_id, Arc::clone(&token)))
+        {
+            previous.store(true, Ordering::Release);
+        }
+        token
+    }
+
+    pub(super) fn interrupt(&self, request: InputInterruptRequest) -> InputInterruptResponse {
+        let mappings = self
+            .mappings
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let appends_input = engine_host::input_appends_to_composition(
+            &mappings,
+            request.stroke,
+            request.input_mode,
+        );
+        drop(mappings);
+        let cancellation_requested = appends_input
+            && self
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&request.client_id)
+                .filter(|(refresh_id, _)| *refresh_id == request.refresh_id)
+                .is_some_and(|(_, token)| {
+                    token.store(true, Ordering::Release);
+                    true
+                });
+        InputInterruptResponse {
+            appends_input,
+            cancellation_requested,
+        }
+    }
+
+    fn finish(&self, client_id: &str, refresh_id: u64) {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if active
+            .get(client_id)
+            .is_some_and(|(current, _)| *current == refresh_id)
+        {
+            active.remove(client_id);
+        }
+    }
+
+    fn disconnect(&self, client_id: &str) {
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, token)) = active.remove(client_id) {
+            token.store(true, Ordering::Release);
+        }
+    }
+
+    fn set_mappings(&self, mappings: Vec<ConfigKeyMapping>) {
+        *self
+            .mappings
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mappings;
+    }
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct ServerOptions {
@@ -123,6 +212,7 @@ enum HostMessage {
     Request {
         connection: ConnectionId,
         request: EngineRequest,
+        refresh_cancellation: Option<Arc<AtomicBool>>,
         reply: Sender<EngineResponse>,
         shutdown_written: Option<Receiver<()>>,
     },
@@ -132,6 +222,7 @@ enum HostMessage {
 }
 
 pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError> {
+    let refresh_control = Arc::new(RefreshControl::new(backend.key_mappings().to_vec()));
     let logger = Logger::new(options.log_path, &options.log_level);
     let pipe_name = if options.pipe_name.is_empty() {
         ENGINE_PIPE_NAME.to_owned()
@@ -146,18 +237,22 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
     let (done_tx, done_rx) = mpsc::channel::<bool>();
     let host_logger = logger.clone();
+    let host_refresh_control = Arc::clone(&refresh_control);
     thread::Builder::new()
         .name("yivacy-server-host".to_owned())
         .spawn(move || {
-            let clean = run_backend(backend, host_rx, host_logger);
+            let clean = run_backend(backend, host_rx, host_logger, host_refresh_control);
             let _ = done_tx.send(clean);
         })?;
 
     let accept_tx = host_tx.clone();
     let accept_logger = logger.clone();
+    let accept_refresh_control = Arc::clone(&refresh_control);
     thread::Builder::new()
         .name("yivacy-server-pipe".to_owned())
-        .spawn(move || accept_connections(&pipe_name, accept_tx, accept_logger))?;
+        .spawn(move || {
+            accept_connections(&pipe_name, accept_tx, accept_logger, accept_refresh_control)
+        })?;
 
     match done_rx.recv() {
         Ok(true) => Ok(()),
@@ -165,7 +260,12 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     }
 }
 
-fn accept_connections(pipe_name: &str, tx: Sender<HostMessage>, logger: Logger) {
+fn accept_connections(
+    pipe_name: &str,
+    tx: Sender<HostMessage>,
+    logger: Logger,
+    refresh_control: Arc<RefreshControl>,
+) {
     let mut first_instance = true;
     let mut next_connection: ConnectionId = 1;
     loop {
@@ -185,9 +285,18 @@ fn accept_connections(pipe_name: &str, tx: Sender<HostMessage>, logger: Logger) 
         next_connection = next_connection.wrapping_add(1).max(1);
         let connection_tx = tx.clone();
         let connection_logger = logger.clone();
+        let connection_refresh_control = Arc::clone(&refresh_control);
         let _ = thread::Builder::new()
             .name("yivacy-server-pipe-client".to_owned())
-            .spawn(move || serve_connection(stream, connection, connection_tx, connection_logger));
+            .spawn(move || {
+                serve_connection(
+                    stream,
+                    connection,
+                    connection_tx,
+                    connection_logger,
+                    connection_refresh_control,
+                )
+            });
     }
 }
 
@@ -196,7 +305,9 @@ fn serve_connection(
     connection: ConnectionId,
     tx: Sender<HostMessage>,
     logger: Logger,
+    refresh_control: Arc<RefreshControl>,
 ) {
+    let mut client_id: Option<String> = None;
     loop {
         let frame = match read_frame_timeout(&mut stream, Duration::from_secs(30)) {
             Ok(Some(frame)) => frame,
@@ -222,6 +333,43 @@ fn serve_connection(
                 break;
             }
         };
+        if let EngineRequest::InputInterrupt(interrupt) = &request {
+            let response =
+                EngineResponse::InputInterrupt(refresh_control.interrupt(interrupt.clone()));
+            let payload = match encode_engine_response(&response) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    logger.log(
+                        LogSeverity::Warn,
+                        &format!(
+                            "connection {connection} interrupt response rejected ({})",
+                            error.as_u32()
+                        ),
+                    );
+                    break;
+                }
+            };
+            if let Err(error) = write_frame_timeout(&mut stream, &payload, Duration::from_secs(1)) {
+                logger.log(
+                    LogSeverity::Warn,
+                    &format!("connection {connection} interrupt response write failed ({error})"),
+                );
+                break;
+            }
+            continue;
+        }
+        let greeted_client = match &request {
+            EngineRequest::Hello(hello) => Some(hello.client_id.clone()),
+            _ => None,
+        };
+        let refresh_id = match &request {
+            EngineRequest::RefreshCandidates { refresh_id } => Some(*refresh_id),
+            _ => None,
+        };
+        let refresh_cancellation = client_id
+            .as_deref()
+            .zip(refresh_id)
+            .map(|(client_id, refresh_id)| refresh_control.register(client_id, refresh_id));
         let shutdown = matches!(request, EngineRequest::Shutdown);
         let (written_tx, written_rx) = if shutdown {
             let (tx, rx) = mpsc::channel();
@@ -234,6 +382,7 @@ fn serve_connection(
             .send(HostMessage::Request {
                 connection,
                 request,
+                refresh_cancellation,
                 reply: reply_tx,
                 shutdown_written: written_rx,
             })
@@ -251,6 +400,12 @@ fn serve_connection(
                 break;
             }
         };
+        if let Some(greeted_client) = greeted_client {
+            client_id = Some(greeted_client);
+        }
+        if let (Some(client_id), Some(refresh_id)) = (client_id.as_deref(), refresh_id) {
+            refresh_control.finish(client_id, refresh_id);
+        }
         let payload = match encode_engine_response(&response) {
             Ok(payload) => payload,
             Err(error) => {
@@ -284,10 +439,18 @@ fn serve_connection(
             break;
         }
     }
+    if let Some(client_id) = client_id.as_deref() {
+        refresh_control.disconnect(client_id);
+    }
     let _ = tx.send(HostMessage::Disconnect { connection });
 }
 
-fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) -> bool {
+fn run_backend(
+    mut backend: Backend,
+    rx: Receiver<HostMessage>,
+    logger: Logger,
+    refresh_control: Arc<RefreshControl>,
+) -> bool {
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = backend.shutdown();
@@ -305,15 +468,27 @@ fn run_backend(mut backend: Backend, rx: Receiver<HostMessage>, logger: Logger) 
             HostMessage::Request {
                 connection,
                 request,
+                refresh_cancellation,
                 reply,
                 shutdown_written,
             } => {
+                let applied_mappings = match &request {
+                    EngineRequest::Apply(config) => Some(config.key_mappings.clone()),
+                    _ => None,
+                };
                 let requested_log_level = match &request {
                     EngineRequest::Apply(config) => Some(config.log_level.clone()),
                     _ => None,
                 };
-                let response = backend.handle(connection, request);
+                let response = backend.handle_with_refresh_cancellation(
+                    connection,
+                    request,
+                    refresh_cancellation,
+                );
                 if matches!(&response, EngineResponse::Applied { .. }) {
+                    if applied_mappings.is_some() {
+                        refresh_control.set_mappings(backend.key_mappings().to_vec());
+                    }
                     if let Some(level) = requested_log_level.as_deref() {
                         logger.set_level(level);
                     }

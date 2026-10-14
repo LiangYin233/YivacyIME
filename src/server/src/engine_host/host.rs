@@ -5,6 +5,8 @@
 //! detach from that owner releases the session.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
@@ -80,7 +82,18 @@ impl EngineHost {
     }
 
     /// Applies one validated request and produces exactly one response.
+    #[cfg(test)]
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
+        self.handle_with_refresh_cancellation(connection, request, None)
+    }
+
+    /// Applies one request with an optional cooperative refresh-cancel token.
+    pub fn handle_with_refresh_cancellation(
+        &mut self,
+        connection: ConnectionId,
+        request: EngineRequest,
+        cancellation: Option<Arc<AtomicBool>>,
+    ) -> EngineResponse {
         if !matches!(request, EngineRequest::Hello(_)) && !self.has_client(connection) {
             return error(error_code::HELLO_REQUIRED);
         }
@@ -91,7 +104,10 @@ impl EngineHost {
             EngineRequest::Input(input) => self.input(connection, input),
             EngineRequest::Edit(edit) => self.edit(connection, edit),
             EngineRequest::RouteKey(route) => self.route_key(connection, route),
-            EngineRequest::RefreshCandidates => self.refresh_candidates(connection),
+            EngineRequest::RefreshCandidates { .. } => {
+                self.refresh_candidates(connection, cancellation.as_deref())
+            }
+            EngineRequest::InputInterrupt(_) => error(error_code::INVALID_INPUT),
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
@@ -259,7 +275,11 @@ impl EngineHost {
         route_builtin_key(active, &route)
     }
 
-    fn refresh_candidates(&mut self, connection: ConnectionId) -> EngineResponse {
+    fn refresh_candidates(
+        &mut self,
+        connection: ConnectionId,
+        cancellation: Option<&AtomicBool>,
+    ) -> EngineResponse {
         let Some(active) = self
             .session
             .as_mut()
@@ -267,13 +287,46 @@ impl EngineHost {
         else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
-        match active.session.refresh_candidates() {
-            Ok(result) => EngineResponse::Update(UpdateResponse {
+        let refreshed = match cancellation {
+            Some(token) => match active.session.refresh_candidates_cancellable(token) {
+                Ok(result) => result,
+                Err(failure) => return error(failure.code().as_u32()),
+            },
+            None => match active.session.refresh_candidates() {
+                Ok(result) => Some(result),
+                Err(failure) => return error(failure.code().as_u32()),
+            },
+        };
+        match refreshed {
+            Some(result) => EngineResponse::Update(UpdateResponse {
                 view: view::session_view(&result.snapshot, active.session.candidates_current()),
             }),
-            Err(failure) => error(failure.code().as_u32()),
+            None => EngineResponse::Update(UpdateResponse {
+                view: view::session_view(active.session.snapshot(), false),
+            }),
         }
     }
+}
+
+pub fn input_appends_to_composition(
+    mappings: &[ConfigKeyMapping],
+    stroke: yivacy_ipc::engine::KeyStrokeView,
+    mode: yivacy_ipc::engine::InputMode,
+) -> bool {
+    if let Some(mapping) = mappings
+        .iter()
+        .find(|mapping| key_matches(&mapping.key, stroke, mode))
+    {
+        return matches!(mapping.output, ConfigKeyOutput::InsertCode { .. });
+    }
+    if mode != yivacy_ipc::engine::InputMode::Chinese || stroke.modifiers.has_host_shortcut() {
+        return false;
+    }
+    let character = stroke
+        .unicode
+        .or_else(|| char::from_u32(u32::from(stroke.virtual_key + 32)));
+    (0x41..=0x5a).contains(&stroke.virtual_key)
+        && character.is_some_and(|character| character.is_ascii_alphabetic())
 }
 
 fn key_matches(

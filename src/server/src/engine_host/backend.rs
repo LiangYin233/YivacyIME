@@ -12,6 +12,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
@@ -150,7 +151,18 @@ impl Backend {
     /// Applies one validated request and produces exactly one response.
     ///
     /// This is the only way to change the state.
+    #[cfg(test)]
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
+        self.handle_with_refresh_cancellation(connection, request, None)
+    }
+
+    /// Handles a request with the matching candidate refresh cancellation flag.
+    pub fn handle_with_refresh_cancellation(
+        &mut self,
+        connection: ConnectionId,
+        request: EngineRequest,
+        cancellation: Option<Arc<AtomicBool>>,
+    ) -> EngineResponse {
         if !matches!(request, EngineRequest::Hello(_)) && !self.host.has_client(connection) {
             return failure(error_code::HELLO_REQUIRED);
         }
@@ -159,8 +171,15 @@ impl Backend {
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
-            other => self.host.handle(connection, other),
+            other => self
+                .host
+                .handle_with_refresh_cancellation(connection, other, cancellation),
         }
+    }
+
+    /// Returns the live key mappings for the server's out-of-queue classifier.
+    pub fn key_mappings(&self) -> &[ConfigKeyMapping] {
+        &self.options.key_mappings
     }
 
     fn apply(&mut self, config: RuntimeConfig) -> EngineResponse {

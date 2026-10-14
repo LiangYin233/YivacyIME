@@ -1,5 +1,6 @@
 use super::{append_correction_candidates, merge_candidates, Engine};
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
@@ -30,6 +31,29 @@ fn dictionary_engine() -> Engine {
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("数", "shu", 90),
     ]))
+}
+
+#[test]
+fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
+    let engine = dictionary_engine();
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "shu");
+    let before_edit_candidates = session.snapshot().candidates.clone();
+    let next_id_before_edit = session.next_candidate_id;
+    let edited = session
+        .edit(Action::Key(KeyStroke::text('a')))
+        .expect("edit should preserve the previous candidate snapshot");
+    let token = AtomicBool::new(true);
+
+    let result = session
+        .refresh_candidates_cancellable(&token)
+        .expect("cancellation is not an engine error");
+
+    assert!(result.is_none());
+    assert_eq!(session.snapshot(), &edited.snapshot);
+    assert_eq!(session.snapshot().candidates, before_edit_candidates);
+    assert_eq!(session.next_candidate_id, next_id_before_edit);
+    assert!(!session.candidates_current());
 }
 
 #[test]
@@ -456,30 +480,104 @@ fn candidate_ids_are_monotonic_across_state_updates() {
 }
 
 #[test]
-fn sentence_candidate_count_is_capped_before_partial_rows() {
-    let dictionary = MemoryDictionary::new(
-        (0..11).map(|index| DictionaryEntry::new(format!("词{index}"), "ci", index)),
-    );
+fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
+    let mut entries: Vec<_> = (0..40)
+        .map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index))
+        .collect();
+    entries.extend([
+        DictionaryEntry::new("书", "shu", 90),
+        DictionaryEntry::new("服", "fu", 80),
+    ]);
+    let dictionary = MemoryDictionary::new(entries);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session("pinyin").expect("profile should exist");
-    type_code(&mut session, "ci");
-    assert_eq!(session.snapshot().candidates.len(), 3);
-    assert!(session
-        .snapshot()
-        .candidates
+    type_code(&mut session, "shufu");
+
+    let candidates = &session.snapshot().candidates;
+    let direct_matches: Vec<_> = candidates
         .iter()
-        .all(|candidate| candidate.kind == CandidateKind::Sentence));
-    let candidate_id = session.snapshot().candidates[2].id;
+        .filter(|candidate| {
+            candidate.kind == CandidateKind::Word
+                && candidate.code == "shufu"
+                && candidate.consumed_code_len == 5
+        })
+        .collect();
+    assert_eq!(direct_matches.len(), 40);
+    assert!(candidates.len() <= 64);
+    assert!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
+            .count()
+            <= yivacy_model::MAX_SENTENCE_CANDIDATES
+    );
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.kind == CandidateKind::Sentence && candidate.text == "书服"));
+
+    let selected = direct_matches[39];
+    let selected_id = selected.id;
+    let selected_text = selected.text.clone();
     let committed = session
-        .commit_candidate(candidate_id)
-        .expect("any candidate in the full list should commit");
+        .commit_candidate(selected_id)
+        .expect("a full-code word candidate should commit");
     assert_eq!(
         committed
             .committed
             .as_ref()
             .map(|result| result.candidate_id),
-        Some(candidate_id)
+        Some(selected_id)
     );
+    assert_eq!(committed.committed.as_ref().unwrap().text, selected_text);
+}
+
+#[test]
+fn exact_full_code_matches_can_fill_the_snapshot_limit() {
+    let dictionary = MemoryDictionary::new(
+        (0..80).map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index)),
+    );
+    let engine = Engine::with_dictionary(dictionary);
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "shufu");
+
+    let candidates = &session.snapshot().candidates;
+    assert_eq!(candidates.len(), 64);
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.kind == CandidateKind::Word));
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.code == "shufu" && candidate.consumed_code_len == 5));
+}
+
+#[test]
+fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
+    let mut entries = Vec::new();
+    entries.extend(
+        (0..8).map(|index| DictionaryEntry::new(format!("左词{index}"), "shu", 100 - index)),
+    );
+    entries.extend(
+        (0..8).map(|index| DictionaryEntry::new(format!("右词{index}"), "fu", 100 - index)),
+    );
+    let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "shufu");
+
+    let candidates = &session.snapshot().candidates;
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
+            .count(),
+        yivacy_model::MAX_SENTENCE_CANDIDATES
+    );
+    assert!(candidates.len() <= 64);
+    assert!(candidates
+        .windows(2)
+        .all(|pair| pair[0].kind <= pair[1].kind));
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.kind == CandidateKind::Word));
 }
 
 #[test]
@@ -675,7 +773,7 @@ fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
 }
 
 #[test]
-fn enter_commits_the_top_complete_result_ahead_of_partial_rows() {
+fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("我们", "women", 100),
         DictionaryEntry::new("我", "wo", 90),
@@ -685,10 +783,7 @@ fn enter_commits_the_top_complete_result_ahead_of_partial_rows() {
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session("pinyin").unwrap();
     type_code(&mut session, "womenqu");
-    assert_eq!(
-        session.snapshot().candidates[0].kind,
-        CandidateKind::Sentence
-    );
+    assert_eq!(session.snapshot().candidates[0].kind, CandidateKind::Word);
     assert!(session
         .snapshot()
         .candidates
@@ -1039,7 +1134,10 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
             "candidate text should be deduplicated for {input}"
         );
         if input == "nhao" {
-            assert_eq!(candidates[0].text, "精确候选");
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.kind == CandidateKind::Word
+                    && candidate.text == "精确候选"));
             assert!(candidates
                 .iter()
                 .any(|candidate| candidate.annotation.as_deref() == Some("abbrev")));
@@ -1048,7 +1146,7 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
 }
 
 #[test]
-fn exact_full_code_ranks_above_longer_prefix_continuations() {
+fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("我去", "woqu", 10),
         DictionaryEntry::new(
@@ -1063,10 +1161,26 @@ fn exact_full_code_ranks_above_longer_prefix_continuations() {
     type_code(&mut session, "woqu");
 
     let candidates = &session.snapshot().candidates;
-    assert_eq!(candidates[0].text, "我去");
-    assert!(candidates
+    let exact = candidates
         .iter()
-        .any(|candidate| candidate.text == "我却用它来寻找光明"));
+        .find(|candidate| candidate.text == "我去")
+        .expect("the exact full-code word should remain available");
+    assert_eq!(exact.kind, CandidateKind::Word);
+    let prefix = candidates
+        .iter()
+        .find(|candidate| candidate.text == "我却用它来寻找光明")
+        .expect("the longer prefix continuation should remain available");
+    assert_eq!(prefix.kind, CandidateKind::Sentence);
+    assert!(
+        candidates
+            .iter()
+            .position(|candidate| candidate.text == "我去")
+            .unwrap()
+            > candidates
+                .iter()
+                .position(|candidate| candidate.text == "我却用它来寻找光明")
+                .unwrap()
+    );
 }
 
 #[test]

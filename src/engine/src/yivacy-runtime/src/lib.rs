@@ -1,7 +1,8 @@
 //! Portable engine/session composition loop.
 
 use std::cmp::Ordering;
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
 use yivacy_dict::{built_in_entries, MemoryDictionary};
@@ -16,6 +17,10 @@ const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
 const CORRECTION_ANNOTATION: &str = "纠错";
 const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
+
+fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
+}
 
 /// Process-shared immutable dictionary and built-in profile registry.
 #[derive(Clone)]
@@ -165,17 +170,51 @@ impl Session {
 
     /// Recomputes the candidate list for the current input.
     pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
+        let cancellation = AtomicBool::new(false);
+        self.refresh_candidates_cancellable(&cancellation)?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+    }
+
+    /// Recomputes candidates and leaves the session unchanged if cancelled.
+    ///
+    /// Cancellation is checked during segmentation, ranking, and correction.
+    /// A cancelled refresh never publishes its partial candidates or consumes
+    /// candidate identifiers.
+    pub fn refresh_candidates_cancellable(
+        &mut self,
+        cancellation: &AtomicBool,
+    ) -> Result<Option<HandleResult>, YivacyError> {
         self.ensure_owner_thread()?;
+        if cancellation.load(AtomicOrdering::Acquire) {
+            return Ok(None);
+        }
         let code = self.input.as_string();
         let (segments, candidates, next_candidate_id) = if code.is_empty() {
             (Vec::new(), Vec::new(), self.next_candidate_id)
         } else {
             let canonical_code = self.profile.canonicalize_code(&code);
-            let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
-            let (candidates, next_candidate_id) =
-                self.rank_candidates(&code, self.timestamp_bucket, self.next_candidate_id)?;
+            let Some(segments) = yivacy_model::best_segments_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                cancellation,
+            )?
+            else {
+                return Ok(None);
+            };
+            let Some((candidates, next_candidate_id)) = self.rank_candidates_inner(
+                &code,
+                self.timestamp_bucket,
+                self.next_candidate_id,
+                Some(cancellation),
+            )?
+            else {
+                return Ok(None);
+            };
             (segments, candidates, next_candidate_id)
         };
+        if cancellation.load(AtomicOrdering::Acquire) {
+            return Ok(None);
+        }
         let status = if code.is_empty() {
             if self.selected_text.is_empty() {
                 SnapshotStatus::Idle
@@ -196,10 +235,10 @@ impl Session {
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = true;
         self.snapshot = snapshot.clone();
-        Ok(HandleResult {
+        Ok(Some(HandleResult {
             snapshot,
             committed: None,
-        })
+        }))
     }
 
     /// Applies a candidate commit as one state transition.
@@ -394,8 +433,22 @@ impl Session {
         &self,
         code: &str,
         timestamp_bucket: i64,
-        mut next_candidate_id: u32,
+        next_candidate_id: u32,
     ) -> Result<(Vec<Candidate>, u32), YivacyError> {
+        self.rank_candidates_inner(code, timestamp_bucket, next_candidate_id, None)?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+    }
+
+    fn rank_candidates_inner(
+        &self,
+        code: &str,
+        timestamp_bucket: i64,
+        mut next_candidate_id: u32,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<(Vec<Candidate>, u32)>, YivacyError> {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
         let canonical_code = self.profile.canonicalize_code(code);
         let legacy_code = self.profile.legacy_alias_code(&canonical_code);
         let single_final_query = !code.contains('\'')
@@ -412,34 +465,71 @@ impl Session {
             &canonical_code,
             MAX_CANDIDATES_PER_SNAPSHOT,
         );
-        let exact_characters: Vec<_> = exact
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Character)
-            .map(|candidate| candidate.text.clone())
-            .collect();
-        let exact_phrases: Vec<_> = exact
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
-            .map(|candidate| candidate.text.clone())
-            .collect();
-        let mut sentences = exact;
-        sentences.extend(yivacy_model::beam_candidates_with_octagram(
-            &self.dictionary,
-            &canonical_code,
-            64,
-            MAX_CANDIDATES_PER_SNAPSHOT,
-            self.octagram_model.as_deref(),
-        ));
-        sentences.extend(yivacy_model::abbreviation_candidates(
-            &self.dictionary,
-            &canonical_code,
-            yivacy_model::MAX_PREFIX_ENTRIES,
-        ));
-        let mut prefixes = yivacy_model::prefix_candidates(
-            &self.dictionary,
-            &canonical_code,
-            yivacy_model::MAX_PREFIX_ENTRIES,
-        );
+        let mut direct_texts = BTreeSet::new();
+        let mut exact_words = Vec::new();
+        let mut exact_characters = Vec::new();
+        for mut candidate in exact {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
+            direct_texts.insert(candidate.text.clone());
+            if candidate.kind == CandidateKind::Character {
+                exact_characters.push(candidate);
+            } else {
+                candidate.kind = CandidateKind::Word;
+                exact_words.push(candidate);
+            }
+        }
+        let Some(mut sentences) = (match cancellation {
+            Some(token) => yivacy_model::beam_candidates_with_octagram_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                64,
+                MAX_CANDIDATES_PER_SNAPSHOT,
+                self.octagram_model.as_deref(),
+                token,
+            ),
+            None => Some(yivacy_model::beam_candidates_with_octagram(
+                &self.dictionary,
+                &canonical_code,
+                64,
+                MAX_CANDIDATES_PER_SNAPSHOT,
+                self.octagram_model.as_deref(),
+            )),
+        }) else {
+            return Ok(None);
+        };
+        let Some(abbreviations) = (match cancellation {
+            Some(token) => yivacy_model::abbreviation_candidates_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+                token,
+            ),
+            None => Some(yivacy_model::abbreviation_candidates(
+                &self.dictionary,
+                &canonical_code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+            )),
+        }) else {
+            return Ok(None);
+        };
+        sentences.extend(abbreviations);
+        let Some(mut prefixes) = (match cancellation {
+            Some(token) => yivacy_model::prefix_candidates_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+                token,
+            ),
+            None => Some(yivacy_model::prefix_candidates(
+                &self.dictionary,
+                &canonical_code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+            )),
+        }) else {
+            return Ok(None);
+        };
         let complete_code_exists = !self.dictionary.lookup(&canonical_code, 1).is_empty();
         for candidate in &mut prefixes {
             candidate.score_q16 = candidate
@@ -452,12 +542,28 @@ impl Session {
             }
         }
         if multi_syllable_query {
-            for candidate in sentences.iter_mut().chain(prefixes.iter_mut()) {
+            for candidate in exact_words
+                .iter_mut()
+                .chain(exact_characters.iter_mut())
+                .chain(sentences.iter_mut())
+                .chain(prefixes.iter_mut())
+            {
+                if is_cancelled(cancellation) {
+                    return Ok(None);
+                }
                 apply_multi_syllable_length_discount(candidate);
             }
         }
         sentences.extend(prefixes);
-        for candidate in &mut sentences {
+        sentences.retain(|candidate| !direct_texts.contains(&candidate.text));
+        for candidate in exact_words
+            .iter_mut()
+            .chain(exact_characters.iter_mut())
+            .chain(sentences.iter_mut())
+        {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
             self.apply_learning_bonus(
                 candidate,
                 code,
@@ -469,40 +575,59 @@ impl Session {
         sentences = merge_candidates(sentences, &canonical_code, MAX_CANDIDATES_PER_SNAPSHOT);
         if single_final_query {
             let has_exact_character = !exact_characters.is_empty();
-            sentences.retain(|candidate| {
-                let exact_single = candidate.kind == CandidateKind::Character
-                    && exact_characters.iter().any(|text| text == &candidate.text);
-                let exact_fallback = !has_exact_character
-                    && candidate.kind == CandidateKind::Sentence
-                    && exact_phrases.iter().any(|text| text == &candidate.text);
-                exact_single
-                    || exact_fallback
-                    || has_annotation(candidate.annotation.as_deref(), "user")
+            exact_words.retain(|candidate| {
+                !has_exact_character || has_annotation(candidate.annotation.as_deref(), "user")
             });
+            sentences.retain(|candidate| has_annotation(candidate.annotation.as_deref(), "user"));
         }
         let mut corrections = if single_final_query {
             Vec::new()
         } else {
-            yivacy_model::correction_candidates_with_context(
-                &self.dictionary,
-                &canonical_code,
-                64,
-                RESERVED_CORRECTION_CANDIDATE_SLOTS,
-                self.max_correction_edits,
-                None,
-            )
+            match cancellation {
+                Some(token) => {
+                    let Some(candidates) =
+                        yivacy_model::correction_candidates_with_context_cancellable(
+                            &self.dictionary,
+                            &canonical_code,
+                            64,
+                            RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                            self.max_correction_edits,
+                            None,
+                            token,
+                        )
+                    else {
+                        return Ok(None);
+                    };
+                    candidates
+                }
+                None => yivacy_model::correction_candidates_with_context(
+                    &self.dictionary,
+                    &canonical_code,
+                    64,
+                    RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                    self.max_correction_edits,
+                    None,
+                ),
+            }
         };
         if multi_syllable_query {
             for candidate in &mut corrections {
+                if is_cancelled(cancellation) {
+                    return Ok(None);
+                }
                 apply_multi_syllable_length_discount(candidate);
             }
         }
-        for candidate in sentences.iter_mut().chain(corrections.iter_mut()) {
+        corrections.retain(|candidate| !direct_texts.contains(&candidate.text));
+        for candidate in corrections.iter_mut() {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
             if candidate.text.chars().count() == 1 {
                 candidate.kind = CandidateKind::Character;
             }
         }
-        if sentences.is_empty() {
+        if sentences.is_empty() && exact_words.is_empty() && exact_characters.is_empty() {
             sentences.push(Candidate {
                 id: 0,
                 text: code.to_owned(),
@@ -541,34 +666,64 @@ impl Session {
             !full_span_characters
                 .iter()
                 .any(|existing| existing.text == candidate.text)
+                && !direct_texts.contains(&candidate.text)
         });
-        sentences = append_correction_candidates(
-            sentences,
-            corrections,
-            yivacy_model::MAX_SENTENCE_CANDIDATES,
-        );
+        full_span_characters.retain(|candidate| !direct_texts.contains(&candidate.text));
+        sentences.retain(|candidate| candidate.kind == CandidateKind::Sentence);
+        let direct_candidate_count = exact_words.len() + exact_characters.len();
+        let sentence_capacity = MAX_CANDIDATES_PER_SNAPSHOT
+            .saturating_sub(direct_candidate_count)
+            .min(yivacy_model::MAX_SENTENCE_CANDIDATES);
+        sentences = append_correction_candidates(sentences, corrections, sentence_capacity);
 
-        let mut words = yivacy_model::prefix_unit_candidates(
-            &self.dictionary,
-            &canonical_code,
-            CandidateKind::Word,
-            if single_final_query {
-                0
-            } else {
-                yivacy_model::MAX_WORD_CANDIDATES
-            },
-        );
-        let mut characters = yivacy_model::prefix_unit_candidates(
-            &self.dictionary,
-            &canonical_code,
-            CandidateKind::Character,
-            if single_final_query {
-                0
-            } else {
-                yivacy_model::MAX_CHARACTER_CANDIDATES
-            },
-        );
+        let word_limit = if single_final_query {
+            0
+        } else {
+            yivacy_model::MAX_WORD_CANDIDATES
+        };
+        let character_limit = if single_final_query {
+            0
+        } else {
+            yivacy_model::MAX_CHARACTER_CANDIDATES
+        };
+        let Some(mut words) = (match cancellation {
+            Some(token) => yivacy_model::prefix_unit_candidates_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                CandidateKind::Word,
+                word_limit,
+                token,
+            ),
+            None => Some(yivacy_model::prefix_unit_candidates(
+                &self.dictionary,
+                &canonical_code,
+                CandidateKind::Word,
+                word_limit,
+            )),
+        }) else {
+            return Ok(None);
+        };
+        let Some(mut characters) = (match cancellation {
+            Some(token) => yivacy_model::prefix_unit_candidates_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                CandidateKind::Character,
+                character_limit,
+                token,
+            ),
+            None => Some(yivacy_model::prefix_unit_candidates(
+                &self.dictionary,
+                &canonical_code,
+                CandidateKind::Character,
+                character_limit,
+            )),
+        }) else {
+            return Ok(None);
+        };
         for candidate in words.iter_mut().chain(characters.iter_mut()) {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
             if multi_syllable_query {
                 apply_multi_syllable_length_discount(candidate);
             }
@@ -580,26 +735,38 @@ impl Session {
                 timestamp_bucket,
             );
         }
+        words.retain(|candidate| !direct_texts.contains(&candidate.text));
+        characters.retain(|candidate| !direct_texts.contains(&candidate.text));
         words.sort_by(candidate_order);
+        exact_words.sort_by(candidate_order);
+        exact_characters.sort_by(candidate_order);
         characters.extend(full_span_characters);
         characters.extend(correction_characters);
         characters.sort_by(candidate_order);
-        let word_capacity = MAX_CANDIDATES_PER_SNAPSHOT.saturating_sub(sentences.len());
+        let word_capacity = MAX_CANDIDATES_PER_SNAPSHOT
+            .saturating_sub(direct_candidate_count)
+            .saturating_sub(sentences.len());
         words.truncate(word_capacity.min(yivacy_model::MAX_WORD_CANDIDATES));
         let character_capacity = MAX_CANDIDATES_PER_SNAPSHOT
+            .saturating_sub(direct_candidate_count)
             .saturating_sub(sentences.len())
             .saturating_sub(words.len());
         characters.truncate(character_capacity.min(yivacy_model::MAX_CHARACTER_CANDIDATES));
         let mut ranked = sentences;
+        ranked.extend(exact_words);
         ranked.extend(words);
+        ranked.extend(exact_characters);
         ranked.extend(characters);
         for candidate in &mut ranked {
+            if is_cancelled(cancellation) {
+                return Ok(None);
+            }
             candidate.id = next_candidate_id;
             next_candidate_id = next_candidate_id
                 .checked_add(1)
                 .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
         }
-        Ok((ranked, next_candidate_id))
+        Ok(Some((ranked, next_candidate_id)))
     }
 
     fn apply_learning_bonus(

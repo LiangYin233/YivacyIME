@@ -3,21 +3,16 @@
 use serde::{Deserialize, Serialize};
 
 /// Candidate category quotas selected by the user's presentation preference.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CandidatePreference {
     /// Keep sentence, word, and character choices in a balanced mix.
+    #[default]
     Balanced,
     /// Reserve more of the 64 visible choices for complete sentences.
     SentenceFirst,
     /// Reserve more choices for leading words and characters.
     WordCharacterFirst,
-}
-
-impl Default for CandidatePreference {
-    fn default() -> Self {
-        Self::Balanced
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

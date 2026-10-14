@@ -92,9 +92,10 @@ impl OctagramModel {
 
         let mut result = NON_COLLOCATION_PENALTY;
         if context_length > 0 {
-            for start_index in 0..context_length {
+            for (start_index, &context_start) in
+                context_boundaries.iter().take(context_length).enumerate()
+            {
                 let suffix_length = context_length - start_index;
-                let context_start = context_boundaries[start_index];
                 let context_bytes = &context_query[context_start..];
                 let matches =
                     self.common_prefix_search(context_bytes, &word_query, DARTS_MAX_RESULTS);

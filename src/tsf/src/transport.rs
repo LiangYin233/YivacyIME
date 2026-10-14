@@ -71,27 +71,11 @@ impl OutboundQueue {
             return QueuePush::Closed;
         }
 
-        // Coalesce only the most recent snapshot in the trailing run. An
-        // intent is an ordering boundary. Visibility changes are state
-        // boundaries too, so they must reach UI.
-        let trailing_start = state
-            .messages
-            .iter()
-            .rposition(|message| matches!(message, OutboundMessage::Intent(_)))
-            .map_or(0, |index| index + 1);
-        if let Some((index, queued)) = state
-            .messages
-            .iter()
-            .enumerate()
-            .skip(trailing_start)
-            .filter_map(|(index, message)| match message {
-                OutboundMessage::Snapshot(queued) => Some((index, Arc::clone(queued))),
-                _ => None,
-            })
-            .next_back()
-        {
+        // A trailing intent separates snapshots, and visibility changes are
+        // state boundaries too, so only replace a same-visibility tail.
+        if let Some(OutboundMessage::Snapshot(queued)) = state.messages.back() {
             if queued.visible == snapshot.visible {
-                state.messages.remove(index);
+                state.messages.pop_back();
             }
         }
         if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {

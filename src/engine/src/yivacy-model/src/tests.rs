@@ -5,7 +5,7 @@ macro_rules! yivacy_tests {
             beam_candidates_with_octagram_cancellable,
             beam_candidates_with_user_context_settings, best_segments_cancellable,
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
-            exact_candidates, prefix_candidates, prefix_unit_candidates,
+            exact_candidates, prefix_candidates, prefix_unit_candidates, BeamSearchSettings,
             segment_edges, segment_edges_cancellable, ContextModel,
             CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES,
         };
@@ -68,28 +68,20 @@ macro_rules! yivacy_tests {
             let score_at_zero = beam_candidates_with_user_context_settings(
                 &dictionary,
                 "nihao",
-                64,
-                8,
+                BeamSearchSettings::new(64, 8).with_context_settings(0, 32, 3),
                 None,
                 &[],
                 Some(&context),
-                0,
-                32,
-                3,
             )[0]
                 .candidate
                 .score_q16;
             let score_at_twenty = beam_candidates_with_user_context_settings(
                 &dictionary,
                 "nihao",
-                64,
-                8,
+                BeamSearchSettings::new(64, 8).with_context_settings(20, 32, 3),
                 None,
                 &[],
                 Some(&context),
-                20,
-                32,
-                3,
             )[0]
                 .candidate
                 .score_q16;
@@ -106,26 +98,18 @@ macro_rules! yivacy_tests {
             let without_penalty = beam_candidates_with_user_context_settings(
                 &dictionary,
                 "nihao",
-                64,
-                8,
+                BeamSearchSettings::new(64, 8).with_context_settings(20, 0, 3),
                 None,
                 &[],
                 None,
-                20,
-                0,
-                3,
             );
             let with_high_penalty = beam_candidates_with_user_context_settings(
                 &dictionary,
                 "nihao",
-                64,
-                8,
+                BeamSearchSettings::new(64, 8).with_context_settings(20, 64, 3),
                 None,
                 &[],
                 None,
-                20,
-                64,
-                3,
             );
             assert_eq!(without_penalty[0].candidate.text, "甲乙");
             assert_eq!(without_penalty[0].token_path.len(), 2);
@@ -145,14 +129,10 @@ macro_rules! yivacy_tests {
             let candidates = beam_candidates_with_user_context_settings(
                 &dictionary,
                 "nihaozhongguo",
-                64,
-                64,
+                BeamSearchSettings::new(64, 64).with_context_settings(20, 32, 2),
                 None,
                 &[],
                 None,
-                20,
-                32,
-                2,
             );
             let texts = candidates
                 .iter()
@@ -238,19 +218,23 @@ macro_rules! yivacy_tests {
                     let candidates = super::beam_candidates_with_model_settings(
                         &dictionary,
                         case["code"].as_str().unwrap(),
-                        64,
-                        64,
-                        None,
-                        None,
-                        &history,
-                        context
-                            .as_ref()
-                            .map(|context| context as &dyn ContextScoreSnapshot),
-                        context_weight_percent,
-                        boundary_penalty_units,
-                        paths_per_context,
-                        length_bonus_per_character_q16,
-                        octagram_q16_per_score_point,
+                        super::BeamScoringContext {
+                            context_model: None,
+                            octagram: None,
+                            initial_context: &history,
+                            user_context: context
+                                .as_ref()
+                                .map(|context| context as &dyn ContextScoreSnapshot),
+                        },
+                        super::BeamModelSettings {
+                            search: BeamSearchSettings::new(64, 64).with_context_settings(
+                                context_weight_percent,
+                                boundary_penalty_units,
+                                paths_per_context,
+                            ),
+                            length_bonus_per_character_q16,
+                            octagram_q16_per_score_point,
+                        },
                         None,
                     )
                     .expect("offline benchmark search should complete");
@@ -650,7 +634,8 @@ macro_rules! yivacy_tests {
     };
     (octagram) => {
         use super::super::{
-            beam_candidates_with_user_context, validate_octagram_file, OctagramModel,
+            beam_candidates_with_user_context, validate_octagram_file, BeamSearchSettings,
+            OctagramModel,
         };
         use std::collections::{BTreeMap, HashSet, VecDeque};
         use std::fs;
@@ -956,17 +941,17 @@ macro_rules! yivacy_tests {
                 let candidates = super::super::beam_candidates_with_model_settings(
                     dictionary,
                     "ab",
-                    64,
-                    64,
-                    None,
-                    Some(model),
-                    &[],
-                    None,
-                    20,
-                    32,
-                    3,
-                    16_384,
-                    scale,
+                    super::super::BeamScoringContext {
+                        context_model: None,
+                        octagram: Some(model),
+                        initial_context: &[],
+                        user_context: None,
+                    },
+                    super::super::BeamModelSettings {
+                        search: BeamSearchSettings::new(64, 64),
+                        length_bonus_per_character_q16: 16_384,
+                        octagram_q16_per_score_point: scale,
+                    },
                     None,
                 )
                 .expect("offline Octagram evaluation should complete");

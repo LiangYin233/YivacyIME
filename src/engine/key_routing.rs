@@ -405,12 +405,14 @@ impl EngineSession {
             return Ok(self.pass_through());
         }
         let result = self.session.edit(action)?;
-        Ok(self.from_handle_result(KeyDisposition::Consume, None, result))
+        Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
     }
 
     fn apply_action(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
         match self.session.handle(action) {
-            Ok(result) => Ok(self.from_handle_result(KeyDisposition::Consume, None, result)),
+            Ok(result) => {
+                Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
+            }
             Err(failure) if failure.code() == ErrorCode::NoComposition => Ok(self.pass_through()),
             Err(failure) => Err(failure),
         }
@@ -484,7 +486,7 @@ impl EngineSession {
 
     fn commit_candidate(&mut self, id: u32) -> Result<KeyRoutingDecision, YivacyError> {
         let result = self.session.commit_candidate(id)?;
-        Ok(self.from_handle_result(KeyDisposition::Consume, None, result))
+        Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
     }
 
     fn navigate(&self, nav: ConfigCandidateNav) -> KeyRoutingDecision {
@@ -511,10 +513,10 @@ impl EngineSession {
         }
         let raw = self.session.snapshot().preedit.clone();
         let result = self.session.handle(Action::CommitText(raw))?;
-        Ok(self.from_handle_result(KeyDisposition::PassThrough, None, result))
+        Ok(self.decision_from_handle_result(KeyDisposition::PassThrough, None, result))
     }
 
-    fn from_handle_result(
+    fn decision_from_handle_result(
         &self,
         disposition: KeyDisposition,
         effect: Option<KeyEffect>,

@@ -106,11 +106,12 @@ fn v2_runtime_config_migration_preserves_existing_key_mappings() {
             text: "用户自定义".to_owned(),
         },
     };
-    let mut legacy = RuntimeConfig::default();
-    legacy.protocol_version = V2_RUNTIME_CONFIG_VERSION;
-    legacy.key_mappings = vec![mapping.clone()];
-    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
-    legacy_json["protocol_version"] = serde_json::json!(V2_RUNTIME_CONFIG_VERSION);
+    let legacy = RuntimeConfig {
+        protocol_version: V2_RUNTIME_CONFIG_VERSION,
+        key_mappings: vec![mapping.clone()],
+        ..RuntimeConfig::default()
+    };
+    let legacy_json = serde_json::to_value(&legacy).unwrap();
     std::fs::write(
         root.desired_config_path(),
         serde_json::to_vec(&legacy_json).unwrap(),
@@ -150,11 +151,12 @@ fn v3_runtime_config_migration_preserves_existing_key_mappings() {
             text: "”".to_owned(),
         },
     };
-    let mut legacy = RuntimeConfig::default();
-    legacy.protocol_version = V3_RUNTIME_CONFIG_VERSION;
-    legacy.key_mappings = vec![mapping.clone()];
-    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
-    legacy_json["protocol_version"] = serde_json::json!(V3_RUNTIME_CONFIG_VERSION);
+    let legacy = RuntimeConfig {
+        protocol_version: V3_RUNTIME_CONFIG_VERSION,
+        key_mappings: vec![mapping.clone()],
+        ..RuntimeConfig::default()
+    };
+    let legacy_json = serde_json::to_value(&legacy).unwrap();
     std::fs::write(
         root.desired_config_path(),
         serde_json::to_vec(&legacy_json).unwrap(),
@@ -195,11 +197,12 @@ fn v4_runtime_config_migration_preserves_existing_key_mappings() {
         },
         output: KeyOutput::PassThrough,
     };
-    let mut legacy = RuntimeConfig::default();
-    legacy.protocol_version = V4_RUNTIME_CONFIG_VERSION;
-    legacy.key_mappings = vec![mapping.clone()];
-    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
-    legacy_json["protocol_version"] = serde_json::json!(V4_RUNTIME_CONFIG_VERSION);
+    let legacy = RuntimeConfig {
+        protocol_version: V4_RUNTIME_CONFIG_VERSION,
+        key_mappings: vec![mapping.clone()],
+        ..RuntimeConfig::default()
+    };
+    let legacy_json = serde_json::to_value(&legacy).unwrap();
     std::fs::write(
         root.desired_config_path(),
         serde_json::to_vec(&legacy_json).unwrap(),

@@ -166,6 +166,12 @@ struct PartialSelection {
     is_correction: bool,
 }
 
+struct RankedCandidates {
+    candidates: Vec<Candidate>,
+    next_candidate_id: u32,
+    candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
+}
+
 impl Session {
     /// Returns the current immutable snapshot.
     pub fn snapshot(&self) -> &Snapshot {
@@ -238,18 +244,22 @@ impl Session {
             else {
                 return Ok(None);
             };
-            let Some((candidates, next_candidate_id, candidate_paths)) = self
-                .rank_candidates_inner(
-                    &code,
-                    self.timestamp_bucket,
-                    self.next_candidate_id,
-                    &self.selection_history,
-                    Some(cancellation),
-                )?
+            let Some(ranked) = self.rank_candidates_inner(
+                &code,
+                self.timestamp_bucket,
+                self.next_candidate_id,
+                &self.selection_history,
+                Some(cancellation),
+            )?
             else {
                 return Ok(None);
             };
-            (segments, candidates, next_candidate_id, candidate_paths)
+            (
+                segments,
+                ranked.candidates,
+                ranked.next_candidate_id,
+                ranked.candidate_paths,
+            )
         };
         if cancellation.load(AtomicOrdering::Acquire) {
             return Ok(None);
@@ -459,14 +469,14 @@ impl Session {
             )
         } else {
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
-            let (candidates, next_id, candidate_paths) = self.rank_candidates(
+            let ranked = self.rank_candidates(
                 &code,
                 timestamp_bucket,
                 next_candidate_id,
                 &selection_history,
             )?;
-            next_candidate_id = next_id;
-            (segments, candidates, true, candidate_paths)
+            next_candidate_id = ranked.next_candidate_id;
+            (segments, ranked.candidates, true, ranked.candidate_paths)
         };
         let status = if !composing {
             SnapshotStatus::Idle
@@ -518,7 +528,7 @@ impl Session {
         timestamp_bucket: i64,
         next_candidate_id: u32,
         prior_selections: &[PartialSelection],
-    ) -> Result<(Vec<Candidate>, u32, BTreeMap<u32, Vec<LearningToken>>), YivacyError> {
+    ) -> Result<RankedCandidates, YivacyError> {
         self.rank_candidates_inner(
             code,
             timestamp_bucket,
@@ -536,7 +546,7 @@ impl Session {
         mut next_candidate_id: u32,
         prior_selections: &[PartialSelection],
         cancellation: Option<&AtomicBool>,
-    ) -> Result<Option<(Vec<Candidate>, u32, BTreeMap<u32, Vec<LearningToken>>)>, YivacyError> {
+    ) -> Result<Option<RankedCandidates>, YivacyError> {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
@@ -577,31 +587,29 @@ impl Session {
                 exact_words.push(candidate);
             }
         }
-        let Some(decoded_sentences) = (match cancellation {
-            Some(token) => yivacy_model::beam_candidates_with_user_context_settings_cancellable(
-                &self.dictionary,
-                &canonical_code,
-                64,
-                MAX_CANDIDATES_PER_SNAPSHOT,
-                self.octagram_model.as_deref(),
-                &initial_context,
-                user_context_snapshot.as_deref(),
+        let beam_settings = yivacy_model::BeamSearchSettings::new(64, MAX_CANDIDATES_PER_SNAPSHOT)
+            .with_context_settings(
                 self.user_context_weight_percent,
                 self.boundary_penalty_units,
                 quotas.sentences,
+            );
+        let Some(decoded_sentences) = (match cancellation {
+            Some(token) => yivacy_model::beam_candidates_with_user_context_cancellable(
+                &self.dictionary,
+                &canonical_code,
+                beam_settings,
+                self.octagram_model.as_deref(),
+                &initial_context,
+                user_context_snapshot.as_deref(),
                 token,
             ),
             None => Some(yivacy_model::beam_candidates_with_user_context_settings(
                 &self.dictionary,
                 &canonical_code,
-                64,
-                MAX_CANDIDATES_PER_SNAPSHOT,
+                beam_settings,
                 self.octagram_model.as_deref(),
                 &initial_context,
                 user_context_snapshot.as_deref(),
-                self.user_context_weight_percent,
-                self.boundary_penalty_units,
-                quotas.sentences,
             )),
         }) else {
             return Ok(None);
@@ -887,7 +895,11 @@ impl Session {
                 .checked_add(1)
                 .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
         }
-        Ok(Some((ranked, next_candidate_id, candidate_paths)))
+        Ok(Some(RankedCandidates {
+            candidates: ranked,
+            next_candidate_id,
+            candidate_paths,
+        }))
     }
 
     fn apply_learning_bonus(
@@ -1031,20 +1043,20 @@ impl Session {
             let suffix = draft_input.as_string();
             let canonical_suffix = self.profile.canonicalize_code(&suffix);
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_suffix)?;
-            let (candidates, next_id, candidate_paths) = self.rank_candidates(
+            let ranked = self.rank_candidates(
                 &suffix,
                 self.timestamp_bucket,
                 next_candidate_id,
                 &selection_history,
             )?;
-            next_candidate_id = next_id;
+            next_candidate_id = ranked.next_candidate_id;
             (
                 selected_text,
                 selected_code,
                 selection_history,
                 segments,
-                candidates,
-                candidate_paths,
+                ranked.candidates,
+                ranked.candidate_paths,
                 SnapshotStatus::CandidateVisible,
                 None,
             )

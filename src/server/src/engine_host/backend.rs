@@ -126,24 +126,12 @@ impl Backend {
         root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
         let dictionary = load_dictionary(&options, &root)?;
         let octagram_model = load_octagram_model(&options, &root)?;
-        let mut engine = Engine::with_dictionary(dictionary)
-            .with_max_correction_edits(options.max_correction_edits)
-            .with_decode_preferences(
-                options.candidate_preference,
-                options.user_context_weight_percent,
-                options.boundary_penalty_units,
-            );
-        if let Some(model) = octagram_model {
-            engine = engine.with_octagram_model(Arc::new(model));
-        }
         // The state keeps its own handle on the sink, so teardown can drain it.
         let learning = options
             .learning_enabled
             .then(|| open_learning(&root, &options.profile_id))
             .flatten();
-        if let Some(sink) = &learning {
-            engine = engine.with_learning_sink(Arc::clone(sink));
-        }
+        let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref());
         let pack_id = options.pack.as_ref().and_then(|path| {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
@@ -241,21 +229,7 @@ impl Backend {
         if self.learning.is_none() && options.learning_enabled {
             self.learning = open_learning(&self.root, &options.profile_id);
         }
-        let mut engine = Engine::with_dictionary(dictionary)
-            .with_max_correction_edits(options.max_correction_edits)
-            .with_decode_preferences(
-                options.candidate_preference,
-                options.user_context_weight_percent,
-                options.boundary_penalty_units,
-            );
-        if let Some(model) = octagram_model {
-            engine = engine.with_octagram_model(Arc::new(model));
-        }
-        if options.learning_enabled {
-            if let Some(sink) = &self.learning {
-                engine = engine.with_learning_sink(Arc::clone(sink));
-            }
-        }
+        let engine = build_engine(&options, dictionary, octagram_model, self.learning.as_ref());
         self.host = EngineHost::new(engine, &options.profile_id, None, &options.engine_commit)
             .with_key_mappings(options.key_mappings.clone());
         self.options = options;
@@ -307,6 +281,30 @@ impl Backend {
             learning,
         }
     }
+}
+
+fn build_engine(
+    options: &BackendOptions,
+    dictionary: MemoryDictionary,
+    octagram_model: Option<OctagramModel>,
+    learning: Option<&Arc<LearningSinkAdapter>>,
+) -> Engine {
+    let mut engine = Engine::with_dictionary(dictionary)
+        .with_max_correction_edits(options.max_correction_edits)
+        .with_decode_preferences(
+            options.candidate_preference,
+            options.user_context_weight_percent,
+            options.boundary_penalty_units,
+        );
+    if let Some(model) = octagram_model {
+        engine = engine.with_octagram_model(Arc::new(model));
+    }
+    if options.learning_enabled {
+        if let Some(sink) = learning {
+            engine = engine.with_learning_sink(Arc::clone(sink));
+        }
+    }
+    engine
 }
 
 fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMapping {

@@ -76,7 +76,7 @@ body.settings-body #app-root { background-color: transparent; }
 .engine-pill.engine-checking { border-color: #eadfca; color: #8e7548; background: #fffaf0; }
 .page-stack { display: grid; gap: 15px; }
 /* Cards stay inside their grid track no matter how narrow the column gets. */
-.page-stack > *, .content-grid > * { min-width: 0; }
+.page-stack > * { min-width: 0; }
 .section-band, .panel, .callout, .danger-zone { border: 1px solid #dcece2; border-radius: 13px; background: #fbfefc; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .section-band { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 21px 24px; }
 .compact-band { padding: 20px 24px; }
@@ -85,8 +85,6 @@ body.settings-body #app-root { background-color: transparent; }
 select, input { border: 1px solid #d5e6dc; border-radius: 8px; outline: 0; color: #345447; background: #fff; }
 select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb; }
 #log-level { width: 100%; height: 34px; padding: 0 10px; font-size: 12px; }
-.content-grid { display: grid; gap: 15px; }
-.two-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .panel { padding: 20px 22px; }
 .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .panel-meta { color: #96aaa0; font-size: 10px; }
@@ -106,8 +104,6 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .status-item { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 11px; border: 1px solid #e7f0ea; border-radius: 9px; background: #f7fbf8; }
 .status-icon { display: grid; place-items: center; width: 27px; height: 27px; flex: 0 0 27px; border-radius: 8px; font-size: 14px; }
 .status-icon.blue { color: #4f8b91; background: #e4f4f2; }
-.status-icon.green { color: #31865b; background: #e1f4e8; }
-.status-icon.amber { color: #aa854e; background: #fbf0dc; }
 .status-item span:not(.status-icon) { display: block; overflow: hidden; color: #829a8e; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .status-item strong { display: block; overflow: hidden; margin-top: 3px; color: #355949; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .text-button { padding: 2px 0; border: 0; color: #278352; background: transparent; font-size: 11px; }
@@ -117,13 +113,11 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .callout strong { color: #337253; font-size: 11px; }
 .callout p { margin: 3px 0 0; color: #719687; font-size: 10px; }
 .callout .text-button { margin-left: auto; white-space: nowrap; }
-.primary-button, .secondary-button, .danger-button { min-height: 34px; border-radius: 8px; padding: 0 13px; font-size: 11px; }
+.primary-button, .danger-button { min-height: 34px; border-radius: 8px; padding: 0 13px; font-size: 11px; }
 .primary-button { border: 1px solid #168251; color: #fff; background: #168b55; box-shadow: 0 3px 6px rgba(22, 139, 85, .16); }
 .file-picker-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; white-space: nowrap; cursor: pointer; }
 .file-picker-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .primary-button:hover { background: #0e7545; }
-.secondary-button { border: 1px solid #d3e4da; color: #4e6b5d; background: #fff; }
-.secondary-button:hover { border-color: #94cbaa; color: #287b4f; background: #f1fbf5; }
 .button-row { display: flex; gap: 8px; }
 .table-panel { padding: 0; overflow: visible; }
 .table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px 19px; border-bottom: 1px solid #e8f0eb; }
@@ -257,7 +251,7 @@ code { padding: 3px 5px; border-radius: 5px; color: #608a74; background: #eef8f1
  */
 .nav-icon > svg, .search-wrap > span > svg, .sync-callout > span > svg, .lock-icon > svg { display: block; }
 .search-wrap > span > svg { font-size: 14px; }
-.text-button svg, .primary-button svg, .secondary-button svg { vertical-align: -0.125em; }
+.text-button svg, .primary-button svg { vertical-align: -0.125em; }
 
 /* Reflow the overview rail while keeping the fixed sidebar layout. */
 @media (max-width: 1200px) {

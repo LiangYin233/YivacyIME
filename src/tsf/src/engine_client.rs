@@ -20,10 +20,10 @@ use crate::debug;
 
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
-/// Bounded wait for one key-event round trip.
-pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// Default bounded wait for one engine request.
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Synchronous budget for engine key decisions on the host input callback.
-pub const KEY_ROUTE_TIMEOUT: Duration = Duration::from_millis(150);
+pub const KEY_ROUTE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Budget for the greeting of a fresh connection.
 ///
 /// This runs on the monitor thread, never in the key path, so it can be more

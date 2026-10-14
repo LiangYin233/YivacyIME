@@ -631,8 +631,9 @@ macro_rules! yivacy_tests {
         };
 
         #[test]
-        fn default_engine_request_timeout_is_one_second() {
-            assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_millis(1_000));
+        fn default_engine_request_timeout_is_five_seconds() {
+            assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(5));
+            assert_eq!(KEY_ROUTE_TIMEOUT, Duration::from_secs(5));
         }
 
         static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);

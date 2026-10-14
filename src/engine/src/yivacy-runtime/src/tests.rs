@@ -72,6 +72,45 @@ fn edits_keep_previous_candidates_until_the_requested_refresh() {
 }
 
 #[test]
+fn edits_defer_segmentation_until_the_requested_refresh() {
+    let engine = dictionary_engine();
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    type_code(&mut session, "shu");
+    assert!(!session.snapshot().segments.is_empty());
+
+    let edited = session
+        .edit(Action::Key(KeyStroke::text('a')))
+        .expect("edit should update preedit without segmenting it");
+    assert_eq!(edited.snapshot.preedit, "shua");
+    assert!(edited.snapshot.segments.is_empty());
+
+    let refreshed = session
+        .refresh_candidates()
+        .expect("refresh should rebuild segmentation");
+    assert_eq!(refreshed.snapshot.preedit, "shua");
+    assert!(!refreshed.snapshot.segments.is_empty());
+}
+
+#[test]
+fn maximum_length_edit_sequence_stays_composable_through_refresh() {
+    let engine = Engine::with_dictionary(MemoryDictionary::default());
+    let mut session = engine.new_session("pinyin").expect("profile should exist");
+    for _ in 0..64 {
+        session
+            .edit(Action::Key(KeyStroke::text('a')))
+            .expect("maximum-length edit should stay within the input cap");
+    }
+
+    assert_eq!(session.snapshot().preedit.chars().count(), 64);
+    assert!(session.snapshot().segments.is_empty());
+    let refreshed = session
+        .refresh_candidates()
+        .expect("maximum-length input should still refresh candidates");
+    assert_eq!(refreshed.snapshot.preedit.chars().count(), 64);
+    assert!(!refreshed.snapshot.candidates.is_empty());
+}
+
+#[test]
 fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(

@@ -706,11 +706,13 @@ impl SharedState {
         let Some((key, deadline)) = target else {
             return;
         };
+        // Candidate ranking runs after the typing debounce and can cost more
+        // than the short foreground key-routing budget for long compositions.
         let response = self
             .engine
             .borrow()
             .as_ref()
-            .map(|client| client.request_key_path(&EngineRequest::RefreshCandidates));
+            .map(|client| client.request(&EngineRequest::RefreshCandidates));
         let Some(response) = response else {
             self.degrade_all(false);
             return;

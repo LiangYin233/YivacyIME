@@ -102,6 +102,16 @@ fn pinyin_graph_limits_syllables_to_six_letters() {
 }
 
 #[test]
+fn pinyin_split_handles_maximum_length_input_as_short_syllables() {
+    let profile = InputProfile::pinyin();
+    let code = "a".repeat(64);
+    let syllables = profile
+        .split_pinyin(&code)
+        .expect("repeated one-letter syllables should split");
+    assert_eq!(syllables, vec!["a".to_owned(); 64]);
+}
+
+#[test]
 fn pinyin_aliases_are_canonicalized_without_crossing_apostrophes() {
     let profile = InputProfile::pinyin();
     assert_eq!(profile.canonicalize_code("lue"), "lve");

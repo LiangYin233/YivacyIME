@@ -332,7 +332,8 @@ pub struct Snapshot {
     pub preedit: String,
     /// Cursor offset in UTF-16 code units.
     pub cursor_utf16: u32,
-    /// Segment ranges into `preedit` covering its remaining raw-code suffix.
+    /// Available segment ranges into `preedit` for its remaining raw-code suffix.
+    /// Deferred edit snapshots may omit them until candidate refresh completes.
     pub segments: Vec<Segment>,
     /// Full ordered candidate result set; the window paginates it.
     pub candidates: Vec<Candidate>,

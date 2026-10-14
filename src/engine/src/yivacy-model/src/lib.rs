@@ -355,16 +355,23 @@ pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEd
     let mut edges = Vec::new();
     for start in 0..chars.len() {
         let mut has_exact_tail = false;
+        let mut key = String::with_capacity(chars.len() - start);
         for end in (start + 1)..=chars.len() {
-            let key: String = chars[start..end].iter().collect();
-            if dictionary.lookup(&key, 1).is_empty() {
+            key.push(chars[end - 1]);
+            let exact = !dictionary.lookup(&key, 1).is_empty();
+            if !exact && dictionary.codes_with_prefix(&key).next().is_none() {
+                // No dictionary code can match a longer substring from this
+                // start, so stop scanning the remaining suffixes.
+                break;
+            }
+            if !exact {
                 continue;
             }
             has_exact_tail |= end == chars.len();
             edges.push(SegmentEdge {
                 start,
                 end,
-                code: key,
+                code: key.clone(),
                 kind: SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,

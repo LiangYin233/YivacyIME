@@ -151,7 +151,8 @@ impl Session {
     }
 
     /// Applies a composition edit while retaining the previous candidate list.
-    /// Candidate ranking is deferred until [`Session::refresh_candidates`].
+    /// Candidate ranking and segmentation are deferred until
+    /// [`Session::refresh_candidates`].
     pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
         if !matches!(
             action,
@@ -328,12 +329,10 @@ impl Session {
         let (segments, candidates, candidates_current) = if !composing {
             (Vec::new(), Vec::new(), true)
         } else if !refresh_candidates {
-            let segments = if code.is_empty() {
-                Vec::new()
-            } else {
-                yivacy_model::best_segments(&self.dictionary, &canonical_code)?
-            };
-            (segments, self.snapshot.candidates.clone(), false)
+            // Edits arrive on the foreground key path. Keep that path bounded:
+            // both segmentation and candidate ranking run once the input has
+            // settled in `refresh_candidates`.
+            (Vec::new(), self.snapshot.candidates.clone(), false)
         } else if code.is_empty() {
             (Vec::new(), Vec::new(), true)
         } else if code == self.input.as_string()

@@ -79,6 +79,21 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn exact_edges_survive_a_dead_input_tail() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲", "abc", 10),
+                DictionaryEntry::new("乙", "uvwxyz", 9),
+            ]);
+            let edges = segment_edges(&dictionary, "abcxyz");
+            assert!(edges.iter().any(|edge| {
+                edge.kind == SegmentKind::Exact && edge.start == 0 && edge.end == 3
+            }));
+            assert!(edges.iter().any(|edge| {
+                edge.kind == SegmentKind::Raw && edge.start == 3 && edge.end == 4
+            }));
+        }
+
+        #[test]
         fn leading_word_and_character_candidates_report_consumed_input_scalars() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::new("我们", "women", 100),

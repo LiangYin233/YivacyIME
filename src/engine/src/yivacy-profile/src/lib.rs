@@ -425,7 +425,8 @@ fn split_from(
         return result.clone();
     }
     let mut best = None;
-    for end in (offset + 1..=code.len()).rev() {
+    let max_end = (offset + MAX_PINYIN_SYLLABLE_LENGTH).min(code.len());
+    for end in (offset + 1..=max_end).rev() {
         let syllable = &code[offset..end];
         if !PINYIN_SYLLABLES.contains(syllable) {
             continue;

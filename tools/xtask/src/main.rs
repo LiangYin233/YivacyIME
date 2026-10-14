@@ -148,6 +148,9 @@ const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 const INSTALL_SCRIPT_NAME: &str = "install.ps1";
 const UNINSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/uninstall.ps1";
 const UNINSTALL_SCRIPT_NAME: &str = "uninstall.ps1";
+const DEFAULT_DICTIONARY_SOURCE_DIR: &str = "assets/dictionary";
+const DEFAULT_DICTIONARY_PACK_NAME: &str = "yivacyime.yvp";
+const DEFAULT_DICTIONARY_LICENSES_NAME: &str = "LICENSES";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -166,6 +169,7 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
                 .to_owned(),
         );
     }
+    ensure_default_dictionary_payload(root)?;
     let profile = if debug { "debug" } else { "release" };
     let frontend = root.join(FRONTEND_DIR);
     if !frontend.join("node_modules").is_dir() {
@@ -325,6 +329,23 @@ fn package(root: &Path, debug: bool) -> Result<i32, String> {
     Ok(0)
 }
 
+fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
+    let source_dir = root.join(DEFAULT_DICTIONARY_SOURCE_DIR);
+    for name in [
+        DEFAULT_DICTIONARY_PACK_NAME,
+        DEFAULT_DICTIONARY_LICENSES_NAME,
+    ] {
+        let path = source_dir.join(name);
+        if !path.is_file() {
+            return Err(format!(
+                "the default dictionary payload is incomplete: {name} is missing from {}",
+                source_dir.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The files every package stages into [`ARTIFACTS_DIR`].
 ///
 /// `tools/packaging/install.ps1` declares the files it needs and refuses to run
@@ -337,6 +358,24 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
             part: "server",
             name: "yivacy-server.exe",
             source: vec!["target".into(), profile.into(), "yivacy-server.exe".into()],
+        },
+        Artifact {
+            part: "dictionary",
+            name: DEFAULT_DICTIONARY_PACK_NAME,
+            source: vec![
+                "assets".into(),
+                "dictionary".into(),
+                DEFAULT_DICTIONARY_PACK_NAME.into(),
+            ],
+        },
+        Artifact {
+            part: "dictionary-license",
+            name: DEFAULT_DICTIONARY_LICENSES_NAME,
+            source: vec![
+                "assets".into(),
+                "dictionary".into(),
+                DEFAULT_DICTIONARY_LICENSES_NAME.into(),
+            ],
         },
         Artifact {
             part: "tsf",

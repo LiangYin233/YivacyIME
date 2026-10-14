@@ -145,12 +145,16 @@ cargo xtask package --debug    # same layout, debug profile
 ```text
 artifacts/
   yivacy-server.exe          # Windows engine server: links yivacy-engine
+  yivacyime.yvp              # default dictionary loaded by the engine server
+  LICENSES                   # dictionary source license notices
   yivacy_tsf.dll             # Windows TSF bridge (register this absolute path)
   yivacy-ui.exe    # candidate window (page embedded in release)
   yivacy.exe                 # CLI: tsf register|unregister|activate, engine status|stop, dictionaries
   install.ps1                # generated register/install/run script for exactly this build
   manifest.json              # profile, build time, git head, per-file size and SHA-256
 ```
+
+The package loads `yivacyime.yvp` beside the server as its default dictionary. Installed dictionaries are added on top of it, while an explicitly selected `--pack` remains an override. The verified pack and its `LICENSES` file live together in `assets/dictionary/`; packaging copies both into `artifacts/` and the installed runtime, and records their hashes in the package manifest.
 
 Every package run also writes `install.ps1`, which is the script the folder is meant to be used through:
 
@@ -172,7 +176,7 @@ For diagnostics, the packaged binaries can still be run directly:
 .\artifacts\yivacy.exe engine status                     # is the server answering?
 ```
 
-The four files are self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the Git head, build time, and hashes of packaged files. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
+The packaged runtime is self-contained: the release window needs no Vite server, and the bridge needs no cargo target directory. `manifest.json` records the Git head, build time, and hashes of packaged files. The development scripts (`tools\dev\*.ps1`) stage their own debug artifact into the same folder and run it from there; `tools\dev\status.ps1` marks any file that was staged after the last package.
 
 ## Three parts, three restart scopes
 

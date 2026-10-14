@@ -76,6 +76,7 @@ fn connect(name: &str) -> PipeStream {
 fn config(ids: &[&str]) -> RuntimeConfig {
     RuntimeConfig {
         dictionary_ids: ids.iter().map(|id| (*id).into()).collect(),
+        default_dictionary_enabled: true,
         learning_enabled: false,
         max_correction_edits: 2,
         log_level: "warn".into(),

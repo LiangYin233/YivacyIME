@@ -56,6 +56,16 @@ fn write_pack(path: &std::path::Path) -> &std::path::Path {
     path
 }
 
+fn write_pack_with_entries(
+    path: &std::path::Path,
+    entries: impl IntoIterator<Item = DictionaryEntry>,
+) {
+    std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
+        .expect("the pack directory should exist");
+    let dictionary = MemoryDictionary::new(entries);
+    std::fs::write(path, yivacy_pack::encode(&dictionary)).expect("fixture pack should write");
+}
+
 fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
@@ -108,6 +118,111 @@ fn default_options_open_the_builtin_dictionary() {
     assert_eq!(reported.started_ms, status.started_ms);
     assert_eq!(reported.dictionary_size, status.dictionary_size);
     assert_eq!(reported.engine_commit, status.engine_commit);
+}
+
+#[test]
+fn default_pack_is_loaded_and_survives_settings_apply() {
+    let root = temp_root("default-pack");
+    let pack_path = root.join("yivacyime.yvp");
+    write_pack(&pack_path);
+    let mut backend = Backend::open(BackendOptions {
+        default_pack: Some(pack_path),
+        ..BackendOptions::new(root.clone())
+    })
+    .expect("the packaged default dictionary should load");
+
+    assert_eq!(backend.status().pack_id.as_deref(), Some("yivacyime"));
+    assert_eq!(backend.status().dictionary_size, 2);
+    backend.handle(1, hello());
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
+        EngineResponse::Applied { generation: 1 }
+    );
+    assert_eq!(backend.status().pack_id.as_deref(), Some("yivacyime"));
+    assert_eq!(backend.status().dictionary_size, 2);
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn default_pack_can_be_disabled_persisted_and_reenabled() {
+    let root_path = temp_root("default-pack-toggle");
+    let pack_path = root_path.join("yivacyime.yvp");
+    write_pack(&pack_path);
+    let root = DataRoot::from_path(&root_path).unwrap();
+    let mut backend = Backend::open(BackendOptions {
+        default_pack: Some(pack_path.clone()),
+        default_dictionary_enabled: false,
+        learning_enabled: false,
+        ..BackendOptions::new(root_path.clone())
+    })
+    .expect("the engine should run with an empty dictionary");
+
+    assert_eq!(backend.status().pack_id, None);
+    assert_eq!(backend.status().dictionary_size, 0);
+    backend.handle(1, hello());
+    let mut disabled = runtime_config(&[]);
+    disabled.default_dictionary_enabled = false;
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(disabled)),
+        EngineResponse::Applied { generation: 1 }
+    );
+    assert!(
+        !root
+            .read_runtime_config()
+            .unwrap()
+            .unwrap()
+            .default_dictionary_enabled
+    );
+    drop(backend);
+
+    let stored = root.read_runtime_config().unwrap().unwrap();
+    let mut reopened = Backend::open(BackendOptions {
+        default_pack: Some(pack_path),
+        default_dictionary_enabled: stored.default_dictionary_enabled,
+        config_generation: stored.generation,
+        learning_enabled: false,
+        ..BackendOptions::new(root_path.clone())
+    })
+    .expect("the disabled state should survive engine restart");
+    assert_eq!(reopened.status().dictionary_size, 0);
+    reopened.handle(1, hello());
+    let mut enabled = runtime_config(&[]);
+    enabled.default_dictionary_enabled = true;
+    assert_eq!(
+        reopened.handle(1, EngineRequest::Apply(enabled)),
+        EngineResponse::Applied { generation: 2 }
+    );
+    assert_eq!(reopened.status().pack_id.as_deref(), Some("yivacyime"));
+    assert_eq!(reopened.status().dictionary_size, 2);
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(root_path);
+}
+
+#[test]
+fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
+    let root_path = temp_root("custom-with-default-disabled");
+    let root = DataRoot::from_path(&root_path).unwrap();
+    let default_pack = root_path.join("yivacyime.yvp");
+    write_pack(&default_pack);
+    let custom_pack = root.dictionary_pack("custom").unwrap();
+    write_pack_with_entries(&custom_pack, [DictionaryEntry::new("额外", "e", 10)]);
+
+    let backend = Backend::open(BackendOptions {
+        default_pack: Some(default_pack),
+        default_dictionary_enabled: false,
+        dictionary_ids: vec!["custom".to_owned()],
+        learning_enabled: false,
+        ..BackendOptions::new(root_path.clone())
+    })
+    .expect("an installed dictionary should load without the product default");
+
+    assert_eq!(backend.status().pack_id, None);
+    assert_eq!(backend.status().dictionary_size, 1);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root_path);
 }
 
 #[test]
@@ -189,6 +304,8 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
     let pack = write_pack(&pack_path);
     let mut backend = Backend::open(BackendOptions {
         pack: Some(pack.to_path_buf()),
+        default_pack: Some(root.join("disabled-default.yvp")),
+        default_dictionary_enabled: false,
         config_generation: 7,
         ..BackendOptions::new(root)
     })
@@ -652,6 +769,7 @@ fn requests_before_hello_are_rejected() {
 fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
     yivacy_ipc::engine::RuntimeConfig {
         dictionary_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        default_dictionary_enabled: true,
         learning_enabled: false,
         max_correction_edits: 1,
         log_level: "warn".to_owned(),

@@ -12,12 +12,14 @@ $cliName = "yivacy.exe"
 $serverName = "yivacy-server.exe"
 $dllName = "yivacy_tsf.dll"
 $windowName = "yivacy-ui.exe"
+$dictionaryName = "yivacyime.yvp"
+$dictionaryLicensesName = "LICENSES"
 $logoIconName = "assets\logo.ico"
 $zhIconName = "assets\yivacy-zh.ico"
 $enIconName = "assets\yivacy-en.ico"
 $uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
-$packageFiles = @($serverName, $dllName, $windowName, $cliName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
+$packageFiles = @($serverName, $dllName, $windowName, $cliName, $dictionaryName, $dictionaryLicensesName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
 $installScriptName = "install.ps1"
 
 function Test-Elevated {

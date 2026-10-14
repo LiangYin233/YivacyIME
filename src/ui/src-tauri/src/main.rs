@@ -130,6 +130,8 @@ struct UserEntry {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct SettingsState {
     learning_enabled: bool,
+    #[serde(default = "default_true")]
+    default_dictionary_enabled: bool,
     max_correction_edits: u8,
     #[serde(default)]
     candidate_preference: CandidatePreference,
@@ -149,6 +151,8 @@ struct SettingsState {
 #[derive(Clone, Debug, Deserialize)]
 struct SettingsRuntimeRequest {
     dictionary_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    default_dictionary_enabled: bool,
     #[serde(default)]
     octagram_model_id: Option<String>,
     learning_enabled: bool,
@@ -169,6 +173,7 @@ impl SettingsRuntimeRequest {
         }
         RuntimeConfig {
             dictionary_ids: self.dictionary_ids.clone(),
+            default_dictionary_enabled: self.default_dictionary_enabled,
             learning_enabled: self.learning_enabled,
             max_correction_edits: self.max_correction_edits,
             log_level: self.log_level.clone(),
@@ -180,6 +185,10 @@ impl SettingsRuntimeRequest {
 
 const fn default_user_context_weight_percent() -> u8 {
     20
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 const fn default_boundary_penalty_units() -> u8 {
@@ -267,6 +276,7 @@ fn default_settings() -> SettingsState {
         .unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
         learning_enabled: config.learning_enabled,
+        default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: config.max_correction_edits,
         candidate_preference: config.candidate_preference,
         user_context_weight_percent: config.user_context_weight_percent,
@@ -637,6 +647,7 @@ fn restart_engine(
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
         dictionary_ids: request.dictionary_ids.clone(),
+        default_dictionary_enabled: request.default_dictionary_enabled,
         octagram_model_id: request.octagram_model_id.clone(),
         learning_enabled: request.learning_enabled,
         max_correction_edits: request.max_correction_edits,
@@ -650,6 +661,7 @@ fn restart_engine(
         .map_err(|_| UiError::new("runtime_config_write_failed"))?;
     settings.update(|state| {
         state.learning_enabled = request.learning_enabled;
+        state.default_dictionary_enabled = request.default_dictionary_enabled;
         state.max_correction_edits = request.max_correction_edits;
         state.candidate_preference = request.candidate_preference;
         state.user_context_weight_percent = request.user_context_weight_percent;
@@ -1129,6 +1141,7 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
             .filter(|dictionary| dictionary.enabled && dictionary.id.starts_with("import-"))
             .map(|dictionary| dictionary.id.clone())
             .collect(),
+        default_dictionary_enabled: state.default_dictionary_enabled,
         octagram_model_id: enabled_octagram_models.into_iter().next(),
         learning_enabled: state.learning_enabled,
         max_correction_edits: state.max_correction_edits,
@@ -1236,6 +1249,17 @@ fn settings_set_dictionary_enabled(
             .find(|dictionary| dictionary.id == id)
             .ok_or_else(|| UiError::new("dictionary_not_found"))?;
         dictionary.enabled = enabled;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn settings_set_default_dictionary_enabled(
+    settings: State<'_, SettingsStateStore>,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    settings.update_runtime(&default_data_root(), |state| {
+        state.default_dictionary_enabled = enabled;
         Ok(())
     })
 }
@@ -2068,6 +2092,7 @@ fn main() {
             settings_set_decode_preferences,
             settings_set_log_level,
             settings_set_dictionary_enabled,
+            settings_set_default_dictionary_enabled,
             settings_set_octagram_model_enabled,
             settings_import_dictionary,
             settings_import_octagram_model,

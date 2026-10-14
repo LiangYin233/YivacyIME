@@ -78,6 +78,7 @@ export type EngineRuntimeStatus = {
 
 export type SettingsState = {
   learning_enabled: boolean;
+  default_dictionary_enabled: boolean;
   max_correction_edits: number;
   candidate_preference: CandidatePreference;
   user_context_weight_percent: number;

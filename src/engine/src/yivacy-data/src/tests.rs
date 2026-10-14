@@ -37,6 +37,47 @@ fn runtime_config_defaults_missing_octagram_model_to_disabled() {
 }
 
 #[test]
+fn runtime_config_migrates_and_persists_default_dictionary_toggle() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-default-dictionary-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+    let mut legacy = serde_json::to_value(RuntimeConfig::default()).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("default_dictionary_enabled");
+    std::fs::write(
+        root.desired_config_path(),
+        serde_json::to_vec_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+
+    let mut migrated = root
+        .read_runtime_config()
+        .unwrap()
+        .expect("legacy config should load");
+    assert!(migrated.default_dictionary_enabled);
+    migrated.default_dictionary_enabled = false;
+    root.write_runtime_config(&migrated).unwrap();
+    assert!(
+        !root
+            .read_runtime_config()
+            .unwrap()
+            .unwrap()
+            .default_dictionary_enabled
+    );
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn first_runtime_config_creation_writes_json_defaults_once() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-first-config-test-{}-{}",

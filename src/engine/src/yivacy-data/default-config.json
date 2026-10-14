@@ -2,6 +2,7 @@
   "protocol_version": 1,
   "generation": 0,
   "dictionary_ids": [],
+  "default_dictionary_enabled": true,
   "octagram_model_id": null,
   "learning_enabled": true,
   "max_correction_edits": 1,

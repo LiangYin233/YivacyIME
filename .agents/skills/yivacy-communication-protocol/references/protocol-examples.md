@@ -513,6 +513,7 @@ key appends input under the active runtime mappings.
   "kind": "apply",
   "payload": {
     "dictionary_ids": [],
+    "default_dictionary_enabled": true,
     "learning_enabled": true,
     "max_correction_edits": 1,
     "key_mappings": [],
@@ -804,6 +805,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 
 ```json
 {
+  "default_dictionary_enabled": true,
   "learning_enabled": true,
   "max_correction_edits": 1,
   "candidate_preference": "balanced",
@@ -834,6 +836,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
   "generation": 8,
   "dictionary_ids": [],
   "octagram_model_id": null,
+  "default_dictionary_enabled": true,
   "learning_enabled": true,
   "max_correction_edits": 1,
   "candidate_preference": "balanced",
@@ -1020,6 +1023,7 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 {
   "request": {
     "dictionary_ids": [],
+    "default_dictionary_enabled": true,
     "learning_enabled": true,
     "max_correction_edits": 1,
     "candidate_preference": "balanced",

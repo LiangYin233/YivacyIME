@@ -731,6 +731,7 @@ macro_rules! yivacy_tests {
         fn dictionary_settings() -> SettingsStateStore {
             SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
                 learning_enabled: true,
+                default_dictionary_enabled: true,
                 max_correction_edits: 1,
                 candidate_preference: CandidatePreference::Balanced,
                 user_context_weight_percent: 20,
@@ -745,7 +746,7 @@ macro_rules! yivacy_tests {
         }
 
         fn valid_dictionary_pack() -> Vec<u8> {
-            const PACK_HEX: &str = "5956503101004000000000007C76D7C5763A7CEC000000000000000000000000000000000000000000000000000000000000000001000000000000000000000003000100680000000000000026000000000000000100000000000000776A0C3901000000000000007B2274657874223A22E8AF8D222C22636F6465223A226369222C22776569676874223A317D0A";
+            const PACK_HEX: &str = "5956503101004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000003000100680000000000000026000000000000000100000000000000776A0C3901000000000000007B2274657874223A22E8AF8D222C22636F6465223A226369222C22776569676874223A317D0A";
             PACK_HEX
                 .as_bytes()
                 .chunks_exact(2)
@@ -836,6 +837,7 @@ macro_rules! yivacy_tests {
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
                         .map(|index| format!("import-{index}"))
                         .collect(),
+                    default_dictionary_enabled: true,
                     octagram_model_id: None,
                     learning_enabled: true,
                     max_correction_edits: 1,
@@ -1050,6 +1052,7 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let state = SettingsState {
                 learning_enabled: true,
+                default_dictionary_enabled: true,
                 max_correction_edits: 1,
                 candidate_preference: CandidatePreference::Balanced,
                 user_context_weight_percent: 20,
@@ -1074,6 +1077,7 @@ macro_rules! yivacy_tests {
             let updated = settings
                 .update_runtime(&temporary.root, |state| {
                     state.learning_enabled = false;
+                    state.default_dictionary_enabled = false;
                     state.max_correction_edits = 2;
                     state.candidate_preference = CandidatePreference::SentenceFirst;
                     state.user_context_weight_percent = 37;
@@ -1096,6 +1100,7 @@ macro_rules! yivacy_tests {
                 .expect("runtime settings should exist");
             assert_eq!(stored.generation, 1);
             assert!(!stored.learning_enabled);
+            assert!(!stored.default_dictionary_enabled);
             assert_eq!(stored.max_correction_edits, 2);
             assert_eq!(stored.candidate_preference, CandidatePreference::SentenceFirst);
             assert_eq!(stored.user_context_weight_percent, 37);
@@ -1171,6 +1176,7 @@ macro_rules! yivacy_tests {
 
             let settings = SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
                 learning_enabled: false,
+                default_dictionary_enabled: true,
                 max_correction_edits: 2,
                 candidate_preference: CandidatePreference::WordCharacterFirst,
                 user_context_weight_percent: 43,

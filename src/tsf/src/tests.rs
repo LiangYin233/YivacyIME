@@ -397,6 +397,7 @@ macro_rules! yivacy_tests {
                 validate_response(
                     &EngineRequest::Apply(yivacy_ipc::engine::RuntimeConfig {
                         dictionary_ids: Vec::new(),
+                        default_dictionary_enabled: true,
                         learning_enabled: true,
                         max_correction_edits: 1,
                         log_level: "info".to_owned(),

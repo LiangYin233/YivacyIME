@@ -272,6 +272,7 @@
         "kind": "apply",
         "payload": {
           "dictionary_ids": [],
+          "default_dictionary_enabled": true,
           "learning_enabled": true,
           "max_correction_edits": 1,
           "key_mappings": [],
@@ -777,6 +778,7 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {},
       "result": {
+        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -805,6 +807,7 @@
         "path": "C:\\Models\\basic.gram"
       },
       "result": {
+        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -833,6 +836,7 @@
         "enabled": true
       },
       "result": {
+        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -867,6 +871,7 @@
         "id": "import-1"
       },
       "result": {
+        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",
@@ -888,6 +893,7 @@
         "boundaryPenaltyUnits": 32
       },
       "result": {
+        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "sentence_first",
@@ -907,6 +913,7 @@
       "arguments": {
         "request": {
           "dictionary_ids": [],
+          "default_dictionary_enabled": true,
           "learning_enabled": true,
           "max_correction_edits": 1,
           "candidate_preference": "balanced",
@@ -1033,6 +1040,7 @@
         "generation": 8,
         "dictionary_ids": [],
         "octagram_model_id": null,
+        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
         "candidate_preference": "balanced",

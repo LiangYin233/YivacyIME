@@ -20,7 +20,7 @@ mod log_timestamp;
 #[cfg(windows)]
 mod server;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use yivacy_engine::DataRoot;
@@ -186,6 +186,9 @@ fn run(options: Options) -> ExitCode {
     let data_dir = options.data_dir.unwrap_or_else(host_data::default_data_dir);
     let mut backend_options = BackendOptions {
         pack: options.pack,
+        default_pack: std::env::current_exe()
+            .ok()
+            .and_then(|path| packaged_default_dictionary_path(&path)),
         dictionary_ids: options.dictionary_ids,
         config_generation: options.config_generation,
         ..BackendOptions::new(data_dir.clone())
@@ -211,6 +214,7 @@ fn run(options: Options) -> ExitCode {
             Ok(config) => {
                 server_options.log_level = config.log_level.clone();
                 backend_options.dictionary_ids = config.dictionary_ids;
+                backend_options.default_dictionary_enabled = config.default_dictionary_enabled;
                 backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.config_generation = config.generation;
                 backend_options.learning_enabled = config.learning_enabled;
@@ -273,6 +277,13 @@ fn run(options: Options) -> ExitCode {
     }
 }
 
+const DEFAULT_DICTIONARY_PACK: &str = "yivacyime.yvp";
+
+fn packaged_default_dictionary_path(executable: &Path) -> Option<PathBuf> {
+    let path = executable.parent()?.join(DEFAULT_DICTIONARY_PACK);
+    path.is_file().then_some(path)
+}
+
 #[cfg(not(windows))]
 fn run(_options: Options) -> ExitCode {
     eprintln!(
@@ -284,11 +295,36 @@ fn run(_options: Options) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE};
+    use super::{
+        packaged_default_dictionary_path, validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE,
+    };
+    use std::path::PathBuf;
     use std::process::ExitCode;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_GRAM: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn packaged_default_dictionary_is_found_next_to_the_server() {
+        let root = std::env::temp_dir().join(format!(
+            "yivacy-server-default-dictionary-{}-{}",
+            std::process::id(),
+            NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).expect("temporary directory should be created");
+        let executable = root.join("yivacy-server.exe");
+        std::fs::write(&executable, []).expect("server marker should be written");
+        let pack = root.join("yivacyime.yvp");
+
+        assert_eq!(packaged_default_dictionary_path(&executable), None);
+        std::fs::write(&pack, []).expect("pack marker should be written");
+        assert_eq!(
+            packaged_default_dictionary_path(&executable),
+            Some(PathBuf::from(&pack))
+        );
+
+        std::fs::remove_dir_all(root).expect("temporary directory should be removed");
+    }
 
     #[test]
     fn octagram_validation_mode_uses_engine_facade_and_rejects_bad_files() {

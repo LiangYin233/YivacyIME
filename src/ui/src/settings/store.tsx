@@ -8,6 +8,7 @@ const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
 
 const defaultSettings: SettingsState = {
   learning_enabled: true,
+  default_dictionary_enabled: true,
   max_correction_edits: 1,
   candidate_preference: "balanced",
   user_context_weight_percent: 20,
@@ -146,6 +147,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         {
           request: {
             dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
+            default_dictionary_enabled: settings.default_dictionary_enabled,
             learning_enabled: settings.learning_enabled,
             max_correction_edits: settings.max_correction_edits,
             candidate_preference: settings.candidate_preference,
@@ -165,7 +167,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [settings.dictionaries, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.candidate_preference, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
+  }, [settings.dictionaries, settings.default_dictionary_enabled, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.candidate_preference, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {

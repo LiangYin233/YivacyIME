@@ -25,6 +25,9 @@ pub struct RuntimeConfig {
     pub protocol_version: u16,
     pub generation: u64,
     pub dictionary_ids: Vec<String>,
+    /// Whether the packaged product dictionary is included at runtime.
+    #[serde(default = "default_true")]
+    pub default_dictionary_enabled: bool,
     /// Optional Octagram `.gram` model selected for candidate reranking.
     #[serde(default)]
     pub octagram_model_id: Option<String>,
@@ -104,6 +107,7 @@ impl Default for RuntimeConfig {
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation: 0,
             dictionary_ids: Vec::new(),
+            default_dictionary_enabled: true,
             octagram_model_id: None,
             learning_enabled: true,
             max_correction_edits: 1,
@@ -142,6 +146,10 @@ impl RuntimeConfig {
 
 const fn default_user_context_weight_percent() -> u8 {
     20
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 const fn default_boundary_penalty_units() -> u8 {

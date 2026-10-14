@@ -266,11 +266,17 @@ pub enum EngineRequest {
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     pub dictionary_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub default_dictionary_enabled: bool,
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
     pub log_level: String,
     #[serde(default)]
     pub key_mappings: Vec<KeyMapping>,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 impl RuntimeConfig {

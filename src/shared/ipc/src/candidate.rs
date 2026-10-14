@@ -218,12 +218,6 @@ impl CandidateViewport {
     }
 }
 
-impl CandidateAction {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        Ok(())
-    }
-}
-
 impl CandidateMessage {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
@@ -234,8 +228,7 @@ impl CandidateMessage {
                 }
                 Ok(())
             }
-            Self::SettingsOpen => Ok(()),
-            Self::Action { action } => action.validate(),
+            Self::SettingsOpen | Self::Action { .. } => Ok(()),
             Self::Viewport { viewport } => viewport.validate(),
         }
     }
@@ -264,7 +257,6 @@ pub fn decode_candidate_snapshot(bytes: &[u8]) -> Result<CandidateSnapshot, Prot
 }
 
 pub fn encode_candidate_action(action: &CandidateAction) -> Result<Vec<u8>, ProtocolErrorCode> {
-    action.validate()?;
     serde_json::to_vec(action).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)
 }
 
@@ -274,7 +266,6 @@ pub fn decode_candidate_action(bytes: &[u8]) -> Result<CandidateAction, Protocol
     }
     let action: CandidateAction =
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)?;
-    action.validate()?;
     Ok(action)
 }
 

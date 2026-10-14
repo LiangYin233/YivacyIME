@@ -2,9 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use yivacy_runtime::{Engine, Session};
-use yivacy_tsf::{route_for_key, CandidateNav, CompositionState, KeyRoute, TsfAction, TsfKeyEvent};
-use yivacy_types::{Action, ErrorCode, HandleResult, Snapshot, YivacyError};
+use yivacy_engine::{
+    default_runtime_config, Action, ConfigCandidateNav as CandidateNav,
+    ConfigInputMode as InputMode, DictionaryEntry, Engine, EngineSession, ErrorCode, HandleResult,
+    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    KeyRoutingContext, MemoryDictionary, PhysicalKeyStroke, Snapshot, YivacyError,
+};
+use yivacy_tsf::{KeyEventPhase as TsfEventPhase, TsfKeyEvent};
 
 /// Versioned fixture script containing actions in processing order.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -29,7 +33,7 @@ pub struct HarnessEvent {
     /// Snapshot produced by the action.
     pub snapshot: Snapshot,
     /// Commit event produced by this action, if any.
-    pub committed: Option<yivacy_types::CommitResult>,
+    pub committed: Option<yivacy_engine::CommitResult>,
 }
 
 /// Complete, stable JSON-compatible harness output.
@@ -60,7 +64,7 @@ pub struct TsfScriptedAction {
 pub struct TsfHarnessEvent {
     pub consumed: bool,
     pub snapshot: Snapshot,
-    pub committed: Option<yivacy_types::CommitResult>,
+    pub committed: Option<yivacy_engine::CommitResult>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -71,12 +75,12 @@ pub struct TsfHarnessReport {
 }
 
 fn harness_engine() -> Engine {
-    Engine::with_dictionary(yivacy_dict::MemoryDictionary::new([
-        yivacy_dict::DictionaryEntry::new("输入法", "shurufa", 120),
-        yivacy_dict::DictionaryEntry::new("输入", "shuru", 100),
-        yivacy_dict::DictionaryEntry::new("树", "shu", 80),
-        yivacy_dict::DictionaryEntry::new("书", "shu", 100),
-        yivacy_dict::DictionaryEntry::new("数", "shu", 90),
+    Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("输入法", "shurufa", 120),
+        DictionaryEntry::new("输入", "shuru", 100),
+        DictionaryEntry::new("树", "shu", 80),
+        DictionaryEntry::new("书", "shu", 100),
+        DictionaryEntry::new("数", "shu", 90),
     ]))
 }
 
@@ -113,57 +117,65 @@ pub fn run_file(path: &Path) -> Result<HarnessReport, Box<dyn std::error::Error>
 /// driving a real runtime session so the deterministic result does not depend on
 /// the backend process being available.
 pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError> {
-    let engine = harness_engine();
-    let mut session = engine.new_session(&script.profile)?;
     let profile = script.profile;
+    let mut session = harness_session(&profile)?;
     let mut events = Vec::with_capacity(script.actions.len());
-    // The window owns the highlight; the model keeps the same single-page
-    // selection state so an arrow that the window would apply is mirrored here.
-    let mut selected_ordinal: u16 = 0;
-    let mut last_preedit = String::new();
+    let mut input_mode = InputMode::Chinese;
+    let mut selected_id = None;
     for scripted_action in script.actions {
-        let current = session.snapshot().clone();
-        if current.preedit != last_preedit {
-            selected_ordinal = 0;
-            last_preedit = current.preedit.clone();
+        // The production host refreshes candidates after the foreground key
+        // route settles. A fixture action boundary represents that settled view.
+        if !session.candidates_current() {
+            session.refresh_candidates()?;
         }
-        let page_ordinals = page_ordinals(&current);
-        let route = route_for_key(
-            scripted_action.key,
-            CompositionState {
-                composing: !current.preedit.is_empty(),
-                page_ordinals,
-                selected_ordinal,
-                candidates_selectable: true,
-            },
-        );
-        let (consumed, snapshot, committed) = match route {
-            KeyRoute::PassThrough => (false, current, None),
-            KeyRoute::ToggleMode => (true, current, None),
-            KeyRoute::Drop => (true, current, None),
-            KeyRoute::EndComposition => {
-                // The sink inserts the pending pre-edit verbatim into the host
-                // document (a TSF edit session this runner cannot model) and
-                // leaves the key to the host. What is modelled here is the
-                // session state that follows: the composition is over either
-                // way, and the pre-edit is never part of the next code.
-                let result = session.handle(Action::Cancel)?;
-                (false, result.snapshot, result.committed)
-            }
-            KeyRoute::Action(TsfAction::Navigate { nav }) => {
-                selected_ordinal = next_selection(selected_ordinal, page_ordinals, nav);
-                (true, current, None)
-            }
-            KeyRoute::Action(action) => match apply_host_action(&mut session, action, &current)? {
-                Some(result) => (true, result.snapshot, result.committed),
-                None => (true, current, None),
-            },
+        let current = session.snapshot().clone();
+        let context = KeyRoutingContext {
+            input_mode,
+            viewport: Some(KeyCandidateViewport {
+                visible_ids: current
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.id)
+                    .collect(),
+                selected_id,
+            }),
+            navigation_pending: false,
         };
+        let decision = session.route_key_event(to_engine_event(scripted_action.key), &context)?;
+        let consumed = decision.disposition == KeyDisposition::Consume;
+        let committed = decision
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.committed.clone());
+        let mut snapshot = decision
+            .snapshot
+            .unwrap_or_else(|| session.snapshot().clone());
+        match decision.effect {
+            Some(KeyEffect::ToggleInputMode) => {
+                input_mode = match input_mode {
+                    InputMode::Chinese => InputMode::English,
+                    InputMode::English => InputMode::Chinese,
+                };
+            }
+            Some(KeyEffect::Navigate { nav }) => {
+                selected_id = next_candidate_id(selected_id, &current, nav);
+            }
+            None => {}
+        }
+        if !decision.candidates_current {
+            snapshot = session.refresh_candidates()?.snapshot;
+        }
+        if snapshot.preedit != current.preedit {
+            selected_id = None;
+        }
         events.push(TsfHarnessEvent {
             consumed,
             snapshot,
             committed,
         });
+    }
+    if !session.candidates_current() {
+        session.refresh_candidates()?;
     }
     Ok(TsfHarnessReport {
         profile,
@@ -172,73 +184,64 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
     })
 }
 
-/// Ordinal one page position is addressed by.
-///
-/// The wire contract numbers a page `1..=len`, which is what `SessionView`
-/// carries, so a page position is the only ordinal an internal `Snapshot` can
-/// offer; the sink reads the same numbering from `CandidateItem::ordinal`.
-fn ordinal_of(index: usize) -> u16 {
-    u16::try_from(index + 1).unwrap_or(u16::MAX)
+fn harness_session(profile: &str) -> Result<EngineSession, YivacyError> {
+    let key_mappings = default_runtime_config()
+        .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+        .key_mappings;
+    Ok(EngineSession::new(
+        harness_engine().new_session(profile)?,
+        key_mappings,
+    ))
 }
 
-/// Highest ordinal the shown page exposes.
-fn page_ordinals(snapshot: &Snapshot) -> u16 {
-    if snapshot.candidates.is_empty() {
-        0
-    } else {
-        ordinal_of(snapshot.candidates.len() - 1)
+fn to_engine_event(event: TsfKeyEvent) -> KeyInputEvent {
+    KeyInputEvent {
+        phase: match event.phase {
+            TsfEventPhase::Down => KeyEventPhase::Down,
+            TsfEventPhase::Up => KeyEventPhase::Up,
+        },
+        stroke: PhysicalKeyStroke {
+            virtual_key: event.virtual_key,
+            scan_code: event.scan_code,
+            extended: event.extended,
+            repeat: event.repeat,
+            caps_lock: event.caps_lock,
+            unicode: event.unicode,
+            modifiers: event.modifiers.0,
+            timestamp_ms: event.timestamp_ms,
+        },
     }
 }
 
-/// Mirrors the window's highlight move over the single-page model this runner
-/// uses: a row step moves and clamps, and a page step stays put because the
-/// model never paginates.
-fn next_selection(selected: u16, page_ordinals: u16, nav: CandidateNav) -> u16 {
+/// Applies the window's row highlight movement to the single page exposed by the harness.
+fn next_candidate_id(
+    selected_id: Option<u32>,
+    snapshot: &Snapshot,
+    nav: CandidateNav,
+) -> Option<u32> {
     match nav {
         CandidateNav::Move { delta } => {
-            if page_ordinals == 0 {
-                return 0;
-            }
-            let current = i32::from(selected.max(1));
-            (current + i32::from(delta)).clamp(1, i32::from(page_ordinals)) as u16
-        }
-        CandidateNav::Page { .. } => selected,
-    }
-}
-
-/// Applies one claimed host action, mirroring the Windows sink: a numbered
-/// candidate is committed by id against the list the window is showing, and the
-/// session still checks that the id is current. Navigation is handled by the
-/// window, so it yields no session change.
-fn apply_host_action(
-    session: &mut Session,
-    action: TsfAction,
-    page: &Snapshot,
-) -> Result<Option<HandleResult>, YivacyError> {
-    let runtime_action = match action {
-        TsfAction::Navigate { .. } => return Ok(None),
-        TsfAction::CommitCandidate { ordinal } => {
-            let candidate_id = page
+            let last = snapshot.candidates.len().checked_sub(1)?;
+            let current = selected_id
+                .and_then(|id| {
+                    snapshot
+                        .candidates
+                        .iter()
+                        .position(|candidate| candidate.id == id)
+                })
+                .unwrap_or(0);
+            let target = if delta < 0 {
+                current.saturating_sub(usize::from(delta.unsigned_abs()))
+            } else {
+                current.saturating_add(usize::from(delta as u8)).min(last)
+            };
+            snapshot
                 .candidates
-                .iter()
-                .enumerate()
-                .find(|(index, _)| ordinal_of(*index) == ordinal)
-                .map(|(_, candidate)| candidate.id)
-                .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-            return session.commit_candidate(candidate_id).map(Some);
+                .get(target)
+                .map(|candidate| candidate.id)
         }
-        TsfAction::Key(stroke) => Action::Key(yivacy_types::KeyStroke {
-            virtual_key: stroke.virtual_key,
-            unicode: stroke.unicode,
-            modifiers: yivacy_types::Modifiers(stroke.modifiers.0),
-            timestamp_ms: stroke.timestamp_ms,
-        }),
-        TsfAction::Backspace => Action::Backspace,
-        TsfAction::Delete => Action::Delete,
-        TsfAction::Commit => Action::Commit,
-        TsfAction::Cancel => Action::Cancel,
-    };
-    session.handle(runtime_action).map(Some)
+        CandidateNav::Page { .. } => selected_id,
+    }
 }
 
 pub fn run_tsf_file(path: &Path) -> Result<TsfHarnessReport, Box<dyn std::error::Error>> {

@@ -8,18 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use yivacy_types::CandidatePreference;
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 6;
-const V1_RUNTIME_CONFIG_VERSION: u16 = 1;
-const V2_RUNTIME_CONFIG_VERSION: u16 = 2;
-const V3_RUNTIME_CONFIG_VERSION: u16 = 3;
-const V4_RUNTIME_CONFIG_VERSION: u16 = 4;
-const V5_RUNTIME_CONFIG_VERSION: u16 = 5;
-const LEGACY_RUNTIME_CONFIG_VERSIONS: [u16; 5] = [
-    V1_RUNTIME_CONFIG_VERSION,
-    V2_RUNTIME_CONFIG_VERSION,
-    V3_RUNTIME_CONFIG_VERSION,
-    V4_RUNTIME_CONFIG_VERSION,
-    V5_RUNTIME_CONFIG_VERSION,
-];
 const DEFAULT_RUNTIME_CONFIG_JSON: &str = include_str!("../default-config.json");
 pub const MAX_DICTIONARY_IDS: usize = 64;
 pub const MAX_KEY_MAPPINGS: usize = 256;
@@ -43,17 +31,13 @@ pub struct RuntimeConfig {
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
     /// Sentence/word/character candidate quota preset.
-    #[serde(default)]
     pub candidate_preference: CandidatePreference,
     /// User history context contribution, in percent.
-    #[serde(default = "default_user_context_weight_percent")]
     pub user_context_weight_percent: u8,
     /// Word segmentation boundary penalty, in model score units.
-    #[serde(default = "default_boundary_penalty_units")]
     pub boundary_penalty_units: u8,
     pub log_level: String,
     /// Expert key mappings loaded from the user-edited runtime JSON.
-    #[serde(default)]
     pub key_mappings: Vec<KeyMapping>,
 }
 
@@ -261,15 +245,7 @@ impl DataRoot {
             return Ok(None);
         }
         let bytes = std::fs::read(path).map_err(|_| DataError::Io)?;
-        let mut config: RuntimeConfig =
-            serde_json::from_slice(&bytes).map_err(|_| DataError::Parse)?;
-        if LEGACY_RUNTIME_CONFIG_VERSIONS.contains(&config.protocol_version) {
-            config.protocol_version = RUNTIME_CONFIG_VERSION;
-            // Validate the migrated value before rewriting the user's file.
-            config.validate()?;
-            self.write_runtime_config(&config)?;
-            return Ok(Some(config));
-        }
+        let config: RuntimeConfig = serde_json::from_slice(&bytes).map_err(|_| DataError::Parse)?;
         config.validate()?;
         Ok(Some(config))
     }

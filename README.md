@@ -121,13 +121,13 @@ $cli = (Resolve-Path .\artifacts\yivacy.exe).Path
 
 `.\tools\dev\bridge.ps1 -Register -Activate` does the same after rebuilding, and it prints the previously registered path when it differs.
 
-Start the candidate UI separately with the helper script. It starts the Vite page when needed and launches the debug Tauri process at the same user integrity level as the TSF host:
+For live frontend development, run `npm run tauri dev` from `src/ui`; Tauri starts the Vite server and applies frontend changes through HMR. To stage an embedded debug window that can connect to the TSF host, use the helper script:
 
 ```powershell
-& .\tools\dev\ui.ps1
+& .\tools\dev\ui.ps1 -Build
 ```
 
-Do not start the debug window binary directly from an elevated PowerShell. That build expects the Vite page at `http://127.0.0.1:1420/`; the helper waits for that page and uses a limited interactive task when the caller is elevated. The packaged window (`cargo xtask package`, no `--debug`) embeds its page and needs no dev server.
+The helper embeds the frontend in the staged executable and, when elevated, starts it through a limited interactive task so it runs at the TSF host's integrity level. Without `-Build`, it stages the existing debug executable. A window launched directly from a `cargo tauri dev` build expects the Vite page at `http://127.0.0.1:1420/`. The packaged window (`cargo xtask package`, no `--debug`) also embeds its page and needs no dev server.
 
 After changing the registered DLL, restart the TSF host (for example, restart `ctfmon.exe` or sign out and back in) before selecting Yivacy. Keep the absolute DLL path unchanged while the profile is enabled.
 
@@ -182,11 +182,11 @@ The Windows product is three processes and libraries that compile and restart in
 | --- | --- | --- | --- |
 | Engine server | `src/server` (`yivacy-server.exe`) + `src/engine` | `.\tools\dev\server.ps1` | `ctfmon`, the bridge DLL, the candidate window |
 | TSF bridge | `src/tsf` (`yivacy_tsf.dll`) | `.\tools\dev\bridge.ps1` (+ TSF host restart) | the server process, the candidate window |
-| Candidate window | `src/ui` (Tauri/WebView2) | Vite HMR, or `.\tools\dev\ui.ps1` | the server process, `ctfmon`, the bridge DLL |
+| Candidate window | `src/ui` (Tauri/WebView2) | `npm run tauri dev` for Vite HMR, or `.\tools\dev\ui.ps1 -Build` to stage an embedded build | the server process, `ctfmon`, the bridge DLL |
 
 - `tools/dev/server.ps1` rebuilds, stages, and restarts the server and its engine facade. Runtime and model changes take effect with that process restart; the TSF host stays loaded.
 - `.\tools\dev\bridge.ps1` rebuilds the bridge and stages it as `artifacts\yivacy_tsf.dll`. The bridge is the only part that needs a TSF host restart, because Windows keeps the DLL mapped in `ctfmon.exe` and in every host application; the script lists the processes that still hold it when staging fails.
-- `.\tools\dev\ui.ps1` rebuilds, stages, and restarts only the candidate window. TypeScript, CSS, and HTML changes apply through Vite HMR without any restart.
+- `.\tools\dev\ui.ps1 -Build` rebuilds, stages, and restarts only the embedded candidate window; without `-Build` it stages the existing debug executable. Use `npm run tauri dev` from `src/ui` for Vite HMR during frontend iteration.
 - `.\tools\dev\status.ps1` reports which build of each part is live: the staged files with their manifest, server pid and start time, the registered bridge DLL, the window process, the Named Pipe endpoints, and the backend's own status response.
 - `cargo run --package yivacy-cli -- engine status|stop` queries or stops the server over the engine Named Pipe.
 

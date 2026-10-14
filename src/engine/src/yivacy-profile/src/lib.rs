@@ -243,28 +243,8 @@ impl InputProfile {
     /// Normalizes supported legacy spellings to the dictionary's canonical codes.
     /// Apostrophes remain hard boundaries, so `lu'e` is never rewritten as `lve`.
     pub fn canonicalize_code(&self, code: &str) -> String {
-        if self.id != "pinyin" {
-            return code.to_owned();
-        }
-        let mut normalized = String::with_capacity(code.len());
-        let mut sections = code.split('\'').peekable();
-        while let Some(section) = sections.next() {
-            if let Some(syllables) = self.split_pinyin(section) {
-                for syllable in syllables {
-                    normalized.push_str(match syllable.as_str() {
-                        "lue" => "lve",
-                        "nue" => "nve",
-                        other => other,
-                    });
-                }
-            } else {
-                normalized.push_str(section);
-            }
-            if sections.peek().is_some() {
-                normalized.push('\'');
-            }
-        }
-        normalized
+        self.rewrite_pinyin_aliases(code, "lue", "lve", "nue", "nve")
+            .0
     }
 
     /// Returns the former dictionary spelling for a code that uses a supported alias.
@@ -272,32 +252,49 @@ impl InputProfile {
         if self.id != "pinyin" {
             return None;
         }
-        let mut legacy = String::with_capacity(code.len());
+        let (legacy, changed) = self.rewrite_pinyin_aliases(code, "lve", "lue", "nve", "nue");
+        changed.then_some(legacy)
+    }
+
+    fn rewrite_pinyin_aliases(
+        &self,
+        code: &str,
+        first_from: &str,
+        first_to: &str,
+        second_from: &str,
+        second_to: &str,
+    ) -> (String, bool) {
+        if self.id != "pinyin" {
+            return (code.to_owned(), false);
+        }
+        let mut rewritten = String::with_capacity(code.len());
         let mut changed = false;
         let mut sections = code.split('\'').peekable();
         while let Some(section) = sections.next() {
             if let Some(syllables) = self.split_pinyin(section) {
                 for syllable in syllables {
-                    match syllable.as_str() {
-                        "lve" => {
-                            legacy.push_str("lue");
-                            changed = true;
-                        }
-                        "nve" => {
-                            legacy.push_str("nue");
-                            changed = true;
-                        }
-                        other => legacy.push_str(other),
+                    let replacement = if syllable == first_from {
+                        Some(first_to)
+                    } else if syllable == second_from {
+                        Some(second_to)
+                    } else {
+                        None
+                    };
+                    if let Some(replacement) = replacement {
+                        rewritten.push_str(replacement);
+                        changed = true;
+                    } else {
+                        rewritten.push_str(&syllable);
                     }
                 }
             } else {
-                legacy.push_str(section);
+                rewritten.push_str(section);
             }
             if sections.peek().is_some() {
-                legacy.push('\'');
+                rewritten.push('\'');
             }
         }
-        changed.then_some(legacy)
+        (rewritten, changed)
     }
 
     /// Returns whether a valid full syllable has exactly one written vowel final.

@@ -1854,9 +1854,6 @@ fn candidate_action(
     state: State<'_, CandidateState>,
     action: CandidateAction,
 ) -> Result<(), UiError> {
-    action
-        .validate()
-        .map_err(|error| UiError::new(format!("{error:?}")))?;
     send_candidate_message(&state, CandidateMessage::Action { action })
 }
 

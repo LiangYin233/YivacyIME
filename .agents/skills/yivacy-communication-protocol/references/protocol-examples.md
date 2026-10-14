@@ -516,6 +516,7 @@ key appends input under the active runtime mappings.
     "profile_id": "pinyin",
     "dictionary_ids": [],
     "learning_enabled": true,
+    "max_correction_edits": 1,
     "key_mappings": [],
     "log_level": "warn"
   }

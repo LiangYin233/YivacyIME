@@ -123,29 +123,30 @@ impl InputBuffer {
         let Some(unicode) = stroke.unicode else {
             return Ok(false);
         };
-        if self.symbols.len() >= usize::from(profile.max_code_length) {
-            return Err(YivacyError::new(ErrorCode::InputTooLong));
-        }
-        let normalized = profile.normalize_code_char(unicode);
-        self.symbols.insert(self.cursor, normalized);
-        self.cursor += 1;
-        Ok(true)
+        self.insert_chars(profile, std::iter::once(unicode), 1)
     }
 
     fn insert_text(&mut self, profile: &InputProfile, text: &str) -> Result<bool, YivacyError> {
-        let chars = text.chars().collect::<Vec<_>>();
-        if chars.is_empty() {
+        let count = text.chars().count();
+        self.insert_chars(profile, text.chars(), count)
+    }
+
+    fn insert_chars(
+        &mut self,
+        profile: &InputProfile,
+        chars: impl Iterator<Item = char>,
+        count: usize,
+    ) -> Result<bool, YivacyError> {
+        if count == 0 {
             return Ok(false);
         }
-        if self.symbols.len().saturating_add(chars.len()) > usize::from(profile.max_code_length) {
+        if self.symbols.len().saturating_add(count) > usize::from(profile.max_code_length) {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
-        let normalized = chars
-            .into_iter()
-            .map(|ch| profile.normalize_code_char(ch))
-            .collect::<Vec<_>>();
-        let count = normalized.len();
-        self.symbols.splice(self.cursor..self.cursor, normalized);
+        self.symbols.splice(
+            self.cursor..self.cursor,
+            chars.map(|ch| profile.normalize_code_char(ch)),
+        );
         self.cursor += count;
         Ok(true)
     }

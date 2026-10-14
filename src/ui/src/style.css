@@ -4,8 +4,7 @@
   background: #eef8f2;
   font-synthesis: none;
 }
-* { box-sizing: border-box; }
-* { scrollbar-width: thin; scrollbar-color: #a8cbb6 transparent; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #a8cbb6 transparent; }
 *::-webkit-scrollbar { width: 9px; height: 9px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: #a8cbb6; background-clip: padding-box; }
@@ -70,7 +69,6 @@ body.settings-body #app-root { background-color: transparent; }
 .settings-header h1 { margin: 7px 0 4px; color: #173b2c; font-size: 28px; line-height: 1.2; letter-spacing: 0; }
 .settings-header p { margin: 0; color: #769087; font-size: 12px; }
 .header-actions { display: flex; align-items: center; gap: 9px; padding-top: 2px; }
-.row-menu { display: grid; place-items: center; border: 1px solid #d4e6dc; color: #56776a; background: #f9fdfb; }
 .engine-pill { display: flex; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid #cfe9d9; border-radius: 17px; color: #25754c; background: #e3f6ea; font-size: 11px; white-space: nowrap; }
 .engine-pill.engine-offline { border-color: #efd9d5; color: #9a6259; background: #fff5f3; }
 .engine-pill.engine-checking { border-color: #eadfca; color: #8e7548; background: #fffaf0; }
@@ -137,7 +135,7 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .dictionary-details { display: flex; align-items: center; gap: 10px; color: #a0b2a8; font-family: Consolas, monospace; font-size: 10px; }
 .license { padding: 3px 7px; border-radius: 5px; color: #6f927e; background: #eef8f1; font-family: inherit; }
 .compact-toggle { margin-left: 10px; }
-.row-menu { width: 27px; height: 27px; border: 0; border-radius: 6px; background: transparent; font-size: 16px; }
+.row-menu { display: grid; place-items: center; width: 27px; height: 27px; border: 0; border-radius: 6px; color: #56776a; background: transparent; font-size: 16px; }
 .row-menu:hover { color: #247e4d; background: #eaf7ef; }
 .dictionary-actions { position: relative; z-index: 1; flex: 0 0 27px; }
 .dictionary-menu { position: absolute; top: calc(100% + 5px); right: 0; z-index: 30; width: 145px; padding: 5px; border: 1px solid #dcece2; border-radius: 9px; background: #fff; box-shadow: 0 8px 22px rgba(35, 74, 52, .16); }

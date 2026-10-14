@@ -671,10 +671,8 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "yivacy-dict",
- "yivacy-runtime",
+ "yivacy-engine",
  "yivacy-tsf",
- "yivacy-types",
 ]
 
 [[package]]

@@ -76,7 +76,7 @@ public static class YivacyWindowsSmoke {
    try {
     switch(step++) {
      case 0:
-      form.TopMost=true;form.TopMost=true;form.Activate();SetForegroundWindow(form.Handle);edit.Focus();
+      form.TopMost=true;form.Activate();SetForegroundWindow(form.Handle);edit.Focus();
       hr=Marshal.GetDelegateForFunctionPointer<ActivateProfile>(Slot(mgr,3))(mgr,1,0x0804,ref cls,ref id,IntPtr.Zero,0x10000001);
       r["activate_profile"]=H(hr);break;
      case 1:

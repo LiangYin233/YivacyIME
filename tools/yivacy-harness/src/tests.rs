@@ -1,7 +1,7 @@
 use super::{run, run_tsf, HarnessScript, ScriptedAction, TsfHarnessScript, TsfScriptedAction};
 use serde::Deserialize;
+use yivacy_engine::{Action, Candidate, CommitResult, KeyStroke, Segment, SnapshotStatus};
 use yivacy_tsf::{virtual_key, TsfKeyEvent};
-use yivacy_types::{Action, KeyStroke, SnapshotStatus};
 
 fn key(ch: char) -> ScriptedAction {
     ScriptedAction {
@@ -13,7 +13,10 @@ fn key(ch: char) -> ScriptedAction {
 fn tsf_keys(code: &str) -> Vec<TsfScriptedAction> {
     code.chars()
         .map(|unicode| TsfScriptedAction {
-            key: TsfKeyEvent::text(unicode),
+            key: TsfKeyEvent {
+                virtual_key: unicode.to_ascii_uppercase() as u16,
+                ..TsfKeyEvent::text(unicode)
+            },
         })
         .collect()
 }
@@ -98,6 +101,10 @@ fn tsf_script_puts_a_numbered_candidate_on_screen() {
         Some("数"),
         "a number key commits the candidate it numbers"
     );
+    assert_eq!(
+        report.events[3].snapshot.committed, report.events[3].committed,
+        "the event snapshot retains the number-key commit"
+    );
     assert!(
         !report.events[4].consumed,
         "an unnumbered digit belongs to the host"
@@ -141,6 +148,11 @@ fn tsf_script_commits_the_candidate_the_arrows_pick() {
         Some("数"),
         "Enter commits the candidate the arrows picked"
     );
+    let enter_event = report.events.last().expect("the Enter event");
+    assert_eq!(
+        enter_event.snapshot.committed, enter_event.committed,
+        "the event snapshot retains the Enter commit"
+    );
     assert_eq!(report.final_snapshot.preedit, "");
 }
 
@@ -159,6 +171,15 @@ fn tsf_script_ends_the_composition_for_a_text_key_the_profile_rejects() {
     })
     .expect("TSF script should run");
     assert!(!report.events.last().expect("an event").consumed);
+    assert_eq!(
+        report
+            .events
+            .last()
+            .and_then(|event| event.committed.as_ref())
+            .map(|commit| commit.text.as_str()),
+        Some("shu"),
+        "a text key ends composition by committing the pending pre-edit"
+    );
     assert_eq!(report.final_snapshot.status, SnapshotStatus::Idle);
     assert_eq!(report.final_snapshot.preedit, "");
 }
@@ -191,6 +212,7 @@ fn tsf_script_keeps_letters_of_a_caps_locked_page_in_the_composition() {
     let mut actions = tsf_keys("shu");
     actions.push(TsfScriptedAction {
         key: TsfKeyEvent {
+            virtual_key: b'A' as u16,
             unicode: Some('A'),
             caps_lock: true,
             ..TsfKeyEvent::default()
@@ -215,10 +237,10 @@ fn golden_fixture_matches_final_snapshot_contract() {
         profile: String,
         preedit: String,
         cursor_utf16: u32,
-        segments: Vec<yivacy_types::Segment>,
-        candidates: Vec<yivacy_types::Candidate>,
-        status: yivacy_types::SnapshotStatus,
-        committed: Option<yivacy_types::CommitResult>,
+        segments: Vec<Segment>,
+        candidates: Vec<Candidate>,
+        status: SnapshotStatus,
+        committed: Option<CommitResult>,
     }
 
     let script: HarnessScript =

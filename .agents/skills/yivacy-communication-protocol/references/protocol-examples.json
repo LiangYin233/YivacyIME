@@ -276,9 +276,6 @@
           "dictionary_ids": [],
           "learning_enabled": true,
           "max_correction_edits": 1,
-          "candidate_preference": "balanced",
-          "user_context_weight_percent": 20,
-          "boundary_penalty_units": 32,
           "key_mappings": [],
           "log_level": "warn"
         }

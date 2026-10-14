@@ -1,9 +1,8 @@
-use super::{log_level_value, LogSeverity, Logger, ServerOptions};
+use super::{log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_engine::{
     ConfigInputMode, ConfigKeyMapping, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
 };
-use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 use yivacy_ipc::engine::{InputInterruptRequest, InputMode, KeyModifiers, KeyStrokeView};
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
@@ -41,13 +40,6 @@ fn console_logging_emits_one_copy_when_no_file_is_configured() {
     let mut console = Vec::new();
     logger.write_line("console event", &mut console);
     assert_eq!(console, b"console event\n");
-}
-
-#[test]
-fn server_options_default_to_the_engine_named_pipe() {
-    let options = ServerOptions::default();
-    assert!(options.pipe_name.is_empty());
-    assert!(!ENGINE_PIPE_NAME.is_empty());
 }
 
 #[test]

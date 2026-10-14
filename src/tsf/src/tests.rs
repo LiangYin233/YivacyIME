@@ -28,22 +28,6 @@ macro_rules! yivacy_tests {
             std::fs::remove_dir_all(root).unwrap();
         }
 
-        #[test]
-        fn layout_leaves_existing_legacy_directories_untouched() {
-            let root = temporary_data_root();
-            let legacy_config = root.join("runtime").join("desired.json");
-            std::fs::create_dir_all(legacy_config.parent().unwrap()).unwrap();
-            std::fs::write(&legacy_config, "legacy").unwrap();
-            let legacy_directory = root.join("config");
-            std::fs::create_dir_all(&legacy_directory).unwrap();
-            std::fs::write(legacy_directory.join("legacy.txt"), "keep").unwrap();
-
-            ensure_layout(&root).unwrap();
-
-            assert!(legacy_config.is_file());
-            assert!(legacy_directory.join("legacy.txt").is_file());
-            std::fs::remove_dir_all(root).unwrap();
-        }
     };
     (bridge) => {
         use super::{
@@ -291,7 +275,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn candidate_visibility_follows_content_and_document_focus_events() {
             let mut visibility = CandidateVisibility::default();
-            assert_eq!(visibility, CandidateVisibility::default());
+            assert!(!visibility.on_document_focus(true));
 
             assert!(visibility.on_view_update(true));
             assert!(!visibility.on_document_focus(false));

@@ -38,8 +38,6 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn candidate_protocol_rejects_bad_ordinals() {
-            let action = CandidateAction::Cancel;
-            assert_eq!(action.validate(), Ok(()));
             let mut bad = snapshot();
             bad.candidates[0].ordinal = 2;
             assert_eq!(

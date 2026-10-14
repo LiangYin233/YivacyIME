@@ -1,17 +1,16 @@
 <#
 .SYNOPSIS
-    Rebuilds, stages, and restarts only the Yivacy candidate window (src\ui\,
+    Stages and optionally rebuilds only the Yivacy candidate window (src\ui\,
     Tauri/WebView2) as artifacts\yivacy-ui.exe.
 
 .DESCRIPTION
-    TypeScript, CSS and HTML changes are picked up by the Vite dev server without
-    any restart. This script is for the Rust side of the window or for a clean
-    reload, and it never touches ctfmon or the server process.
+    This stages an embedded development-profile build and restarts the window.
+    Pass -Build after changing the frontend or Rust code; without it, the script
+    stages the existing build. The script never touches ctfmon or the server.
 
-    This stages an embedded development-profile build: it first builds the Vite page into
-    src\ui\dist, then enables Tauri custom-protocol so the staged executable loads
-    that page without a dev server. `cargo xtask package` stages the production
-    release window the same way.
+    With -Build, it builds the Vite page into src\ui\dist, then enables Tauri
+    custom-protocol so the staged executable loads that page without a dev server.
+    `cargo xtask package` stages the production release window the same way.
 
     When the caller is elevated, the window is started through a limited
     interactive scheduled task so it runs at the same integrity level as the TSF
@@ -92,5 +91,5 @@ if ($elevated) {
 }
 
 Write-Output "changed part: candidate window only - ctfmon and the server process keep running"
-Write-Output "TypeScript/CSS changes apply through Vite HMR without any restart."
+Write-Output "the staged executable embeds the Vite build; pass -Build to include source changes"
 Write-Output "note: this is a development build; run cargo xtask package to stage the production window"

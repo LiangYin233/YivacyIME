@@ -1,7 +1,7 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
 use std::cmp::Ordering;
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use yivacy_dict::MemoryDictionary;
@@ -1607,25 +1607,30 @@ fn correction_candidates_inner(
             if current.is_empty() {
                 continue;
             }
-            for path in current {
+            for edge in &edges_by_start[position] {
                 if is_cancelled(cancellation) {
                     return None;
                 }
-                for edge in &edges_by_start[position] {
+                let next_edits = current[0]
+                    .correction_edits
+                    .saturating_add(edge.correction_edits);
+                let next_edit_level = usize::from(next_edits);
+                if next_edit_level >= edit_levels {
+                    continue;
+                }
+                let mut expanded = false;
+                for path in &current {
                     if is_cancelled(cancellation) {
                         return None;
-                    }
-                    let next_edits = path.correction_edits.saturating_add(edge.correction_edits);
-                    if usize::from(next_edits) >= edit_levels {
-                        continue;
                     }
                     for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
                         if is_cancelled(cancellation) {
                             return None;
                         }
+                        expanded = true;
                         let mut text = path.text.clone();
                         text.push_str(&entry.text);
-                        beams[edge.end][usize::from(next_edits)].push(PartialPath {
+                        beams[edge.end][next_edit_level].push(PartialPath {
                             text,
                             score_q16: path
                                 .score_q16
@@ -1650,8 +1655,10 @@ fn correction_candidates_inner(
                             previous_word: path.last_word.clone(),
                             token_path: Vec::new(),
                         });
-                        prune_paths(&mut beams[edge.end][usize::from(next_edits)], beam_width, 1);
                     }
+                }
+                if expanded {
+                    prune_paths(&mut beams[edge.end][next_edit_level], beam_width, 1);
                 }
             }
         }
@@ -1727,26 +1734,38 @@ fn path_order(left: &PartialPath, right: &PartialPath) -> Ordering {
 
 fn prune_paths(paths: &mut Vec<PartialPath>, beam_width: usize, paths_per_context: usize) {
     paths.sort_by(path_order);
-    let mut unique = Vec::with_capacity(paths.len().min(beam_width));
-    let mut context_counts = BTreeMap::<(String, String), usize>::new();
-    let mut context_texts = BTreeSet::<(String, String, String)>::new();
     let paths_per_context = paths_per_context.max(1);
-    for path in paths.drain(..) {
-        let context = (path.previous_word.clone(), path.last_word.clone());
-        if !context_texts.insert((context.0.clone(), context.1.clone(), path.text.clone())) {
-            continue;
+    let selected = {
+        let mut context_counts = HashMap::<(&str, &str), usize>::new();
+        let mut context_texts = HashSet::<(&str, &str, &str)>::new();
+        let mut selected = Vec::with_capacity(paths.len().min(beam_width));
+        for (index, path) in paths.iter().enumerate() {
+            let context = (path.previous_word.as_str(), path.last_word.as_str());
+            if !context_texts.insert((context.0, context.1, path.text.as_str())) {
+                continue;
+            }
+            let count = context_counts.entry(context).or_default();
+            if *count >= paths_per_context {
+                continue;
+            }
+            *count += 1;
+            selected.push(index);
+            if selected.len() == beam_width {
+                break;
+            }
         }
-        let count = context_counts.entry(context).or_default();
-        if *count >= paths_per_context {
-            continue;
+        selected
+    };
+    let mut selected = selected.into_iter().peekable();
+    let mut index = 0;
+    paths.retain(|_| {
+        let keep = selected.peek().copied() == Some(index);
+        if keep {
+            selected.next();
         }
-        *count += 1;
-        unique.push(path);
-        if unique.len() == beam_width {
-            break;
-        }
-    }
-    *paths = unique;
+        index += 1;
+        keep
+    });
 }
 
 fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {

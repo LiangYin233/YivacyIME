@@ -1082,7 +1082,7 @@ macro_rules! yivacy_tests {
                     state.candidate_preference = CandidatePreference::SentenceFirst;
                     state.user_context_weight_percent = 37;
                     state.boundary_penalty_units = 44;
-                    state.log_level = "info".to_owned();
+                    state.log_level = "debug".to_owned();
                     state.dictionaries[0].enabled = true;
                     Ok(())
                 })
@@ -1105,7 +1105,7 @@ macro_rules! yivacy_tests {
             assert_eq!(stored.candidate_preference, CandidatePreference::SentenceFirst);
             assert_eq!(stored.user_context_weight_percent, 37);
             assert_eq!(stored.boundary_penalty_units, 44);
-            assert_eq!(stored.log_level, "info");
+            assert_eq!(stored.log_level, "debug");
             assert_eq!(stored.dictionary_ids, ["import-sample"]);
         }
 
@@ -1233,7 +1233,7 @@ macro_rules! yivacy_tests {
 
             let error = settings
                 .update_runtime(&temporary.root, |state| {
-                    state.log_level = "debug".to_owned();
+                    state.log_level = "verbose".to_owned();
                     Ok(())
                 })
                 .expect_err("invalid configuration should fail");

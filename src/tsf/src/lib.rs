@@ -12,7 +12,8 @@ mod bridge;
 #[cfg(windows)]
 mod data;
 mod debug;
-#[cfg(windows)]
+#[path = "../../shared/debug_log.rs"]
+mod debug_log;
 #[path = "../../shared/host_data.rs"]
 mod host_data;
 #[path = "../../shared/log_timestamp.rs"]

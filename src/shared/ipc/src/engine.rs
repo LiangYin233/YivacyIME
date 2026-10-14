@@ -287,7 +287,7 @@ impl RuntimeConfig {
                 .dictionary_ids
                 .iter()
                 .any(|id| !crate::validate_identifier(id))
-            || !matches!(self.log_level.as_str(), "error" | "warn" | "info")
+            || !matches!(self.log_level.as_str(), "error" | "warn" | "info" | "debug")
             || !validate_key_mappings(&self.key_mappings)
         {
             return Err(ProtocolErrorCode::InvalidEngineMessage);

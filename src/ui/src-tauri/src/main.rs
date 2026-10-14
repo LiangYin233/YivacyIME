@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod candidate_pipe;
+#[path = "../../../shared/debug_log.rs"]
+mod debug_log;
 #[path = "../../../shared/host_data.rs"]
 mod host_data;
 #[path = "../../../shared/host_file.rs"]
 mod host_file;
+#[path = "../../../shared/log_timestamp.rs"]
+mod log_timestamp;
 
 use candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
 use std::process::{Child, Command, Stdio};
@@ -67,16 +71,27 @@ fn acquire_single_instance() -> Option<()> {
 }
 
 fn ui_debug(message: &str) {
-    let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") else {
+    let root = default_data_root();
+    if !debug_log::enabled(&root.desired_config_path()) {
         return;
-    };
+    }
+    let path = std::env::var_os("YIVACY_TSF_DEBUG_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.logs_dir().join("ui.log"));
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     use std::io::Write;
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "Yivacy UI {message}");
+        let _ = writeln!(
+            file,
+            "{}",
+            log_timestamp::timestamped(&format!("Yivacy UI DEBUG {message}"))
+        );
     }
 }
 use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
@@ -1228,7 +1243,7 @@ fn settings_set_log_level(
     level: String,
 ) -> Result<SettingsState, UiError> {
     settings.update_runtime(&default_data_root(), |state| {
-        if !matches!(level.as_str(), "error" | "warn" | "info") {
+        if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
             return Err(UiError::new("invalid_log_level"));
         }
         state.log_level = level;
@@ -1925,6 +1940,10 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .map(|mut routing| routing.connected(&peer))
                     .unwrap_or(false);
                 if cleared {
+                    ui_debug(&format!(
+                        "candidate window hidden reason=candidate_owner_connected connection={}",
+                        peer.connection
+                    ));
                     if let Some(window) = target.get_webview_window("candidate") {
                         let _ = set_candidate_window_visible(&window, false);
                     }
@@ -1995,6 +2014,9 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .map(|mut routing| routing.disconnected(connection, &client_id))
                     .unwrap_or(false);
                 if cleared {
+                    ui_debug(&format!(
+                        "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
+                    ));
                     if let Some(window) = target.get_webview_window("candidate") {
                         let _ = set_candidate_window_visible(&window, false);
                     }
@@ -2030,14 +2052,24 @@ fn set_candidate_window_visible(window: &WebviewWindow, visible: bool) -> tauri:
     // Keep Tao's visibility state synchronized with the native window. Calling
     // ShowWindow directly leaves Tao's cached state hidden, allowing a later
     // window update to hide the candidate surface again.
-    if window.is_visible().ok() == Some(visible) {
+    let current = window.is_visible().ok();
+    if current == Some(visible) {
         return Ok(());
     }
-    if visible {
+    ui_debug(&format!(
+        "candidate window visibility transition current={current:?} requested={visible}"
+    ));
+    let result = if visible {
         window.show()
     } else {
         window.hide()
+    };
+    if let Err(error) = &result {
+        ui_debug(&format!(
+            "candidate window visibility transition failed requested={visible}: {error}"
+        ));
     }
+    result
 }
 
 fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> Result<(), UiError> {
@@ -2047,12 +2079,36 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     if snapshot.visible {
         position_window(&window, snapshot.anchor)?;
     }
+    let was_visible = window.is_visible().ok();
     let emit_result = window.emit("candidate-snapshot", snapshot);
     // Visibility is an explicit surface instruction. Empty candidate pages
     // remain visible while the composition is active. Attempt the visibility
     // transition even when event delivery fails so a stale emit error cannot
     // leave a visible snapshot hidden.
     let visibility_result = set_candidate_window_visible(&window, snapshot.visible);
+    if let Err(error) = &emit_result {
+        ui_debug(&format!(
+            "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len()
+        ));
+    }
+    if let Err(error) = &visibility_result {
+        ui_debug(&format!(
+            "candidate snapshot visibility failed visible={} selectable={} candidates={}: {error}",
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len()
+        ));
+    } else {
+        ui_debug(&format!(
+            "candidate snapshot applied previous_visible={was_visible:?} visible={} selectable={} candidates={}",
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len()
+        ));
+    }
     emit_result.map_err(|_| UiError::new("snapshot_emit_failed"))?;
     visibility_result.map_err(|_| {
         UiError::new(if snapshot.visible {
@@ -2111,6 +2167,7 @@ fn main() {
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
+                        ui_debug("candidate window hidden reason=close_requested");
                         let _ = set_candidate_window_visible(&candidate_window, false);
                     }
                 });

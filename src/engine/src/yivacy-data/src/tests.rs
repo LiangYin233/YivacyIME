@@ -208,6 +208,12 @@ fn runtime_config_defaults_and_validates_decode_preferences() {
     assert_eq!(defaults.boundary_penalty_units, 32);
     assert_eq!(defaults.validate(), Ok(()));
 
+    let debug_logging = RuntimeConfig {
+        log_level: "debug".to_owned(),
+        ..defaults.clone()
+    };
+    assert_eq!(debug_logging.validate(), Ok(()));
+
     let invalid_context = RuntimeConfig {
         user_context_weight_percent: 51,
         ..defaults.clone()

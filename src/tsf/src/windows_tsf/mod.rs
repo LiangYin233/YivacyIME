@@ -294,7 +294,7 @@ impl SharedState {
             return;
         }
         self.observed_mode_generation.set(generation);
-        self.degrade_all(false);
+        self.degrade_all("input_mode_changed", false);
         tsf_debug(&format!(
             "input mode changed to {}",
             match self.mode.mode() {
@@ -312,7 +312,7 @@ impl SharedState {
             .as_ref()
             .is_some_and(|state| state.navigation.expired());
         if expired {
-            self.degrade_all(false);
+            self.degrade_all("navigation_expired", false);
         }
         self.reconcile_input_mode();
         let engine = self.engine.borrow();
@@ -328,7 +328,7 @@ impl SharedState {
                     health.generation
                 ));
             }
-            self.degrade_all(false);
+            self.degrade_all("engine_connection_changed", false);
             self.generation.set(health.generation);
         }
     }
@@ -347,20 +347,39 @@ impl SharedState {
         if composing {
             return;
         }
-        self.publish_ended_view(key);
+        self.publish_ended_view(key, "host_composition_terminated");
         self.detach_context(key);
         tsf_debug("host terminated an inactive composition; session detached");
     }
 
     /// Ends every live composition with its current pre-edit text and forgets
     /// the backend sessions, so the next key starts from a clean session.
-    fn degrade_all(&self, clear_context: bool) {
-        let key = self.active_context.borrow().as_ref().map(|state| state.key);
+    fn degrade_all(&self, reason: &'static str, clear_context: bool) {
+        let (key, attached, composing, preedit_utf16_len, refresh_id) = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .map(|state| {
+                (
+                    Some(state.key),
+                    state.attached,
+                    state.view.as_ref().is_some_and(|view| view.composing),
+                    state
+                        .view
+                        .as_ref()
+                        .map_or(0, |view| view.preedit_utf16.len()),
+                    state.active_refresh.as_ref().map(|refresh| refresh.id),
+                )
+            })
+            .unwrap_or((None, false, false, 0, None));
+        tsf_debug(&format!(
+            "composition degraded reason={reason} context={key:?} attached={attached} composing={composing} preedit_utf16_len={preedit_utf16_len} refresh_id={refresh_id:?} clear_context={clear_context}"
+        ));
         if let Some(key) = key {
             if self.composing(key) {
-                self.commit_preedit_literally(key);
+                self.commit_preedit_literally(key, reason);
             }
-            self.publish_ended_view(key);
+            self.publish_ended_view(key, reason);
             self.detach_context(key);
             if clear_context {
                 self.active_context.borrow_mut().take();
@@ -376,7 +395,7 @@ impl SharedState {
     /// The edit session must reuse the existing composition. If the host has
     /// already terminated it, replaying the cached pre-edit at the caret can
     /// insert the same text a second time.
-    fn commit_preedit_literally(&self, key: usize) {
+    fn commit_preedit_literally(&self, key: usize, reason: &'static str) {
         let prepared = {
             let mut active = self.active_context.borrow_mut();
             let Some(state) = active.as_mut().filter(|state| state.key == key) else {
@@ -398,6 +417,10 @@ impl SharedState {
             )
         };
         let (context, composition, preedit, cursor) = prepared;
+        tsf_debug(&format!(
+            "literal preedit commit reason={reason} context={key:#x} preedit_utf16_len={}",
+            preedit.len()
+        ));
         let update = literal_commit_view(preedit, cursor);
         if let Err(error) = edit_session::request_update(
             &context,
@@ -414,7 +437,7 @@ impl SharedState {
 
     /// Publishes the owning context's ended view so the candidate window
     /// hides with its composition.
-    fn publish_ended_view(&self, key: usize) {
+    fn publish_ended_view(&self, key: usize, reason: &'static str) {
         if !self.is_active_context(key) {
             return;
         }
@@ -424,6 +447,10 @@ impl SharedState {
         let mut visibility = self.candidate_visibility.get();
         snapshot.visible = visibility.on_view_update(false);
         self.candidate_visibility.set(visibility);
+        tsf_debug(&format!(
+            "candidate view hidden reason={reason} context={key:#x} visible={}",
+            snapshot.visible
+        ));
         self.send_candidate_snapshot(snapshot);
     }
 
@@ -449,14 +476,18 @@ impl SharedState {
         let mut visibility = self.candidate_visibility.get();
         visibility.on_document_focus(matches_active_document);
         self.candidate_visibility.set(visibility);
-        if let Some((key, false)) = active {
-            self.degrade_all(true);
-            tsf_debug(&format!("document focus left active context {key:#x}"));
+        if let Some((key, matches_active_document)) = active {
+            tsf_debug(&format!(
+                "document focus changed active_context={key:#x} matches_active_document={matches_active_document}"
+            ));
+            if !matches_active_document {
+                self.degrade_all("document_focus_left", true);
+            }
         }
     }
 
     fn on_service_focus_lost(&self) {
-        self.degrade_all(true);
+        self.degrade_all("service_focus_lost", true);
     }
 
     /// Pushes one navigation intent to the candidate window.
@@ -577,7 +608,7 @@ impl SharedState {
             return;
         }
         if self.active_context.borrow().is_some() {
-            self.degrade_all(true);
+            self.degrade_all("context_identity_changed", true);
         }
         let state = ContextState {
             key,
@@ -645,9 +676,16 @@ impl SharedState {
             Ok(anchor) => anchor,
             Err(error) => {
                 tsf_error("RequestEditSession", &error);
+                tsf_debug(&format!(
+                    "candidate view apply failed context={key:#x} composing={} selectable={} candidates={} preedit_utf16_len={} reason=request_edit_session_failed",
+                    view.composing,
+                    view.candidates_selectable,
+                    view.candidates.len(),
+                    view.preedit_utf16.len()
+                ));
                 self.store_view(key, view);
-                self.commit_preedit_literally(key);
-                self.publish_ended_view(key);
+                self.commit_preedit_literally(key, "request_edit_session_failed");
+                self.publish_ended_view(key, "request_edit_session_failed");
                 self.detach_context_for_key(key);
                 return false;
             }
@@ -698,6 +736,13 @@ impl SharedState {
             let mut visibility = self.candidate_visibility.get();
             snapshot.visible = visibility.on_view_update(composing);
             self.candidate_visibility.set(visibility);
+            tsf_debug(&format!(
+                "candidate view update context={key:#x} visible={} composing={composing} selectable={} candidates={} preedit_utf16_len={}",
+                snapshot.visible,
+                snapshot.selectable,
+                snapshot.candidates.len(),
+                preedit_utf16.len()
+            ));
             self.send_candidate_snapshot(snapshot);
         }
         true
@@ -748,7 +793,7 @@ impl SharedState {
             .as_ref()
             .map(EngineClient::request_handle);
         let Some(handle) = handle else {
-            self.degrade_all(false);
+            self.degrade_all("candidate_refresh_client_missing", false);
             return;
         };
         let refresh_id = self.next_refresh_id.get().wrapping_add(1).max(1);
@@ -775,6 +820,10 @@ impl SharedState {
         if !marked {
             return;
         }
+        tsf_debug(&format!(
+            "candidate refresh started refresh_id={refresh_id} context={key:#x} preedit_utf16_len={}",
+            refresh.preedit_utf16.len()
+        ));
         if let Some(waker) = self.debounce_waker.get() {
             waker.cancel_debounce_timer();
         }
@@ -842,6 +891,12 @@ impl SharedState {
                 )
             });
             if !current {
+                tsf_debug(&format!(
+                    "candidate refresh completion discarded as stale refresh_id={} context={:#x} preedit_utf16_len={}",
+                    completion.refresh.id,
+                    completion.key,
+                    completion.refresh.preedit_utf16.len()
+                ));
                 continue;
             }
             if let Some(state) = self
@@ -858,22 +913,47 @@ impl SharedState {
             }
             match completion.result {
                 Ok(EngineResponse::Update(update)) if update.view.candidates_selectable => {
+                    tsf_debug(&format!(
+                        "candidate refresh completed refresh_id={} context={:#x} composing={} selectable={} candidates={} preedit_utf16_len={}",
+                        completion.refresh.id,
+                        completion.key,
+                        update.view.composing,
+                        update.view.candidates_selectable,
+                        update.view.candidates.len(),
+                        update.view.preedit_utf16.len()
+                    ));
                     let _ = self.apply_view(completion.key, update.view);
                 }
-                Ok(EngineResponse::Update(_)) => {
-                    tsf_debug("current candidate refresh returned a nonselectable view");
+                Ok(EngineResponse::Update(update)) => {
+                    tsf_debug(&format!(
+                        "candidate refresh returned nonselectable view refresh_id={} context={:#x} composing={} candidates={} preedit_utf16_len={}",
+                        completion.refresh.id,
+                        completion.key,
+                        update.view.composing,
+                        update.view.candidates.len(),
+                        update.view.preedit_utf16.len()
+                    ));
                 }
                 Ok(EngineResponse::Error(error)) => {
-                    tsf_debug(&format!("candidate refresh rejected ({})", error.code));
-                    self.degrade_all(false);
+                    tsf_debug(&format!(
+                        "candidate refresh rejected refresh_id={} context={:#x} code={}",
+                        completion.refresh.id, completion.key, error.code
+                    ));
+                    self.degrade_all("candidate_refresh_rejected", false);
                 }
                 Ok(_) => {
-                    tsf_debug("candidate refresh returned an unexpected response");
-                    self.degrade_all(false);
+                    tsf_debug(&format!(
+                        "candidate refresh returned unexpected response refresh_id={} context={:#x}",
+                        completion.refresh.id, completion.key
+                    ));
+                    self.degrade_all("candidate_refresh_unexpected_response", false);
                 }
                 Err(error) => {
-                    tsf_debug(&format!("candidate refresh failed: {error}"));
-                    self.degrade_all(false);
+                    tsf_debug(&format!(
+                        "candidate refresh failed refresh_id={} context={:#x}: {error}",
+                        completion.refresh.id, completion.key
+                    ));
+                    self.degrade_all("candidate_refresh_transport_failed", false);
                 }
             }
         }
@@ -930,11 +1010,11 @@ impl SharedState {
                 if queued {
                     return true;
                 }
-                self.degrade_all(false);
+                self.degrade_all("navigation_key_queue_failed", false);
             }
         }
         if !self.attach_context_for_key(context, key) {
-            self.fail_key_event_to_host(key, event.phase);
+            self.fail_key_event_to_host(key, event.phase, "attach_failed");
             return false;
         }
         let (viewport, navigation_pending) = self
@@ -1006,8 +1086,10 @@ impl SharedState {
                             waker.cancel_debounce_timer();
                         }
                     }
-                    Some(Err(_)) => {
-                        tsf_debug("input interrupt request failed; stale refresh will be discarded after routing");
+                    Some(Err(error)) => {
+                        tsf_debug(&format!(
+                            "input interrupt failed refresh_id={refresh_id} context={key:#x}; route continues: {error}"
+                        ));
                     }
                     _ => {}
                 }
@@ -1032,21 +1114,35 @@ impl SharedState {
                 self.apply_key_decision(key, decision)
             }
             Some(Ok(EngineResponse::Error(error))) => {
-                tsf_debug(&format!("key routing rejected ({})", error.code));
-                self.fail_key_event_to_host(key, event.phase);
+                tsf_debug(&format!(
+                    "key routing rejected context={key:#x} phase={:?} virtual_key={} code={}",
+                    event.phase, event.virtual_key, error.code
+                ));
+                self.fail_key_event_to_host(key, event.phase, "key_routing_rejected");
                 false
             }
             Some(Ok(_)) => {
-                self.fail_key_event_to_host(key, event.phase);
+                tsf_debug(&format!(
+                    "key routing returned unexpected response context={key:#x} phase={:?} virtual_key={}",
+                    event.phase, event.virtual_key
+                ));
+                self.fail_key_event_to_host(key, event.phase, "key_routing_unexpected_response");
                 false
             }
             Some(Err(error)) => {
-                tsf_debug(&format!("key routing failed: {error}"));
-                self.fail_key_event_to_host(key, event.phase);
+                tsf_debug(&format!(
+                    "key routing failed context={key:#x} phase={:?} virtual_key={}: {error}",
+                    event.phase, event.virtual_key
+                ));
+                self.fail_key_event_to_host(key, event.phase, "key_routing_transport_failed");
                 false
             }
             None => {
-                self.fail_key_event_to_host(key, event.phase);
+                tsf_debug(&format!(
+                    "key routing skipped without engine client context={key:#x} phase={:?} virtual_key={}",
+                    event.phase, event.virtual_key
+                ));
+                self.fail_key_event_to_host(key, event.phase, "engine_client_unavailable");
                 false
             }
         }
@@ -1055,7 +1151,7 @@ impl SharedState {
     fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
         if let Some(view) = decision.view {
             if !self.apply_view(key, view) {
-                self.fail_key_to_host(key);
+                self.fail_key_to_host(key, "key_view_apply_failed");
                 return false;
             }
         }
@@ -1075,17 +1171,31 @@ impl SharedState {
         decision.disposition == KeyDisposition::Consume
     }
 
-    fn fail_key_to_host(&self, key: usize) {
-        if self.composing(key) {
-            self.commit_preedit_literally(key);
+    fn fail_key_to_host(&self, key: usize, reason: &'static str) {
+        let composing = self.composing(key);
+        let preedit_utf16_len = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .and_then(|state| state.view.as_ref())
+            .map_or(0, |view| view.preedit_utf16.len());
+        tsf_debug(&format!(
+            "key passed through to host reason={reason} context={key:#x} composing={composing} preedit_utf16_len={preedit_utf16_len}"
+        ));
+        if composing {
+            self.commit_preedit_literally(key, reason);
         }
-        self.publish_ended_view(key);
+        self.publish_ended_view(key, reason);
         self.detach_context_for_key(key);
     }
 
-    fn fail_key_event_to_host(&self, key: usize, phase: KeyEventPhase) {
+    fn fail_key_event_to_host(&self, key: usize, phase: KeyEventPhase, reason: &'static str) {
+        tsf_debug(&format!(
+            "key event fallback reason={reason} phase={phase:?} context={key:#x}"
+        ));
         match phase {
-            KeyEventPhase::Down => self.fail_key_to_host(key),
+            KeyEventPhase::Down => self.fail_key_to_host(key, reason),
             KeyEventPhase::Up => {
                 if let Some(client) = self.engine.borrow().as_ref() {
                     match client.request_key_path(&EngineRequest::ResetKeyState) {
@@ -1238,7 +1348,7 @@ impl SharedState {
     /// Drops every backend session and takes the candidate surface off
     /// screen, so a stopped text service cannot leave a window behind.
     fn detach_all(&self) {
-        self.degrade_all(true);
+        self.degrade_all("text_service_detached", true);
     }
 
     fn install_language_bar(

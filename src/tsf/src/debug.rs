@@ -1,29 +1,23 @@
 //! Bridge diagnostics.
 //!
-//! Both entry points write to `YIVACY_TSF_DEBUG_FILE` when it is set. Messages
+//! Verbose diagnostics follow the saved Settings-page log level. Messages
 //! never contain pre-edit text, candidate text, commit text, or document
 //! content: only ids, counts, versions, and error codes.
 
-/// Writes one line for the given scope when a debug file is configured.
+/// Writes a debug-level line when the saved log level is `debug`.
 pub fn log(scope: &str, message: &str) {
-    let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") else {
-        return;
-    };
-    write_file(&path, &format_line(scope, message));
+    log_debug(scope, message);
 }
 
-/// Writes one line to the debug file and to the attached debugger.
-///
-/// Requires `YIVACY_TSF_DEBUG`, which keeps the noisier host-side trace opt-in.
+/// Writes one debug-level line and mirrors it to an attached debugger on Windows.
 #[cfg(windows)]
 pub fn log_debug(scope: &str, message: &str) {
-    if std::env::var_os("YIVACY_TSF_DEBUG").is_none() {
+    let root = crate::host_data::default_data_dir();
+    if !crate::debug_log::enabled(&root.join("config.json")) {
         return;
     }
     let line = format_line(scope, message);
-    if let Some(path) = std::env::var_os("YIVACY_TSF_DEBUG_FILE") {
-        write_file(&path, &line);
-    }
+    write_file(&log_path(&root), &line);
     let wide: Vec<u16> = format!("{line}\0").encode_utf16().collect();
     unsafe {
         windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(windows::core::PCWSTR(
@@ -34,15 +28,28 @@ pub fn log_debug(scope: &str, message: &str) {
 
 #[cfg(not(windows))]
 pub fn log_debug(scope: &str, message: &str) {
-    log(scope, message);
+    let root = crate::host_data::default_data_dir();
+    if !crate::debug_log::enabled(&root.join("config.json")) {
+        return;
+    }
+    write_file(&log_path(&root), &format_line(scope, message));
 }
 
 fn format_line(scope: &str, message: &str) -> String {
-    crate::log_timestamp::timestamped(&format!("Yivacy {scope} {message}"))
+    crate::log_timestamp::timestamped(&format!("Yivacy {scope} DEBUG {message}"))
 }
 
-fn write_file(path: &std::ffi::OsStr, line: &str) {
+fn log_path(root: &std::path::Path) -> std::path::PathBuf {
+    std::env::var_os("YIVACY_TSF_DEBUG_FILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| root.join("logs").join("tsf.log"))
+}
+
+fn write_file(path: &std::path::Path, line: &str) {
     use std::io::Write;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

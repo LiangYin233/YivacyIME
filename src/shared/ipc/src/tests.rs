@@ -434,6 +434,19 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn runtime_settings_accept_debug_log_level() {
+            let config = RuntimeConfig {
+                dictionary_ids: Vec::new(),
+                default_dictionary_enabled: true,
+                learning_enabled: true,
+                max_correction_edits: 0,
+                log_level: "debug".into(),
+                key_mappings: Vec::new(),
+            };
+            assert!(encode_engine_request(&EngineRequest::Apply(config)).is_ok());
+        }
+
+        #[test]
         fn hello_and_status_frames_round_trip() {
             let hello = EngineRequest::Hello(HelloRequest {
                 client_id: "3f9a".to_owned(),

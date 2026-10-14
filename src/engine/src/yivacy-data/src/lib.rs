@@ -127,7 +127,7 @@ impl RuntimeConfig {
             || self.max_correction_edits > 2
             || self.user_context_weight_percent > 50
             || self.boundary_penalty_units > 64
-            || !matches!(self.log_level.as_str(), "error" | "warn" | "info")
+            || !matches!(self.log_level.as_str(), "error" | "warn" | "info" | "debug")
             || self
                 .dictionary_ids
                 .iter()

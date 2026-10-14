@@ -198,12 +198,14 @@ enum LogSeverity {
     Error = 0,
     Warn = 1,
     Info = 2,
+    Debug = 3,
 }
 
 fn log_level_value(level: &str) -> u8 {
     match level {
         "error" => LogSeverity::Error as u8,
         "info" => LogSeverity::Info as u8,
+        "debug" => LogSeverity::Debug as u8,
         _ => LogSeverity::Warn as u8,
     }
 }

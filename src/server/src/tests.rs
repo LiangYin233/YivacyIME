@@ -47,6 +47,7 @@ fn configured_log_levels_filter_by_severity() {
     assert_eq!(log_level_value("error"), LogSeverity::Error as u8);
     assert_eq!(log_level_value("warn"), LogSeverity::Warn as u8);
     assert_eq!(log_level_value("info"), LogSeverity::Info as u8);
+    assert_eq!(log_level_value("debug"), LogSeverity::Debug as u8);
 }
 
 #[test]
@@ -55,6 +56,12 @@ fn logger_uses_the_configured_level_and_accepts_updates() {
     assert_eq!(
         logger.max_level.load(std::sync::atomic::Ordering::Relaxed),
         2
+    );
+
+    logger.set_level("debug");
+    assert_eq!(
+        logger.max_level.load(std::sync::atomic::Ordering::Relaxed),
+        3
     );
 
     logger.set_level("error");

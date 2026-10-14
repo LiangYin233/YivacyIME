@@ -8,8 +8,9 @@
 pub use yivacy_data::{
     default_runtime_config, CandidateNav as ConfigCandidateNav, DataRoot,
     InputMode as ConfigInputMode, KeyMapping as ConfigKeyMapping,
-    KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
-    KeyPattern as ConfigKeyPattern, RuntimeConfig, RUNTIME_CONFIG_VERSION,
+    KeyMappingTrigger as ConfigKeyMappingTrigger, KeyModifiers as ConfigKeyModifiers,
+    KeyOutput as ConfigKeyOutput, KeyPattern as ConfigKeyPattern, RuntimeConfig,
+    RUNTIME_CONFIG_VERSION,
 };
 pub use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
 pub use yivacy_model::{validate_octagram_file, OctagramModel};

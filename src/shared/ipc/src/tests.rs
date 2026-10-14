@@ -363,6 +363,7 @@ macro_rules! yivacy_tests {
                     modifiers: KeyModifiers(KeyModifiers::SHIFT),
                     input_mode: Some(InputMode::Chinese),
                 },
+                trigger: KeyMappingTrigger::Tap,
                 output: KeyOutput::AlternateTextAfterComposition {
                     first: "“".to_owned(),
                     second: "”".to_owned(),
@@ -370,6 +371,7 @@ macro_rules! yivacy_tests {
             };
             let encoded = serde_json::to_vec(&mapping).expect("mapping should serialize");
             let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(json["trigger"], "tap");
             assert_eq!(
                 json["output"],
                 serde_json::json!({
@@ -402,10 +404,12 @@ macro_rules! yivacy_tests {
                     modifiers: KeyModifiers::default(),
                     input_mode: Some(InputMode::Chinese),
                 },
+                trigger: KeyMappingTrigger::Down,
                 output: KeyOutput::MoveCursor { delta: -1 },
             };
             let encoded = serde_json::to_vec(&mapping).expect("mapping should serialize");
             let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            assert!(json.get("trigger").is_none());
             assert_eq!(
                 json["output"],
                 serde_json::json!({"type": "move_cursor", "delta": -1})

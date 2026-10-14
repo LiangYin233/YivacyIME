@@ -70,9 +70,23 @@ pub struct KeyPattern {
     pub input_mode: Option<InputMode>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyMappingTrigger {
+    #[default]
+    Down,
+    Tap,
+}
+
+fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
+    *trigger == KeyMappingTrigger::Down
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyMapping {
     pub key: KeyPattern,
+    #[serde(default, skip_serializing_if = "is_default_key_mapping_trigger")]
+    pub trigger: KeyMappingTrigger,
     pub output: KeyOutput,
 }
 

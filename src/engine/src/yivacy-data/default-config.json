@@ -13,6 +13,42 @@
   "key_mappings": [
     {
       "key": {
+        "virtual_key": 16,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": null
+      },
+      "trigger": "tap",
+      "output": { "type": "toggle_input_mode" }
+    },
+    {
+      "key": {
+        "virtual_key": 160,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": null
+      },
+      "trigger": "tap",
+      "output": { "type": "toggle_input_mode" }
+    },
+    {
+      "key": {
+        "virtual_key": 161,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 1,
+        "input_mode": null
+      },
+      "trigger": "tap",
+      "output": { "type": "toggle_input_mode" }
+    },
+    {
+      "key": {
         "virtual_key": 32,
         "scan_code": null,
         "extended": null,

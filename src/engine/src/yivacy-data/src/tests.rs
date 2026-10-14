@@ -97,11 +97,21 @@ fn first_runtime_config_creation_writes_json_defaults_once() {
         .read_or_create_runtime_config()
         .expect("the first runtime config should be created from its JSON template");
     assert_eq!(created, expected);
-    assert_eq!(created.key_mappings.len(), 24);
+    assert_eq!(created.key_mappings.len(), 27);
     assert!(created
         .key_mappings
         .iter()
+        .filter(|mapping| !matches!(mapping.key.virtual_key, 0x10 | 0xa0 | 0xa1))
         .all(|mapping| mapping.key.input_mode == Some(InputMode::Chinese)));
+    for virtual_key in [0x10, 0xa0, 0xa1] {
+        assert!(created.key_mappings.iter().any(|mapping| {
+            mapping.key.virtual_key == virtual_key
+                && mapping.key.modifiers.0 == 1
+                && mapping.key.input_mode.is_none()
+                && mapping.trigger == KeyMappingTrigger::Tap
+                && mapping.output == KeyOutput::ToggleInputMode
+        }));
+    }
     for modifiers in [0, 1] {
         assert!(created.key_mappings.iter().any(|mapping| {
             mapping.key.virtual_key == 13
@@ -270,6 +280,7 @@ fn runtime_config_rejects_zero_cursor_move_delta() {
             modifiers: KeyModifiers::default(),
             input_mode: Some(InputMode::Chinese),
         },
+        trigger: KeyMappingTrigger::Down,
         output: KeyOutput::MoveCursor { delta: 0 },
     });
     assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));

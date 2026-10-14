@@ -1,11 +1,11 @@
 //! Platform-neutral key decisions attached to one engine session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 
 use crate::{
-    Action, ConfigCandidateNav, ConfigInputMode, ConfigKeyMapping, ConfigKeyOutput,
-    ConfigKeyPattern, ErrorCode, HandleResult, Session, Snapshot, YivacyError,
+    Action, ConfigCandidateNav, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
+    ConfigKeyOutput, ConfigKeyPattern, ErrorCode, HandleResult, Session, Snapshot, YivacyError,
 };
 
 const SHIFT: u16 = 1;
@@ -87,7 +87,7 @@ pub struct EngineSession {
     key_mappings: Vec<ConfigKeyMapping>,
     key_dispositions: HashMap<KeyIdentity, KeyDisposition>,
     alternating_mapping_uses_second: HashMap<usize, bool>,
-    shift_mode_gesture: ShiftModeGesture,
+    tap_mapping_gesture: TapMappingGesture,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -108,55 +108,43 @@ impl From<PhysicalKeyStroke> for KeyIdentity {
 }
 
 #[derive(Default)]
-struct ShiftModeGesture {
-    pressed_shifts: HashSet<KeyIdentity>,
-    tap_candidate: Option<KeyIdentity>,
+struct TapMappingGesture {
+    tap_candidate: Option<(KeyIdentity, usize)>,
     chorded: bool,
 }
 
-impl ShiftModeGesture {
-    fn on_key_down(&mut self, stroke: PhysicalKeyStroke) {
+impl TapMappingGesture {
+    fn on_key_down(&mut self, stroke: PhysicalKeyStroke, mapping_index: Option<usize>) {
         let identity = KeyIdentity::from(stroke);
-        if is_shift_key(stroke.virtual_key) {
-            if stroke.repeat || !self.pressed_shifts.insert(identity) {
-                return;
-            }
-            if self.pressed_shifts.len() == 1 && self.tap_candidate.is_none() {
-                self.tap_candidate = Some(identity);
-                self.chorded = false;
-            } else {
+        if let Some((candidate, _)) = self.tap_candidate {
+            if identity != candidate || stroke.repeat {
                 self.chorded = true;
             }
-        } else if self.tap_candidate.is_some() {
-            self.chorded = true;
+            return;
+        }
+        if !stroke.repeat {
+            if let Some(mapping_index) = mapping_index {
+                self.tap_candidate = Some((identity, mapping_index));
+                self.chorded = false;
+            }
         }
     }
 
-    fn mark_chorded(&mut self) {
-        if self.tap_candidate.is_some() {
-            self.chorded = true;
-        }
-    }
-
-    fn on_key_up(&mut self, stroke: PhysicalKeyStroke) -> bool {
-        if !is_shift_key(stroke.virtual_key) {
-            return false;
-        }
+    fn on_key_up(&mut self, stroke: PhysicalKeyStroke) -> Option<usize> {
         let identity = KeyIdentity::from(stroke);
-        if !self.pressed_shifts.remove(&identity) {
-            return false;
+        let Some((candidate, mapping_index)) = self.tap_candidate else {
+            return None;
+        };
+        if candidate != identity {
+            return None;
         }
-        let toggle =
-            self.tap_candidate == Some(identity) && !self.chorded && self.pressed_shifts.is_empty();
-        if self.tap_candidate == Some(identity) || self.pressed_shifts.is_empty() {
-            self.tap_candidate = None;
-            self.chorded = false;
-        }
-        toggle
+        let mapping_index = (!self.chorded).then_some(mapping_index);
+        self.tap_candidate = None;
+        self.chorded = false;
+        mapping_index
     }
 
     fn reset(&mut self) {
-        self.pressed_shifts.clear();
         self.tap_candidate = None;
         self.chorded = false;
     }
@@ -170,7 +158,7 @@ impl EngineSession {
             key_mappings,
             key_dispositions: HashMap::new(),
             alternating_mapping_uses_second: HashMap::new(),
-            shift_mode_gesture: ShiftModeGesture::default(),
+            tap_mapping_gesture: TapMappingGesture::default(),
         }
     }
 
@@ -182,14 +170,14 @@ impl EngineSession {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         match event.phase {
             KeyEventPhase::Down => self.route_key_down(event.stroke, context),
-            KeyEventPhase::Up => Ok(self.route_key_up(event.stroke)),
+            KeyEventPhase::Up => self.route_key_up(event.stroke, context),
         }
     }
 
     /// Clears incomplete physical-key pairs while preserving the composition.
     pub fn reset_key_state(&mut self) {
         self.key_dispositions.clear();
-        self.shift_mode_gesture.reset();
+        self.tap_mapping_gesture.reset();
     }
 
     fn route_key_down(
@@ -198,54 +186,61 @@ impl EngineSession {
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let identity = KeyIdentity::from(stroke);
-        let shift = is_shift_key(stroke.virtual_key);
-        self.shift_mode_gesture.on_key_down(stroke);
-
-        let decision = if let Some((mapping_index, mapping)) = self
+        let mapping = self
             .key_mappings
             .iter()
             .enumerate()
             .find(|(_, mapping)| key_matches(&mapping.key, stroke, context.input_mode))
-            .map(|(index, mapping)| (index, mapping.output.clone()))
-        {
-            if shift {
-                self.shift_mode_gesture.mark_chorded();
+            .map(|(index, mapping)| (index, mapping.trigger, mapping.output.clone()));
+        let tap_mapping_index = mapping.as_ref().and_then(|(index, trigger, _)| {
+            (*trigger == ConfigKeyMappingTrigger::Tap).then_some(*index)
+        });
+        self.tap_mapping_gesture
+            .on_key_down(stroke, tap_mapping_index);
+
+        let decision = match mapping {
+            Some((_, ConfigKeyMappingTrigger::Tap, _)) => self.pass_through(),
+            Some((mapping_index, ConfigKeyMappingTrigger::Down, mapping)) => {
+                if context.navigation_pending
+                    && matches!(
+                        mapping,
+                        ConfigKeyOutput::Commit | ConfigKeyOutput::SelectCandidate
+                    )
+                {
+                    self.decision(KeyDisposition::Consume, None, None)
+                } else {
+                    self.apply_key_output(mapping_index, mapping, context, stroke)?
+                }
             }
-            if context.navigation_pending
-                && matches!(
-                    mapping,
-                    ConfigKeyOutput::Commit | ConfigKeyOutput::SelectCandidate
-                )
+            None if context.navigation_pending
+                && (0x31..=0x39).contains(&stroke.virtual_key)
+                && stroke.modifiers & SHIFT == 0 =>
             {
                 self.decision(KeyDisposition::Consume, None, None)
-            } else {
-                self.apply_key_output(mapping_index, mapping, context, stroke)?
             }
-        } else if shift {
-            self.pass_through()
-        } else if context.navigation_pending
-            && (0x31..=0x39).contains(&stroke.virtual_key)
-            && stroke.modifiers & SHIFT == 0
-        {
-            self.decision(KeyDisposition::Consume, None, None)
-        } else {
-            self.route_builtin_key(stroke, context)?
+            None => self.route_builtin_key(stroke, context)?,
         };
 
         self.key_dispositions.insert(identity, decision.disposition);
         Ok(decision)
     }
 
-    fn route_key_up(&mut self, stroke: PhysicalKeyStroke) -> KeyRoutingDecision {
+    fn route_key_up(
+        &mut self,
+        stroke: PhysicalKeyStroke,
+        context: &KeyRoutingContext,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
         let disposition = self
             .key_dispositions
             .remove(&KeyIdentity::from(stroke))
             .unwrap_or(KeyDisposition::PassThrough);
-        let effect = self
-            .shift_mode_gesture
-            .on_key_up(stroke)
-            .then_some(KeyEffect::ToggleInputMode);
-        self.decision(disposition, effect, None)
+        let Some(mapping_index) = self.tap_mapping_gesture.on_key_up(stroke) else {
+            return Ok(self.decision(disposition, None, None));
+        };
+        let Some(mapping) = self.key_mappings.get(mapping_index).cloned() else {
+            return Ok(self.decision(disposition, None, None));
+        };
+        self.apply_key_output(mapping_index, mapping.output, context, stroke)
     }
 
     fn apply_key_output(
@@ -592,10 +587,6 @@ fn key_matches(key: &ConfigKeyPattern, stroke: PhysicalKeyStroke, mode: ConfigIn
 
 fn has_host_shortcut(modifiers: u16) -> bool {
     modifiers & (CONTROL | ALT | SUPER) != 0
-}
-
-fn is_shift_key(virtual_key: u16) -> bool {
-    matches!(virtual_key, 0x10 | 0xa0 | 0xa1)
 }
 
 fn is_text_key(stroke: PhysicalKeyStroke) -> bool {

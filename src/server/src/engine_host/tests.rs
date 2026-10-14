@@ -11,8 +11,8 @@ use std::sync::Arc;
 use yivacy_engine::{
     built_in_entries, default_runtime_config, Action, Candidate,
     CandidateKind as EngineCandidateKind, CandidateSource, ConfigInputMode, ConfigKeyMapping,
-    ConfigKeyOutput, ConfigKeyPattern, DataRoot, DictionaryEntry, Engine, ErrorCode, KeyStroke,
-    MemoryDictionary, Modifiers, Snapshot, SnapshotStatus,
+    ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DataRoot, DictionaryEntry, Engine,
+    ErrorCode, KeyStroke, MemoryDictionary, Modifiers, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
@@ -952,6 +952,7 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
             modifiers: yivacy_engine::ConfigKeyModifiers(0),
             input_mode: Some(ConfigInputMode::Chinese),
         },
+        trigger: ConfigKeyMappingTrigger::Down,
         output,
     };
     let mut backend = Backend::open(BackendOptions {
@@ -1309,6 +1310,7 @@ fn key_up_pairs_down_disposition_without_reapplying_the_mapping() {
             modifiers: yivacy_engine::ConfigKeyModifiers(0),
             input_mode: Some(ConfigInputMode::Chinese),
         },
+        trigger: ConfigKeyMappingTrigger::Down,
         output: ConfigKeyOutput::ToggleInputMode,
     };
     let mut backend = Backend::open(BackendOptions {
@@ -1336,6 +1338,7 @@ fn key_up_pairs_down_disposition_without_reapplying_the_mapping() {
 #[test]
 fn standalone_shift_toggles_on_release_but_a_shift_chord_does_not() {
     let mut backend = Backend::open(BackendOptions {
+        key_mappings: default_runtime_config().unwrap().key_mappings,
         learning_enabled: false,
         ..BackendOptions::new(temp_root("route-shift-gesture"))
     })
@@ -1356,7 +1359,7 @@ fn standalone_shift_toggles_on_release_but_a_shift_chord_does_not() {
     assert_eq!(standalone_down.disposition, KeyDisposition::PassThrough);
     assert!(standalone_down.effect.is_none());
     let standalone_up = key_decision(backend.handle(1, routed_key_up(0x10, None, KeyModifiers(0))));
-    assert_eq!(standalone_up.disposition, KeyDisposition::PassThrough);
+    assert_eq!(standalone_up.disposition, KeyDisposition::Consume);
     assert!(matches!(
         standalone_up.effect,
         Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)
@@ -1643,7 +1646,7 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
         1,
         routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
-    assert_eq!(shifted_up.disposition, KeyDisposition::PassThrough);
+    assert_eq!(shifted_up.disposition, KeyDisposition::Consume);
     assert!(matches!(
         shifted_up.effect,
         Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)

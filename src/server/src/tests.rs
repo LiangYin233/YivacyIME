@@ -1,7 +1,8 @@
 use super::{log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_engine::{
-    ConfigInputMode, ConfigKeyMapping, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
+    ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger, ConfigKeyModifiers,
+    ConfigKeyOutput, ConfigKeyPattern,
 };
 use yivacy_ipc::engine::{InputInterruptRequest, InputMode, KeyModifiers, KeyStrokeView};
 
@@ -150,6 +151,7 @@ fn mapped_insert_code_is_classified_as_appended_input() {
             modifiers: ConfigKeyModifiers(0),
             input_mode: Some(ConfigInputMode::Chinese),
         },
+        trigger: ConfigKeyMappingTrigger::Down,
         output: ConfigKeyOutput::InsertCode {
             text: "shu".to_owned(),
         },

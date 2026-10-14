@@ -3,9 +3,9 @@ use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
     default_runtime_config, Action, CandidateSource, ConfigInputMode, ConfigKeyMapping,
-    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession, KeyDisposition,
-    KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent,
-    LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke,
+    ConfigKeyMappingTrigger, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine,
+    EngineSession, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
+    KeyStroke, LearningEvent, LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -91,11 +91,12 @@ fn core_session_applies_actions_in_arrival_order() {
 }
 
 #[test]
-fn standalone_shift_toggles_mode_on_release() {
-    let mut session = routed_session(Vec::new());
+fn configured_shift_mapping_toggles_mode_on_release() {
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = routed_session(mappings);
     let context = routing_context();
     let down = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
         .unwrap();
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
@@ -103,9 +104,39 @@ fn standalone_shift_toggles_mode_on_release() {
     let up = session
         .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
         .unwrap();
-    assert_eq!(up.disposition, KeyDisposition::PassThrough);
+    assert_eq!(up.disposition, KeyDisposition::Consume);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
     assert!(up.snapshot.is_none());
+}
+
+#[test]
+fn configured_tap_mapping_runs_on_release_for_any_key() {
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: 0x70,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        trigger: ConfigKeyMappingTrigger::Tap,
+        output: ConfigKeyOutput::ToggleInputMode,
+    };
+    let mut session = routed_session(vec![mapping]);
+    let context = routing_context();
+
+    let down = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+        .unwrap();
+    assert_eq!(down.disposition, KeyDisposition::PassThrough);
+    assert_eq!(down.effect, None);
+
+    let up = session
+        .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
+        .unwrap();
+    assert_eq!(up.disposition, KeyDisposition::Consume);
+    assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
 }
 
 #[test]
@@ -119,6 +150,7 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
             modifiers: ConfigKeyModifiers(1),
             input_mode: Some(ConfigInputMode::Chinese),
         },
+        trigger: ConfigKeyMappingTrigger::Down,
         output: ConfigKeyOutput::CommitTextAfterComposition {
             text: "《".to_owned(),
         },
@@ -168,7 +200,8 @@ fn consumed_key_down_pairs_its_key_up_disposition() {
 
 #[test]
 fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
-    let mut session = routed_session(Vec::new());
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = routed_session(mappings);
     let context = routing_context();
     session
         .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
@@ -178,6 +211,42 @@ fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
         .unwrap();
     session
         .route_key_event(key_event(KeyEventPhase::Up, 0x41, Some('A'), 1), &context)
+        .unwrap();
+    let shift_up = session
+        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .unwrap();
+    assert_eq!(shift_up.effect, None);
+}
+
+#[test]
+fn shift_held_with_control_does_not_toggle_mode_on_release() {
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = routed_session(mappings);
+    let context = routing_context();
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x11, None, 2), &context)
+        .unwrap();
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 3), &context)
+        .unwrap();
+
+    let shift_up = session
+        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 2), &context)
+        .unwrap();
+    assert_eq!(shift_up.disposition, KeyDisposition::PassThrough);
+    assert_eq!(shift_up.effect, None);
+
+    session
+        .route_key_event(key_event(KeyEventPhase::Up, 0x11, None, 0), &context)
+        .unwrap();
+}
+
+#[test]
+fn shift_without_a_configured_mapping_does_not_toggle_mode() {
+    let mut session = routed_session(Vec::new());
+    let context = routing_context();
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
         .unwrap();
     let shift_up = session
         .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
@@ -231,6 +300,7 @@ fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
             modifiers: ConfigKeyModifiers(0),
             input_mode: Some(ConfigInputMode::Chinese),
         },
+        trigger: ConfigKeyMappingTrigger::Down,
         output,
     };
     vec![

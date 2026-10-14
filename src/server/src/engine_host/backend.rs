@@ -317,10 +317,10 @@ fn build_engine(
 fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMapping {
     use yivacy_engine::{
         ConfigCandidateNav as StoredNav, ConfigInputMode as StoredMode,
-        ConfigKeyModifiers as StoredModifiers, ConfigKeyOutput as StoredOutput,
-        ConfigKeyPattern as StoredPattern,
+        ConfigKeyMappingTrigger as StoredTrigger, ConfigKeyModifiers as StoredModifiers,
+        ConfigKeyOutput as StoredOutput, ConfigKeyPattern as StoredPattern,
     };
-    use yivacy_ipc::engine::{InputMode, KeyOutput};
+    use yivacy_ipc::engine::{InputMode, KeyMappingTrigger, KeyOutput};
     let key = &mapping.key;
     ConfigKeyMapping {
         key: StoredPattern {
@@ -333,6 +333,10 @@ fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMappin
                 InputMode::Chinese => StoredMode::Chinese,
                 InputMode::English => StoredMode::English,
             }),
+        },
+        trigger: match mapping.trigger {
+            KeyMappingTrigger::Down => StoredTrigger::Down,
+            KeyMappingTrigger::Tap => StoredTrigger::Tap,
         },
         output: match &mapping.output {
             KeyOutput::InsertCode { text } => StoredOutput::InsertCode { text: text.clone() },

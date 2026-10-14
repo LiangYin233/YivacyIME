@@ -171,7 +171,22 @@ pub struct KeyPattern {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyMapping {
     pub key: KeyPattern,
+    #[serde(default, skip_serializing_if = "is_default_key_mapping_trigger")]
+    pub trigger: KeyMappingTrigger,
     pub output: KeyOutput,
+}
+
+/// When a configured key mapping should run.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyMappingTrigger {
+    #[default]
+    Down,
+    Tap,
+}
+
+fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
+    *trigger == KeyMappingTrigger::Down
 }
 
 /// Supported key mapping outputs. Candidate navigation remains a UI intent so

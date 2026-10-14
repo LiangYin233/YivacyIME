@@ -136,7 +136,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     ));
     let unchanged = root.read_runtime_config().unwrap().unwrap();
     assert_eq!(unchanged.generation, 0);
-    assert_eq!(unchanged.key_mappings.len(), 24);
+    assert_eq!(unchanged.key_mappings.len(), 27);
     assert!(
         matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 1)
     );

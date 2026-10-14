@@ -320,7 +320,6 @@ impl Session {
         let mut committed = None;
         let mut committed_is_correction = false;
         let mut learning_token_path = Vec::new();
-        let code_before_action = format!("{}{}", selected_code, draft_input.as_string());
         let mut timestamp_bucket = self.timestamp_bucket;
 
         match action {
@@ -453,30 +452,20 @@ impl Session {
         let canonical_code = canonicalize_code(&code);
         let composing = !code.is_empty() || !selected_text.is_empty();
         let (segments, candidates, candidates_current, candidate_paths) = if !composing {
-            (Vec::new(), Vec::new(), true, BTreeMap::new())
+            (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
         } else if !refresh_candidates {
             // Edits arrive on the foreground key path. Keep that path bounded:
             // both segmentation and candidate ranking run once the input has
             // settled in `refresh_candidates`.
-            (
-                Vec::new(),
-                self.snapshot.candidates.clone(),
-                false,
-                self.candidate_paths.clone(),
-            )
+            (Vec::new(), self.snapshot.candidates.clone(), false, None)
         } else if code.is_empty() {
-            (Vec::new(), Vec::new(), true, BTreeMap::new())
+            (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
         } else if code == self.input.as_string()
             && selected_text == self.selected_text
             && self.candidates_current
         {
-            let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
-            (
-                segments,
-                self.snapshot.candidates.clone(),
-                true,
-                self.candidate_paths.clone(),
-            )
+            let segments = self.snapshot.segments.clone();
+            (segments, self.snapshot.candidates.clone(), true, None)
         } else {
             let segments = yivacy_model::best_segments(&self.dictionary, &canonical_code)?;
             let ranked = self.rank_candidates(
@@ -486,7 +475,12 @@ impl Session {
                 &selection_history,
             )?;
             next_candidate_id = ranked.next_candidate_id;
-            (segments, ranked.candidates, true, ranked.candidate_paths)
+            (
+                segments,
+                ranked.candidates,
+                true,
+                Some(ranked.candidate_paths),
+            )
         };
         let status = if !composing {
             SnapshotStatus::Idle
@@ -503,6 +497,12 @@ impl Session {
             status,
             committed.clone(),
         );
+        let code_before_action =
+            if !committed_is_correction && committed.is_some() && self.learning_sink.is_some() {
+                Some(format!("{}{}", self.selected_code, self.input.as_string()))
+            } else {
+                None
+            };
 
         self.input = draft_input;
         self.selected_text = selected_text;
@@ -511,18 +511,20 @@ impl Session {
         self.timestamp_bucket = timestamp_bucket;
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = candidates_current;
-        self.candidate_paths = candidate_paths;
+        if let Some(candidate_paths) = candidate_paths {
+            self.candidate_paths = candidate_paths;
+        }
         self.snapshot = snapshot.clone();
 
-        if !committed_is_correction {
-            if let (Some(sink), Some(commit)) = (&self.learning_sink, &committed) {
-                let _ = sink.record(LearningEvent::from_commit_with_tokens(
-                    code_before_action,
-                    commit,
-                    timestamp_bucket,
-                    learning_token_path,
-                ));
-            }
+        if let (Some(sink), Some(commit), Some(code_before_action)) =
+            (&self.learning_sink, &committed, code_before_action)
+        {
+            let _ = sink.record(LearningEvent::from_commit_with_tokens(
+                code_before_action,
+                commit,
+                timestamp_bucket,
+                learning_token_path,
+            ));
         }
 
         Ok(HandleResult {

@@ -1301,10 +1301,12 @@ fn beam_candidates_with_model_settings(
                 if is_cancelled(cancellation) {
                     return None;
                 }
+                let mut expanded = false;
                 for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
                     if is_cancelled(cancellation) {
                         return None;
                     }
+                    expanded = true;
                     let end = edge.end;
                     let mut text = path.text.clone();
                     text.push_str(&entry.text);
@@ -1367,7 +1369,13 @@ fn beam_candidates_with_model_settings(
                         previous_word: path.last_word.clone(),
                         token_path,
                     });
-                    prune_paths(&mut beams[end], search.beam_width, search.paths_per_context);
+                }
+                if expanded {
+                    prune_paths(
+                        &mut beams[edge.end],
+                        search.beam_width,
+                        search.paths_per_context,
+                    );
                 }
             }
         }

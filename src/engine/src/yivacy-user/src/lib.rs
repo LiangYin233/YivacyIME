@@ -354,6 +354,8 @@ impl ContextScoreSnapshot for UserContextSnapshot {
     }
 }
 
+type ContextSnapshotCache = Arc<Mutex<Option<(i64, Arc<UserContextSnapshot>)>>>;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueStats {
     pub accepted: u64,
@@ -364,6 +366,7 @@ pub struct QueueStats {
 /// Non-blocking learning writer with an in-memory overlay.
 pub struct LearningStore {
     overlay: Arc<RwLock<UserOverlay>>,
+    context_cache: ContextSnapshotCache,
     sender: Sender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
     stats: Arc<QueueCounters>,
@@ -375,6 +378,7 @@ pub struct LearningSinkAdapter {
     store: Mutex<LearningStore>,
     sender: Sender<WriterMessage>,
     overlay: Arc<RwLock<UserOverlay>>,
+    context_cache: ContextSnapshotCache,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -383,12 +387,14 @@ impl LearningSinkAdapter {
     pub fn new(store: LearningStore) -> Arc<Self> {
         let sender = store.sender.clone();
         let overlay = Arc::clone(&store.overlay);
+        let context_cache = Arc::clone(&store.context_cache);
         let stats = Arc::clone(&store.stats);
         let available = Arc::clone(&store.available);
         Arc::new(Self {
             store: Mutex::new(store),
             sender,
             overlay,
+            context_cache,
             stats,
             available,
         })
@@ -441,8 +447,18 @@ impl LearningSink for LearningSinkAdapter {
         &self,
         timestamp_bucket: i64,
     ) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        let mut cache = self.context_cache.try_lock().ok()?;
+        if let Some((cached_bucket, snapshot)) = cache.as_ref() {
+            if *cached_bucket == timestamp_bucket {
+                let cached_snapshot = Arc::clone(snapshot);
+                let snapshot: Arc<dyn ContextScoreSnapshot> = cached_snapshot;
+                return Some(snapshot);
+            }
+        }
         let overlay = self.overlay.try_read().ok()?;
-        Some(Arc::new(overlay.context_snapshot(timestamp_bucket)))
+        let snapshot = Arc::new(overlay.context_snapshot(timestamp_bucket));
+        *cache = Some((timestamp_bucket, Arc::clone(&snapshot)));
+        Some(snapshot)
     }
 }
 
@@ -457,12 +473,14 @@ impl LearningStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
         let path = path.as_ref().to_path_buf();
         let overlay = Arc::new(RwLock::new(load_overlay(&path)?));
+        let context_cache = Arc::new(Mutex::new(None));
         let stats = Arc::new(QueueCounters::default());
         let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path.clone();
         let writer_overlay = Arc::clone(&overlay);
+        let writer_context_cache = Arc::clone(&context_cache);
         let writer_stats = Arc::clone(&stats);
         let writer_available = Arc::clone(&available);
         let writer = thread::Builder::new()
@@ -473,6 +491,7 @@ impl LearningStore {
                     receiver,
                     ready_sender,
                     writer_overlay,
+                    writer_context_cache,
                     writer_stats,
                     writer_available,
                 )
@@ -491,6 +510,7 @@ impl LearningStore {
         }
         Ok(Self {
             overlay,
+            context_cache,
             sender,
             writer: Some(writer),
             stats,
@@ -599,6 +619,7 @@ fn writer_loop(
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
     overlay: Arc<RwLock<UserOverlay>>,
+    context_cache: ContextSnapshotCache,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
@@ -616,8 +637,14 @@ fn writer_loop(
     while let Ok(message) = receiver.recv() {
         match message {
             WriterMessage::Event(event) => {
-                if let Ok(mut current) = overlay.write() {
-                    current.increment(&event);
+                {
+                    let mut context_cache = context_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Ok(mut current) = overlay.write() {
+                        current.increment(&event);
+                        *context_cache = None;
+                    }
                 }
                 let mut retry_delay = Duration::from_millis(20);
                 loop {
@@ -645,8 +672,12 @@ fn writer_loop(
             WriterMessage::Clear(ack) => {
                 let result = clear_user_rows(&mut connection);
                 if result.is_ok() {
+                    let mut context_cache = context_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Ok(mut current) = overlay.write() {
                         current.clear();
+                        *context_cache = None;
                     }
                 }
                 let _ = ack.send(result);
@@ -654,8 +685,12 @@ fn writer_loop(
             WriterMessage::Replace { export, ack } => {
                 let result = replace_data(&mut connection, &export);
                 if result.is_ok() {
+                    let mut context_cache = context_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Ok(mut current) = overlay.write() {
                         *current = overlay_from_export(&export);
+                        *context_cache = None;
                     }
                 }
                 let _ = ack.send(result);

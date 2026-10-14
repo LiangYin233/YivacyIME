@@ -5,7 +5,9 @@ use super::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
-use yivacy_types::{CandidateSource, CommitResult, ContextScoreSnapshot, LearningToken};
+use yivacy_types::{
+    CandidateSource, CommitResult, ContextScoreSnapshot, LearningSink, LearningToken,
+};
 
 fn path(label: &str) -> std::path::PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -299,6 +301,46 @@ fn contextual_counts_use_add_one_smoothing() {
     assert!(snapshot.score_q16("甲", "未见词") > 0);
     assert!(snapshot.score_q16("甲", "丙") < 0);
     assert_eq!(snapshot.score_q16("", "乙"), 0);
+}
+
+#[test]
+fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
+    let path = path("context-cache");
+    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let first = adapter
+        .context_score_snapshot(42)
+        .expect("empty context snapshot should be available");
+    let repeated = adapter
+        .context_score_snapshot(42)
+        .expect("cached context snapshot should be available");
+    assert!(Arc::ptr_eq(&first, &repeated));
+
+    assert!(adapter.record(event_with_path(&[("jia", "甲"), ("yi", "乙")], 42)));
+    adapter.flush().expect("learning event should flush");
+    let learned = adapter
+        .context_score_snapshot(42)
+        .expect("updated context snapshot should be available");
+    assert!(!Arc::ptr_eq(&first, &learned));
+    assert!(learned.score_q16("甲", "乙") > 0);
+
+    let empty_export = UserDataExport {
+        format_version: USER_DATA_FORMAT_VERSION,
+        schema_version: 1,
+        entries: Vec::new(),
+        context_unigrams: Vec::new(),
+        context_bigrams: Vec::new(),
+    };
+    adapter
+        .import_json(&serde_json::to_vec(&empty_export).expect("empty export should serialize"))
+        .expect("import should clear learned context");
+    let cleared = adapter
+        .context_score_snapshot(42)
+        .expect("cleared context snapshot should be available");
+    assert!(!Arc::ptr_eq(&learned, &cleared));
+    assert_eq!(cleared.score_q16("甲", "乙"), 0);
+
+    drop(adapter);
+    remove_database(&path);
 }
 
 #[test]

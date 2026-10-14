@@ -172,6 +172,48 @@ fn v3_runtime_config_migration_preserves_existing_key_mappings() {
 }
 
 #[test]
+fn v4_runtime_config_migration_preserves_existing_key_mappings() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-v4-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let root = DataRoot::from_path(&path).unwrap();
+
+    let mapping = KeyMapping {
+        key: KeyPattern {
+            virtual_key: 37,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: KeyModifiers::default(),
+            input_mode: Some(InputMode::Chinese),
+        },
+        output: KeyOutput::PassThrough,
+    };
+    let mut legacy = RuntimeConfig::default();
+    legacy.protocol_version = V4_RUNTIME_CONFIG_VERSION;
+    legacy.key_mappings = vec![mapping.clone()];
+    let mut legacy_json = serde_json::to_value(&legacy).unwrap();
+    legacy_json["protocol_version"] = serde_json::json!(V4_RUNTIME_CONFIG_VERSION);
+    std::fs::write(
+        root.desired_config_path(),
+        serde_json::to_vec(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let migrated = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(migrated.protocol_version, RUNTIME_CONFIG_VERSION);
+    assert_eq!(migrated.key_mappings, vec![mapping]);
+
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn first_runtime_config_creation_writes_json_defaults_once() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-first-config-test-{}-{}",
@@ -191,15 +233,28 @@ fn first_runtime_config_creation_writes_json_defaults_once() {
         .read_or_create_runtime_config()
         .expect("the first runtime config should be created from its JSON template");
     assert_eq!(created, expected);
-    assert_eq!(created.key_mappings.len(), 17);
-    assert!(created.key_mappings.iter().all(|mapping| {
-        mapping.key.input_mode == Some(InputMode::Chinese)
-            && matches!(
-                mapping.output,
-                KeyOutput::CommitTextAfterComposition { .. }
-                    | KeyOutput::AlternateTextAfterComposition { .. }
-            )
-    }));
+    assert_eq!(created.key_mappings.len(), 21);
+    assert!(created
+        .key_mappings
+        .iter()
+        .all(|mapping| mapping.key.input_mode == Some(InputMode::Chinese)));
+    for (virtual_key, delta) in [(37, -1), (39, 1)] {
+        assert!(created.key_mappings.iter().any(|mapping| {
+            mapping.key.virtual_key == virtual_key
+                && mapping.key.modifiers.0 == 0
+                && mapping.output == KeyOutput::MoveCursor { delta }
+        }));
+    }
+    for (virtual_key, delta) in [(38, -1), (40, 1)] {
+        assert!(created.key_mappings.iter().any(|mapping| {
+            mapping.key.virtual_key == virtual_key
+                && mapping.key.modifiers.0 == 0
+                && mapping.output
+                    == KeyOutput::Navigate {
+                        nav: CandidateNav::Move { delta },
+                    }
+        }));
+    }
     assert!(created.key_mappings.iter().any(|mapping| {
         mapping.key.virtual_key == 222
             && mapping.key.modifiers.0 == 0
@@ -295,5 +350,22 @@ fn runtime_config_rejects_invalid_octagram_model_id() {
         octagram_model_id: Some("../outside".to_owned()),
         ..RuntimeConfig::default()
     };
+    assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
+}
+
+#[test]
+fn runtime_config_rejects_zero_cursor_move_delta() {
+    let mut invalid_config = default_runtime_config().unwrap();
+    invalid_config.key_mappings.push(KeyMapping {
+        key: KeyPattern {
+            virtual_key: 0x7b,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: KeyModifiers::default(),
+            input_mode: Some(InputMode::Chinese),
+        },
+        output: KeyOutput::MoveCursor { delta: 0 },
+    });
     assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
 }

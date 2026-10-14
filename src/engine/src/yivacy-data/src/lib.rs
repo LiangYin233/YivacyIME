@@ -6,14 +6,16 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const RUNTIME_CONFIG_VERSION: u16 = 4;
+pub const RUNTIME_CONFIG_VERSION: u16 = 5;
 const V1_RUNTIME_CONFIG_VERSION: u16 = 1;
 const V2_RUNTIME_CONFIG_VERSION: u16 = 2;
 const V3_RUNTIME_CONFIG_VERSION: u16 = 3;
-const LEGACY_RUNTIME_CONFIG_VERSIONS: [u16; 3] = [
+const V4_RUNTIME_CONFIG_VERSION: u16 = 4;
+const LEGACY_RUNTIME_CONFIG_VERSIONS: [u16; 4] = [
     V1_RUNTIME_CONFIG_VERSION,
     V2_RUNTIME_CONFIG_VERSION,
     V3_RUNTIME_CONFIG_VERSION,
+    V4_RUNTIME_CONFIG_VERSION,
 ];
 const DEFAULT_RUNTIME_CONFIG_JSON: &str = include_str!("../default-config.json");
 pub const MAX_DICTIONARY_IDS: usize = 64;
@@ -82,6 +84,7 @@ pub enum KeyOutput {
     CommitText { text: String },
     CommitTextAfterComposition { text: String },
     AlternateTextAfterComposition { first: String, second: String },
+    MoveCursor { delta: i32 },
     Backspace,
     Delete,
     Cancel,
@@ -136,6 +139,14 @@ impl RuntimeConfig {
         }
         Ok(())
     }
+}
+
+/// Parses and validates the canonical runtime configuration template.
+pub fn default_runtime_config() -> Result<RuntimeConfig, DataError> {
+    let config: RuntimeConfig =
+        serde_json::from_str(DEFAULT_RUNTIME_CONFIG_JSON).map_err(|_| DataError::Parse)?;
+    config.validate()?;
+    Ok(config)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -244,9 +255,7 @@ impl DataRoot {
         if let Some(config) = self.read_runtime_config()? {
             return Ok(config);
         }
-        let config: RuntimeConfig =
-            serde_json::from_str(DEFAULT_RUNTIME_CONFIG_JSON).map_err(|_| DataError::Parse)?;
-        config.validate()?;
+        let config = default_runtime_config()?;
         self.write_runtime_config(&config)?;
         Ok(config)
     }
@@ -295,12 +304,14 @@ fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
                 return false;
             }
         }
-        if matches!(
-            mapping.output,
-            KeyOutput::Navigate {
-                nav: CandidateNav::Move { delta: 0 } | CandidateNav::Page { delta: 0 }
-            }
-        ) {
+        if matches!(mapping.output, KeyOutput::MoveCursor { delta: 0 })
+            || matches!(
+                mapping.output,
+                KeyOutput::Navigate {
+                    nav: CandidateNav::Move { delta: 0 } | CandidateNav::Page { delta: 0 }
+                }
+            )
+        {
             return false;
         }
     }

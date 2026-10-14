@@ -299,6 +299,10 @@ impl EngineSession {
             }
             ConfigKeyOutput::Commit => self.commit_active(context),
             ConfigKeyOutput::SelectCandidate => self.select_current_candidate(context),
+            ConfigKeyOutput::MoveCursor { delta } if self.is_composing() => {
+                self.apply_action(Action::MoveCursor { delta })
+            }
+            ConfigKeyOutput::MoveCursor { .. } => Ok(self.pass_through()),
             ConfigKeyOutput::Navigate { nav } => Ok(self.navigate(nav)),
             ConfigKeyOutput::ToggleInputMode => Ok(self.decision(
                 KeyDisposition::Consume,
@@ -353,8 +357,6 @@ impl EngineSession {
             0x0d if composing => self.commit_active(context),
             0x21 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: -1 })),
             0x22 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: 1 })),
-            0x25 | 0x26 if composing => Ok(self.navigate(ConfigCandidateNav::Move { delta: -1 })),
-            0x27 | 0x28 if composing => Ok(self.navigate(ConfigCandidateNav::Move { delta: 1 })),
             0x31..=0x39 if composing && stroke.modifiers & SHIFT == 0 => {
                 let ordinal = usize::from(vk - 0x30);
                 if !self.session.candidates_current() {

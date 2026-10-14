@@ -80,7 +80,7 @@ fn ui_debug(message: &str) {
     }
 }
 use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
-use yivacy_data::{DataRoot, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION};
+use yivacy_data::{default_runtime_config, DataRoot, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
     HelloRequest, RuntimeConfig, ENGINE_PIPE_NAME,
@@ -195,6 +195,31 @@ impl SettingsStateStore {
         next.key_mapping_json = read_key_mapping_json(root)?;
         *current = next;
         Ok(current.clone())
+    }
+
+    fn reset_key_mappings(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
+        let defaults = default_runtime_config()
+            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        let _operation = ENGINE_LIFECYCLE_LOCK
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        let current = state.get_or_insert_with(default_settings);
+        let mut next = current.clone();
+        let mut config = root
+            .read_or_create_runtime_config()
+            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        config.generation = config
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
+        config.key_mappings = defaults.key_mappings;
+        next.key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
+            .map_err(|_| UiError::new("runtime_config_write_failed"))?;
+        root.write_runtime_config(&config)
+            .map_err(|_| UiError::new("runtime_config_write_failed"))?;
+        *current = next.clone();
+        Ok(next)
     }
 
     fn get_with_key_mapping_json(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
@@ -1017,6 +1042,17 @@ async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
     tauri::async_runtime::spawn_blocking(|| query_engine_status().ok())
         .await
         .map_err(|_| UiError::new("engine_status_task_failed"))
+}
+
+#[tauri::command]
+async fn settings_reset_key_mappings(
+    settings: State<'_, SettingsStateStore>,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || settings.reset_key_mappings(&root))
+        .await
+        .map_err(|_| UiError::new("runtime_config_reset_task_failed"))?
 }
 
 #[tauri::command]
@@ -1992,6 +2028,7 @@ fn main() {
             settings_open_data_directory,
             settings_get_engine_status,
             settings_restart_engine,
+            settings_reset_key_mappings,
             settings_set_learning,
             settings_set_max_correction_edits,
             settings_set_log_level,

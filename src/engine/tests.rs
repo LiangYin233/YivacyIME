@@ -164,3 +164,117 @@ fn key_event(
         },
     }
 }
+
+fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
+    let mapping = |virtual_key, output| ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        output,
+    };
+    vec![
+        mapping(0x25, ConfigKeyOutput::MoveCursor { delta: -1 }),
+        mapping(0x27, ConfigKeyOutput::MoveCursor { delta: 1 }),
+        mapping(
+            0x26,
+            ConfigKeyOutput::Navigate {
+                nav: super::ConfigCandidateNav::Move { delta: -1 },
+            },
+        ),
+        mapping(
+            0x28,
+            ConfigKeyOutput::Navigate {
+                nav: super::ConfigCandidateNav::Move { delta: 1 },
+            },
+        ),
+    ]
+}
+
+#[test]
+fn mapped_left_and_right_move_the_preedit_cursor_while_up_and_down_navigate_candidates() {
+    let mut session = routed_session(arrow_key_mappings());
+    for character in ['s', 'h', 'i'] {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .unwrap();
+    }
+    let context = routing_context();
+
+    let left = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+        .unwrap();
+    assert_eq!(left.disposition, KeyDisposition::Consume);
+    assert_eq!(left.snapshot.unwrap().cursor_utf16, 2);
+    assert_eq!(session.snapshot().cursor_utf16, 2);
+    let left_up = session
+        .route_key_event(key_event(KeyEventPhase::Up, 0x25, None, 0), &context)
+        .unwrap();
+    assert_eq!(left_up.disposition, KeyDisposition::Consume);
+
+    let right = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &context)
+        .unwrap();
+    assert_eq!(right.disposition, KeyDisposition::Consume);
+    assert_eq!(right.snapshot.unwrap().cursor_utf16, 3);
+
+    for _ in 0..4 {
+        session
+            .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+            .unwrap();
+    }
+    assert_eq!(session.snapshot().cursor_utf16, 0);
+
+    for (virtual_key, delta) in [(0x26, -1), (0x28, 1)] {
+        let decision = session
+            .route_key_event(
+                key_event(KeyEventPhase::Down, virtual_key, None, 0),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+        assert_eq!(decision.snapshot, None);
+        assert_eq!(
+            decision.effect,
+            Some(KeyEffect::Navigate {
+                nav: super::ConfigCandidateNav::Move { delta },
+            })
+        );
+    }
+}
+
+#[test]
+fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers() {
+    let mut session = routed_session(arrow_key_mappings());
+    let context = routing_context();
+    for virtual_key in [0x25, 0x27, 0x26, 0x28] {
+        let decision = session
+            .route_key_event(
+                key_event(KeyEventPhase::Down, virtual_key, None, 0),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+    }
+
+    for character in ['s', 'h', 'i'] {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .unwrap();
+    }
+    let shifted_left = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 1), &context)
+        .unwrap();
+    assert_eq!(shifted_left.disposition, KeyDisposition::PassThrough);
+
+    let mut english = context;
+    english.input_mode = ConfigInputMode::English;
+    let right_in_english = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &english)
+        .unwrap();
+    assert_eq!(right_in_english.disposition, KeyDisposition::PassThrough);
+}

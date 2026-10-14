@@ -1131,6 +1131,60 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn resetting_key_mappings_restores_defaults_and_preserves_other_settings() {
+            let temporary = TemporaryDataRoot::new();
+            let mut stored = StoredRuntimeConfig::default();
+            stored.generation = 7;
+            stored.learning_enabled = false;
+            stored.log_level = "info".to_owned();
+            stored.dictionary_ids = vec!["custom".to_owned()];
+            stored.key_mappings = serde_json::from_value(serde_json::json!([
+                {
+                    "key": {
+                        "virtual_key": 124,
+                        "scan_code": null,
+                        "extended": null,
+                        "unicode": null,
+                        "modifiers": 0,
+                        "input_mode": "chinese"
+                    },
+                    "output": { "type": "insert_code", "text": "shu" }
+                }
+            ]))
+            .expect("the custom mapping fixture should parse");
+            temporary.root.write_runtime_config(&stored).unwrap();
+
+            let settings = SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
+                profile_id: "pinyin".to_owned(),
+                learning_enabled: false,
+                max_correction_edits: 2,
+                data_dir: temporary.path.to_string_lossy().into_owned(),
+                log_level: "info".to_owned(),
+                dictionaries: Vec::new(),
+                octagram_models: Vec::new(),
+                user_entries: Vec::new(),
+                key_mapping_json: "custom".to_owned(),
+            }))));
+
+            let updated = settings
+                .reset_key_mappings(&temporary.root)
+                .expect("default key mappings should be written");
+            let reread = temporary.root.read_runtime_config().unwrap().unwrap();
+            let defaults = default_runtime_config().unwrap();
+
+            assert_eq!(reread.generation, 8);
+            assert!(!reread.learning_enabled);
+            assert_eq!(reread.log_level, "info");
+            assert_eq!(reread.dictionary_ids, ["custom"]);
+            assert_eq!(reread.key_mappings, defaults.key_mappings);
+            assert_eq!(
+                updated.key_mapping_json,
+                serde_json::to_string_pretty(&defaults.key_mappings).unwrap()
+            );
+            assert_eq!(settings.get().unwrap().key_mapping_json, updated.key_mapping_json);
+        }
+
+        #[test]
         fn rejected_runtime_settings_preserve_memory_and_saved_config() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();

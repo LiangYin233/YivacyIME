@@ -322,6 +322,7 @@ fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMappin
                     second: second.clone(),
                 }
             }
+            KeyOutput::MoveCursor { delta } => StoredOutput::MoveCursor { delta: *delta },
             KeyOutput::Backspace => StoredOutput::Backspace,
             KeyOutput::Delete => StoredOutput::Delete,
             KeyOutput::Cancel => StoredOutput::Cancel,

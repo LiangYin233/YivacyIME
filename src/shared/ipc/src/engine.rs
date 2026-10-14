@@ -185,6 +185,7 @@ pub enum KeyOutput {
     CommitText { text: String },
     CommitTextAfterComposition { text: String },
     AlternateTextAfterComposition { first: String, second: String },
+    MoveCursor { delta: i32 },
     Backspace,
     Delete,
     Cancel,
@@ -563,6 +564,7 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
                     return false;
                 }
             }
+            KeyOutput::MoveCursor { delta: 0 } => return false,
             KeyOutput::Navigate { nav }
                 if matches!(
                     nav,

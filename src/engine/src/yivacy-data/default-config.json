@@ -1,5 +1,5 @@
 {
-  "protocol_version": 4,
+  "protocol_version": 5,
   "generation": 0,
   "profile_id": "pinyin",
   "dictionary_ids": [],
@@ -8,6 +8,56 @@
   "max_correction_edits": 1,
   "log_level": "warn",
   "key_mappings": [
+    {
+      "key": {
+        "virtual_key": 37,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "move_cursor", "delta": -1 }
+    },
+    {
+      "key": {
+        "virtual_key": 39,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": { "type": "move_cursor", "delta": 1 }
+    },
+    {
+      "key": {
+        "virtual_key": 38,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": {
+        "type": "navigate",
+        "nav": { "move": { "delta": -1 } }
+      }
+    },
+    {
+      "key": {
+        "virtual_key": 40,
+        "scan_code": null,
+        "extended": null,
+        "unicode": null,
+        "modifiers": 0,
+        "input_mode": "chinese"
+      },
+      "output": {
+        "type": "navigate",
+        "nav": { "move": { "delta": 1 } }
+      }
+    },
     {
       "key": {
         "virtual_key": 188,

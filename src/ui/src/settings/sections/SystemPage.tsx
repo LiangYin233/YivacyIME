@@ -1,9 +1,11 @@
 import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
+import { useState } from "react";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
 
 export function SystemPage() {
   const { settings, update, clearUserData, showToast } = useSettings();
+  const [resettingKeyMappings, setResettingKeyMappings] = useState(false);
 
   const openDataDirectory = async () => {
     if (!hasTauri) {
@@ -16,6 +18,24 @@ export function SystemPage() {
       (message) => showToast(message, "error"),
     );
     if (openedPath) showToast("已打开数据目录");
+  };
+
+  const resetKeyMappings = async () => {
+    if (!hasTauri) {
+      showToast("请在桌面应用中恢复默认键位", "error");
+      return;
+    }
+    setResettingKeyMappings(true);
+    try {
+      await update(
+        "settings_reset_key_mappings",
+        {},
+        () => {},
+        "默认键位已恢复，重启引擎后生效",
+      );
+    } finally {
+      setResettingKeyMappings(false);
+    }
   };
 
   return (
@@ -42,8 +62,17 @@ export function SystemPage() {
         </div>
       </section>
       <section className="panel">
-        <div className="panel-heading"><div><h2>按键映射</h2></div></div>
-        <p className="panel-note">当前配置中的最终映射。配置文件：{settings.data_dir ? `${settings.data_dir}\\config.json` : "config.json"}。直接编辑 JSON 后重启引擎生效。</p>
+        <div className="panel-heading">
+          <div><h2>按键映射</h2></div>
+          <button
+            className="text-button"
+            disabled={resettingKeyMappings}
+            onClick={() => void resetKeyMappings()}
+          >
+            {resettingKeyMappings ? "正在恢复…" : "恢复默认映射"}
+          </button>
+        </div>
+        <p className="panel-note">当前配置中的最终映射。恢复默认会覆盖自定义映射。配置文件：{settings.data_dir ? `${settings.data_dir}\\config.json` : "config.json"}。直接编辑或恢复映射后重启引擎生效。</p>
         <pre className="key-mapping-json" aria-label="配置文件中的按键映射 JSON">{settings.key_mapping_json || "[]"}</pre>
       </section>
       <section className="danger-zone">

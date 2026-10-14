@@ -402,6 +402,35 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn cursor_move_key_mappings_round_trip_and_reject_zero_delta() {
+            let mapping = KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 37,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers::default(),
+                    input_mode: Some(InputMode::Chinese),
+                },
+                output: KeyOutput::MoveCursor { delta: -1 },
+            };
+            let encoded = serde_json::to_vec(&mapping).expect("mapping should serialize");
+            let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(
+                json["output"],
+                serde_json::json!({"type": "move_cursor", "delta": -1})
+            );
+            assert_eq!(serde_json::from_slice::<KeyMapping>(&encoded).unwrap(), mapping);
+            assert!(validate_key_mappings(std::slice::from_ref(&mapping)));
+
+            let invalid = KeyMapping {
+                output: KeyOutput::MoveCursor { delta: 0 },
+                ..mapping
+            };
+            assert!(!validate_key_mappings(&[invalid]));
+        }
+
+        #[test]
         fn runtime_settings_validate_the_correction_limit() {
             let config = RuntimeConfig {
                 profile_id: "pinyin".into(),

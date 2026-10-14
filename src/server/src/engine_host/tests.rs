@@ -1463,9 +1463,16 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
 
 #[test]
 fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
+    let data_dir = temp_root("route-pending-effects");
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
-        ..BackendOptions::new(temp_root("route-pending-effects"))
+        key_mappings,
+        ..BackendOptions::new(data_dir)
     })
     .unwrap();
     backend.handle(1, hello());
@@ -1520,8 +1527,14 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
     let data_dir = temp_root("route-viewport");
     let pack_path = data_dir.join("fixture.yvp");
     write_pack(&pack_path);
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
+        key_mappings,
         pack: Some(pack_path),
         ..BackendOptions::new(data_dir)
     })
@@ -1551,7 +1564,7 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
 
     let navigation = key_decision(backend.handle(
         1,
-        routed_key(0x27, None, KeyModifiers(0), Some(viewport.clone())),
+        routed_key(0x28, None, KeyModifiers(0), Some(viewport.clone())),
     ));
     assert_eq!(navigation.disposition, KeyDisposition::Consume);
     assert!(matches!(

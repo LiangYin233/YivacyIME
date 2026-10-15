@@ -37,102 +37,59 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_protocol_rejects_bad_ordinals() {
-            let mut bad = snapshot();
-            bad.candidates[0].ordinal = 2;
-            assert_eq!(
-                bad.validate(),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
-        }
-
-        #[test]
-        fn single_character_results_must_use_the_character_kind() {
-            let mut candidate = snapshot().candidates.remove(0);
-            candidate.kind = CandidateKind::Sentence;
-            assert_eq!(
-                validate_candidates(&[candidate.clone()]),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
-            candidate.kind = CandidateKind::Word;
-            assert_eq!(
-                validate_candidates(&[candidate.clone()]),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
-            candidate.kind = CandidateKind::Character;
-            assert_eq!(validate_candidates(&[candidate]), Ok(()));
-        }
-
-        #[test]
-        fn candidate_protocol_limits_and_accepts_score_ranked_kinds() {
-            let mut candidates = (0..=MAX_SENTENCE_CANDIDATES)
-                .map(|index| CandidateItem {
-                    id: u32::try_from(index + 1).unwrap(),
-                    ordinal: u16::try_from(index + 1).unwrap(),
-                    kind: crate::CandidateKind::Sentence,
-                    text: format!("句{index}"),
+        fn candidate_snapshot_round_trips_without_semantic_candidate_validation() {
+            let mut unrestricted = snapshot();
+            unrestricted.candidates = vec![
+                CandidateItem {
+                    id: 0,
+                    ordinal: 9,
+                    kind: CandidateKind::Sentence,
+                    text: String::new(),
+                    annotation: Some("x".repeat(1_025)),
+                },
+                CandidateItem {
+                    id: 0,
+                    ordinal: 0,
+                    kind: CandidateKind::Character,
+                    text: "多字".to_owned(),
                     annotation: None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                validate_candidates(&candidates),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
-            candidates.pop();
-            assert_eq!(validate_candidates(&candidates), Ok(()));
-
-            candidates.truncate(1);
-            candidates.push(CandidateItem {
-                id: 2,
-                ordinal: 2,
-                kind: CandidateKind::Character,
-                text: "字".to_owned(),
-                annotation: None,
-            });
-            candidates.push(CandidateItem {
-                id: 3,
-                ordinal: 3,
-                kind: CandidateKind::Word,
-                text: "词语".to_owned(),
-                annotation: None,
-            });
-            assert_eq!(validate_candidates(&candidates), Ok(()));
-
-            let full_snapshot: Vec<_> = (0..MAX_CANDIDATES)
-                .map(|index| CandidateItem {
-                    id: u32::try_from(index + 1).unwrap(),
-                    ordinal: u16::try_from(index + 1).unwrap(),
-                    kind: if index < MAX_SENTENCE_CANDIDATES {
-                        CandidateKind::Sentence
-                    } else {
-                        CandidateKind::Word
-                    },
-                    text: format!("候选{index}"),
+                },
+                CandidateItem {
+                    id: 2,
+                    ordinal: 4,
+                    kind: CandidateKind::Word,
+                    text: "\u{7}".to_owned(),
                     annotation: None,
-                })
-                .collect();
-            assert_eq!(validate_candidates(&full_snapshot), Ok(()));
-        }
+                },
+                CandidateItem {
+                    id: 2,
+                    ordinal: 1,
+                    kind: CandidateKind::Sentence,
+                    text: "many".repeat(257),
+                    annotation: None,
+                },
+            ];
+            unrestricted.candidates.extend((4..=MAX_CANDIDATES).map(|index| {
+                CandidateItem {
+                    id: 0,
+                    ordinal: 0,
+                    kind: CandidateKind::Sentence,
+                    text: format!("句子{index}"),
+                    annotation: None,
+                }
+            }));
 
-        #[test]
-        fn candidate_page_rejects_control_text_and_oversized_annotation() {
-            let mut candidates = vec![CandidateItem {
-                id: 1,
-                ordinal: 1,
-                kind: CandidateKind::Character,
-                text: "书".to_owned(),
-                annotation: None,
-            }];
-            assert_eq!(validate_candidates(&candidates), Ok(()));
-            candidates[0].text = "a\u{7}".to_owned();
+            let encoded =
+                encode_candidate_snapshot(&unrestricted).expect("snapshot should encode");
+            assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), unrestricted);
+
+            let message = CandidateMessage::Snapshot {
+                snapshot: unrestricted,
+            };
+            let encoded = encode_candidate_message(&message).expect("message should encode");
+            assert_eq!(decode_candidate_message(&encoded).unwrap(), message);
             assert_eq!(
-                validate_candidates(&candidates),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
-            candidates[0].text = "书".to_owned();
-            candidates[0].annotation = Some("x".repeat(MAX_CANDIDATE_TEXT_BYTES + 1));
-            assert_eq!(
-                validate_candidates(&candidates),
+                decode_candidate_snapshot(b"{}"),
                 Err(ProtocolErrorCode::InvalidCandidateSnapshot)
             );
         }
@@ -534,7 +491,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn invalid_actions_and_views_are_rejected() {
+        fn invalid_actions_and_view_bounds_are_rejected_but_candidate_content_is_accepted() {
             let request = EngineRequest::Input(InputRequest {
                 action: EngineAction::Key(KeyStrokeView {
                     modifiers: KeyModifiers(1 << 15),
@@ -566,10 +523,10 @@ macro_rules! yivacy_tests {
 
             let mut invalid = view();
             invalid.candidates[0].ordinal = 2;
-            assert_eq!(
-                invalid.validate(),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
-            );
+            assert_eq!(invalid.validate(), Ok(()));
+            let response = EngineResponse::Update(UpdateResponse { view: invalid });
+            let encoded = encode_engine_response(&response).unwrap();
+            assert_eq!(decode_engine_response(&encoded).unwrap(), response);
         }
 
         #[test]

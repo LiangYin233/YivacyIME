@@ -15,11 +15,11 @@ use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
-/// Maximum number of candidate rows in one snapshot.
+/// Maximum number of candidate ids in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
-/// Maximum number of full-input candidates in the sentence group, excluding exact-code words.
+/// Compatibility constant; snapshots do not limit sentence candidates.
 pub const MAX_SENTENCE_CANDIDATES: usize = 3;
-/// Maximum UTF-8 length of one candidate text or annotation.
+/// Compatibility constant; snapshots do not limit candidate text bytes.
 pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
 /// Default candidate surface width for preview clients. Native windows use display work-area limits.
@@ -143,40 +143,6 @@ impl CandidateIntent {
     }
 }
 
-/// Validates one ranked candidate list, including the 1-based ordinals.
-pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolErrorCode> {
-    if candidates.len() > MAX_CANDIDATES {
-        return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
-    }
-    let mut sentence_count = 0;
-    for (index, candidate) in candidates.iter().enumerate() {
-        let is_single_character = candidate.text.chars().count() == 1;
-        if candidate.kind == CandidateKind::Sentence {
-            sentence_count += 1;
-        }
-        if candidate.ordinal != u16::try_from(index + 1).unwrap_or(u16::MAX)
-            || sentence_count > MAX_SENTENCE_CANDIDATES
-            || is_single_character != (candidate.kind == CandidateKind::Character)
-            || candidate.text.is_empty()
-            || candidate.text.len() > MAX_CANDIDATE_TEXT_BYTES
-            || candidate.text.chars().any(|ch| ch.is_control())
-            || candidate
-                .annotation
-                .as_ref()
-                .is_some_and(|text| text.len() > MAX_CANDIDATE_TEXT_BYTES)
-        {
-            return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
-        }
-    }
-    Ok(())
-}
-
-impl CandidateSnapshot {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        validate_candidates(&self.candidates)
-    }
-}
-
 impl CandidateNav {
     /// Returns false when the intent would move nowhere.
     pub const fn is_valid(self) -> bool {
@@ -184,6 +150,17 @@ impl CandidateNav {
             Self::Move { delta } | Self::Page { delta } => delta,
         };
         delta != 0
+    }
+}
+
+/// Retained as a compatibility entry point; candidate content is not validated.
+pub fn validate_candidates(_candidates: &[CandidateItem]) -> Result<(), ProtocolErrorCode> {
+    Ok(())
+}
+
+impl CandidateSnapshot {
+    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        validate_candidates(&self.candidates)
     }
 }
 

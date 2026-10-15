@@ -11,7 +11,7 @@
 //! model itself. Keep this projection independent from internal
 //! `yivacy-types` values.
 
-use crate::candidate::{validate_candidates, CandidateItem};
+use crate::candidate::CandidateItem;
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
 
@@ -456,7 +456,7 @@ impl KeyModifiers {
 }
 
 impl SessionView {
-    /// Validates bounds, ordinals, and UTF-16 lengths before a bridge uses it.
+    /// Validates pre-edit and commit bounds and the cursor position before a bridge uses it.
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         if self.preedit_utf16.len() > MAX_PREEDIT_UTF16
             || self
@@ -467,7 +467,7 @@ impl SessionView {
         {
             return Err(ProtocolErrorCode::InvalidEngineMessage);
         }
-        validate_candidates(&self.candidates)
+        Ok(())
     }
 }
 

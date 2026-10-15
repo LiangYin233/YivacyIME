@@ -1,4 +1,4 @@
-use super::{DictionaryEntry, MemoryDictionary};
+use super::{decode_jsonl_entries, DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::PinyinGraph;
 use yivacy_types::ErrorCode;
 
@@ -97,6 +97,10 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
 fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::new("输入法\n", "shurufa", 7)]);
     let jsonl = dictionary.to_jsonl();
+    assert_eq!(
+        decode_jsonl_entries(&jsonl).expect("entry decoder should be valid"),
+        vec![DictionaryEntry::new("输入法\n", "shurufa", 7)]
+    );
     let restored = MemoryDictionary::from_jsonl(&jsonl).expect("fixture should be valid");
     assert_eq!(restored, dictionary);
     assert_eq!(

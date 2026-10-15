@@ -78,7 +78,7 @@ fn runtime_config_migrates_and_persists_default_dictionary_toggle() {
 }
 
 #[test]
-fn first_runtime_config_creation_writes_json_defaults_once() {
+fn first_runtime_config_creation_writes_struct_defaults_once() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-first-config-test-{}-{}",
         std::process::id(),
@@ -91,11 +91,10 @@ fn first_runtime_config_creation_writes_json_defaults_once() {
     let root = DataRoot::from_path(&path).unwrap();
 
     assert!(root.read_runtime_config().unwrap().is_none());
-    let expected: RuntimeConfig = serde_json::from_str(include_str!("../default-config.json"))
-        .expect("the default config JSON should be valid");
+    let expected = RuntimeConfig::default();
     let created = root
         .read_or_create_runtime_config()
-        .expect("the first runtime config should be created from its JSON template");
+        .expect("the first runtime config should use the struct defaults");
     assert_eq!(created, expected);
     assert_eq!(created.key_mappings.len(), 27);
     assert!(created
@@ -224,6 +223,7 @@ fn runtime_config_rejects_unknown_fields() {
 #[test]
 fn runtime_config_defaults_and_validates_decode_preferences() {
     let defaults = RuntimeConfig::default();
+    assert_eq!(default_runtime_config().unwrap(), defaults);
     assert_eq!(defaults.protocol_version, 1);
     assert_eq!(defaults.candidate_preference, CandidatePreference::Balanced);
     assert_eq!(defaults.user_context_weight_percent, 20);

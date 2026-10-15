@@ -2,7 +2,7 @@
 mod host_file;
 
 use std::path::Path;
-use yivacy_dict::{built_in_entries, MemoryDictionary};
+use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
 use yivacy_rime_import::{import_rime_path, RimeImportReport};
 use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
@@ -188,7 +188,7 @@ fn verify_pack(path: &Path) -> i32 {
         Ok(dictionary) => {
             println!(
                 "{{\"format_version\":1,\"candidate_count\":{}}}",
-                dictionary.candidate_count()
+                dictionary.len()
             );
             0
         }
@@ -221,7 +221,7 @@ fn verify_pack_with_source(path: &Path, manifest: &Path) -> i32 {
         Ok(dictionary) => {
             println!(
                 "{{\"format_version\":1,\"candidate_count\":{}}}",
-                dictionary.candidate_count()
+                dictionary.len()
             );
             0
         }
@@ -246,7 +246,7 @@ fn inspect_pack(path: &Path) -> i32 {
             let prefix = hash_prefix(path).unwrap_or_else(|| "unknown".to_owned());
             println!(
                 "{{\"format_version\":1,\"candidate_count\":{},\"hash_prefix\":\"{}\"}}",
-                dictionary.candidate_count(),
+                dictionary.len(),
                 prefix
             );
             0
@@ -398,7 +398,7 @@ fn import_user_data(database: &Path, input: &Path) -> i32 {
     0
 }
 
-fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
+fn load_pack(path: &Path) -> Result<Vec<DictionaryEntry>, ErrorCode> {
     yivacy_pack::load_file(path).map_err(|error| error.code())
 }
 

@@ -4,7 +4,8 @@
 //! little-endian offsets, required-section flag, and per-section checksum follow
 //! the stable container contract documented for the first implementation milestone.
 
-use yivacy_dict::MemoryDictionary;
+use std::collections::HashSet;
+use yivacy_dict::{decode_jsonl_entries, DictionaryEntry, MemoryDictionary};
 use yivacy_types::{ErrorCode, YivacyError};
 
 /// Current full-Pinyin YVP container version.
@@ -80,7 +81,7 @@ pub fn encode_with_manifest(
 }
 
 /// Opens and validates a memory pack before decoding dictionary entries.
-pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
+pub fn decode(bytes: &[u8]) -> Result<Vec<DictionaryEntry>, YivacyError> {
     decode_with_manifest(None, bytes)
 }
 
@@ -88,7 +89,7 @@ pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
 pub fn decode_with_manifest(
     expected_manifest_hash: Option<[u8; 32]>,
     bytes: &[u8],
-) -> Result<MemoryDictionary, YivacyError> {
+) -> Result<Vec<DictionaryEntry>, YivacyError> {
     if bytes.len() < HEADER_SIZE || bytes.get(..4) != Some(MAGIC.as_slice()) {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
@@ -205,16 +206,26 @@ pub fn decode_with_manifest(
     let payload = &bytes[entries.offset..payload_end];
     let payload_text =
         std::str::from_utf8(payload).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-    let dictionary = MemoryDictionary::from_jsonl(payload_text)?;
-    if dictionary.candidate_count() != entries.item_count {
+    let decoded_entries = decode_jsonl_entries(payload_text)?;
+    let unique_key_count = decoded_entries
+        .iter()
+        .map(|entry| (entry.code.as_str(), entry.text.as_str()))
+        .collect::<HashSet<_>>()
+        .len();
+    if decoded_entries.len() != entries.item_count
+        || unique_key_count != decoded_entries.len()
+        || decoded_entries
+            .iter()
+            .any(|entry| entry.text.is_empty() || entry.code.is_empty())
+    {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
-    Ok(dictionary)
+    Ok(decoded_entries)
 }
 
 /// Opens a pack file through a read-only memory map and validates every section
-/// before returning its dictionary snapshot.
-pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError> {
+/// before returning its decoded entries.
+pub fn load_file(path: &std::path::Path) -> Result<Vec<DictionaryEntry>, YivacyError> {
     load_file_with_manifest(None, path)
 }
 
@@ -222,7 +233,7 @@ pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError
 pub fn load_file_with_manifest(
     expected_manifest_hash: Option<[u8; 32]>,
     path: &std::path::Path,
-) -> Result<MemoryDictionary, YivacyError> {
+) -> Result<Vec<DictionaryEntry>, YivacyError> {
     let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let metadata = file
         .metadata()
@@ -242,7 +253,7 @@ pub fn load_file_with_manifest(
 
 /// Loads the first verified pack in priority order, preserving the last error
 /// when every candidate is unavailable or corrupt.
-pub fn load_with_fallback(paths: &[&std::path::Path]) -> Result<MemoryDictionary, YivacyError> {
+pub fn load_with_fallback(paths: &[&std::path::Path]) -> Result<Vec<DictionaryEntry>, YivacyError> {
     let mut last_error = YivacyError::new(ErrorCode::Io);
     for path in paths {
         match load_file(path) {

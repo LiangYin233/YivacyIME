@@ -32,6 +32,30 @@ impl DictionaryEntry {
     }
 }
 
+/// Decodes JSONL dictionary rows without constructing lookup indexes.
+pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, YivacyError> {
+    let mut entries = Vec::new();
+    for line in contents.lines().filter(|line| !line.trim().is_empty()) {
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        let text = value
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
+        let code = value
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
+        let weight = value
+            .get("weight")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|weight| (0..=i64::from(i32::MAX)).contains(weight))
+            .ok_or_else(|| YivacyError::new(ErrorCode::Parse))? as i32;
+        entries.push(DictionaryEntry::new(text, code, weight));
+    }
+    Ok(entries)
+}
+
 /// Immutable, deterministic mapping of exact codes to candidate rows.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MemoryDictionary {
@@ -532,26 +556,7 @@ impl MemoryDictionary {
 
     /// Decodes the minimal JSONL fixture format without silently accepting malformed rows.
     pub fn from_jsonl(contents: &str) -> Result<Self, YivacyError> {
-        let mut entries = Vec::new();
-        for line in contents.lines().filter(|line| !line.trim().is_empty()) {
-            let value: serde_json::Value =
-                serde_json::from_str(line).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-            let text = value
-                .get("text")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-            let code = value
-                .get("code")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-            let weight = value
-                .get("weight")
-                .and_then(serde_json::Value::as_i64)
-                .filter(|weight| (0..=i64::from(i32::MAX)).contains(weight))
-                .ok_or_else(|| YivacyError::new(ErrorCode::Parse))? as i32;
-            entries.push(DictionaryEntry::new(text, code, weight));
-        }
-        Ok(Self::new(entries))
+        Ok(Self::new(decode_jsonl_entries(contents)?))
     }
 }
 

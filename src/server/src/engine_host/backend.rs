@@ -402,15 +402,12 @@ fn load_dictionary(
     root: &DataRoot,
 ) -> Result<MemoryDictionary, BackendError> {
     if let Some(path) = &options.pack {
-        return load_dictionary_pack(path).map_err(dictionary_error);
+        let entries = load_dictionary_pack(path).map_err(dictionary_error)?;
+        return Ok(MemoryDictionary::new(entries));
     }
     let mut entries: Vec<_> = if options.default_dictionary_enabled {
         match &options.default_pack {
-            Some(path) => load_dictionary_pack(path)
-                .map_err(dictionary_error)?
-                .entries()
-                .cloned()
-                .collect(),
+            Some(path) => load_dictionary_pack(path).map_err(dictionary_error)?,
             None => built_in_entries().entries().cloned().collect(),
         }
     } else {
@@ -420,8 +417,7 @@ fn load_dictionary(
         let path = root
             .dictionary_pack(id)
             .map_err(|_| BackendError::Dictionary(ErrorCode::InvalidInput.as_u32()))?;
-        let dictionary = load_dictionary_pack(&path).map_err(dictionary_error)?;
-        entries.extend(dictionary.entries().cloned());
+        entries.extend(load_dictionary_pack(&path).map_err(dictionary_error)?);
     }
     Ok(MemoryDictionary::new(entries))
 }

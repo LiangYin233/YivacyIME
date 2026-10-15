@@ -9,13 +9,10 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+yivacy-dict.workspace = true
 yivacy-pack.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
-
-[dev-dependencies]
-yivacy-dict.workspace = true
-yivacy-pack.workspace = true
 
 [lints]
 workspace = true

@@ -620,7 +620,6 @@ version = "0.1.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-pack",
- "yivacy-pinyin",
  "yivacy-types",
 ]
 

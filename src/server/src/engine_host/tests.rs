@@ -409,7 +409,35 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
         .expect("the curated pack should be written");
     let loaded =
         yivacy_engine::load_dictionary_pack(&path).expect("the engine facade loads the pack");
-    assert_eq!(loaded.candidate_count(), 2);
+    assert_eq!(loaded.len(), 2);
+}
+
+#[test]
+fn default_and_installed_packs_merge_duplicate_entries() {
+    let root_path = temp_root("merged-packs");
+    let default_pack = root_path.join("yivacyime.yvp");
+    write_pack(&default_pack);
+    let root = DataRoot::from_path(&root_path).unwrap();
+    let custom_pack = root.dictionary_pack("custom").unwrap();
+    write_pack_with_entries(
+        &custom_pack,
+        [
+            DictionaryEntry::new("书", "shu", 120),
+            DictionaryEntry::new("额外", "e", 10),
+        ],
+    );
+
+    let backend = Backend::open(BackendOptions {
+        default_pack: Some(default_pack),
+        dictionary_ids: vec!["custom".to_owned()],
+        learning_enabled: false,
+        ..BackendOptions::new(root_path.clone())
+    })
+    .expect("both packs should load");
+
+    assert_eq!(backend.status().dictionary_size, 3);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root_path);
 }
 
 // ---------------------------------------------------------------------------

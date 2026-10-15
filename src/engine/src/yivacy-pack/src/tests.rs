@@ -7,11 +7,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::ErrorCode;
 
-fn test_dictionary() -> MemoryDictionary {
-    MemoryDictionary::new([
+fn test_entries() -> Vec<DictionaryEntry> {
+    vec![
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("数", "shu", 90),
-    ])
+    ]
+}
+
+fn test_dictionary() -> MemoryDictionary {
+    MemoryDictionary::new(test_entries())
 }
 
 fn temporary_path(label: &str) -> PathBuf {
@@ -36,9 +40,29 @@ fn encoded_pack_has_a_64_byte_header_and_36_byte_section_entry() {
         u64::from_le_bytes(bytes[HEADER_SIZE + 4..HEADER_SIZE + 12].try_into().unwrap()) as usize;
     assert_eq!(section_offset % 8, 0);
     assert_eq!(&bytes[section_offset..][..4], b"{\"te");
+    assert_eq!(decode(&bytes).expect("pack should decode"), test_entries());
+}
+
+#[test]
+fn duplicate_entry_rows_are_rejected() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("书", "shu", 100),
+        DictionaryEntry::new("数", "shu", 100),
+    ]);
+    let mut bytes = encode(&dictionary);
+    let payload_offset =
+        u64::from_le_bytes(bytes[HEADER_SIZE + 4..HEADER_SIZE + 12].try_into().unwrap()) as usize;
+    let mut payload = String::from_utf8(bytes[payload_offset..].to_vec()).unwrap();
+    let second_line = payload.find('\n').unwrap() + 1;
+    let second_text = second_line + payload[second_line..].find("数").unwrap();
+    payload.replace_range(second_text..second_text + "数".len(), "书");
+    bytes[payload_offset..].copy_from_slice(payload.as_bytes());
+    let checksum = crc32fast::hash(payload.as_bytes());
+    bytes[HEADER_SIZE + 28..HEADER_SIZE + 32].copy_from_slice(&checksum.to_le_bytes());
+
     assert_eq!(
-        decode(&bytes).expect("pack should decode"),
-        test_dictionary()
+        decode(&bytes).err().map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
     );
 }
 
@@ -85,7 +109,7 @@ fn source_manifest_hash_is_embedded_and_checked_when_requested() {
     assert_eq!(
         decode_with_manifest(Some(expected), &bytes)
             .expect("matching source manifest should decode"),
-        dictionary
+        dictionary.entries().cloned().collect::<Vec<_>>()
     );
     assert_eq!(
         decode_with_manifest(Some([8u8; 32]), &bytes)
@@ -101,7 +125,7 @@ fn mapped_file_loader_validates_and_decodes_pack() {
     std::fs::write(&path, encode(&test_dictionary())).expect("fixture pack should write");
     assert_eq!(
         load_file(&path).expect("mapped pack should load"),
-        test_dictionary()
+        test_entries()
     );
     let _ = std::fs::remove_file(path);
 }
@@ -118,7 +142,7 @@ fn fallback_loader_skips_corrupt_new_pack_and_keeps_previous_snapshot() {
     let paths = [corrupt_path.as_path(), good_path.as_path()];
     assert_eq!(
         load_with_fallback(&paths).expect("old verified pack should load"),
-        test_dictionary()
+        test_entries()
     );
     let _ = std::fs::remove_file(corrupt_path);
     let _ = std::fs::remove_file(good_path);

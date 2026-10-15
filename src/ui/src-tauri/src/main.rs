@@ -332,7 +332,7 @@ fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Ve
         let Ok(contents) = std::fs::read(&pack) else {
             continue;
         };
-        let Ok(dictionary) = yivacy_pack::decode(&contents) else {
+        let Ok(entries) = yivacy_pack::decode(&contents) else {
             continue;
         };
         let hash = Sha256::digest(&contents)
@@ -342,7 +342,7 @@ fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Ve
         dictionaries.push(DictionaryItem {
             id: id.to_owned(),
             name: id.trim_start_matches("import-").to_owned(),
-            entries: u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
+            entries: u64::try_from(entries.len()).unwrap_or(u64::MAX),
             hash: format!("sha256: {}…", &hash[..12]),
             license: "待确认".to_owned(),
             enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
@@ -1598,9 +1598,9 @@ fn import_dictionary_from_path(
         return Err(UiError::new("dictionary_file_too_large"));
     }
 
-    let entries = yivacy_pack::decode(&contents)
+    let entry_count = yivacy_pack::decode(&contents)
         .map_err(|_| UiError::new("invalid_dictionary_pack"))?
-        .candidate_count();
+        .len();
     let hash = Sha256::digest(&contents)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -1658,7 +1658,7 @@ fn import_dictionary_from_path(
                 .and_then(|name| name.to_str())
                 .unwrap_or("导入词库")
                 .to_owned(),
-            entries: u64::try_from(entries).unwrap_or(u64::MAX),
+            entries: u64::try_from(entry_count).unwrap_or(u64::MAX),
             hash: format!("sha256: {}…", &hash[..12]),
             license: "待确认".to_owned(),
             enabled: true,

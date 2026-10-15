@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use yivacy_types::CandidatePreference;
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
-const DEFAULT_RUNTIME_CONFIG_JSON: &str = include_str!("../default-config.json");
 pub const MAX_DICTIONARY_IDS: usize = 64;
 pub const MAX_KEY_MAPPINGS: usize = 256;
 pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
@@ -129,9 +128,221 @@ impl Default for RuntimeConfig {
             user_context_weight_percent: default_user_context_weight_percent(),
             boundary_penalty_units: default_boundary_penalty_units(),
             log_level: "warn".to_owned(),
-            key_mappings: Vec::new(),
+            key_mappings: default_key_mappings(),
         }
     }
+}
+
+fn default_key_mapping(
+    virtual_key: u16,
+    modifiers: u16,
+    input_mode: Option<InputMode>,
+    trigger: KeyMappingTrigger,
+    output: KeyOutput,
+) -> KeyMapping {
+    KeyMapping {
+        key: KeyPattern {
+            virtual_key,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: KeyModifiers(modifiers),
+            input_mode,
+        },
+        trigger,
+        output,
+    }
+}
+
+fn default_key_mappings() -> Vec<KeyMapping> {
+    use CandidateNav::Move;
+    use KeyMappingTrigger::{Down, Tap};
+    use KeyOutput::*;
+
+    let chinese = Some(InputMode::Chinese);
+    vec![
+        default_key_mapping(16, 1, None, Tap, ToggleInputMode),
+        default_key_mapping(160, 1, None, Tap, ToggleInputMode),
+        default_key_mapping(161, 1, None, Tap, ToggleInputMode),
+        default_key_mapping(32, 0, chinese, Down, Commit),
+        default_key_mapping(13, 0, chinese, Down, Commit),
+        default_key_mapping(13, 1, chinese, Down, Commit),
+        default_key_mapping(37, 0, chinese, Down, MoveCursor { delta: -1 }),
+        default_key_mapping(39, 0, chinese, Down, MoveCursor { delta: 1 }),
+        default_key_mapping(
+            38,
+            0,
+            chinese,
+            Down,
+            Navigate {
+                nav: Move { delta: -1 },
+            },
+        ),
+        default_key_mapping(
+            40,
+            0,
+            chinese,
+            Down,
+            Navigate {
+                nav: Move { delta: 1 },
+            },
+        ),
+        default_key_mapping(
+            188,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "，".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            188,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "《".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            190,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "。".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            190,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "》".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            191,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "、".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            191,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "？".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            186,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "；".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            186,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "：".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            222,
+            0,
+            chinese,
+            Down,
+            AlternateTextAfterComposition {
+                first: "‘".to_owned(),
+                second: "’".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            222,
+            1,
+            chinese,
+            Down,
+            AlternateTextAfterComposition {
+                first: "“".to_owned(),
+                second: "”".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            49,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "！".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            57,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "（".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            48,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "）".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            219,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "【".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            219,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "『".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            221,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "】".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            221,
+            1,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "』".to_owned(),
+            },
+        ),
+    ]
 }
 
 impl RuntimeConfig {
@@ -170,10 +381,9 @@ const fn default_boundary_penalty_units() -> u8 {
     32
 }
 
-/// Parses and validates the canonical runtime configuration template.
+/// Returns and validates the canonical runtime configuration defaults.
 pub fn default_runtime_config() -> Result<RuntimeConfig, DataError> {
-    let config: RuntimeConfig =
-        serde_json::from_str(DEFAULT_RUNTIME_CONFIG_JSON).map_err(|_| DataError::Parse)?;
+    let config = RuntimeConfig::default();
     config.validate()?;
     Ok(config)
 }
@@ -265,7 +475,7 @@ impl DataRoot {
         Ok(Some(config))
     }
 
-    /// Reads the runtime config, writing the JSON template to `config.json`
+    /// Reads the runtime config, writing the default config to `config.json`
     /// exactly once when the user data directory has no config yet.
     pub fn read_or_create_runtime_config(&self) -> Result<RuntimeConfig, DataError> {
         if let Some(config) = self.read_runtime_config()? {

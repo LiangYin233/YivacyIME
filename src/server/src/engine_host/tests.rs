@@ -1017,7 +1017,7 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
 }
 
 #[test]
-fn default_punctuation_mapping_appends_after_the_selected_candidate() {
+fn default_punctuation_and_slash_mappings_append_after_the_selected_candidate() {
     let root = temp_root("mapped-punctuation");
     let pack_path = root.join("dictionary.yvp");
     let data_dir = root.join("data");
@@ -1062,6 +1062,36 @@ fn default_punctuation_mapping_appends_after_the_selected_candidate() {
     )
     .unwrap();
     assert_eq!(committed, "书，");
+
+    for (refresh_id, virtual_key, character, expected) in
+        [(2, 0xbf, Some('/'), "书/"), (3, 0xdc, Some('\\'), "书、")]
+    {
+        for (virtual_key, character) in [(b'S', 's'), (b'H', 'h'), (b'U', 'u')] {
+            let decision = key_decision(backend.handle(
+                1,
+                routed_key(
+                    u16::from(virtual_key),
+                    Some(character),
+                    KeyModifiers(0),
+                    None,
+                ),
+            ));
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+        }
+        let _ = backend.handle(1, EngineRequest::RefreshCandidates { refresh_id });
+        let mapped = key_decision(
+            backend.handle(1, routed_key(virtual_key, character, KeyModifiers(0), None)),
+        );
+        let committed = String::from_utf16(
+            &mapped
+                .view
+                .expect("mapped key returns the committed view")
+                .commit_utf16
+                .expect("mapped symbol is appended to the selected candidate"),
+        )
+        .unwrap();
+        assert_eq!(committed, expected);
+    }
     let _ = std::fs::remove_dir_all(root);
 }
 

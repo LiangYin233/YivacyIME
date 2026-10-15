@@ -117,7 +117,7 @@ fn first_runtime_config_creation_writes_struct_defaults_once() {
         .read_or_create_runtime_config()
         .expect("the first runtime config should use the struct defaults");
     assert_eq!(created, expected);
-    assert_eq!(created.key_mappings.len(), 27);
+    assert_eq!(created.key_mappings.len(), 28);
     assert!(created
         .key_mappings
         .iter()
@@ -144,6 +144,17 @@ fn first_runtime_config_creation_writes_struct_defaults_once() {
             && mapping.key.modifiers.0 == 0
             && mapping.output == KeyOutput::Commit
     }));
+    for (virtual_key, text) in [(191, "/"), (220, "、")] {
+        assert!(created.key_mappings.iter().any(|mapping| {
+            mapping.key.virtual_key == virtual_key
+                && mapping.key.modifiers.0 == 0
+                && mapping.key.input_mode == Some(InputMode::Chinese)
+                && mapping.output
+                    == KeyOutput::CommitTextAfterComposition {
+                        text: text.to_owned(),
+                    }
+        }));
+    }
     for (virtual_key, delta) in [(37, -1), (39, 1)] {
         assert!(created.key_mappings.iter().any(|mapping| {
             mapping.key.virtual_key == virtual_key

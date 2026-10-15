@@ -229,7 +229,7 @@ fn default_key_mappings() -> Vec<KeyMapping> {
             chinese,
             Down,
             CommitTextAfterComposition {
-                text: "、".to_owned(),
+                text: "/".to_owned(),
             },
         ),
         default_key_mapping(
@@ -340,6 +340,15 @@ fn default_key_mappings() -> Vec<KeyMapping> {
             Down,
             CommitTextAfterComposition {
                 text: "』".to_owned(),
+            },
+        ),
+        default_key_mapping(
+            220,
+            0,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: "、".to_owned(),
             },
         ),
     ]

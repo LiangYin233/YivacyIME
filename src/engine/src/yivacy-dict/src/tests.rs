@@ -21,6 +21,7 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
         DictionaryEntry::new("当年也是", "dangnianyeshi", 20),
         DictionaryEntry::new("智慧", "zhihui", 30),
         DictionaryEntry::new("吃饭", "chifan", 40),
+        DictionaryEntry::new("城市", "chengshi", 50),
     ]);
 
     let mixed = dictionary.codes_matching_spelling("jtchishenme", 4_096, 64);
@@ -35,10 +36,34 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
     let single_letter = dictionary.codes_matching_spelling("zh", 4_096, 64);
     let digraph = dictionary.codes_matching_spelling("zhh", 4_096, 64);
     let ch_digraph = dictionary.codes_matching_spelling("chf", 4_096, 64);
+    let retroflex_initials = dictionary.codes_matching_spelling("chsh", 4_096, 64);
     assert!(single_letter.iter().any(|matched| matched.code == "zhihui"));
     assert!(digraph.iter().any(|matched| matched.code == "zhihui"));
     assert!(ch_digraph.iter().any(|matched| matched.code == "chifan"));
     assert!(digraph.iter().all(|matched| matched.code != "chifan"));
+    assert!(retroflex_initials
+        .iter()
+        .any(|matched| matched.code == "chengshi"));
+}
+
+#[test]
+fn rime_erased_codes_are_omitted_and_u_v_alias_rows_are_canonicalized() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("噷", "hm", 100),
+        DictionaryEntry::new("呣", "m", 100),
+        DictionaryEntry::new("嗯", "n", 100),
+        DictionaryEntry::new("嗯", "ng", 100),
+        DictionaryEntry::new("去", "qv", 20),
+        DictionaryEntry::new("女", "nue", 10),
+        DictionaryEntry::new("剧女", "jvnue", 5),
+    ]);
+
+    for code in ["hm", "m", "n", "ng"] {
+        assert!(dictionary.lookup(code, 8).is_empty(), "{code}");
+    }
+    assert_eq!(dictionary.lookup("qu", 8)[0].text, "去");
+    assert_eq!(dictionary.lookup("nve", 8)[0].text, "女");
+    assert_eq!(dictionary.lookup("junve", 8)[0].text, "剧女");
 }
 
 #[test]

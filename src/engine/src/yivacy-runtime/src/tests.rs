@@ -1,4 +1,7 @@
-use super::{append_correction_candidates, candidate_order, merge_candidates, Engine};
+use super::{
+    append_correction_candidates, apply_long_word_filter, candidate_order, merge_candidates,
+    Engine, LONG_WORD_FILTER,
+};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -119,6 +122,66 @@ fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
         .windows(2)
         .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
     assert!(candidates.windows(2).all(|pair| pair[0].id < pair[1].id));
+}
+
+#[test]
+fn long_word_filter_promotes_configured_words_at_one_based_position() {
+    let candidate = |text: &str, kind, score_q16| Candidate {
+        id: 0,
+        text: text.to_owned(),
+        kind,
+        consumed_code_len: 3,
+        code: "jie".to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16,
+        annotation: None,
+    };
+    let mut candidates = vec![
+        candidate("接", CandidateKind::Character, 100),
+        candidate("解", CandidateKind::Character, 90),
+        candidate("姐", CandidateKind::Character, 80),
+        candidate("结", CandidateKind::Character, 70),
+        candidate("界", CandidateKind::Character, 60),
+        candidate("饥饿", CandidateKind::Word, 50),
+        candidate("极恶", CandidateKind::Word, 40),
+    ];
+
+    apply_long_word_filter(&mut candidates, LONG_WORD_FILTER);
+
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|candidate| candidate.text.as_str())
+            .collect::<Vec<_>>(),
+        ["接", "解", "姐", "饥饿", "极恶", "结", "界"]
+    );
+}
+
+#[test]
+fn jie_query_inserts_two_words_after_three_top_candidates() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("接", "jie", 10_000),
+        DictionaryEntry::new("解", "jie", 9_000),
+        DictionaryEntry::new("姐", "jie", 8_000),
+        DictionaryEntry::new("结", "jie", 7_000),
+        DictionaryEntry::new("界", "jie", 6_000),
+        DictionaryEntry::new("饥饿", "jie", 1_000),
+        DictionaryEntry::new("极恶", "jie", 900),
+    ]);
+    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "jie");
+
+    assert_eq!(
+        session
+            .snapshot()
+            .candidates
+            .iter()
+            .take(7)
+            .map(|candidate| candidate.text.as_str())
+            .collect::<Vec<_>>(),
+        ["接", "解", "姐", "饥饿", "极恶", "结", "界"]
+    );
 }
 
 #[test]
@@ -837,6 +900,66 @@ fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
 }
 
 #[test]
+fn uv_aliases_match_across_query_and_dictionary_spellings() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("去女", "qvnue", 100),
+        DictionaryEntry::new("剧女", "jvnue", 90),
+    ]));
+
+    for (input, expected) in [
+        ("qvnue", "去女"),
+        ("qunve", "去女"),
+        ("jvnue", "剧女"),
+        ("junve", "剧女"),
+    ] {
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, input);
+        assert!(
+            session
+                .snapshot()
+                .candidates
+                .iter()
+                .any(|candidate| candidate.text == expected),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn erased_spellings_no_longer_take_exact_lookup_from_initials() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("噷", "hm", 100),
+        DictionaryEntry::new("呣", "m", 100),
+        DictionaryEntry::new("嗯", "n", 100),
+        DictionaryEntry::new("嗯", "ng", 100),
+        DictionaryEntry::new("马", "ma", 50),
+        DictionaryEntry::new("你", "ni", 50),
+    ]));
+
+    for (input, erased_text, expected_text) in [
+        ("hm", "噷", None),
+        ("m", "呣", Some("马")),
+        ("n", "嗯", Some("你")),
+        ("ng", "嗯", None),
+    ] {
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, input);
+        let candidates = &session.snapshot().candidates;
+        assert!(!candidates
+            .iter()
+            .any(|candidate| candidate.text == erased_text));
+        if let Some(expected_text) = expected_text {
+            assert!(
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.text == expected_text),
+                "{input}"
+            );
+        }
+    }
+}
+
+#[test]
 fn canonical_spellings_keep_learning_from_legacy_aliases() {
     struct LearnedLegacyAlias;
     impl LearningSink for LearnedLegacyAlias {
@@ -1332,6 +1455,24 @@ fn abbreviation_inputs_recall_and_commit_hello() {
             .handle(Action::Commit)
             .expect("abbreviation candidate should commit");
         assert_eq!(result.committed.expect("commit result").text, "你好");
+    }
+}
+
+#[test]
+fn retroflex_digraph_abbreviations_recall_city() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
+        "城市", "chengshi", 100,
+    )]));
+    for input in ["chsh", "ch'sh"] {
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, input);
+        let candidate = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == "城市")
+            .expect("two-letter retroflex initials should recall the word");
+        assert_eq!(candidate.annotation.as_deref(), Some("abbrev"));
     }
 }
 

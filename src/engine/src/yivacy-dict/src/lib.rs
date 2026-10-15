@@ -3,7 +3,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use yivacy_pinyin::{split_pinyin, PinyinGraph};
+use yivacy_pinyin::{
+    canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, split_pinyin, PinyinGraph,
+};
 use yivacy_types::{ErrorCode, YivacyError};
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
@@ -102,8 +104,12 @@ impl MemoryDictionary {
     /// Builds a memory dictionary and merges duplicate `(code, text)` rows by maximum weight.
     pub fn new(entries: impl IntoIterator<Item = DictionaryEntry>) -> Self {
         let mut grouped: BTreeMap<String, BTreeMap<String, i32>> = BTreeMap::new();
-        for entry in entries {
+        for mut entry in entries {
             if entry.text.is_empty() || entry.code.is_empty() {
+                continue;
+            }
+            entry.code = canonicalize_code(&entry.code);
+            if entry.code.is_empty() || is_erased_spelling(&entry.code) {
                 continue;
             }
             grouped
@@ -303,7 +309,6 @@ impl MemoryDictionary {
                     return None;
                 }
                 let syllable_bytes = syllable.as_bytes();
-                let first_letter = syllable_bytes[0];
                 let mut queue_match = |consumed: usize| {
                     let next_offset = syllable_offset + consumed;
                     let next_omitted = omitted_letters
@@ -326,17 +331,11 @@ impl MemoryDictionary {
                 if bytes[syllable_offset..].starts_with(syllable_bytes) {
                     queue_match(syllable_bytes.len());
                 }
-                if bytes[syllable_offset] == first_letter {
-                    queue_match(1);
-                }
-                let has_two_letter_initial = syllable_bytes.starts_with(b"zh")
-                    || syllable_bytes.starts_with(b"ch")
-                    || syllable_bytes.starts_with(b"sh");
-                if has_two_letter_initial
-                    && bytes[syllable_offset..].starts_with(&syllable_bytes[..2])
-                {
-                    queue_match(2);
-                }
+                for_each_abbreviation_prefix(syllable, |consumed| {
+                    if bytes[syllable_offset..].starts_with(&syllable_bytes[..consumed]) {
+                        queue_match(consumed);
+                    }
+                });
             }
         }
 

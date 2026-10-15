@@ -24,6 +24,15 @@ const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
 const INCOMPLETE_CODE_PENALTY_Q16: i32 = 131_072;
 type CandidatePathKey = (CandidateKind, u16, String);
 
+#[derive(Clone, Copy)]
+struct LongWordFilter {
+    count: usize,
+    /// One-based candidate position at which promoted words are inserted.
+    idx: usize,
+}
+
+const LONG_WORD_FILTER: LongWordFilter = LongWordFilter { count: 2, idx: 4 };
+
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
@@ -878,6 +887,7 @@ impl Session {
                 has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
             });
         regular.sort_by(candidate_order);
+        apply_long_word_filter(&mut regular, LONG_WORD_FILTER);
         corrections.sort_by(candidate_order);
         regular.extend(corrections);
         let mut ranked = regular;
@@ -1271,6 +1281,29 @@ fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| left.text.cmp(&right.text))
         .then_with(|| left.code.cmp(&right.code))
         .then_with(|| left.annotation.cmp(&right.annotation))
+}
+
+fn apply_long_word_filter(candidates: &mut Vec<Candidate>, filter: LongWordFilter) {
+    if filter.count == 0 || candidates.is_empty() {
+        return;
+    }
+
+    let insert_at = filter.idx.saturating_sub(1).min(candidates.len());
+    let mut promoted = Vec::with_capacity(filter.count);
+    let mut remaining = Vec::with_capacity(candidates.len());
+    for (position, candidate) in candidates.drain(..).enumerate() {
+        if position >= insert_at
+            && promoted.len() < filter.count
+            && candidate.kind == CandidateKind::Word
+        {
+            promoted.push(candidate);
+        } else {
+            remaining.push(candidate);
+        }
+    }
+    let insert_at = insert_at.min(remaining.len());
+    remaining.splice(insert_at..insert_at, promoted);
+    *candidates = remaining;
 }
 
 #[cfg(test)]

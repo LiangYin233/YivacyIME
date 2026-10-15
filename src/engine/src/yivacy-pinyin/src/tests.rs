@@ -1,6 +1,6 @@
 use super::{
-    abbreviation_forms, canonicalize_code, has_multi_syllable_path, is_single_vowel_syllable,
-    legacy_alias_code, split_pinyin, PinyinGraph,
+    abbreviation_forms, canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path,
+    is_single_vowel_syllable, legacy_alias_code, split_pinyin, PinyinGraph,
 };
 
 #[test]
@@ -12,6 +12,21 @@ fn pinyin_abbreviation_forms_cover_initial_and_hybrid_queries() {
     let forms = abbreviation_forms("nihao");
     assert!(forms.contains(&"nh".to_owned()));
     assert!(forms.contains(&"nhao".to_owned()));
+    assert_eq!(abbreviation_forms("woa"), vec!["wa".to_owned()]);
+}
+
+#[test]
+fn pinyin_abbreviation_prefixes_include_single_and_retroflex_initials() {
+    let prefixes = |syllable| {
+        let mut lengths = Vec::new();
+        for_each_abbreviation_prefix(syllable, |length| lengths.push(length));
+        lengths
+    };
+    assert_eq!(prefixes("cheng"), vec![1, 2]);
+    assert_eq!(prefixes("shi"), vec![1, 2]);
+    assert_eq!(prefixes("ni"), vec![1]);
+    assert_eq!(prefixes("zh"), vec![1]);
+    assert!(prefixes("a").is_empty());
 }
 
 #[test]
@@ -67,6 +82,19 @@ fn pinyin_graph_generates_only_same_row_adjacent_key_substitutions() {
 }
 
 #[test]
+fn pinyin_graph_accepts_u_v_aliases_as_canonical_syllables() {
+    let graph = PinyinGraph::new("qvnue", 0);
+    assert!(graph
+        .edges_from(0)
+        .iter()
+        .any(|edge| edge.end == 2 && edge.syllable.as_deref() == Some("qu")));
+    assert!(graph
+        .edges_from(2)
+        .iter()
+        .any(|edge| edge.end == 5 && edge.syllable.as_deref() == Some("nve")));
+}
+
+#[test]
 fn pinyin_graph_limits_syllables_to_six_letters() {
     let graph = PinyinGraph::new("zhuang", 0);
     assert!(graph
@@ -89,9 +117,13 @@ fn pinyin_aliases_are_canonicalized_without_crossing_apostrophes() {
     assert_eq!(canonicalize_code("lue"), "lve");
     assert_eq!(canonicalize_code("nue"), "nve");
     assert_eq!(canonicalize_code("luehao"), "lvehao");
+    assert_eq!(canonicalize_code("qvnue"), "qunve");
+    assert_eq!(canonicalize_code("jv'xv"), "ju'xu");
+    assert_eq!(canonicalize_code("qunve"), "qunve");
     assert_eq!(canonicalize_code("lu'e"), "lu'e");
     assert_eq!(legacy_alias_code("lve"), Some("lue".to_owned()));
     assert_eq!(legacy_alias_code("nvehao"), Some("nuehao".to_owned()));
+    assert_eq!(legacy_alias_code("qunve"), Some("qvnue".to_owned()));
     assert_eq!(legacy_alias_code("lu'e"), None);
     assert_eq!(split_pinyin("lve"), Some(vec!["lve".to_owned()]));
     assert_eq!(split_pinyin("nve"), Some(vec!["nve".to_owned()]));

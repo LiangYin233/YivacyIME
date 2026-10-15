@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   hasTauri,
   getCandidateWindowLimits,
@@ -14,6 +14,7 @@ import {
   candidateListBudget,
   candidateKindLabel,
   candidateKindTitle,
+  candidatePresentation,
   CANDIDATE_FRAME_PADDING_X,
   computePageStarts,
   DEFAULT_WINDOW_MAX_WIDTH,
@@ -22,12 +23,14 @@ import {
   sameCandidateWindowGeometry,
   updateCandidateWindowLimits,
   type CandidateNavigationState,
+  type CandidatePageLayout,
+  type CandidatePresentation,
   type CandidateWindowGeometry,
 } from "./layout";
 import type { CandidateIntent, CandidateSnapshot, CandidateWindowLimits } from "../types";
 
-// The window only renders content. Hiding and showing belong to the window
-// layer, so this surface never toggles its own display state.
+// `visible` permits presentation. The native window opens only after this
+// surface has measured a nonempty page and synchronized its content size.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
   visible: false,
   selectable: false,
@@ -38,14 +41,14 @@ const DEFAULT_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: DEFAULT_WINDOW_MAX_WIDTH,
   maxWindowHeight: 360,
 };
-// A compact first layout keeps the initial page usable while native display
-// metrics are loading or unavailable. Native geometry still clamps to the
+// A compact fallback keeps the initial page usable when native display
+// metrics are unavailable. Native geometry still clamps to the
 // actual work area.
 const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: 320,
   maxWindowHeight: 360,
 };
-const CANDIDATE_EXIT_FALLBACK_MS = 180;
+const CANDIDATE_EXIT_FALLBACK_MS = 340;
 
 /**
  * The candidate window owns pagination and the highlight.
@@ -57,12 +60,14 @@ const CANDIDATE_EXIT_FALLBACK_MS = 180;
  */
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
-  const [exitingSnapshot, setExitingSnapshot] = useState<CandidateSnapshot | null>(null);
+  const [exitingPresentation, setExitingPresentation] = useState<CandidatePresentation | null>(null);
+  const [surfaceShown, setSurfaceShown] = useState(false);
   const [entering, setEntering] = useState(false);
   const [windowLimits, setWindowLimits] = useState<CandidateWindowLimits>(
     hasTauri ? FALLBACK_WINDOW_LIMITS : DEFAULT_WINDOW_LIMITS,
   );
-  const [pageLayout, setPageLayout] = useState<{ snapshot: CandidateSnapshot; starts: number[] } | null>(null);
+  const [limitsSnapshot, setLimitsSnapshot] = useState<CandidateSnapshot | null>(null);
+  const [pageLayout, setPageLayout] = useState<CandidatePageLayout | null>(null);
   const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
   const { pageIndex, selectedId, navigationId } = navigation;
   const pendingIntents = useRef<CandidateIntent[]>([]);
@@ -72,30 +77,45 @@ export function CandidateApp() {
   const latestLimitsRequest = useRef(0);
   const visibilityTransition = useRef(0);
   const exitTimer = useRef<number | null>(null);
+  const shownRef = useRef(false);
+  const lastPresented = useRef<CandidatePresentation | null>(null);
   const geometrySync = useRef<{
     version: number;
     pending: CandidateWindowGeometry | null;
     applied: CandidateWindowGeometry | null;
   }>({ version: 0, pending: null, applied: null });
-  const surfaceMaxWidth = Math.max(1, windowLimits.maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
-  const surfaceMinWidth = Math.min(280, surfaceMaxWidth);
+  const limitsReady = !hasTauri || limitsSnapshot === snapshot;
   const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
-  const displayedSnapshot = snapshot.visible ? snapshot : exitingSnapshot;
-  const displayedPageStarts = displayedSnapshot && pageLayout?.snapshot === displayedSnapshot
-    ? pageLayout.starts
-    : [];
+  const presentation = useMemo(
+    () => limitsReady ? candidatePresentation(snapshot, pageLayout, windowLimits, navigation) : null,
+    [snapshot, pageLayout, windowLimits, navigation, limitsReady],
+  );
+  const displayed = presentation ?? (surfaceShown ? lastPresented.current : exitingPresentation);
+  const preparing = presentation !== null && !surfaceShown;
+  const exiting = presentation === null && !surfaceShown && displayed !== null;
+  const displayedSnapshot = displayed?.snapshot;
+  const displayedPageStarts = displayed?.starts ?? [];
+  const displayedNavigation = displayed?.navigation;
   const [displayedPageStart, displayedPageEnd] = pageRange(
     displayedPageStarts,
-    snapshot.visible ? pageIndex : 0,
+    displayedNavigation?.pageIndex ?? 0,
   );
   const displayedPage = displayedSnapshot
     ? displayedSnapshot.candidates.slice(displayedPageStart, displayedPageEnd)
     : [];
   const displayedPageCount = Math.max(displayedPageStarts.length - 1, 0);
+  const displayedSelectable = surfaceShown && displayedSnapshot === snapshot && snapshot.selectable;
+  const displayedDisabled = exiting ? !displayedSnapshot?.selectable : !displayedSelectable;
+  const surfaceMaxWidth = Math.max(1, (displayed?.limits ?? windowLimits).maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
+  const surfaceMinWidth = Math.min(280, surfaceMaxWidth);
 
   // The latest view state for the intent listener, which is subscribed once.
   const stateRef = useRef({ snapshot, pageStarts, pageIndex, selectedId });
   stateRef.current = { snapshot, pageStarts, pageIndex, selectedId };
+
+  useLayoutEffect(() => {
+    if (surfaceShown && presentation) lastPresented.current = presentation;
+  }, [surfaceShown, presentation]);
 
   useEffect(() => {
     const clearExitTimer = () => {
@@ -105,31 +125,29 @@ export function CandidateApp() {
       }
     };
     const applySnapshot = (next: CandidateSnapshot) => {
-      const current = stateRef.current.snapshot;
       latestLimitsRequest.current += 1;
-      if (!next.visible) {
-        const currentGeometry = geometrySync.current;
-        geometrySync.current = {
-          version: currentGeometry.version + 1,
-          pending: null,
-          applied: null,
-        };
-        if (current.visible) {
+      pendingIntents.current = [];
+      const currentGeometry = geometrySync.current;
+      const hasContent = next.visible && next.candidates.length > 0;
+      geometrySync.current = {
+        version: currentGeometry.version + 1,
+        pending: null,
+        applied: hasContent ? currentGeometry.applied : null,
+      };
+      if (!hasContent) {
+        if (shownRef.current && lastPresented.current) {
           clearExitTimer();
           const transition = ++visibilityTransition.current;
-          setExitingSnapshot(current);
-          setEntering(false);
+          setExitingPresentation(lastPresented.current);
           exitTimer.current = window.setTimeout(() => {
-            if (visibilityTransition.current !== transition || stateRef.current.snapshot.visible) return;
-            setExitingSnapshot(null);
+            if (visibilityTransition.current !== transition || shownRef.current) return;
+            setExitingPresentation(null);
             exitTimer.current = null;
           }, CANDIDATE_EXIT_FALLBACK_MS);
         }
-      } else {
-        clearExitTimer();
-        ++visibilityTransition.current;
-        setExitingSnapshot(null);
-        if (!current.visible) setEntering(true);
+        shownRef.current = false;
+        setSurfaceShown(false);
+        setEntering(false);
       }
       stateRef.current = { ...stateRef.current, snapshot: next };
       setSnapshot(next);
@@ -152,38 +170,40 @@ export function CandidateApp() {
     if (!snapshot.visible || !hasTauri) return;
     const request = latestLimitsRequest.current;
     void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
+      if (request !== latestLimitsRequest.current) return;
       setWindowLimits((current) => updateCandidateWindowLimits(
         current,
         limits,
         request === latestLimitsRequest.current,
       ));
+      setLimitsSnapshot(snapshot);
     });
   }, [snapshot]);
 
   // Measure every row and break pages to fit the anchor display's work area.
   useLayoutEffect(() => {
-    if (!snapshot.visible) {
+    if (!snapshot.visible || snapshot.candidates.length === 0) {
       setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
     }
-    const starts = snapshot.candidates.length === 0
-      ? []
-      : computePageStarts(
-        measureRowWidths(measureRef.current),
-        candidateListBudget(windowLimits.maxWindowWidth),
-      );
-    setPageLayout({ snapshot, starts });
+    if (!limitsReady) return;
+    const starts = computePageStarts(
+      measureRowWidths(measureRef.current),
+      candidateListBudget(windowLimits.maxWindowWidth),
+    );
+    setPageLayout({ snapshot, limits: windowLimits, starts });
     setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
-  }, [snapshot, windowLimits]);
+  }, [snapshot, windowLimits, limitsReady]);
 
   // Resize from the current page so both dimensions track changed content.
   useLayoutEffect(() => {
-    if (!hasTauri || !snapshot.visible || pageLayout?.snapshot !== snapshot) return;
+    if (!presentation) return;
     const frame = frameRef.current;
     if (!frame) return;
     const sync = () => {
       const bounds = frame.getBoundingClientRect();
       const geometry: CandidateWindowGeometry = {
+        snapshot,
         width: Math.ceil(bounds.width),
         height: Math.ceil(bounds.height),
         anchor: snapshot.anchor,
@@ -197,28 +217,40 @@ export function CandidateApp() {
 
       const version = current.version + 1;
       geometrySync.current = { ...current, version, pending: geometry };
-      void syncCandidateContentSize(geometry.width, geometry.height, geometry.anchor).then((applied) => {
+      const result = hasTauri
+        ? syncCandidateContentSize(geometry.width, geometry.height, snapshot)
+        : Promise.resolve(true);
+      void result.then((applied) => {
         const latest = geometrySync.current;
-        if (latest.version !== version) return;
+        if (latest.version !== version || stateRef.current.snapshot !== snapshot) return;
         geometrySync.current = {
           version,
           pending: null,
           applied: applied ? geometry : latest.applied,
         };
+        if (applied && !shownRef.current) {
+          if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+          exitTimer.current = null;
+          ++visibilityTransition.current;
+          shownRef.current = true;
+          setExitingPresentation(null);
+          setSurfaceShown(true);
+          setEntering(true);
+        }
       });
     };
     const observer = new ResizeObserver(sync);
     observer.observe(frame);
     sync();
     return () => observer.disconnect();
-  }, [snapshot, pageLayout, windowLimits]);
+  }, [snapshot, presentation, windowLimits]);
 
   const pageCount = Math.max(pageStarts.length - 1, 0);
   const [pageStart, pageEnd] = pageRange(pageStarts, pageIndex);
 
   // Report the viewport so the bridge can resolve numbered and Enter commits.
   useEffect(() => {
-    if (!hasTauri || !snapshot.visible || pageCount === 0) return;
+    if (!hasTauri || !surfaceShown || !presentation || pageCount === 0) return;
     const visibleIds = snapshot.candidates
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
@@ -231,7 +263,7 @@ export function CandidateApp() {
     });
     // `visibleIds` is derived from the listed values, so it is not listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snapshot, pageIndex, pageCount, pageStart, pageEnd, selectedId, navigationId]);
+  }, [snapshot, surfaceShown, presentation, pageIndex, pageCount, pageStart, pageEnd, selectedId, navigationId]);
 
   useEffect(
     () =>
@@ -255,57 +287,57 @@ export function CandidateApp() {
     ));
   }, [intentEpoch, snapshot, pageStarts]);
 
-  if (!displayedSnapshot) return null;
-
   return (
     <>
-      <div
-        ref={frameRef}
-        className={`candidate-frame${snapshot.visible && entering ? " candidate-entering" : ""}${snapshot.visible ? "" : " candidate-exiting"}`}
-        onAnimationEnd={(event) => {
-          if (event.animationName === "candidate-frame-enter") setEntering(false);
-          if (event.animationName === "candidate-frame-exit" && !snapshot.visible) {
-            if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
-            exitTimer.current = null;
-            ++visibilityTransition.current;
-            setExitingSnapshot(null);
-          }
-        }}
-      >
-        <section
-          className="candidate-surface"
-          aria-label="候选窗口"
-          style={{ minWidth: surfaceMinWidth, maxWidth: surfaceMaxWidth }}
+      {displayedSnapshot ? (
+        <div
+          ref={frameRef}
+          className={`candidate-frame${preparing ? " candidate-preparing" : ""}${surfaceShown && entering ? " candidate-entering" : ""}${exiting ? " candidate-exiting" : ""}`}
+          onAnimationEnd={(event) => {
+            if (event.animationName === "candidate-frame-enter") setEntering(false);
+            if (event.animationName === "candidate-frame-exit" && !shownRef.current) {
+              if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+              exitTimer.current = null;
+              ++visibilityTransition.current;
+              setExitingPresentation(null);
+            }
+          }}
         >
-          <div className="candidate-toolbar">
-            <ol className="candidate-list">
-              {displayedPage.map((item, index) => (
-                <li
-                  key={item.id}
-                  className={`candidate-row${item.id === selectedId ? " selected" : ""}${displayedSnapshot.selectable ? "" : " disabled"}`}
-                  aria-disabled={!displayedSnapshot.selectable}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    if (!snapshot.visible || !displayedSnapshot.selectable) return;
-                    sendCandidate({ type: "select", candidate_id: item.id });
-                  }}
-                >
-                  <span className="ordinal">{index + 1}.</span>
-                  <span
-                    className={`candidate-kind kind-${item.kind}`}
-                    title={candidateKindTitle(item.kind)}
+          <section
+            className="candidate-surface"
+            aria-label="候选窗口"
+            style={{ minWidth: surfaceMinWidth, maxWidth: surfaceMaxWidth }}
+          >
+            <div className="candidate-toolbar">
+              <ol className="candidate-list">
+                {displayedPage.map((item, index) => (
+                  <li
+                    key={item.id}
+                    className={`candidate-row${item.id === displayedNavigation?.selectedId ? " selected" : ""}${displayedDisabled ? " disabled" : ""}`}
+                    aria-disabled={!displayedSelectable}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                      if (!displayedSelectable) return;
+                      sendCandidate({ type: "select", candidate_id: item.id });
+                    }}
                   >
-                    {candidateKindLabel(item.kind)}
-                  </span>
-                  <span className="text">{item.text}</span>
-                  {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
-                </li>
-              ))}
-            </ol>
-            <div className="page-indicator" aria-label="候选分页">{`${(snapshot.visible ? pageIndex : 0) + 1} / ${Math.max(displayedPageCount, 1)}`}</div>
-          </div>
-        </section>
-      </div>
+                    <span className="ordinal">{index + 1}.</span>
+                    <span
+                      className={`candidate-kind kind-${item.kind}`}
+                      title={candidateKindTitle(item.kind)}
+                    >
+                      {candidateKindLabel(item.kind)}
+                    </span>
+                    <span className="text">{item.text}</span>
+                    {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
+                  </li>
+                ))}
+              </ol>
+              <div className="page-indicator" aria-label="候选分页">{`${(displayedNavigation?.pageIndex ?? 0) + 1} / ${displayedPageCount}`}</div>
+            </div>
+          </section>
+        </div>
+      ) : null}
       {/* Off-screen measurement: identical rows give exact pixel widths. */}
       <div className="candidate-measure" aria-hidden="true" ref={measureRef}>
         {snapshot.candidates.map((item) => (

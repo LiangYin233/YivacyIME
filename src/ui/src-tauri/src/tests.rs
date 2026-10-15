@@ -413,11 +413,51 @@ macro_rules! yivacy_tests {
     };
     (candidate_window) => {
         use super::{
-            candidate_fallback_anchor, candidate_window_geometry_plan, candidate_window_height,
+            candidate_content_size_is_current, candidate_fallback_anchor, candidate_window_geometry_plan, candidate_window_height,
             candidate_window_limits_for_display, candidate_window_position, candidate_window_width,
             CandidateDisplay, CandidateWorkArea,
         };
-        use yivacy_ipc::ScreenRect;
+        use yivacy_ipc::{CandidateItem, CandidateKind, CandidateSnapshot, ScreenRect};
+
+        #[test]
+        fn content_size_only_opens_the_current_nonempty_visible_snapshot() {
+            let measured = CandidateSnapshot {
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                candidates: vec![CandidateItem {
+                    id: 1,
+                    ordinal: 1,
+                    kind: CandidateKind::Word,
+                    text: "候选".to_owned(),
+                    annotation: None,
+                }],
+            };
+            assert!(candidate_content_size_is_current(Some(&measured), &measured));
+            assert!(!candidate_content_size_is_current(None, &measured));
+
+            let mut current = measured.clone();
+            current.candidates.clear();
+            assert!(!candidate_content_size_is_current(Some(&current), &current));
+            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            current = measured.clone();
+            current.visible = false;
+            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            assert!(!candidate_content_size_is_current(Some(&current), &current));
+
+            // The caret can stay in place across several edits. Matching only
+            // the anchor would accept these reports from a previous input.
+            current = measured.clone();
+            current.candidates[0].text = "新候选".to_owned();
+            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            current = measured.clone();
+            current.selectable = false;
+            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            assert!(candidate_content_size_is_current(Some(&current), &current));
+            current = measured.clone();
+            current.anchor.left = 100;
+            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+        }
 
         #[test]
         fn candidate_window_is_not_focusable_and_hidden_settings_do_not_take_initial_focus() {

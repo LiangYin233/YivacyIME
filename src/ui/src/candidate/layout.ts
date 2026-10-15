@@ -8,6 +8,7 @@ import type {
   CandidateItem,
   CandidateIntent,
   CandidateKind,
+  CandidateSnapshot,
   CandidateWindowLimits,
   ScreenRect,
 } from "../types";
@@ -27,6 +28,7 @@ export function updateCandidateWindowLimits(
 }
 
 export type CandidateWindowGeometry = {
+  snapshot: CandidateSnapshot;
   width: number;
   height: number;
   anchor: ScreenRect;
@@ -39,6 +41,7 @@ export function sameCandidateWindowGeometry(
   right: CandidateWindowGeometry,
 ): boolean {
   return left !== null
+    && left.snapshot === right.snapshot
     && left.width === right.width
     && left.height === right.height
     && left.anchor.left === right.anchor.left
@@ -74,6 +77,32 @@ export type CandidateNavigationState = {
   selectedId: number | null;
   navigationId: number;
 };
+
+export type CandidatePageLayout = {
+  snapshot: CandidateSnapshot;
+  limits: CandidateWindowLimits;
+  starts: number[];
+};
+
+/** A complete page is retained as one unit, including throughout fade-out. */
+export type CandidatePresentation = CandidatePageLayout & {
+  navigation: CandidateNavigationState;
+};
+
+export function candidatePresentation(
+  snapshot: CandidateSnapshot,
+  layout: CandidatePageLayout | null,
+  limits: CandidateWindowLimits,
+  navigation: CandidateNavigationState,
+): CandidatePresentation | null {
+  if (
+    !snapshot.visible || snapshot.candidates.length === 0
+    || layout?.snapshot !== snapshot || layout.limits !== limits
+  ) return null;
+  const [start, end] = pageRange(layout.starts, navigation.pageIndex);
+  if (end <= start) return null;
+  return { ...layout, navigation };
+}
 
 /** Apply and acknowledge one ordered intent, including a move at a page boundary. */
 export function applyCandidateIntent(

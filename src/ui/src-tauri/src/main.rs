@@ -1884,23 +1884,30 @@ fn candidate_window_limits(
 fn candidate_content_size(
     app: AppHandle,
     state: State<'_, CandidateState>,
-    anchor: ScreenRect,
+    snapshot: CandidateSnapshot,
     width: u32,
     height: u32,
-) -> Result<(), UiError> {
+) -> Result<bool, UiError> {
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    let Some(snapshot) = current_candidate_snapshot(&state)?
-        .filter(|snapshot| snapshot.visible && snapshot.anchor == anchor)
-    else {
-        return Ok(());
-    };
+    let current = current_candidate_snapshot(&state)?;
+    if !candidate_content_size_is_current(current.as_ref(), &snapshot) {
+        return Ok(false);
+    }
     let display = candidate_display(&window, snapshot.anchor)?;
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
     show_candidate_window(&state, &window)
-        .map_err(|_| UiError::new("candidate_show_failed"))
+        .map_err(|_| UiError::new("candidate_show_failed"))?;
+    Ok(true)
+}
+
+fn candidate_content_size_is_current(
+    current: Option<&CandidateSnapshot>,
+    measured: &CandidateSnapshot,
+) -> bool {
+    measured.visible && !measured.candidates.is_empty() && current == Some(measured)
 }
 
 #[tauri::command]
@@ -2055,14 +2062,6 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
         }
     }
 }
-fn position_window(window: &WebviewWindow, anchor: ScreenRect) -> Result<(), UiError> {
-    let display = candidate_display(window, anchor)?;
-    let current = window.outer_size().unwrap_or_else(|_| {
-        candidate_physical_size(520, CANDIDATE_WINDOW_MIN_HEIGHT_PX, display)
-    });
-    apply_candidate_window_geometry(window, display, current)
-}
-
 fn set_candidate_snapshot_inner(
     app: &AppHandle,
     state: &CandidateState,
@@ -2141,21 +2140,14 @@ fn render_candidate_snapshot(
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    if snapshot.visible {
-        position_window(&window, snapshot.anchor)?;
-    }
     let was_visible = window.is_visible().ok();
     let emit_result = window.emit("candidate-snapshot", snapshot);
-    // Visibility is an explicit surface instruction. Empty candidate pages
-    // remain visible while the composition is active. Attempt the visibility
-    // transition even when event delivery fails so a stale emit error cannot
-    // leave a visible snapshot hidden.
-    let visibility_result = if snapshot.visible {
-        show_candidate_window(state, &window)
-    } else {
+    // A visible snapshot permits display, but only a measured nonempty page
+    // may open the window through candidate_content_size. Empty snapshots and
+    // ended compositions still close any previously presented page.
+    if !snapshot.visible || snapshot.candidates.is_empty() {
         schedule_candidate_window_hide(app, state);
-        Ok(())
-    };
+    }
     if let Err(error) = &emit_result {
         ui_debug(&format!(
             "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",
@@ -2164,29 +2156,15 @@ fn render_candidate_snapshot(
             snapshot.candidates.len()
         ));
     }
-    if let Err(error) = &visibility_result {
+    if emit_result.is_ok() {
         ui_debug(&format!(
-            "candidate snapshot visibility failed visible={} selectable={} candidates={}: {error}",
-            snapshot.visible,
-            snapshot.selectable,
-            snapshot.candidates.len()
-        ));
-    } else {
-        ui_debug(&format!(
-            "candidate snapshot applied previous_visible={was_visible:?} visible={} selectable={} candidates={}",
+            "candidate snapshot queued previous_visible={was_visible:?} visible={} selectable={} candidates={}",
             snapshot.visible,
             snapshot.selectable,
             snapshot.candidates.len()
         ));
     }
     emit_result.map_err(|_| UiError::new("snapshot_emit_failed"))?;
-    visibility_result.map_err(|_| {
-        UiError::new(if snapshot.visible {
-            "candidate_show_failed"
-        } else {
-            "candidate_hide_failed"
-        })
-    })?;
     Ok(())
 }
 

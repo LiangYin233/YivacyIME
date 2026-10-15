@@ -952,16 +952,29 @@
       "name": "candidate_content_size",
       "direction": "WebView invoke -> Rust",
       "arguments": {
-        "anchor": {
-          "left": 320,
-          "top": 240,
-          "right": 360,
-          "bottom": 272
+        "snapshot": {
+          "visible": true,
+          "selectable": true,
+          "anchor": {
+            "left": 320,
+            "top": 240,
+            "right": 360,
+            "bottom": 272
+          },
+          "candidates": [
+            {
+              "id": 1,
+              "ordinal": 1,
+              "kind": "sentence",
+              "text": "你好",
+              "annotation": null
+            }
+          ]
         },
         "width": 520,
         "height": 92
       },
-      "result": null
+      "result": true
     },
     {
       "name": "candidate_action",

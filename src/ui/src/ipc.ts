@@ -85,15 +85,14 @@ export async function getCandidateWindowLimits(
 export function syncCandidateContentSize(
   width: number,
   height: number,
-  anchor: CandidateSnapshot["anchor"],
+  snapshot: CandidateSnapshot,
 ): Promise<boolean> {
   if (!hasTauri) return Promise.resolve(false);
-  return invoke<void>("candidate_content_size", {
+  return invoke<boolean>("candidate_content_size", {
     width: Math.ceil(width),
     height: Math.ceil(height),
-    anchor,
+    snapshot,
   })
-    .then(() => true)
     .catch((error) => {
       uiDebug(`candidate resize failed: ${String(error)}`);
       return false;
@@ -107,7 +106,7 @@ export function syncCandidateContentSize(
  *
  * Every snapshot is delivered as it arrives. The channel is one ordered
  * connection with a single writer, so snapshots are applied in arrival order.
- * Reporting every snapshot is what keeps a fresh session's page visible.
+ * The surface waits for a nonempty, measured page before requesting display.
  */
 export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => void): () => void {
   let unlisten: (() => void) | undefined;

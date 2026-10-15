@@ -631,6 +631,12 @@ macro_rules! yivacy_tests {
             for example in references["tauri_examples"].as_array().unwrap() {
                 let name = example["name"].as_str().unwrap();
                 let message = match name {
+                    "candidate_content_size" => {
+                        assert!(example["result"].is_boolean());
+                        Some(crate::CandidateMessage::Snapshot {
+                            snapshot: serde_json::from_value(example["arguments"]["snapshot"].clone()).unwrap(),
+                        })
+                    }
                     "candidate-intent" => Some(crate::CandidateMessage::Intent { intent: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate-snapshot" => Some(crate::CandidateMessage::Snapshot { snapshot: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate_viewport" => Some(crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() }),

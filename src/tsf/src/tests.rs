@@ -254,7 +254,7 @@ macro_rules! yivacy_tests {
 
             let empty_page = candidate_snapshot(&view(true, Vec::new()), ScreenRect::default())
                 .expect("empty page should validate");
-            assert!(empty_page.visible, "an empty page still shows the surface");
+            assert!(empty_page.visible, "an empty page still permits display once content arrives");
             assert!(empty_page.candidates.is_empty());
             assert!(empty_page.selectable);
 

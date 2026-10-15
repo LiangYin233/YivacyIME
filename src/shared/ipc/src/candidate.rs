@@ -64,10 +64,11 @@ pub struct CandidateItem {
 /// how many of them share a row and which one is highlighted.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
-    /// Window-layer instruction to show the candidate surface.
+    /// Permits the window to show a nonempty, measured candidate page.
     ///
     /// Content updates set this from composition state, so a composing session
-    /// with an empty `candidates` list still shows the surface. TSF document
+    /// with an empty `candidates` list remains active while the surface waits
+    /// for content. TSF document
     /// focus loss ends the composition and publishes a hidden ended state;
     /// returning to that document does not restore the previous contents.
     pub visible: bool,

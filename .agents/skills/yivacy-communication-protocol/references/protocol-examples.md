@@ -594,7 +594,7 @@ key appends input under the active runtime mappings.
 
 `\\.\pipe\YivacyIme.Ui` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
-Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列。完整拼音码直接命中的多字词条归入“词”组，不计入拼句上限；拼句组中的全跨度多字候选（例如由多个词条组合的结果）最多 3 项，其后显示词和字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
+Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持隐藏，非空候选在前端完成分页和尺寸同步后才显示。selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列。完整拼音码直接命中的多字词条归入“词”组，不计入拼句上限；拼句组中的全跨度多字候选（例如由多个词条组合的结果）最多 3 项，其后显示词和字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
 
 每份 Snapshot 的初始 viewport 使用 `navigation_id=0`。TSF 给导航分配递增的 `navigation_id`，viewport 回传最后应用的编号。TSF 暂存导航之后的按键，直到匹配 `navigation_id` 的报告到达；旧编号报告不能恢复旧页缓存。即使导航被页边界夹住，UI 也必须报告其编号。等待超过 500 ms 时，下一次键回调将结束组合并保留原始预编辑及暂存的输入文本。
 
@@ -1084,22 +1084,35 @@ Snapshot 的 visible 控制显示和隐藏，selectable 表示当前候选是否
 
 ### candidate_content_size — WebView invoke -> Rust
 
-按当前候选页请求窗口尺寸，并提交对应快照锚点。Rust 只接受仍与当前可见快照相符的请求，随后使用该锚点工作区限制尺寸并重新定位窗口。
+前端完成非空候选页布局后，请求窗口尺寸并提交对应完整快照。Rust 只接受与当前快照完全一致、可见且候选非空的请求，随后使用快照锚点的工作区限制尺寸、重新定位并显示窗口。前端在确认应用后启动首次入场动画；普通内容更新沿用已显示的窗口。
 
 ```json
 {
-  "anchor": {
-    "left": 320,
-    "top": 240,
-    "right": 360,
-    "bottom": 272
+  "snapshot": {
+    "visible": true,
+    "selectable": true,
+    "anchor": {
+      "left": 320,
+      "top": 240,
+      "right": 360,
+      "bottom": 272
+    },
+    "candidates": [
+      {
+        "id": 1,
+        "ordinal": 1,
+        "kind": "sentence",
+        "text": "你好",
+        "annotation": null
+      }
+    ]
   },
   "width": 520,
   "height": 92
 }
 ```
 
-成功返回 `null`。
+实际应用尺寸并显示窗口后返回 `true`；快照已过期、隐藏、为空或已清除时返回 `false`，不改变窗口。
 
 ### candidate_action — WebView invoke -> Rust
 

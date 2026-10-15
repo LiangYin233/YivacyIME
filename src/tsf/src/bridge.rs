@@ -336,8 +336,8 @@ pub fn ended_view() -> SessionView {
 /// Adapts one immutable backend view to the candidate-window wire value.
 ///
 /// The window receives the current page; the anchor comes from the TSF text extent. `visible` initially tracks
-/// the live composition rather than the page, so an empty candidate page still
-/// shows the surface. TSF focus callbacks may later override visibility without
+/// the live composition rather than the page. The window waits for a nonempty,
+/// measured page before showing. TSF focus callbacks may later override visibility without
 /// changing the cached view.
 pub fn candidate_snapshot(
     view: &SessionView,

@@ -5,6 +5,7 @@ import {
   candidateListBudget,
   candidateKindLabel,
   candidateKindTitle,
+  candidatePresentation,
   computePageStarts,
   pageRange,
   sameCandidateWindowGeometry,
@@ -14,6 +15,42 @@ import {
 const items = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
 const initial = { pageIndex: 0, selectedId: null, navigationId: 0 };
 const intent = (navigation_id, nav) => ({ navigation_id, nav });
+const snapshot = {
+  visible: true,
+  selectable: true,
+  anchor: { left: 100, top: 200, right: 120, bottom: 220 },
+  candidates: items,
+};
+const limits = { maxWindowWidth: 1_200, maxWindowHeight: 800 };
+
+test("empty and hidden snapshots never produce a candidate surface", () => {
+  for (const pending of [
+    { ...snapshot, selectable: false, candidates: [] },
+    { ...snapshot, candidates: [] },
+    { ...snapshot, visible: false },
+  ]) {
+    assert.equal(candidatePresentation(pending, { snapshot: pending, limits, starts: [0, 1] }, limits, initial), null);
+  }
+});
+
+test("a nonempty surface waits for pagination of the current snapshot and limits", () => {
+  const layout = { snapshot, limits, starts: [0, 9, 18, 20] };
+  assert.equal(candidatePresentation(snapshot, null, limits, initial), null);
+  assert.equal(candidatePresentation(snapshot, { ...layout, starts: [] }, limits, initial), null);
+  assert.equal(candidatePresentation({ ...snapshot }, layout, limits, initial), null);
+  assert.equal(candidatePresentation(snapshot, layout, { ...limits }, initial), null);
+  assert.deepEqual(candidatePresentation(snapshot, layout, limits, initial), { ...layout, navigation: initial });
+});
+
+test("a complete presentation retains the current page and highlight for exit", () => {
+  const navigation = { pageIndex: 1, selectedId: 12, navigationId: 3 };
+  const layout = { snapshot, limits, starts: [0, 9, 18, 20] };
+  const presented = candidatePresentation(snapshot, layout, limits, navigation);
+  assert.deepEqual(presented.navigation, navigation);
+  assert.deepEqual(presented.snapshot.candidates.slice(...pageRange(presented.starts, presented.navigation.pageIndex)), items.slice(9, 18));
+  const retained = { ...snapshot, selectable: false };
+  assert.equal(candidatePresentation(retained, { ...layout, snapshot: retained }, limits, initial).snapshot.selectable, false);
+});
 
 test("consecutive navigation is applied in order before the viewport is reported", () => {
   const starts = [0, 9, 18, 20];
@@ -82,6 +119,7 @@ test("candidate window limits remain stable until a current display response arr
 
 test("identical candidate geometry is deduplicated while anchor or limits changes are retained", () => {
   const geometry = {
+    snapshot,
     width: 480,
     height: 92,
     anchor: { left: 100, top: 200, right: 120, bottom: 220 },
@@ -89,6 +127,7 @@ test("identical candidate geometry is deduplicated while anchor or limits change
   };
 
   assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry }), true);
+  assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry, snapshot: { ...snapshot } }), false);
   assert.equal(sameCandidateWindowGeometry(null, geometry), false);
   assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry, width: 500 }), false);
   assert.equal(sameCandidateWindowGeometry(geometry, {

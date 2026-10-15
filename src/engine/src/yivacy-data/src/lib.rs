@@ -123,7 +123,7 @@ impl Default for RuntimeConfig {
             default_dictionary_enabled: true,
             octagram_model_id: None,
             learning_enabled: true,
-            max_correction_edits: 1,
+            max_correction_edits: yivacy_rules::ENGINE_RULES.pinyin.default_correction_edits,
             candidate_preference: CandidatePreference::Balanced,
             user_context_weight_percent: default_user_context_weight_percent(),
             boundary_penalty_units: default_boundary_penalty_units(),
@@ -349,9 +349,15 @@ impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
         if self.protocol_version != RUNTIME_CONFIG_VERSION
             || self.dictionary_ids.len() > MAX_DICTIONARY_IDS
-            || self.max_correction_edits > 2
-            || self.user_context_weight_percent > 50
-            || self.boundary_penalty_units > 64
+            || self.max_correction_edits > yivacy_rules::ENGINE_RULES.pinyin.max_correction_edits
+            || self.user_context_weight_percent
+                > yivacy_rules::ENGINE_RULES
+                    .decoder
+                    .max_user_context_weight_percent
+            || self.boundary_penalty_units
+                > yivacy_rules::ENGINE_RULES
+                    .decoder
+                    .max_segment_boundary_penalty_units
             || !matches!(self.log_level.as_str(), "error" | "warn" | "info" | "debug")
             || self
                 .dictionary_ids
@@ -370,7 +376,9 @@ impl RuntimeConfig {
 }
 
 const fn default_user_context_weight_percent() -> u8 {
-    20
+    yivacy_rules::ENGINE_RULES
+        .decoder
+        .default_user_context_weight_percent
 }
 
 const fn default_true() -> bool {
@@ -378,7 +386,9 @@ const fn default_true() -> bool {
 }
 
 const fn default_boundary_penalty_units() -> u8 {
-    32
+    yivacy_rules::ENGINE_RULES
+        .decoder
+        .default_segment_boundary_penalty_units
 }
 
 /// Returns and validates the canonical runtime configuration defaults.

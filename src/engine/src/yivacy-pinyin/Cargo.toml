@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 yivacy-types.workspace = true
+yivacy-rules.workspace = true
 
 [lints]
 workspace = true

@@ -629,6 +629,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -707,6 +708,7 @@ dependencies = [
  "serde_json",
  "yivacy-dict",
  "yivacy-pinyin",
+ "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -725,6 +727,7 @@ name = "yivacy-pinyin"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -742,6 +745,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-rules"
+version = "0.1.0"
+
+[[package]]
 name = "yivacy-runtime"
 version = "0.1.0"
 dependencies = [
@@ -749,6 +756,7 @@ dependencies = [
  "yivacy-input",
  "yivacy-model",
  "yivacy-pinyin",
+ "yivacy-rules",
  "yivacy-types",
 ]
 

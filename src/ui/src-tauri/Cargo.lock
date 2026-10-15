@@ -4392,6 +4392,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "yivacy-rules",
  "yivacy-types",
 ]
 
@@ -4427,8 +4428,13 @@ name = "yivacy-pinyin"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "yivacy-rules",
  "yivacy-types",
 ]
+
+[[package]]
+name = "yivacy-rules"
+version = "0.1.0"
 
 [[package]]
 name = "yivacy-types"

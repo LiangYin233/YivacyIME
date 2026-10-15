@@ -9,6 +9,7 @@ license.workspace = true
 memmap2.workspace = true
 yivacy-dict.workspace = true
 yivacy-pinyin.workspace = true
+yivacy-rules.workspace = true
 yivacy-types.workspace = true
 
 [dev-dependencies]

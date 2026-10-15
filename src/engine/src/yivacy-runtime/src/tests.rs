@@ -1,6 +1,6 @@
 use super::{
     append_correction_candidates, apply_long_word_filter, candidate_order, merge_candidates,
-    Engine, LONG_WORD_FILTER,
+    Engine, ENGINE_RULES,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -146,7 +146,7 @@ fn long_word_filter_promotes_configured_words_at_one_based_position() {
         candidate("极恶", CandidateKind::Word, 40),
     ];
 
-    apply_long_word_filter(&mut candidates, LONG_WORD_FILTER);
+    apply_long_word_filter(&mut candidates, ENGINE_RULES.runtime.long_word_filter);
 
     assert_eq!(
         candidates

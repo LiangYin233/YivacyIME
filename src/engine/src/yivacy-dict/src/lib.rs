@@ -4,7 +4,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_pinyin::{
-    canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, split_pinyin, PinyinGraph,
+    canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, split_pinyin_paths,
+    PinyinGraph,
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -84,7 +85,7 @@ pub struct PinyinCodeMatch {
     pub end: usize,
     /// Canonical dictionary code reached in the code prefix index.
     pub code: String,
-    /// Adjacent-key substitutions used by the input path.
+    /// Keyboard and spelling corrections used by the input path.
     pub correction_edits: u8,
 }
 
@@ -160,38 +161,39 @@ impl MemoryDictionary {
                 }
                 pinyin_code_index[node_index].code = Some(code.clone());
             }
-            let Some(syllables) = split_pinyin(code) else {
+            let syllable_paths = split_pinyin_paths(code);
+            if syllable_paths.is_empty() {
                 continue;
-            };
-            if syllables.len() == 1 {
-                if let Some(initial) = syllables[0].chars().next() {
-                    single_syllable_codes_by_initial
-                        .entry(initial)
-                        .or_default()
-                        .push(code.clone());
+            }
+            if let Some(initial) = syllable_paths
+                .iter()
+                .find(|path| path.len() == 1)
+                .and_then(|path| path[0].chars().next())
+            {
+                single_syllable_codes_by_initial
+                    .entry(initial)
+                    .or_default()
+                    .push(code.clone());
+            }
+            for syllables in syllable_paths.into_iter().filter(|path| path.len() > 1) {
+                let mut node_index = 0;
+                for syllable in syllables {
+                    let next_index = if let Some(next_index) =
+                        spelling_index[node_index].children.get(&syllable).copied()
+                    {
+                        next_index
+                    } else {
+                        let next_index = spelling_index.len();
+                        spelling_index.push(SpellingNode::default());
+                        spelling_index[node_index]
+                            .children
+                            .insert(syllable, next_index);
+                        next_index
+                    };
+                    node_index = next_index;
                 }
-                continue;
+                spelling_index[node_index].code = Some(code.clone());
             }
-            if syllables.len() < 2 {
-                continue;
-            }
-            let mut node_index = 0;
-            for syllable in syllables {
-                let next_index = if let Some(next_index) =
-                    spelling_index[node_index].children.get(&syllable).copied()
-                {
-                    next_index
-                } else {
-                    let next_index = spelling_index.len();
-                    spelling_index.push(SpellingNode::default());
-                    spelling_index[node_index]
-                        .children
-                        .insert(syllable, next_index);
-                    next_index
-                };
-                node_index = next_index;
-            }
-            spelling_index[node_index].code = Some(code.clone());
         }
         Self {
             entries,
@@ -221,8 +223,9 @@ impl MemoryDictionary {
 
     /// Returns complete multi-syllable codes matched by full or abbreviated input.
     ///
-    /// Every syllable may use its full spelling, first letter, or the two-letter
-    /// initials `zh`, `ch`, and `sh`. The query walk is bounded by `max_states`.
+    /// All retained valid syllabifications are indexed. Each syllable may use
+    /// its full spelling, first letter, or the two-letter initials `zh`, `ch`,
+    /// and `sh`. The query walk is bounded by `max_states`.
     pub fn codes_matching_spelling(
         &self,
         spelling: &str,

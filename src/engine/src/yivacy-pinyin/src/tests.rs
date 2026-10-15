@@ -1,6 +1,6 @@
 use super::{
     abbreviation_forms, canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path,
-    is_single_vowel_syllable, legacy_alias_code, split_pinyin, PinyinGraph,
+    is_single_vowel_syllable, legacy_alias_code, split_pinyin, split_pinyin_paths, PinyinGraph,
 };
 
 #[test]
@@ -13,6 +13,9 @@ fn pinyin_abbreviation_forms_cover_initial_and_hybrid_queries() {
     assert!(forms.contains(&"nh".to_owned()));
     assert!(forms.contains(&"nhao".to_owned()));
     assert_eq!(abbreviation_forms("woa"), vec!["wa".to_owned()]);
+    assert!(abbreviation_forms("zhihui").contains(&"zhh".to_owned()));
+    assert!(abbreviation_forms("chengshi").contains(&"chsh".to_owned()));
+    assert!(abbreviation_forms("xian").contains(&"xa".to_owned()));
 }
 
 #[test]
@@ -64,7 +67,7 @@ fn apostrophes_are_hard_syllable_boundaries_and_invalid_syllables_make_no_edge()
 }
 
 #[test]
-fn pinyin_graph_generates_only_same_row_adjacent_key_substitutions() {
+fn pinyin_graph_generates_same_row_adjacent_key_substitutions() {
     let graph = PinyinGraph::new("sji", 1);
     assert!(graph.edges_from(0).iter().any(|edge| {
         edge.end == 3 && edge.syllable.as_deref() == Some("shi") && edge.correction_edits == 1
@@ -79,6 +82,54 @@ fn pinyin_graph_generates_only_same_row_adjacent_key_substitutions() {
     assert!(two_edits.edges_from(0).iter().any(|edge| {
         edge.end == 3 && edge.syllable.as_deref() == Some("shi") && edge.correction_edits == 2
     }));
+}
+
+#[test]
+fn pinyin_graph_applies_untoned_rime_spelling_corrections() {
+    for (typed, canonical) in [
+        ("hzi", "zhi"),
+        ("zih", "zhi"),
+        ("qai", "qia"),
+        ("wia", "wai"),
+        ("shaui", "shuai"),
+        ("lon", "long"),
+        ("ten", "teng"),
+    ] {
+        let graph = PinyinGraph::new(typed, 1);
+        assert!(
+            graph.edges_from(0).iter().any(|edge| {
+                edge.syllable.as_deref() == Some(canonical) && edge.correction_edits == 1
+            }),
+            "{typed} should derive {canonical}"
+        );
+    }
+
+    let missing_nasal_vowel = PinyinGraph::new("lng", 1);
+    for canonical in ["lang", "leng", "ling", "long"] {
+        assert!(
+            missing_nasal_vowel.edges_from(0).iter().any(|edge| {
+                edge.syllable.as_deref() == Some(canonical) && edge.correction_edits == 1
+            }),
+            "lng should derive {canonical}"
+        );
+    }
+
+    let toned = PinyinGraph::new("xiǎn", 1);
+    assert!(!toned
+        .edges_from(0)
+        .iter()
+        .any(|edge| { edge.end == 4 && edge.syllable.as_deref() == Some("xian") }));
+}
+
+#[test]
+fn untoned_split_enumerator_keeps_ambiguous_syllabifications() {
+    assert_eq!(
+        split_pinyin_paths("xian"),
+        vec![
+            vec!["xian".to_owned()],
+            vec!["xi".to_owned(), "an".to_owned()]
+        ]
+    );
 }
 
 #[test]

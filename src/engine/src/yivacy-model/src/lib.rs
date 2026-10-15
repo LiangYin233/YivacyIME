@@ -11,62 +11,14 @@ use yivacy_types::{
     SegmentKind, YivacyError,
 };
 
+pub use yivacy_rules::decoder::*;
+
 mod octagram;
 pub use octagram::{validate_octagram_file, OctagramModel};
-
-/// Hard limit for the segmentation DAG emitted for one input.
-pub const MAX_SEGMENT_EDGES: usize = 256;
-/// Hard limit for exact entries expanded from one dictionary edge.
-pub const MAX_EDGE_ENTRIES: usize = 32;
-/// Hard limit for exact prefix recall on a partial final syllable.
-pub const MAX_PREFIX_ENTRIES: usize = 16;
-/// Hard limit for dictionary code keys inspected by one prefix query.
-pub const MAX_PREFIX_CODES: usize = 64;
-/// Hard limit for one visible candidate snapshot.
-pub const MAX_CANDIDATES: usize = 64;
-/// Maximum number of full-input candidates retained in the sentence group.
-pub const MAX_SENTENCE_CANDIDATES: usize = 3;
-/// Maximum number of leading word choices retained in a candidate snapshot.
-pub const MAX_WORD_CANDIDATES: usize = 32;
-/// Maximum number of leading single-character choices retained in a snapshot.
-pub const MAX_CHARACTER_CANDIDATES: usize =
-    MAX_CANDIDATES - MAX_SENTENCE_CANDIDATES - MAX_WORD_CANDIDATES;
-/// Maximum number of corrected candidates retained for one input snapshot.
-pub const MAX_CORRECTION_CANDIDATES: usize = 8;
-/// Fixed ranking penalty for one adjacent-key substitution.
-pub const CORRECTION_EDIT_PENALTY_Q16: i32 = 32_768;
-/// Hard limit for exact abbreviation code keys inspected by one lookup.
-pub const MAX_ABBREVIATION_CODES: usize = 64;
-/// Hard limit for spelling-trie states visited by one abbreviation query.
-pub const MAX_SPELLING_STATES: usize = 4_096;
-/// Ranking penalty for each omitted pinyin letter in an abbreviated path.
-pub const SPELLING_OMISSION_PENALTY_Q16: i32 = 1 << 12;
-/// Ranking penalty for a candidate recalled through an unfinished code prefix.
-pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = 1 << 12;
-/// Additional penalty when an unfinished code continues past an exact dictionary code.
-pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 = 1 << 18;
-/// Default penalty for adding another word boundary in an unmodeled sentence path.
-const DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS: u8 = 32;
-const SEGMENT_BOUNDARY_PENALTY_Q16: i32 = DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS as i32 * 4_096;
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
-const MAX_PINYIN_GRAPH_STATES_PER_START: usize = 4_096;
-const MAX_PINYIN_CODE_MATCHES: usize = 4_096;
-
-/// Maximum number of context entries retained by one immutable model snapshot.
-pub const MAX_CONTEXT_ENTRIES: usize = 65_536;
-/// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
-const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = 1_024.0;
-const DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16: i32 = 16_384;
-/// Default contribution from user-history context, in percent.
-const DEFAULT_USER_CONTEXT_WEIGHT_PERCENT: u8 = 20;
-const Q16_SCORE_UNIT: i32 = 4_096;
-/// Candidate label for paths that received a net positive Octagram contribution.
-pub const OCTAGRAM_ANNOTATION: &str = "gram";
-/// Missing-context penalty used after unigram fallback.
-const UNKNOWN_CONTEXT_PENALTY_Q16: i32 = -196_608;
 
 fn full_span_candidate_kind(text: &str) -> CandidateKind {
     if text.chars().count() == 1 {

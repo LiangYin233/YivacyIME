@@ -17,21 +17,10 @@ use yivacy_types::{
     YivacyError,
 };
 
-const MAX_CANDIDATES_PER_SNAPSHOT: usize = 64;
+use yivacy_rules::{runtime::LongWordFilter, ENGINE_RULES};
+
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
-const CORRECTION_ANNOTATION: &str = "纠错";
-const MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16: i32 = 4_096;
-const INCOMPLETE_CODE_PENALTY_Q16: i32 = 131_072;
 type CandidatePathKey = (CandidateKind, u16, String);
-
-#[derive(Clone, Copy)]
-struct LongWordFilter {
-    count: usize,
-    /// One-based candidate position at which promoted words are inserted.
-    idx: usize,
-}
-
-const LONG_WORD_FILTER: LongWordFilter = LongWordFilter { count: 2, idx: 4 };
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
@@ -61,16 +50,17 @@ impl Engine {
             dictionary: Arc::new(dictionary),
             octagram_model: None,
             learning_sink: None,
-            max_correction_edits: 1,
+            max_correction_edits: ENGINE_RULES.pinyin.default_correction_edits,
             candidate_preference: CandidatePreference::Balanced,
-            user_context_weight_percent: 20,
-            boundary_penalty_units: 32,
+            user_context_weight_percent: ENGINE_RULES.decoder.default_user_context_weight_percent,
+            boundary_penalty_units: ENGINE_RULES.decoder.default_segment_boundary_penalty_units,
         }
     }
 
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
-        self.max_correction_edits = max_correction_edits.min(2);
+        self.max_correction_edits =
+            max_correction_edits.min(ENGINE_RULES.pinyin.max_correction_edits);
         self
     }
 
@@ -82,8 +72,10 @@ impl Engine {
         boundary_penalty_units: u8,
     ) -> Self {
         self.candidate_preference = candidate_preference;
-        self.user_context_weight_percent = user_context_weight_percent.min(50);
-        self.boundary_penalty_units = boundary_penalty_units.min(64);
+        self.user_context_weight_percent =
+            user_context_weight_percent.min(ENGINE_RULES.decoder.max_user_context_weight_percent);
+        self.boundary_penalty_units =
+            boundary_penalty_units.min(ENGINE_RULES.decoder.max_segment_boundary_penalty_units);
         self
     }
 
@@ -370,11 +362,16 @@ impl Session {
                 // that covers all remaining input, including a single character.
                 let selected = self.snapshot.candidates.iter().find(|candidate| {
                     usize::from(candidate.consumed_code_len) == draft_input.len()
-                        && !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+                        && !has_annotation(
+                            candidate.annotation.as_deref(),
+                            ENGINE_RULES.runtime.correction_annotation,
+                        )
                 });
                 if let Some(selected) = selected {
-                    committed_is_correction =
-                        has_annotation(selected.annotation.as_deref(), CORRECTION_ANNOTATION);
+                    committed_is_correction = has_annotation(
+                        selected.annotation.as_deref(),
+                        ENGINE_RULES.runtime.correction_annotation,
+                    );
                     committed_is_correction |= selection_history
                         .iter()
                         .any(|selection| selection.is_correction);
@@ -598,7 +595,7 @@ impl Session {
         let exact = yivacy_model::exact_candidates(
             &self.dictionary,
             &canonical_code,
-            MAX_CANDIDATES_PER_SNAPSHOT,
+            yivacy_model::MAX_CANDIDATES,
         );
         let mut direct_texts = BTreeSet::new();
         let mut exact_words = Vec::new();
@@ -615,12 +612,15 @@ impl Session {
                 exact_words.push(candidate);
             }
         }
-        let beam_settings = yivacy_model::BeamSearchSettings::new(64, MAX_CANDIDATES_PER_SNAPSHOT)
-            .with_context_settings(
-                self.user_context_weight_percent,
-                self.boundary_penalty_units,
-                quotas.sentences,
-            );
+        let beam_settings = yivacy_model::BeamSearchSettings::new(
+            ENGINE_RULES.runtime.beam_width,
+            yivacy_model::MAX_CANDIDATES,
+        )
+        .with_context_settings(
+            self.user_context_weight_percent,
+            self.boundary_penalty_units,
+            quotas.sentences,
+        );
         let Some(decoded_sentences) = (match cancellation {
             Some(token) => yivacy_model::beam_candidates_with_user_context_analysis_cancellable(
                 &self.dictionary,
@@ -716,7 +716,7 @@ impl Session {
             }
             self.apply_learning_bonus(candidate, code, &canonical_code, legacy_code.as_deref());
         }
-        sentences = merge_candidates(sentences, &canonical_code, MAX_CANDIDATES_PER_SNAPSHOT);
+        sentences = merge_candidates(sentences, &canonical_code, yivacy_model::MAX_CANDIDATES);
         if single_final_query {
             let has_exact_character = !exact_characters.is_empty();
             exact_words.retain(|candidate| {
@@ -884,10 +884,13 @@ impl Session {
         }
         let (mut corrections, mut regular): (Vec<_>, Vec<_>) =
             ranked.into_iter().partition(|candidate| {
-                has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+                has_annotation(
+                    candidate.annotation.as_deref(),
+                    ENGINE_RULES.runtime.correction_annotation,
+                )
             });
         regular.sort_by(candidate_order);
-        apply_long_word_filter(&mut regular, LONG_WORD_FILTER);
+        apply_long_word_filter(&mut regular, ENGINE_RULES.runtime.long_word_filter);
         corrections.sort_by(candidate_order);
         regular.extend(corrections);
         let mut ranked = regular;
@@ -897,8 +900,10 @@ impl Session {
                 return Ok(None);
             }
             candidate.id = next_candidate_id;
-            if !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
-                && candidate.source == CandidateSource::Dictionary
+            if !has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            ) && candidate.source == CandidateSource::Dictionary
             {
                 let token_path = decoded_paths
                     .get(&candidate_path_key(candidate))
@@ -964,12 +969,13 @@ impl Session {
             .get(&candidate.id)
             .cloned()
             .unwrap_or_else(|| candidate_learning_path(&candidate));
-        let committed_is_correction =
-            has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
-                || self
-                    .selection_history
-                    .iter()
-                    .any(|selection| selection.is_correction);
+        let committed_is_correction = has_annotation(
+            candidate.annotation.as_deref(),
+            ENGINE_RULES.runtime.correction_annotation,
+        ) || self
+            .selection_history
+            .iter()
+            .any(|selection| selection.is_correction);
         let remaining_len = self.input.len();
         let consumed_len = usize::from(candidate.consumed_code_len);
         if consumed_len == 0
@@ -1033,7 +1039,7 @@ impl Session {
                 token_path: candidate_token_path.clone(),
                 is_correction: has_annotation(
                     candidate.annotation.as_deref(),
-                    CORRECTION_ANNOTATION,
+                    ENGINE_RULES.runtime.correction_annotation,
                 ),
             });
             let suffix = draft_input.as_string();
@@ -1164,7 +1170,10 @@ fn candidate_path_key(candidate: &Candidate) -> CandidatePathKey {
 
 fn candidate_learning_path(candidate: &Candidate) -> Vec<LearningToken> {
     if candidate.source == CandidateSource::Dictionary
-        && !has_annotation(candidate.annotation.as_deref(), CORRECTION_ANNOTATION)
+        && !has_annotation(
+            candidate.annotation.as_deref(),
+            ENGINE_RULES.runtime.correction_annotation,
+        )
     {
         vec![LearningToken {
             code: candidate.code.clone(),
@@ -1194,7 +1203,7 @@ fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
     let extra_characters = candidate.text.chars().count().saturating_sub(1).min(8);
     let penalty = i32::try_from(extra_characters)
         .unwrap_or(i32::MAX)
-        .saturating_mul(MULTI_SYLLABLE_LENGTH_DISCOUNT_Q16);
+        .saturating_mul(ENGINE_RULES.runtime.multi_syllable_length_discount_q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 
@@ -1202,7 +1211,7 @@ fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_code_len: usiz
     let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len));
     let penalty = i32::try_from(uncovered)
         .unwrap_or(i32::MAX)
-        .saturating_mul(INCOMPLETE_CODE_PENALTY_Q16);
+        .saturating_mul(ENGINE_RULES.runtime.incomplete_code_penalty_q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 

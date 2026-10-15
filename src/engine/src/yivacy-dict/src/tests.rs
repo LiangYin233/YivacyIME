@@ -47,6 +47,21 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
 }
 
 #[test]
+fn ambiguous_full_pinyin_codes_are_indexed_for_each_abbreviation_split() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 10)]);
+
+    for spelling in ["xa", "xan"] {
+        assert!(
+            dictionary
+                .codes_matching_spelling(spelling, 4_096, 64)
+                .iter()
+                .any(|matched| matched.code == "xian"),
+            "{spelling}"
+        );
+    }
+}
+
+#[test]
 fn rime_erased_codes_are_omitted_and_u_v_alias_rows_are_canonicalized() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("噷", "hm", 100),
@@ -85,6 +100,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("西安", "xian", 10),
         DictionaryEntry::new("是", "shi", 20),
+        DictionaryEntry::new("智", "zhi", 30),
     ]);
     let exact_graph = PinyinGraph::new("xian", 0);
     assert!(dictionary
@@ -116,6 +132,12 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
         .codes_matching_pinyin_graph(&correction_graph, 0, 128, 32)
         .iter()
         .any(|matched| matched.code == "shi"));
+
+    let derived_graph = PinyinGraph::new("hzi", 1);
+    assert!(dictionary
+        .codes_matching_pinyin_graph(&derived_graph, 1, 128, 32)
+        .iter()
+        .any(|matched| matched.code == "zhi" && matched.correction_edits == 1));
 }
 
 #[test]

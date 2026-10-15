@@ -12,6 +12,7 @@ mod log_timestamp;
 
 use candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,36 @@ fn configure_settings_backdrop(window: &WebviewWindow) {
         ui_debug(&format!("settings backdrop could not be applied: {error}"));
     }
 }
+
+#[cfg(windows)]
+fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+    };
+
+    let hwnd = match window.hwnd() {
+        Ok(hwnd) => hwnd,
+        Err(error) => {
+            ui_debug(&format!("candidate DWM transitions could not be disabled: {error}"));
+            return;
+        }
+    };
+    let disabled = 1i32;
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            (&disabled as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    if let Err(error) = result {
+        ui_debug(&format!("candidate DWM transitions could not be disabled: {error}"));
+    } else {
+        ui_debug("candidate DWM transitions disabled");
+    }
+}
+
 #[cfg(windows)]
 fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::core::PCWSTR;
@@ -711,7 +742,11 @@ static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Clone, Default)]
 struct CandidateState {
     routing: Arc<Mutex<CandidateRouting>>,
+    visibility_generation: Arc<AtomicU64>,
 }
+
+const CANDIDATE_FADE_OUT_MS: u64 = 160;
+const CANDIDATE_FADE_OUT_DURATION: Duration = Duration::from_millis(CANDIDATE_FADE_OUT_MS);
 
 // Keep the transparent frame padding in sync with `.candidate-frame` in style.css.
 const CANDIDATE_SHADOW_PADDING_X_PX: u32 = 20;
@@ -1864,7 +1899,7 @@ fn candidate_content_size(
     let display = candidate_display(&window, snapshot.anchor)?;
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
-    set_candidate_window_visible(&window, true)
+    show_candidate_window(&state, &window)
         .map_err(|_| UiError::new("candidate_show_failed"))
 }
 
@@ -1943,9 +1978,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                         "candidate window hidden reason=candidate_owner_connected connection={}",
                         peer.connection
                     ));
-                    if let Some(window) = target.get_webview_window("candidate") {
-                        let _ = set_candidate_window_visible(&window, false);
-                    }
+                    schedule_candidate_window_hide(&target, &current);
                 }
             });
         }
@@ -1967,7 +2000,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                         });
                     match result {
                         Ok(Some(snapshot)) => {
-                            if let Err(error) = render_candidate_snapshot(&target, &snapshot) {
+                            if let Err(error) = render_candidate_snapshot(&target, &current, &snapshot) {
                                 ui_debug(&format!("snapshot apply failed {}", error.code));
                             }
                         }
@@ -2016,9 +2049,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     ui_debug(&format!(
                         "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
                     ));
-                    if let Some(window) = target.get_webview_window("candidate") {
-                        let _ = set_candidate_window_visible(&window, false);
-                    }
+                    schedule_candidate_window_hide(&target, &current);
                 }
             });
         }
@@ -2043,7 +2074,38 @@ fn set_candidate_snapshot_inner(
         .map_err(|_| UiError::new("state_lock"))?
         .set_local_snapshot(snapshot)
         .map_err(|error| UiError::new(format!("{error:?}")))?;
-    render_candidate_snapshot(app, &snapshot)
+    render_candidate_snapshot(app, state, &snapshot)
+}
+
+fn show_candidate_window(state: &CandidateState, window: &WebviewWindow) -> tauri::Result<()> {
+    state.visibility_generation.fetch_add(1, Ordering::SeqCst);
+    set_candidate_window_visible(window, true)
+}
+
+fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateState) {
+    let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(window) = app.get_webview_window("candidate") {
+        if let Err(error) = window.emit("candidate-hide-request", ()) {
+            ui_debug(&format!("candidate hide animation event failed: {error}"));
+        }
+    }
+
+    let target = app.clone();
+    let current = state.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(CANDIDATE_FADE_OUT_DURATION).await;
+        let main_app = target.clone();
+        let _ = target.run_on_main_thread(move || {
+            if current.visibility_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Some(window) = main_app.get_webview_window("candidate") {
+                if let Err(error) = set_candidate_window_visible(&window, false) {
+                    ui_debug(&format!("candidate window hide failed after fade-out: {error}"));
+                }
+            }
+        });
+    });
 }
 
 /// Controls the candidate surface while keeping keyboard focus in the host.
@@ -2071,7 +2133,11 @@ fn set_candidate_window_visible(window: &WebviewWindow, visible: bool) -> tauri:
     result
 }
 
-fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> Result<(), UiError> {
+fn render_candidate_snapshot(
+    app: &AppHandle,
+    state: &CandidateState,
+    snapshot: &CandidateSnapshot,
+) -> Result<(), UiError> {
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
@@ -2084,7 +2150,12 @@ fn render_candidate_snapshot(app: &AppHandle, snapshot: &CandidateSnapshot) -> R
     // remain visible while the composition is active. Attempt the visibility
     // transition even when event delivery fails so a stale emit error cannot
     // leave a visible snapshot hidden.
-    let visibility_result = set_candidate_window_visible(&window, snapshot.visible);
+    let visibility_result = if snapshot.visible {
+        show_candidate_window(state, &window)
+    } else {
+        schedule_candidate_window_hide(app, state);
+        Ok(())
+    };
     if let Err(error) = &emit_result {
         ui_debug(&format!(
             "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",
@@ -2158,16 +2229,28 @@ fn main() {
             open_settings
         ])
         .setup(move |app| {
+            let state = app.state::<CandidateState>().inner().clone();
             if let Some(window) = app.get_webview_window("candidate") {
+                #[cfg(windows)]
+                disable_candidate_dwm_transitions(&window);
+
                 window.set_focusable(preview_mode)?;
                 window.set_decorations(false)?;
                 window.set_always_on_top(true)?;
-                let candidate_window = window.clone();
+                let candidate_app = app.handle().clone();
+                let candidate_state = state.clone();
                 window.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         ui_debug("candidate window hidden reason=close_requested");
-                        let _ = set_candidate_window_visible(&candidate_window, false);
+                        if let Ok(mut routing) = candidate_state.routing.lock() {
+                            if let Some(mut snapshot) = routing.snapshot().cloned() {
+                                snapshot.visible = false;
+                                snapshot.selectable = false;
+                                let _ = routing.set_local_snapshot(snapshot);
+                            }
+                        }
+                        schedule_candidate_window_hide(&candidate_app, &candidate_state);
                     }
                 });
             }
@@ -2183,7 +2266,6 @@ fn main() {
                     }
                 });
             }
-            let state = app.state::<CandidateState>().inner().clone();
             if settings_mode {
                 if let Some(window) = app.get_webview_window("settings") {
                     window.show()?;

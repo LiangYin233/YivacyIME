@@ -5,6 +5,7 @@ import {
   sendCandidate,
   sendViewport,
   subscribeCandidate,
+  subscribeCandidateHide,
   subscribeCandidateIntent,
   syncCandidateContentSize,
 } from "../ipc";
@@ -44,6 +45,7 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: 320,
   maxWindowHeight: 360,
 };
+const CANDIDATE_EXIT_FALLBACK_MS = 180;
 
 /**
  * The candidate window owns pagination and the highlight.
@@ -55,6 +57,8 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
  */
 export function CandidateApp() {
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
+  const [exitingSnapshot, setExitingSnapshot] = useState<CandidateSnapshot | null>(null);
+  const [entering, setEntering] = useState(false);
   const [windowLimits, setWindowLimits] = useState<CandidateWindowLimits>(
     hasTauri ? FALLBACK_WINDOW_LIMITS : DEFAULT_WINDOW_LIMITS,
   );
@@ -66,6 +70,8 @@ export function CandidateApp() {
   const frameRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
   const latestLimitsRequest = useRef(0);
+  const visibilityTransition = useRef(0);
+  const exitTimer = useRef<number | null>(null);
   const geometrySync = useRef<{
     version: number;
     pending: CandidateWindowGeometry | null;
@@ -74,24 +80,73 @@ export function CandidateApp() {
   const surfaceMaxWidth = Math.max(1, windowLimits.maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
   const surfaceMinWidth = Math.min(280, surfaceMaxWidth);
   const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
+  const displayedSnapshot = snapshot.visible ? snapshot : exitingSnapshot;
+  const displayedPageStarts = displayedSnapshot && pageLayout?.snapshot === displayedSnapshot
+    ? pageLayout.starts
+    : [];
+  const [displayedPageStart, displayedPageEnd] = pageRange(
+    displayedPageStarts,
+    snapshot.visible ? pageIndex : 0,
+  );
+  const displayedPage = displayedSnapshot
+    ? displayedSnapshot.candidates.slice(displayedPageStart, displayedPageEnd)
+    : [];
+  const displayedPageCount = Math.max(displayedPageStarts.length - 1, 0);
 
   // The latest view state for the intent listener, which is subscribed once.
   const stateRef = useRef({ snapshot, pageStarts, pageIndex, selectedId });
   stateRef.current = { snapshot, pageStarts, pageIndex, selectedId };
 
-  useEffect(() => subscribeCandidate((next) => {
-    latestLimitsRequest.current += 1;
-    if (!next.visible) {
-      const currentGeometry = geometrySync.current;
-      geometrySync.current = {
-        version: currentGeometry.version + 1,
-        pending: null,
-        applied: null,
-      };
-    }
-    stateRef.current = { ...stateRef.current, snapshot: next };
-    setSnapshot(next);
-  }), []);
+  useEffect(() => {
+    const clearExitTimer = () => {
+      if (exitTimer.current !== null) {
+        window.clearTimeout(exitTimer.current);
+        exitTimer.current = null;
+      }
+    };
+    const applySnapshot = (next: CandidateSnapshot) => {
+      const current = stateRef.current.snapshot;
+      latestLimitsRequest.current += 1;
+      if (!next.visible) {
+        const currentGeometry = geometrySync.current;
+        geometrySync.current = {
+          version: currentGeometry.version + 1,
+          pending: null,
+          applied: null,
+        };
+        if (current.visible) {
+          clearExitTimer();
+          const transition = ++visibilityTransition.current;
+          setExitingSnapshot(current);
+          setEntering(false);
+          exitTimer.current = window.setTimeout(() => {
+            if (visibilityTransition.current !== transition || stateRef.current.snapshot.visible) return;
+            setExitingSnapshot(null);
+            exitTimer.current = null;
+          }, CANDIDATE_EXIT_FALLBACK_MS);
+        }
+      } else {
+        clearExitTimer();
+        ++visibilityTransition.current;
+        setExitingSnapshot(null);
+        if (!current.visible) setEntering(true);
+      }
+      stateRef.current = { ...stateRef.current, snapshot: next };
+      setSnapshot(next);
+    };
+
+    const unsubscribeSnapshot = subscribeCandidate(applySnapshot);
+    const unsubscribeHide = subscribeCandidateHide(() => {
+      const current = stateRef.current.snapshot;
+      if (!current.visible) return;
+      applySnapshot({ ...current, visible: false, selectable: false });
+    });
+    return () => {
+      unsubscribeSnapshot();
+      unsubscribeHide();
+      if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!snapshot.visible || !hasTauri) return;
@@ -160,7 +215,6 @@ export function CandidateApp() {
 
   const pageCount = Math.max(pageStarts.length - 1, 0);
   const [pageStart, pageEnd] = pageRange(pageStarts, pageIndex);
-  const page = snapshot.candidates.slice(pageStart, pageEnd);
 
   // Report the viewport so the bridge can resolve numbered and Enter commits.
   useEffect(() => {
@@ -201,11 +255,23 @@ export function CandidateApp() {
     ));
   }, [intentEpoch, snapshot, pageStarts]);
 
-  if (!snapshot.visible) return null;
+  if (!displayedSnapshot) return null;
 
   return (
     <>
-      <div ref={frameRef} className="candidate-frame">
+      <div
+        ref={frameRef}
+        className={`candidate-frame${snapshot.visible && entering ? " candidate-entering" : ""}${snapshot.visible ? "" : " candidate-exiting"}`}
+        onAnimationEnd={(event) => {
+          if (event.animationName === "candidate-frame-enter") setEntering(false);
+          if (event.animationName === "candidate-frame-exit" && !snapshot.visible) {
+            if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+            exitTimer.current = null;
+            ++visibilityTransition.current;
+            setExitingSnapshot(null);
+          }
+        }}
+      >
         <section
           className="candidate-surface"
           aria-label="候选窗口"
@@ -213,14 +279,14 @@ export function CandidateApp() {
         >
           <div className="candidate-toolbar">
             <ol className="candidate-list">
-              {page.map((item, index) => (
+              {displayedPage.map((item, index) => (
                 <li
                   key={item.id}
-                  className={`candidate-row${item.id === selectedId ? " selected" : ""}${snapshot.selectable ? "" : " disabled"}`}
-                  aria-disabled={!snapshot.selectable}
+                  className={`candidate-row${item.id === selectedId ? " selected" : ""}${displayedSnapshot.selectable ? "" : " disabled"}`}
+                  aria-disabled={!displayedSnapshot.selectable}
                   onMouseDown={(event) => {
                     event.preventDefault();
-                    if (!snapshot.selectable) return;
+                    if (!snapshot.visible || !displayedSnapshot.selectable) return;
                     sendCandidate({ type: "select", candidate_id: item.id });
                   }}
                 >
@@ -236,7 +302,7 @@ export function CandidateApp() {
                 </li>
               ))}
             </ol>
-            <div className="page-indicator" aria-label="候选分页">{`${pageIndex + 1} / ${Math.max(pageCount, 1)}`}</div>
+            <div className="page-indicator" aria-label="候选分页">{`${(snapshot.visible ? pageIndex : 0) + 1} / ${Math.max(displayedPageCount, 1)}`}</div>
           </div>
         </section>
       </div>

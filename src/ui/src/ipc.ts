@@ -146,6 +146,26 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
   };
 }
 
+/** Notifies the candidate surface when the native window must close without a snapshot. */
+export function subscribeCandidateHide(handler: () => void): () => void {
+  if (!hasTauri) return () => {};
+
+  let unlisten: (() => void) | undefined;
+  let disposed = false;
+  void listen<null>("candidate-hide-request", () => handler())
+    .then((dispose) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+      uiDebug("candidate-hide-request listener ready");
+    })
+    .catch((error) => uiDebug(`candidate-hide-request listener failed: ${String(error)}`));
+
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
 export function downloadJson(filename: string, payload: string) {
   const blob = new Blob([payload], { type: "application/json" });
   const link = document.createElement("a");

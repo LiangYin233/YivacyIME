@@ -96,6 +96,48 @@ fn spelling_index_respects_query_state_budget() {
 }
 
 #[test]
+fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
+    let mut entries = Vec::new();
+    for first in [
+        "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zi",
+    ] {
+        for second in ["ga", "gai", "gan", "gang", "gao", "ge", "gen", "gu"] {
+            let code = format!("{first}{second}");
+            entries.push(DictionaryEntry::new(code.clone(), code, 1));
+        }
+    }
+    entries.push(DictionaryEntry::new("中国", "zhongguo", 10_000));
+    let dictionary = MemoryDictionary::new(entries);
+
+    let matches = dictionary.codes_matching_spelling("zg", 4_096, 64);
+    assert_eq!(matches.len(), 64);
+    assert_eq!(matches[0].code, "zhongguo");
+}
+
+#[test]
+fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
+    let mut entries = (1..=80)
+        .map(|index| {
+            let code = format!("niha{:02}", index);
+            DictionaryEntry::new(code.clone(), code, 1)
+        })
+        .collect::<Vec<_>>();
+    entries.push(DictionaryEntry::new("你好", "nihao", 10_000));
+    let dictionary = MemoryDictionary::new(entries);
+
+    let codes = dictionary.ranked_codes_with_prefix("niha", 4_096, 64);
+    assert_eq!(codes.len(), 64);
+    assert_eq!(codes[0], "nihao");
+    assert!(dictionary
+        .ranked_codes_with_prefix("niha", 0, 64)
+        .is_empty());
+    let cancellation = std::sync::atomic::AtomicBool::new(true);
+    assert!(dictionary
+        .ranked_codes_with_prefix_cancellable("niha", 4_096, 64, &cancellation)
+        .is_none());
+}
+
+#[test]
 fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("西安", "xian", 10),

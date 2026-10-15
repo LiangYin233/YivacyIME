@@ -592,26 +592,41 @@ impl Session {
         let initial_context = selected_token_context(prior_selections);
         let legacy_code = legacy_alias_code(&canonical_code);
         let multi_syllable_query = code.contains('\'') || has_multi_syllable_path(&canonical_code);
-        let exact = yivacy_model::exact_candidates(
+        let input_code_len = canonical_code.chars().count();
+        let mut rank_dictionary_candidate = |candidate: &mut Candidate| {
+            if multi_syllable_query {
+                apply_multi_syllable_length_discount(candidate);
+            }
+            self.apply_learning_bonus(candidate, code, &canonical_code, legacy_code.as_deref());
+            apply_incomplete_code_penalty(candidate, input_code_len);
+        };
+        let Some(mut exact_words) = yivacy_model::exact_candidates_with_ranking(
             &self.dictionary,
             &canonical_code,
-            yivacy_model::MAX_CANDIDATES,
-        );
-        let mut direct_texts = BTreeSet::new();
-        let mut exact_words = Vec::new();
-        let mut exact_characters = Vec::new();
-        for mut candidate in exact {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            direct_texts.insert(candidate.text.clone());
-            if candidate.kind == CandidateKind::Character {
-                exact_characters.push(candidate);
-            } else {
-                candidate.kind = CandidateKind::Word;
-                exact_words.push(candidate);
-            }
-        }
+            CandidateKind::Word,
+            quotas.words,
+            &mut rank_dictionary_candidate,
+            cancellation,
+        ) else {
+            return Ok(None);
+        };
+        let Some(exact_characters) = yivacy_model::exact_candidates_with_ranking(
+            &self.dictionary,
+            &canonical_code,
+            CandidateKind::Character,
+            quotas.characters,
+            &mut rank_dictionary_candidate,
+            cancellation,
+        ) else {
+            return Ok(None);
+        };
+        // Direct dictionary entries keep their category even when its quota is full.
+        let direct_texts = self
+            .dictionary
+            .lookup(&canonical_code, usize::MAX)
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<BTreeSet<_>>();
         let beam_settings = yivacy_model::BeamSearchSettings::new(
             ENGINE_RULES.runtime.beam_width,
             yivacy_model::MAX_CANDIDATES,
@@ -692,12 +707,7 @@ impl Session {
             }
         }
         if multi_syllable_query {
-            for candidate in exact_words
-                .iter_mut()
-                .chain(exact_characters.iter_mut())
-                .chain(sentences.iter_mut())
-                .chain(prefixes.iter_mut())
-            {
+            for candidate in sentences.iter_mut().chain(prefixes.iter_mut()) {
                 if is_cancelled(cancellation) {
                     return Ok(None);
                 }
@@ -705,12 +715,8 @@ impl Session {
             }
         }
         sentences.extend(prefixes);
-        sentences.retain(|candidate| !direct_texts.contains(&candidate.text));
-        for candidate in exact_words
-            .iter_mut()
-            .chain(exact_characters.iter_mut())
-            .chain(sentences.iter_mut())
-        {
+        sentences.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
+        for candidate in &mut sentences {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
@@ -727,32 +733,22 @@ impl Session {
         let mut corrections = if single_final_query {
             Vec::new()
         } else {
-            match cancellation {
-                Some(token) => {
-                    let Some(candidates) =
-                        yivacy_model::correction_candidates_with_analysis_cancellable(
-                            &self.dictionary,
-                            analysis,
-                            64,
-                            RESERVED_CORRECTION_CANDIDATE_SLOTS,
-                            self.max_correction_edits,
-                            None,
-                            token,
-                        )
-                    else {
-                        return Ok(None);
-                    };
-                    candidates
-                }
-                None => yivacy_model::correction_candidates_with_analysis(
-                    &self.dictionary,
-                    analysis,
-                    64,
-                    RESERVED_CORRECTION_CANDIDATE_SLOTS,
-                    self.max_correction_edits,
-                    None,
-                ),
-            }
+            let Some(candidates) = yivacy_model::correction_candidates_with_user_context_analysis(
+                &self.dictionary,
+                analysis,
+                yivacy_model::BeamSearchSettings {
+                    limit: RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                    ..beam_settings
+                },
+                self.max_correction_edits,
+                self.octagram_model.as_deref(),
+                &initial_context,
+                user_context_snapshot.as_deref(),
+                cancellation,
+            ) else {
+                return Ok(None);
+            };
+            candidates
         };
         if multi_syllable_query {
             for candidate in &mut corrections {
@@ -762,7 +758,7 @@ impl Session {
                 apply_multi_syllable_length_discount(candidate);
             }
         }
-        corrections.retain(|candidate| !direct_texts.contains(&candidate.text));
+        corrections.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
         for candidate in corrections.iter_mut() {
             if is_cancelled(cancellation) {
                 return Ok(None);
@@ -789,9 +785,13 @@ impl Session {
         }
 
         let mut full_span_characters = Vec::new();
+        let mut recalled_words = Vec::new();
         sentences.retain(|candidate| {
             if candidate.kind == CandidateKind::Character {
                 full_span_characters.push(candidate.clone());
+                false
+            } else if candidate.kind == CandidateKind::Word {
+                recalled_words.push(candidate.clone());
                 false
             } else {
                 true
@@ -810,9 +810,9 @@ impl Session {
             !full_span_characters
                 .iter()
                 .any(|existing| existing.text == candidate.text)
-                && !direct_texts.contains(&candidate.text)
+                && !direct_texts.contains(candidate.text.as_str())
         });
-        full_span_characters.retain(|candidate| !direct_texts.contains(&candidate.text));
+        full_span_characters.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
         sentences.retain(|candidate| candidate.kind == CandidateKind::Sentence);
         sentences = append_correction_candidates(sentences, corrections, quotas.sentences);
 
@@ -822,54 +822,31 @@ impl Session {
         } else {
             quotas.characters
         };
-        let Some(mut words) = (match cancellation {
-            Some(token) => yivacy_model::prefix_unit_candidates_with_analysis_cancellable(
-                &self.dictionary,
-                analysis,
-                CandidateKind::Word,
-                word_limit,
-                token,
-            ),
-            None => Some(yivacy_model::prefix_unit_candidates_with_analysis(
-                &self.dictionary,
-                analysis,
-                CandidateKind::Word,
-                word_limit,
-            )),
-        }) else {
+        let Some(mut words) = yivacy_model::prefix_unit_candidates_with_ranking(
+            &self.dictionary,
+            analysis,
+            CandidateKind::Word,
+            word_limit,
+            &mut rank_dictionary_candidate,
+            cancellation,
+        ) else {
             return Ok(None);
         };
-        let Some(mut characters) = (match cancellation {
-            Some(token) => yivacy_model::prefix_unit_candidates_with_analysis_cancellable(
-                &self.dictionary,
-                analysis,
-                CandidateKind::Character,
-                character_limit,
-                token,
-            ),
-            None => Some(yivacy_model::prefix_unit_candidates_with_analysis(
-                &self.dictionary,
-                analysis,
-                CandidateKind::Character,
-                character_limit,
-            )),
-        }) else {
+        let Some(mut characters) = yivacy_model::prefix_unit_candidates_with_ranking(
+            &self.dictionary,
+            analysis,
+            CandidateKind::Character,
+            character_limit,
+            &mut rank_dictionary_candidate,
+            cancellation,
+        ) else {
             return Ok(None);
         };
-        for candidate in words.iter_mut().chain(characters.iter_mut()) {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            if multi_syllable_query {
-                apply_multi_syllable_length_discount(candidate);
-            }
-            self.apply_learning_bonus(candidate, code, &canonical_code, legacy_code.as_deref());
-        }
-        words.retain(|candidate| !direct_texts.contains(&candidate.text));
-        characters.retain(|candidate| !direct_texts.contains(&candidate.text));
+        words.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
+        characters.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
+        words.extend(recalled_words);
         words.extend(exact_words);
-        words.sort_by(candidate_order);
-        words.truncate(quotas.words);
+        words = merge_candidates(words, &canonical_code, quotas.words);
         characters.extend(exact_characters);
         characters.extend(full_span_characters);
         characters.extend(correction_characters);
@@ -878,10 +855,6 @@ impl Session {
         let mut ranked = sentences;
         ranked.extend(words);
         ranked.extend(characters);
-        let input_code_len = canonical_code.chars().count();
-        for candidate in &mut ranked {
-            apply_incomplete_code_penalty(candidate, input_code_len);
-        }
         let (mut corrections, mut regular): (Vec<_>, Vec<_>) =
             ranked.into_iter().partition(|candidate| {
                 has_annotation(

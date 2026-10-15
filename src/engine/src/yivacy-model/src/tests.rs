@@ -7,8 +7,8 @@ macro_rules! yivacy_tests {
             beam_candidates_with_user_context_settings, best_segments_cancellable,
             best_segments_with_analysis_cancellable, correction_candidates_with_analysis,
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
-            exact_candidates, prefix_candidates, prefix_candidates_with_analysis,
-            prefix_unit_candidates, prefix_unit_candidates_with_analysis, BeamSearchSettings,
+            exact_candidates, exact_candidates_with_ranking, prefix_candidates, prefix_candidates_with_analysis,
+            prefix_unit_candidates, prefix_unit_candidates_with_analysis, prefix_unit_candidates_with_ranking, BeamSearchSettings,
             SegmentationAnalysis, segment_edges, segment_edges_cancellable,
             correction_candidates_from_paths, ContextModel, PartialPath,
             CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_PREFIX_ENTRIES,
@@ -51,6 +51,30 @@ macro_rules! yivacy_tests {
         }
 
         struct PairContextScore(i32);
+
+        #[test]
+        fn ranked_recall_discards_choices_when_cancelled_during_scoring() {
+            let dictionary = MemoryDictionary::new([DictionaryEntry::new("书", "shu", 100)]);
+            let analysis = SegmentationAnalysis::new(&dictionary, "shufu", 0);
+            let cancellation = AtomicBool::new(false);
+            assert!(exact_candidates_with_ranking(
+                &dictionary,
+                "shu",
+                CandidateKind::Character,
+                35,
+                |_| cancellation.store(true, std::sync::atomic::Ordering::Release),
+                Some(&cancellation),
+            ).is_none());
+            cancellation.store(false, std::sync::atomic::Ordering::Release);
+            assert!(prefix_unit_candidates_with_ranking(
+                &dictionary,
+                &analysis,
+                CandidateKind::Character,
+                35,
+                |_| cancellation.store(true, std::sync::atomic::Ordering::Release),
+                Some(&cancellation),
+            ).is_none());
+        }
 
         impl ContextScoreSnapshot for PairContextScore {
             fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
@@ -410,7 +434,7 @@ macro_rules! yivacy_tests {
             assert_eq!(initials[0].text, "当年也是");
             assert_eq!(
                 initials[0].score_q16,
-                super::entry_score_q16(100_000, "当年也是")
+                super::weight_q16(100_000)
                     - 9 * super::SPELLING_OMISSION_PENALTY_Q16
             );
         }
@@ -430,6 +454,32 @@ macro_rules! yivacy_tests {
                 best_segments(&dictionary, "sh").unwrap()[0].kind,
                 SegmentKind::Partial
             );
+        }
+
+        #[test]
+        fn recall_prefers_common_words_over_longer_untyped_text() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("中国", "zhongguo", 10_000),
+                DictionaryEntry::new("资格", "zige", 6_000),
+                DictionaryEntry::new("中高风险地区人员", "zhonggaofengxiandiqurenyuan", 2_000),
+                DictionaryEntry::new("直挂云帆济沧海", "zgyfjch", 1_000),
+            ]);
+            assert_eq!(abbreviation_candidates(&dictionary, "zg", 16)[0].text, "中国");
+            assert_eq!(prefix_candidates(&dictionary, "zhongg", 16)[0].text, "中国");
+        }
+
+        #[test]
+        fn edge_limit_preserves_a_complete_path_at_maximum_input_length() {
+            let mut entries = (1..=8).map(|length| {
+                DictionaryEntry::new("啊".repeat(length), "a".repeat(length), 100)
+            }).collect::<Vec<_>>();
+            entries.push(DictionaryEntry::new("吧", "ba", 100));
+            let dictionary = MemoryDictionary::new(entries);
+            let code = format!("{}ba", "a".repeat(62));
+            let edges = segment_edges(&dictionary, &code);
+            assert!(edges.len() <= super::MAX_SEGMENT_EDGES);
+            assert!(edges.iter().any(|edge| edge.code == "ba" && edge.end == 64));
+            assert_eq!(beam_candidates(&dictionary, &code, 64, 3)[0].text, format!("{}吧", "啊".repeat(62)));
         }
 
         #[test]
@@ -774,6 +824,24 @@ macro_rules! yivacy_tests {
             let file = TempGram::new(&bytes);
             let model = OctagramModel::open(file.path()).expect("valid grammar fixture");
             (file, model)
+        }
+
+        #[test]
+        fn corrected_paths_receive_octagram_scores() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("甲", "ni", 100),
+                DictionaryEntry::new("乙", "ni", 100),
+                DictionaryEntry::new("丙", "hao", 100),
+                DictionaryEntry::new("丁", "hao", 100),
+            ]);
+            let (_file, model) = fixture_model(&[("乙", "丙", 1_000_000)]);
+            let analysis = super::super::SegmentationAnalysis::new(&dictionary, "mihao", 1);
+            let corrected = super::super::correction_candidates_with_user_context_analysis(
+                &dictionary, &analysis, BeamSearchSettings::new(64, 8), 1,
+                Some(&model), &[], None, None,
+            ).unwrap();
+            assert_eq!(corrected[0].text, "乙丙");
+            assert_eq!(corrected[0].annotation.as_deref(), Some("纠错 · gram"));
         }
 
         fn grammar_bytes(entries: &[(&str, &str, u32)]) -> Vec<u8> {

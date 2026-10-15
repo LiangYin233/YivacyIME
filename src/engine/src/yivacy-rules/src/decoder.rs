@@ -15,6 +15,7 @@ pub struct DecoderRules {
     pub max_spelling_states: usize,
     pub spelling_omission_penalty_q16: i32,
     pub partial_prefix_penalty_q16: i32,
+    pub prefix_completion_penalty_per_letter_q16: i32,
     pub complete_code_extension_penalty_q16: i32,
     pub default_segment_boundary_penalty_units: u8,
     pub max_segment_boundary_penalty_units: u8,
@@ -42,9 +43,10 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     correction_edit_penalty_q16: 32_768,
     max_abbreviation_codes: 64,
     max_spelling_states: 4_096,
-    spelling_omission_penalty_q16: 1 << 12,
+    spelling_omission_penalty_q16: 1 << 8,
     partial_prefix_penalty_q16: 1 << 12,
-    complete_code_extension_penalty_q16: 1 << 18,
+    prefix_completion_penalty_per_letter_q16: 1 << 8,
+    complete_code_extension_penalty_q16: 1 << 16,
     default_segment_boundary_penalty_units: 32,
     max_segment_boundary_penalty_units: 64,
     max_pinyin_graph_states_per_start: 4_096,
@@ -65,7 +67,7 @@ pub const MAX_SEGMENT_EDGES: usize = DECODER_RULES.max_segment_edges;
 pub const MAX_EDGE_ENTRIES: usize = DECODER_RULES.max_edge_entries;
 /// Hard limit for exact prefix recall on a partial final syllable.
 pub const MAX_PREFIX_ENTRIES: usize = DECODER_RULES.max_prefix_entries;
-/// Hard limit for dictionary code keys inspected by one prefix query.
+/// Hard limit for dictionary code keys retained by one weighted prefix query.
 pub const MAX_PREFIX_CODES: usize = DECODER_RULES.max_prefix_codes;
 /// Hard limit for one visible candidate snapshot.
 pub const MAX_CANDIDATES: usize = DECODER_RULES.max_candidates;
@@ -80,7 +82,7 @@ pub const MAX_CHARACTER_CANDIDATES: usize =
 pub const MAX_CORRECTION_CANDIDATES: usize = DECODER_RULES.max_correction_candidates;
 /// Fixed ranking penalty for one adjacent-key substitution.
 pub const CORRECTION_EDIT_PENALTY_Q16: i32 = DECODER_RULES.correction_edit_penalty_q16;
-/// Hard limit for exact abbreviation code keys inspected by one lookup.
+/// Hard limit for abbreviation code keys retained by one weighted lookup.
 pub const MAX_ABBREVIATION_CODES: usize = DECODER_RULES.max_abbreviation_codes;
 /// Hard limit for spelling-trie states visited by one abbreviation query.
 pub const MAX_SPELLING_STATES: usize = DECODER_RULES.max_spelling_states;
@@ -88,6 +90,9 @@ pub const MAX_SPELLING_STATES: usize = DECODER_RULES.max_spelling_states;
 pub const SPELLING_OMISSION_PENALTY_Q16: i32 = DECODER_RULES.spelling_omission_penalty_q16;
 /// Ranking penalty for a candidate recalled through an unfinished code prefix.
 pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = DECODER_RULES.partial_prefix_penalty_q16;
+/// Additional penalty for each untyped letter in a literal code completion.
+pub const PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16: i32 =
+    DECODER_RULES.prefix_completion_penalty_per_letter_q16;
 /// Additional penalty when an unfinished code continues past an exact dictionary code.
 pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 =
     DECODER_RULES.complete_code_extension_penalty_q16;

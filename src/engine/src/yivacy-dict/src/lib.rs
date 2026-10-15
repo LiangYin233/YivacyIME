@@ -93,12 +93,14 @@ pub struct PinyinCodeMatch {
 struct SpellingNode {
     children: BTreeMap<String, usize>,
     code: Option<String>,
+    max_weight: i32,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct PinyinCodeNode {
     children: BTreeMap<u8, usize>,
     code: Option<String>,
+    max_weight: i32,
 }
 
 impl MemoryDictionary {
@@ -141,9 +143,11 @@ impl MemoryDictionary {
         let mut spelling_index = vec![SpellingNode::default()];
         let mut pinyin_code_index = vec![PinyinCodeNode::default()];
         let mut single_syllable_codes_by_initial = BTreeMap::<char, Vec<String>>::new();
-        for code in entries.keys() {
-            if code.bytes().all(|byte| byte.is_ascii_lowercase()) {
+        for (code, values) in &entries {
+            let max_weight = values[0].weight;
+            {
                 let mut node_index = 0;
+                pinyin_code_index[0].max_weight = pinyin_code_index[0].max_weight.max(max_weight);
                 for byte in code.bytes() {
                     let next_index = if let Some(next_index) =
                         pinyin_code_index[node_index].children.get(&byte).copied()
@@ -158,6 +162,8 @@ impl MemoryDictionary {
                         next_index
                     };
                     node_index = next_index;
+                    pinyin_code_index[node_index].max_weight =
+                        pinyin_code_index[node_index].max_weight.max(max_weight);
                 }
                 pinyin_code_index[node_index].code = Some(code.clone());
             }
@@ -177,6 +183,7 @@ impl MemoryDictionary {
             }
             for syllables in syllable_paths.into_iter().filter(|path| path.len() > 1) {
                 let mut node_index = 0;
+                spelling_index[0].max_weight = spelling_index[0].max_weight.max(max_weight);
                 for syllable in syllables {
                     let next_index = if let Some(next_index) =
                         spelling_index[node_index].children.get(&syllable).copied()
@@ -191,6 +198,8 @@ impl MemoryDictionary {
                         next_index
                     };
                     node_index = next_index;
+                    spelling_index[node_index].max_weight =
+                        spelling_index[node_index].max_weight.max(max_weight);
                 }
                 spelling_index[node_index].code = Some(code.clone());
             }
@@ -270,13 +279,18 @@ impl MemoryDictionary {
 
         let bytes = spelling.as_bytes();
         let mut pending = BinaryHeap::new();
-        pending.push(Reverse((0usize, 0usize, 0usize)));
+        pending.push(Reverse((
+            Reverse(self.spelling_index[0].max_weight),
+            0usize,
+            0usize,
+            0usize,
+        )));
         let mut best_seen = BTreeMap::from([((0usize, 0usize), 0usize)]);
         let mut matches = BTreeMap::<String, usize>::new();
         let mut visited_states = 0usize;
         let mut scheduled_states = 1usize;
 
-        while let Some(Reverse((omitted_letters, node_index, input_offset))) = pending.pop() {
+        while let Some(Reverse((_, omitted_letters, node_index, input_offset))) = pending.pop() {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -327,7 +341,12 @@ impl MemoryDictionary {
                         return;
                     }
                     best_seen.insert(state_key, next_omitted);
-                    pending.push(Reverse((next_omitted, *child_index, next_offset)));
+                    pending.push(Reverse((
+                        Reverse(self.spelling_index[*child_index].max_weight),
+                        next_omitted,
+                        *child_index,
+                        next_offset,
+                    )));
                     scheduled_states += 1;
                 };
 
@@ -350,8 +369,10 @@ impl MemoryDictionary {
             })
             .collect();
         result.sort_by(|left, right| {
-            left.omitted_letters
-                .cmp(&right.omitted_letters)
+            self.entries[&right.code][0]
+                .weight
+                .cmp(&self.entries[&left.code][0].weight)
+                .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
                 .then_with(|| left.code.cmp(&right.code))
         });
         result.truncate(limit);
@@ -529,6 +550,92 @@ impl MemoryDictionary {
             .range(prefix.clone()..)
             .take_while(move |(code, _)| code.starts_with(&prefix))
             .map(|(code, _)| code.as_str())
+    }
+
+    /// Recalls the most frequent prefix completions within a bounded trie walk.
+    pub fn ranked_codes_with_prefix(
+        &self,
+        prefix: &str,
+        max_states: usize,
+        limit: usize,
+    ) -> Vec<String> {
+        self.ranked_codes_with_prefix_inner(prefix, max_states, limit, None)
+            .unwrap_or_default()
+    }
+
+    /// Cancellable variant of [`Self::ranked_codes_with_prefix`].
+    pub fn ranked_codes_with_prefix_cancellable(
+        &self,
+        prefix: &str,
+        max_states: usize,
+        limit: usize,
+        cancellation: &AtomicBool,
+    ) -> Option<Vec<String>> {
+        self.ranked_codes_with_prefix_inner(prefix, max_states, limit, Some(cancellation))
+    }
+
+    fn ranked_codes_with_prefix_inner(
+        &self,
+        prefix: &str,
+        max_states: usize,
+        limit: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Vec<String>> {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        if prefix.is_empty() || max_states == 0 || limit == 0 || self.pinyin_code_index.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut root = 0;
+        for byte in prefix.bytes() {
+            let Some(child) = self.pinyin_code_index[root].children.get(&byte) else {
+                return Some(Vec::new());
+            };
+            root = *child;
+        }
+
+        let mut pending =
+            BinaryHeap::from([(self.pinyin_code_index[root].max_weight, Reverse(root))]);
+        let mut result = Vec::new();
+        for _ in 0..max_states {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let Some((_, Reverse(index))) = pending.pop() else {
+                break;
+            };
+            let node = &self.pinyin_code_index[index];
+            if let Some(code) = &node.code {
+                result.push(code.clone());
+            }
+            for child in node.children.values().copied() {
+                pending.push((self.pinyin_code_index[child].max_weight, Reverse(child)));
+            }
+            if result.len() >= limit {
+                result.sort_by(|left, right| {
+                    self.entries[right][0]
+                        .weight
+                        .cmp(&self.entries[left][0].weight)
+                        .then_with(|| left.cmp(right))
+                });
+                result.truncate(limit);
+                if pending
+                    .peek()
+                    .is_none_or(|(weight, _)| *weight < self.entries[&result[limit - 1]][0].weight)
+                {
+                    break;
+                }
+            }
+        }
+        result.sort_by(|left, right| {
+            self.entries[right][0]
+                .weight
+                .cmp(&self.entries[left][0].weight)
+                .then_with(|| left.cmp(right))
+        });
+        result.truncate(limit);
+        Some(result)
     }
 
     /// Returns complete one-syllable codes that begin with one initial letter.

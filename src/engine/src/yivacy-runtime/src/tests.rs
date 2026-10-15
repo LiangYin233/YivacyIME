@@ -1,6 +1,6 @@
 use super::{
-    append_correction_candidates, apply_long_word_filter, candidate_order, merge_candidates,
-    Engine, ENGINE_RULES,
+    append_correction_candidates, apply_long_word_filter, candidate_order, has_annotation,
+    merge_candidates, Engine, ENGINE_RULES,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -81,14 +81,14 @@ fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
                 .iter()
                 .filter(|candidate| candidate.kind == CandidateKind::Word)
                 .count()
-                <= quotas.words
+                == quotas.words
         );
         assert!(
             candidates
                 .iter()
                 .filter(|candidate| candidate.kind == CandidateKind::Character)
                 .count()
-                <= quotas.characters
+                == quotas.characters
         );
     }
 }
@@ -375,6 +375,231 @@ fn correction_limit_zero_disables_correction_candidates() {
         .candidates
         .iter()
         .all(|candidate| candidate.annotation.as_deref() != Some("纠错")));
+}
+
+#[test]
+fn correction_paths_follow_the_configured_boundary_penalty() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("世间", "shijian", 10),
+        DictionaryEntry::new("是", "shi", 1_000),
+        DictionaryEntry::new("见", "jian", 1_000),
+    ]);
+    for (boundary, expected) in [(0, "是见"), (64, "世间")] {
+        let engine = Engine::with_dictionary(dictionary.clone()).with_decode_preferences(
+            CandidatePreference::Balanced,
+            20,
+            boundary,
+        );
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "sjijian");
+        let candidate = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| super::has_annotation(candidate.annotation.as_deref(), "纠错"))
+            .expect("a corrected sentence should be available");
+        assert_eq!(candidate.text, expected);
+    }
+}
+
+#[test]
+fn recall_keeps_common_words_visible_ahead_of_long_completions() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("中国", "zhongguo", 10_000),
+        DictionaryEntry::new("资格", "zige", 6_000),
+        DictionaryEntry::new("北京", "beijing", 9_161),
+        DictionaryEntry::new("不急啊", "bujia", 4_000),
+        DictionaryEntry::new("直挂云帆济沧海", "zgyfjch", 1_000),
+        DictionaryEntry::new("不拘一格降人才", "bjygjrc", 1_000),
+        DictionaryEntry::new("中高风险地区人员", "zhonggaofengxiandiqurenyuan", 2_000),
+        DictionaryEntry::new("谁的", "sheide", 3_000),
+        DictionaryEntry::new("这个", "zheige", 3_000),
+    ]))
+    .with_max_correction_edits(0);
+    for (code, expected) in [
+        ("zg", "中国"),
+        ("zhongg", "中国"),
+        ("bj", "北京"),
+        ("sd", "谁的"),
+        ("zheig", "这个"),
+    ] {
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, code);
+        assert_eq!(session.snapshot().candidates[0].text, expected, "{code}");
+    }
+}
+
+#[test]
+fn recalled_dictionary_words_use_the_word_quota() {
+    let mut entries = (0..10)
+        .map(|index| DictionaryEntry::new(format!("问候{index}"), "nihao", 200 - index))
+        .collect::<Vec<_>>();
+    entries.push(DictionaryEntry::new("你好", "nihao", 100));
+    let engine =
+        Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
+    for code in ["nh", "niha"] {
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, code);
+        let candidates = &session.snapshot().candidates;
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|candidate| candidate.kind == CandidateKind::Word)
+                .count(),
+            11
+        );
+        assert!(candidates.iter().any(|candidate| candidate.text == "你好"));
+    }
+}
+
+#[test]
+fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
+    struct LearnedCandidate;
+    impl LearningSink for LearnedCandidate {
+        fn record(&self, _event: LearningEvent) -> bool {
+            true
+        }
+
+        fn rank_bonus_q16(&self, _code: &str, text: &str) -> i32 {
+            if matches!(text, "弑" | "偏好词") {
+                81_920
+            } else {
+                0
+            }
+        }
+    }
+
+    for (code, target, kind) in [
+        ("shi", "弑", CandidateKind::Character),
+        ("nihao", "偏好词", CandidateKind::Word),
+    ] {
+        let mut entries = (0..80)
+            .map(|index| {
+                let character = char::from_u32(0x4e00 + index).unwrap();
+                let text = if kind == CandidateKind::Character {
+                    character.to_string()
+                } else {
+                    format!("词{character}")
+                };
+                DictionaryEntry::new(text, code, 1_000)
+            })
+            .collect::<Vec<_>>();
+        entries.push(DictionaryEntry::new(target, code, 1));
+        let dictionary = MemoryDictionary::new(entries);
+        let base_score = yivacy_model::exact_candidates(
+            &MemoryDictionary::new([DictionaryEntry::new(target, code, 1)]),
+            code,
+            1,
+        )[0]
+        .score_q16;
+        let engine = Engine::with_dictionary(dictionary)
+            .with_max_correction_edits(0)
+            .with_learning_sink(Arc::new(LearnedCandidate));
+
+        for input in [code.to_owned(), format!("{code}ren")] {
+            let mut session = engine.new_session().unwrap();
+            session.edit(Action::InsertText(input.clone())).unwrap();
+            let snapshot = session.refresh_candidates().unwrap().snapshot;
+            let candidate = &snapshot.candidates[0];
+            assert_eq!(candidate.text, target, "{input}");
+            assert_eq!(candidate.kind, kind);
+            assert_eq!(usize::from(candidate.consumed_code_len), code.len());
+            assert!(has_annotation(candidate.annotation.as_deref(), "user"));
+            let discount = if code == "nihao" {
+                2 * ENGINE_RULES.runtime.multi_syllable_length_discount_q16
+            } else {
+                0
+            };
+            let incomplete = if input == code {
+                0
+            } else {
+                3 * ENGINE_RULES.runtime.incomplete_code_penalty_q16
+            };
+            assert_eq!(
+                candidate.score_q16,
+                base_score + 81_920 - discount - incomplete
+            );
+        }
+    }
+}
+
+#[test]
+fn longer_prefix_choices_are_scored_before_the_word_quota() {
+    let mut entries = (0..32)
+        .map(|index| {
+            DictionaryEntry::new(
+                format!("词{}", char::from_u32(0x4e00 + index).unwrap()),
+                "shishi",
+                10_000,
+            )
+        })
+        .collect::<Vec<_>>();
+    entries.push(DictionaryEntry::new("事实上", "shishishang", 1));
+    let engine =
+        Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
+    let mut session = engine.new_session().unwrap();
+    session
+        .edit(Action::InsertText("shishishangren".to_owned()))
+        .unwrap();
+    let snapshot = session.refresh_candidates().unwrap().snapshot;
+    let candidate = &snapshot.candidates[0];
+    assert_eq!(candidate.text, "事实上");
+    assert_eq!(candidate.consumed_code_len, 11);
+    assert_eq!(candidate.kind, CandidateKind::Word);
+    let selection = session.commit_candidate(candidate.id).unwrap();
+    assert!(selection.committed.is_none());
+    assert_eq!(selection.snapshot.preedit, "事实上ren");
+}
+
+#[test]
+fn partial_characters_fill_the_selected_preference_quota() {
+    let dictionary = MemoryDictionary::new((0..40).map(|index| {
+        DictionaryEntry::new(
+            char::from_u32(0x4e00 + index).unwrap().to_string(),
+            "ni",
+            1_000 - index as i32,
+        )
+    }));
+    for preference in [
+        CandidatePreference::Balanced,
+        CandidatePreference::SentenceFirst,
+        CandidatePreference::WordCharacterFirst,
+    ] {
+        let engine = Engine::with_dictionary(dictionary.clone())
+            .with_max_correction_edits(0)
+            .with_decode_preferences(preference, 20, 32);
+        let mut session = engine.new_session().unwrap();
+        session.edit(Action::InsertText("nina".to_owned())).unwrap();
+        let snapshot = session.refresh_candidates().unwrap().snapshot;
+        assert_eq!(
+            snapshot
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.kind == CandidateKind::Character)
+                .count(),
+            preference.quotas().characters,
+            "{preference:?}"
+        );
+        assert!(snapshot.candidates.len() <= 64);
+    }
+}
+
+#[test]
+fn literal_completion_survives_exact_code_and_partial_word_quotas() {
+    let mut entries = (0..40)
+        .map(|index| DictionaryEntry::new(format!("你词{index}"), "ni", 10_000))
+        .collect::<Vec<_>>();
+    entries.extend([
+        DictionaryEntry::new("尼哈", "niha", 1_277),
+        DictionaryEntry::new("你好", "nihao", 5_508),
+    ]);
+    let engine =
+        Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
+    let mut session = engine.new_session().unwrap();
+    type_code(&mut session, "niha");
+    let candidates = &session.snapshot().candidates;
+    assert_eq!(candidates[0].text, "尼哈");
+    assert!(candidates.iter().any(|candidate| candidate.text == "你好"));
 }
 
 #[test]
@@ -1350,6 +1575,30 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
 }
 
 #[test]
+fn corrected_sentences_follow_the_user_context_weight() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 100),
+        DictionaryEntry::new("我", "ni", 100),
+        DictionaryEntry::new("好", "hao", 100),
+        DictionaryEntry::new("们", "hao", 100),
+    ]);
+    for (weight, expected) in [(0, "你们"), (20, "你好")] {
+        let engine = Engine::with_dictionary(dictionary.clone())
+            .with_learning_sink(Arc::new(ContextRankingSink))
+            .with_decode_preferences(CandidatePreference::Balanced, weight, 32);
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "mihao");
+        let corrected = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| super::has_annotation(candidate.annotation.as_deref(), "纠错"))
+            .expect("a corrected sentence should be available");
+        assert_eq!(corrected.text, expected);
+    }
+}
+
+#[test]
 fn learning_bonus_reorders_equal_code_candidates() {
     #[derive(Default)]
     struct RankingSink;
@@ -1555,7 +1804,7 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
         .iter()
         .find(|candidate| candidate.text == "我却用它来寻找光明")
         .expect("the longer prefix continuation should remain available");
-    assert_eq!(prefix.kind, CandidateKind::Sentence);
+    assert_eq!(prefix.kind, CandidateKind::Word);
     assert!(
         candidates
             .iter()

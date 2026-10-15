@@ -192,3 +192,28 @@ fn pinyin_queries_distinguish_single_vowel_and_multi_syllable_paths() {
     assert!(has_multi_syllable_path("xian"));
     assert!(has_multi_syllable_path("xi'an"));
 }
+
+#[test]
+fn dictionary_readings_form_complete_syllables_and_reach_correction() {
+    for syllable in [
+        "cei", "den", "dia", "din", "fiao", "hng", "kei", "len", "lo", "nun", "shei", "tei",
+        "wong", "zhei",
+    ] {
+        assert_eq!(split_pinyin(syllable), Some(vec![syllable.to_owned()]));
+        assert!(
+            PinyinGraph::new(syllable, 0)
+                .edges_from(0)
+                .iter()
+                .any(|edge| {
+                    edge.end == syllable.len() && edge.syllable.as_deref() == Some(syllable)
+                }),
+            "{syllable}"
+        );
+    }
+    assert!(PinyinGraph::new("sheo", 1)
+        .edges_from(0)
+        .iter()
+        .any(|edge| {
+            edge.end == 4 && edge.syllable.as_deref() == Some("shei") && edge.correction_edits == 1
+        }));
+}

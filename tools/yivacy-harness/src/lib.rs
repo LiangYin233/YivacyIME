@@ -198,7 +198,6 @@ fn to_engine_event(event: TsfKeyEvent) -> KeyInputEvent {
             caps_lock: event.caps_lock,
             unicode: event.unicode,
             modifiers: event.modifiers.0,
-            timestamp_ms: event.timestamp_ms,
         },
     }
 }

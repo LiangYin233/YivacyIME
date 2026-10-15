@@ -1,7 +1,7 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
 use std::cmp::Ordering;
-use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use yivacy_dict::MemoryDictionary;
@@ -25,6 +25,14 @@ fn full_span_candidate_kind(text: &str) -> CandidateKind {
         CandidateKind::Character
     } else {
         CandidateKind::Sentence
+    }
+}
+
+fn dictionary_candidate_kind(text: &str) -> CandidateKind {
+    if text.chars().count() == 1 {
+        CandidateKind::Character
+    } else {
+        CandidateKind::Word
     }
 }
 
@@ -158,25 +166,66 @@ impl SegmentationAnalysis {
 
 /// Converts one code query to immutable, deterministically sorted candidates.
 pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize) -> Vec<Candidate> {
-    dictionary
-        .lookup(code, limit.min(MAX_CANDIDATES))
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| Candidate {
-            id: (index as u32).saturating_add(1),
+    exact_candidates_inner(dictionary, code, None, limit, &mut |_| {}, None).unwrap_or_default()
+}
+
+/// Scores all exact entries of one category before retaining its best choices.
+pub fn exact_candidates_with_ranking(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    kind: CandidateKind,
+    limit: usize,
+    mut rank: impl FnMut(&mut Candidate),
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    exact_candidates_inner(dictionary, code, Some(kind), limit, &mut rank, cancellation)
+}
+
+fn exact_candidates_inner(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    kind: Option<CandidateKind>,
+    limit: usize,
+    rank: &mut impl FnMut(&mut Candidate),
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    let limit = limit.min(MAX_CANDIDATES);
+    let mut candidates = Vec::with_capacity(limit);
+    if limit == 0 {
+        return Some(candidates);
+    }
+    let consumed_code_len = u16::try_from(code.chars().count()).unwrap_or(u16::MAX);
+    for entry in dictionary.lookup(code, usize::MAX) {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let entry_kind = dictionary_candidate_kind(&entry.text);
+        if kind.is_some_and(|kind| kind != entry_kind) {
+            continue;
+        }
+        let mut candidate = Candidate {
+            id: 0,
             text: entry.text.clone(),
-            kind: if entry.text.chars().count() == 1 {
-                CandidateKind::Character
-            } else {
-                CandidateKind::Word
-            },
-            consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
+            kind: entry_kind,
+            consumed_code_len,
             code: entry.code.clone(),
             source: CandidateSource::Dictionary,
             score_q16: entry_score_q16(entry.weight, &entry.text),
             annotation: None,
-        })
-        .collect()
+        };
+        rank(&mut candidate);
+        retain_ranked_candidate(&mut candidates, candidate, limit);
+    }
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    for (index, candidate) in candidates.iter_mut().enumerate() {
+        candidate.id = (index as u32).saturating_add(1);
+    }
+    Some(candidates)
 }
 
 /// Recalls complete dictionary entries through bounded mixed spelling paths.
@@ -233,13 +282,12 @@ fn abbreviation_candidates_inner(
                     candidates.push(Candidate {
                         id: 0,
                         text: entry.text.clone(),
-                        kind: full_span_candidate_kind(&entry.text),
+                        kind: dictionary_candidate_kind(&entry.text),
                         consumed_code_len: u16::try_from(abbreviation.chars().count())
                             .unwrap_or(u16::MAX),
                         code: abbreviation.to_owned(),
                         source: CandidateSource::Dictionary,
-                        score_q16: entry_score_q16(entry.weight, &entry.text)
-                            .saturating_sub(spelling_penalty),
+                        score_q16: weight_q16(entry.weight).saturating_sub(spelling_penalty),
                         annotation: Some("abbrev".to_owned()),
                     });
                     candidates.sort_by(candidate_order);
@@ -282,12 +330,11 @@ fn abbreviation_candidates_inner(
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
-                kind: full_span_candidate_kind(&entry.text),
+                kind: dictionary_candidate_kind(&entry.text),
                 consumed_code_len: u16::try_from(abbreviation.chars().count()).unwrap_or(u16::MAX),
                 code: abbreviation.to_owned(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text)
-                    .saturating_sub(spelling_penalty),
+                score_q16: weight_q16(entry.weight).saturating_sub(spelling_penalty),
                 annotation: Some("abbrev".to_owned()),
             });
             candidates.sort_by(candidate_order);
@@ -363,11 +410,17 @@ fn prefix_candidates_inner(
             .map(str::to_owned)
             .collect::<Vec<_>>()
     } else {
-        dictionary
-            .codes_with_prefix(code)
-            .take(MAX_PREFIX_CODES)
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
+        match cancellation {
+            Some(token) => dictionary.ranked_codes_with_prefix_cancellable(
+                code,
+                MAX_SPELLING_STATES,
+                MAX_PREFIX_CODES,
+                token,
+            )?,
+            None => {
+                dictionary.ranked_codes_with_prefix(code, MAX_SPELLING_STATES, MAX_PREFIX_CODES)
+            }
+        }
     };
     for full_code in &full_codes {
         if is_cancelled(cancellation) {
@@ -383,11 +436,21 @@ fn prefix_candidates_inner(
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
-                kind: full_span_candidate_kind(&entry.text),
+                kind: dictionary_candidate_kind(&entry.text),
                 consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text),
+                score_q16: weight_q16(entry.weight).saturating_sub(
+                    i32::try_from(
+                        entry
+                            .code
+                            .chars()
+                            .count()
+                            .saturating_sub(code.chars().count()),
+                    )
+                    .unwrap_or(i32::MAX)
+                    .saturating_mul(PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16),
+                ),
                 annotation: None,
             });
             candidates.sort_by(candidate_order);
@@ -411,7 +474,8 @@ pub fn prefix_unit_candidates(
     kind: CandidateKind,
     limit: usize,
 ) -> Vec<Candidate> {
-    prefix_unit_candidates_inner(dictionary, code, kind, limit, None, None).unwrap_or_default()
+    prefix_unit_candidates_inner(dictionary, code, kind, limit, None, &mut |_| {}, None)
+        .unwrap_or_default()
 }
 
 /// Cancellable variant of [`prefix_unit_candidates`].
@@ -422,7 +486,15 @@ pub fn prefix_unit_candidates_cancellable(
     limit: usize,
     cancellation: &AtomicBool,
 ) -> Option<Vec<Candidate>> {
-    prefix_unit_candidates_inner(dictionary, code, kind, limit, None, Some(cancellation))
+    prefix_unit_candidates_inner(
+        dictionary,
+        code,
+        kind,
+        limit,
+        None,
+        &mut |_| {},
+        Some(cancellation),
+    )
 }
 
 /// Returns leading word or character choices from a refresh's shared analysis.
@@ -438,6 +510,7 @@ pub fn prefix_unit_candidates_with_analysis(
         kind,
         limit,
         Some(analysis),
+        &mut |_| {},
         None,
     )
     .unwrap_or_default()
@@ -457,7 +530,28 @@ pub fn prefix_unit_candidates_with_analysis_cancellable(
         kind,
         limit,
         Some(analysis),
+        &mut |_| {},
         Some(cancellation),
+    )
+}
+
+/// Applies runtime scoring before pruning leading word or character choices.
+pub fn prefix_unit_candidates_with_ranking(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    kind: CandidateKind,
+    limit: usize,
+    mut rank: impl FnMut(&mut Candidate),
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    prefix_unit_candidates_inner(
+        dictionary,
+        analysis.code(),
+        kind,
+        limit,
+        Some(analysis),
+        &mut rank,
+        cancellation,
     )
 }
 
@@ -467,6 +561,7 @@ fn prefix_unit_candidates_inner(
     kind: CandidateKind,
     limit: usize,
     analysis: Option<&SegmentationAnalysis>,
+    rank: &mut impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     if code.is_empty() || limit == 0 || kind == CandidateKind::Sentence {
@@ -476,12 +571,8 @@ fn prefix_unit_candidates_inner(
         return None;
     }
     let code_len = code.chars().count();
-    let limit = match kind {
-        CandidateKind::Sentence => 0,
-        CandidateKind::Word => limit.min(MAX_WORD_CANDIDATES),
-        CandidateKind::Character => limit.min(MAX_CHARACTER_CANDIDATES),
-    };
-    let mut by_identity = BTreeMap::<(String, u16), Candidate>::new();
+    let limit = limit.min(MAX_CANDIDATES);
+    let mut candidates = Vec::with_capacity(limit);
     let owned_analysis = if analysis.is_none() {
         Some(SegmentationAnalysis::new_inner(
             dictionary,
@@ -502,7 +593,7 @@ fn prefix_unit_candidates_inner(
             return None;
         }
         let consumed_code_len = u16::try_from(edge.end).unwrap_or(u16::MAX);
-        for entry in dictionary.lookup(&edge.code, MAX_EDGE_ENTRIES) {
+        for entry in dictionary.lookup(&edge.code, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -515,7 +606,7 @@ fn prefix_unit_candidates_inner(
             if !matches_kind {
                 continue;
             }
-            let candidate = Candidate {
+            let mut candidate = Candidate {
                 id: 0,
                 text: entry.text.clone(),
                 kind,
@@ -526,26 +617,33 @@ fn prefix_unit_candidates_inner(
                     .saturating_sub(edge.penalty_q16),
                 annotation: None,
             };
-            let identity = (candidate.text.clone(), consumed_code_len);
-            match by_identity.entry(identity) {
-                Entry::Occupied(mut occupied) => {
-                    if candidate_order(&candidate, occupied.get()) == Ordering::Less {
-                        occupied.insert(candidate);
-                    }
-                }
-                Entry::Vacant(vacant) => {
-                    vacant.insert(candidate);
-                }
-            }
+            rank(&mut candidate);
+            retain_ranked_candidate(&mut candidates, candidate, limit);
         }
     }
-    let mut candidates: Vec<_> = by_identity.into_values().collect();
-    candidates.sort_by(|left, right| {
+    (!is_cancelled(cancellation)).then_some(candidates)
+}
+
+fn retain_ranked_candidate(candidates: &mut Vec<Candidate>, candidate: Candidate, limit: usize) {
+    let order = |left: &Candidate, right: &Candidate| {
         candidate_order(left, right)
             .then_with(|| left.consumed_code_len.cmp(&right.consumed_code_len))
-    });
-    candidates.truncate(limit);
-    Some(candidates)
+    };
+    if let Some(index) = candidates.iter().position(|existing| {
+        existing.text == candidate.text && existing.consumed_code_len == candidate.consumed_code_len
+    }) {
+        if order(&candidate, &candidates[index]) != Ordering::Less {
+            return;
+        }
+        candidates.remove(index);
+    }
+    let index = candidates
+        .binary_search_by(|existing| order(existing, &candidate))
+        .unwrap_or_else(|index| index);
+    if index < limit {
+        candidates.insert(index, candidate);
+        candidates.truncate(limit);
+    }
 }
 
 /// Generates exact, final-partial, and raw edges with a deterministic cap.
@@ -666,7 +764,52 @@ fn segment_edges_inner_with_graph(
         }
     }
     let non_raw_limit = MAX_SEGMENT_EDGES.saturating_sub(raw_edges.len());
-    ranked_edges.truncate(non_raw_limit);
+    if ranked_edges.len() > non_raw_limit {
+        // Retain a complete exact route before filling the remaining edge budget.
+        let mut by_start = vec![Vec::new(); chars.len()];
+        for (index, edge) in ranked_edges.iter().enumerate() {
+            if edge.kind == SegmentKind::Exact {
+                by_start[edge.start].push(index);
+            }
+        }
+        let mut can_complete = vec![false; chars.len() + 1];
+        can_complete[chars.len()] = true;
+        let mut next_edge = vec![None; chars.len()];
+        for start in (0..chars.len()).rev() {
+            if let Some(index) = by_start[start]
+                .iter()
+                .copied()
+                .find(|index| can_complete[ranked_edges[*index].end])
+            {
+                can_complete[start] = true;
+                next_edge[start] = Some(index);
+            }
+        }
+        let mut protected = HashSet::new();
+        if can_complete[0] {
+            let mut position = 0;
+            while let Some(index) = next_edge.get(position).copied().flatten() {
+                protected.insert(index);
+                position = ranked_edges[index].end;
+            }
+        }
+        let mut remaining = non_raw_limit.saturating_sub(protected.len());
+        ranked_edges = ranked_edges
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, edge)| {
+                if protected.contains(&index) {
+                    Some(edge)
+                } else if remaining > 0 {
+                    remaining -= 1;
+                    Some(edge)
+                } else {
+                    None
+                }
+            })
+            .take(non_raw_limit)
+            .collect();
+    }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
     ranked_edges.truncate(MAX_SEGMENT_EDGES);
@@ -912,7 +1055,7 @@ impl BeamSearchSettings {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct BeamScoringContext<'a> {
     context_model: Option<&'a ContextModel>,
     octagram: Option<&'a OctagramModel>,
@@ -933,6 +1076,73 @@ impl BeamModelSettings {
             length_bonus_per_character_q16: DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
             octagram_q16_per_score_point: OCTAGRAM_Q16_PER_SCORE_POINT,
         }
+    }
+}
+
+impl BeamScoringContext<'_> {
+    fn extension_score_q16(
+        &self,
+        path: &PartialPath,
+        entry: &yivacy_dict::DictionaryEntry,
+        ends_input: bool,
+        settings: &BeamModelSettings,
+        edge_penalty_q16: i32,
+    ) -> (i32, i32) {
+        let octagram_score = self
+            .octagram
+            .filter(|_| !(path.edge_count == 0 && ends_input))
+            .map_or(0, |model| {
+                let context = match (path.previous_word.is_empty(), path.last_word.is_empty()) {
+                    (true, true) => String::new(),
+                    (true, false) => path.last_word.clone(),
+                    (false, true) => path.previous_word.clone(),
+                    (false, false) => format!("{}{}", path.previous_word, path.last_word),
+                };
+                octagram_score_q16_with_scale(
+                    model.score(&context, &entry.text, ends_input),
+                    settings.octagram_q16_per_score_point,
+                )
+            });
+        let score = path
+            .score_q16
+            .saturating_add(entry_score_q16_with_length_bonus(
+                entry.weight,
+                &entry.text,
+                settings.length_bonus_per_character_q16,
+            ))
+            .saturating_add(self.context_model.map_or(0, |model| {
+                model.score_q16(&path.previous_word, &path.last_word, &entry.text)
+            }))
+            .saturating_add(self.user_context.map_or(0, |model| {
+                model
+                    .score_q16(&path.last_word, &entry.text)
+                    .saturating_mul(i32::from(
+                        settings.search.user_context_weight_percent.min(
+                            yivacy_rules::ENGINE_RULES
+                                .decoder
+                                .max_user_context_weight_percent,
+                        ),
+                    ))
+                    / 100
+            }))
+            .saturating_add(octagram_score)
+            .saturating_sub(if path.edge_count == 0 {
+                0
+            } else {
+                i32::from(
+                    settings.search.boundary_penalty_units.min(
+                        yivacy_rules::ENGINE_RULES
+                            .decoder
+                            .max_segment_boundary_penalty_units,
+                    ),
+                )
+                .saturating_mul(Q16_SCORE_UNIT)
+            })
+            .saturating_sub(edge_penalty_q16);
+        (
+            score,
+            path.octagram_score_q16.saturating_add(octagram_score),
+        )
     }
 }
 
@@ -1184,17 +1394,8 @@ fn beam_candidates_with_model_settings(
     if is_cancelled(cancellation) {
         return None;
     }
-    let BeamScoringContext {
-        context_model,
-        octagram,
-        initial_context,
-        user_context,
-    } = scoring;
-    let BeamModelSettings {
-        search,
-        length_bonus_per_character_q16,
-        octagram_q16_per_score_point,
-    } = settings;
+    let initial_context = scoring.initial_context;
+    let search = settings.search;
     let owned_analysis = if analysis.is_none() {
         Some(SegmentationAnalysis::new_inner(
             dictionary,
@@ -1267,52 +1468,17 @@ fn beam_candidates_with_model_settings(
                         code: edge.code.clone(),
                         text: entry.text.clone(),
                     });
-                    let octagram_score = octagram
-                        .filter(|_| !(path.edge_count == 0 && end == chars.len()))
-                        .map_or(0, |model| {
-                            let context =
-                                match (path.previous_word.is_empty(), path.last_word.is_empty()) {
-                                    (true, true) => String::new(),
-                                    (true, false) => path.last_word.clone(),
-                                    (false, true) => path.previous_word.clone(),
-                                    (false, false) => {
-                                        format!("{}{}", path.previous_word, path.last_word)
-                                    }
-                                };
-                            octagram_score_q16_with_scale(
-                                model.score(&context, &entry.text, end == chars.len()),
-                                octagram_q16_per_score_point,
-                            )
-                        });
+                    let (score_q16, octagram_score_q16) = scoring.extension_score_q16(
+                        &path,
+                        entry,
+                        end == chars.len(),
+                        &settings,
+                        edge.penalty_q16,
+                    );
                     beams[end].push(PartialPath {
                         text,
-                        score_q16: path
-                            .score_q16
-                            .saturating_add(entry_score_q16_with_length_bonus(
-                                entry.weight,
-                                &entry.text,
-                                length_bonus_per_character_q16,
-                            ))
-                            .saturating_add(context_model.map_or(0, |model| {
-                                model.score_q16(&path.previous_word, &path.last_word, &entry.text)
-                            }))
-                            .saturating_add(user_context.map_or(0, |model| {
-                                model
-                                    .score_q16(&path.last_word, &entry.text)
-                                    .saturating_mul(i32::from(
-                                        search.user_context_weight_percent.min(50),
-                                    ))
-                                    / 100
-                            }))
-                            .saturating_add(octagram_score)
-                            .saturating_sub(if path.edge_count == 0 {
-                                0
-                            } else {
-                                i32::from(search.boundary_penalty_units.min(64))
-                                    .saturating_mul(Q16_SCORE_UNIT)
-                            })
-                            .saturating_sub(edge.penalty_q16),
-                        octagram_score_q16: path.octagram_score_q16.saturating_add(octagram_score),
+                        score_q16,
+                        octagram_score_q16,
                         edge_count: path.edge_count.saturating_add(1),
                         correction_edits: path
                             .correction_edits
@@ -1396,10 +1562,12 @@ pub fn correction_candidates_with_context(
     correction_candidates_inner(
         dictionary,
         code,
-        beam_width,
-        limit,
+        BeamSearchSettings::new(beam_width, limit),
         max_correction_edits,
-        context,
+        BeamScoringContext {
+            context_model: context,
+            ..Default::default()
+        },
         None,
         None,
     )
@@ -1419,10 +1587,12 @@ pub fn correction_candidates_with_context_cancellable(
     correction_candidates_inner(
         dictionary,
         code,
-        beam_width,
-        limit,
+        BeamSearchSettings::new(beam_width, limit),
         max_correction_edits,
-        context,
+        BeamScoringContext {
+            context_model: context,
+            ..Default::default()
+        },
         None,
         Some(cancellation),
     )
@@ -1440,10 +1610,12 @@ pub fn correction_candidates_with_analysis(
     correction_candidates_inner(
         dictionary,
         analysis.code(),
-        beam_width,
-        limit,
+        BeamSearchSettings::new(beam_width, limit),
         max_correction_edits,
-        context,
+        BeamScoringContext {
+            context_model: context,
+            ..Default::default()
+        },
         Some(analysis),
         None,
     )
@@ -1463,30 +1635,59 @@ pub fn correction_candidates_with_analysis_cancellable(
     correction_candidates_inner(
         dictionary,
         analysis.code(),
-        beam_width,
-        limit,
+        BeamSearchSettings::new(beam_width, limit),
         max_correction_edits,
-        context,
+        BeamScoringContext {
+            context_model: context,
+            ..Default::default()
+        },
         Some(analysis),
         Some(cancellation),
+    )
+}
+
+/// Corrected paths using the current refresh's ranking settings and context.
+#[allow(clippy::too_many_arguments)]
+pub fn correction_candidates_with_user_context_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    settings: BeamSearchSettings,
+    max_correction_edits: u8,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    correction_candidates_inner(
+        dictionary,
+        analysis.code(),
+        settings,
+        max_correction_edits,
+        BeamScoringContext {
+            context_model: None,
+            octagram,
+            initial_context,
+            user_context,
+        },
+        Some(analysis),
+        cancellation,
     )
 }
 
 fn correction_candidates_inner(
     dictionary: &MemoryDictionary,
     code: &str,
-    beam_width: usize,
-    limit: usize,
+    search: BeamSearchSettings,
     max_correction_edits: u8,
-    context: Option<&ContextModel>,
+    scoring: BeamScoringContext<'_>,
     analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     if code.is_empty()
-        || beam_width == 0
-        || limit == 0
+        || search.beam_width == 0
+        || search.limit == 0
         || max_correction_edits == 0
-        || max_correction_edits > 2
+        || max_correction_edits > yivacy_rules::ENGINE_RULES.pinyin.max_correction_edits
     {
         return Some(Vec::new());
     }
@@ -1495,6 +1696,7 @@ fn correction_candidates_inner(
     }
 
     let chars: Vec<char> = code.chars().collect();
+    let settings = BeamModelSettings::new(search);
     let edit_levels = usize::from(max_correction_edits) + 1;
     let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
     let owned_analysis = if analysis.is_none() {
@@ -1543,8 +1745,16 @@ fn correction_candidates_inner(
         octagram_score_q16: 0,
         edge_count: 0,
         correction_edits: 0,
-        last_word: String::new(),
-        previous_word: String::new(),
+        last_word: scoring
+            .initial_context
+            .last()
+            .map_or_else(String::new, |token| token.text.clone()),
+        previous_word: scoring
+            .initial_context
+            .iter()
+            .rev()
+            .nth(1)
+            .map_or_else(String::new, |token| token.text.clone()),
         token_path: Vec::new(),
     });
     for position in 0..chars.len() {
@@ -1582,25 +1792,17 @@ fn correction_candidates_inner(
                         expanded = true;
                         let mut text = path.text.clone();
                         text.push_str(&entry.text);
+                        let (score_q16, octagram_score_q16) = scoring.extension_score_q16(
+                            path,
+                            entry,
+                            edge.end == chars.len(),
+                            &settings,
+                            edge.penalty_q16,
+                        );
                         beams[edge.end][next_edit_level].push(PartialPath {
                             text,
-                            score_q16: path
-                                .score_q16
-                                .saturating_add(entry_score_q16(entry.weight, &entry.text))
-                                .saturating_add(context.map_or(0, |model| {
-                                    model.score_q16(
-                                        &path.previous_word,
-                                        &path.last_word,
-                                        &entry.text,
-                                    )
-                                }))
-                                .saturating_sub(if path.edge_count == 0 {
-                                    0
-                                } else {
-                                    SEGMENT_BOUNDARY_PENALTY_Q16
-                                })
-                                .saturating_sub(edge.penalty_q16),
-                            octagram_score_q16: path.octagram_score_q16,
+                            score_q16,
+                            octagram_score_q16,
                             edge_count: path.edge_count.saturating_add(1),
                             correction_edits: next_edits,
                             last_word: entry.text.clone(),
@@ -1610,7 +1812,11 @@ fn correction_candidates_inner(
                     }
                 }
                 if expanded {
-                    prune_paths(&mut beams[edge.end][next_edit_level], beam_width, 1);
+                    prune_paths(
+                        &mut beams[edge.end][next_edit_level],
+                        search.beam_width,
+                        search.paths_per_context,
+                    );
                 }
             }
         }
@@ -1621,7 +1827,7 @@ fn correction_candidates_inner(
         .skip(1)
         .flat_map(|paths| paths.iter().cloned())
         .collect();
-    correction_candidates_from_paths(complete, code, limit, cancellation)
+    correction_candidates_from_paths(complete, code, search.limit, cancellation)
 }
 
 fn correction_candidates_from_paths(
@@ -1655,7 +1861,11 @@ fn correction_candidates_from_paths(
             code: code.to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: path.score_q16,
-            annotation: Some("纠错".to_owned()),
+            annotation: Some(if path.octagram_score_q16 > 0 {
+                format!("纠错 · {OCTAGRAM_ANNOTATION}")
+            } else {
+                "纠错".to_owned()
+            }),
         });
     }
     Some(candidates)

@@ -17,10 +17,6 @@ use std::io::{Read, Write};
 
 /// Maximum number of candidate ids in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
-/// Compatibility constant; snapshots do not limit sentence candidates.
-pub const MAX_SENTENCE_CANDIDATES: usize = 3;
-/// Compatibility constant; snapshots do not limit candidate text bytes.
-pub const MAX_CANDIDATE_TEXT_BYTES: usize = 1024;
 pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
 /// Default candidate surface width for preview clients. Native windows use display work-area limits.
 pub const CANDIDATE_SURFACE_MAX_WIDTH_PX: u16 = 1024;
@@ -153,17 +149,6 @@ impl CandidateNav {
     }
 }
 
-/// Retained as a compatibility entry point; candidate content is not validated.
-pub fn validate_candidates(_candidates: &[CandidateItem]) -> Result<(), ProtocolErrorCode> {
-    Ok(())
-}
-
-impl CandidateSnapshot {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        validate_candidates(&self.candidates)
-    }
-}
-
 impl CandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         if self.visible_ids.len() > MAX_CANDIDATES
@@ -182,7 +167,9 @@ impl CandidateViewport {
 impl CandidateMessage {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
-            Self::Snapshot { snapshot } => snapshot.validate(),
+            // Snapshot candidate fields are carried as supplied; frame size and
+            // JSON field types are still checked by the codec.
+            Self::Snapshot { .. } => Ok(()),
             Self::Intent { intent } => {
                 if intent.navigation_id == 0 || !intent.nav.is_valid() {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);
@@ -198,7 +185,6 @@ impl CandidateMessage {
 pub fn encode_candidate_snapshot(
     snapshot: &CandidateSnapshot,
 ) -> Result<Vec<u8>, ProtocolErrorCode> {
-    snapshot.validate()?;
     let bytes =
         serde_json::to_vec(snapshot).map_err(|_| ProtocolErrorCode::InvalidCandidateSnapshot)?;
     if bytes.len() > crate::MAX_REQUEST_BYTES {
@@ -213,7 +199,6 @@ pub fn decode_candidate_snapshot(bytes: &[u8]) -> Result<CandidateSnapshot, Prot
     }
     let snapshot: CandidateSnapshot =
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateSnapshot)?;
-    snapshot.validate()?;
     Ok(snapshot)
 }
 

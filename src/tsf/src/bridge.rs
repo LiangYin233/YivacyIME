@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{KeyEventPhase, KeyModifiers, SessionView};
-use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ProtocolErrorCode, ScreenRect};
+use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
 
 /// Quiet interval before the latest composition input is ranked.
 pub(crate) const CANDIDATE_REFRESH_DEBOUNCE_MS: u32 = 150;
@@ -339,18 +339,13 @@ pub fn ended_view() -> SessionView {
 /// the live composition rather than the page. The window waits for a nonempty,
 /// measured page before showing. TSF focus callbacks may later override visibility without
 /// changing the cached view.
-pub fn candidate_snapshot(
-    view: &SessionView,
-    anchor: ScreenRect,
-) -> Result<CandidateSnapshot, ProtocolErrorCode> {
-    let snapshot = CandidateSnapshot {
+pub fn candidate_snapshot(view: &SessionView, anchor: ScreenRect) -> CandidateSnapshot {
+    CandidateSnapshot {
         visible: view.composing,
         selectable: view.candidates_selectable,
         anchor,
         candidates: view.candidates.clone(),
-    };
-    snapshot.validate()?;
-    Ok(snapshot)
+    }
 }
 
 #[cfg(test)]

@@ -54,7 +54,6 @@ impl CandidateRouting {
         &mut self,
         snapshot: CandidateSnapshot,
     ) -> Result<CandidateSnapshot, RoutingError> {
-        snapshot.validate().map_err(|_| RoutingError::Invalid)?;
         let snapshot = self.publish_snapshot(snapshot);
         self.snapshot_owner = None;
         self.active_peer = None;
@@ -93,7 +92,6 @@ impl CandidateRouting {
         peer: &PeerSender,
         snapshot: CandidateSnapshot,
     ) -> Result<bool, RoutingError> {
-        snapshot.validate().map_err(|_| RoutingError::Invalid)?;
         if self.current_connections.get(&peer.client_id) != Some(&peer.connection) {
             return Ok(false);
         }

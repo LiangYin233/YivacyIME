@@ -440,9 +440,7 @@ impl SharedState {
         if !self.is_active_context(key) {
             return;
         }
-        let Ok(mut snapshot) = candidate_snapshot(&ended_view(), ScreenRect::default()) else {
-            return;
-        };
+        let mut snapshot = candidate_snapshot(&ended_view(), ScreenRect::default());
         let mut visibility = self.candidate_visibility.get();
         snapshot.visible = visibility.on_view_update(false);
         self.candidate_visibility.set(visibility);
@@ -698,7 +696,7 @@ impl SharedState {
         let composing = view.composing;
         let preedit_utf16 = view.preedit_utf16.clone();
         let candidate_refresh_pending = composing && !view.candidates_selectable;
-        let snapshot = candidate_snapshot(&view, anchor).ok();
+        let mut snapshot = candidate_snapshot(&view, anchor);
         let input_changed =
             previous_input
                 .as_ref()
@@ -731,19 +729,17 @@ impl SharedState {
                 waker.cancel_debounce_timer();
             }
         }
-        if let Some(mut snapshot) = snapshot {
-            let mut visibility = self.candidate_visibility.get();
-            snapshot.visible = visibility.on_view_update(composing);
-            self.candidate_visibility.set(visibility);
-            tsf_debug(&format!(
-                "candidate view update context={key:#x} visible={} composing={composing} selectable={} candidates={} preedit_utf16_len={}",
-                snapshot.visible,
-                snapshot.selectable,
-                snapshot.candidates.len(),
-                preedit_utf16.len()
-            ));
-            self.send_candidate_snapshot(snapshot);
-        }
+        let mut visibility = self.candidate_visibility.get();
+        snapshot.visible = visibility.on_view_update(composing);
+        self.candidate_visibility.set(visibility);
+        tsf_debug(&format!(
+            "candidate view update context={key:#x} visible={} composing={composing} selectable={} candidates={} preedit_utf16_len={}",
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len(),
+            preedit_utf16.len()
+        ));
+        self.send_candidate_snapshot(snapshot);
         true
     }
 

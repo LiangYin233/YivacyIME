@@ -204,8 +204,7 @@ macro_rules! yivacy_tests {
             assert_eq!(view.cursor_utf16, 3);
             // The document write is the same pre-edit, so ending a composition never
             // loses what the user typed, and the surface hides with it.
-            let snapshot = candidate_snapshot(&view, ScreenRect::default())
-                .expect("a literal commit publishes");
+            let snapshot = candidate_snapshot(&view, ScreenRect::default());
             assert!(!snapshot.visible);
 
             // A cursor past the pre-edit cannot produce an invalid update.
@@ -230,8 +229,7 @@ macro_rules! yivacy_tests {
         fn an_ended_view_hides_the_candidate_surface() {
             let view = ended_view();
             assert!(view.validate().is_ok());
-            let snapshot =
-                candidate_snapshot(&view, ScreenRect::default()).expect("an ended view publishes");
+            let snapshot = candidate_snapshot(&view, ScreenRect::default());
             assert!(!snapshot.visible);
             assert!(snapshot.candidates.is_empty());
         }
@@ -246,14 +244,12 @@ macro_rules! yivacy_tests {
                     right: 30,
                     bottom: 40,
                 },
-            )
-            .expect("candidate snapshot should validate");
+            );
             assert!(snapshot.visible);
             assert_eq!(snapshot.candidates[0].id, 4);
             assert_eq!(snapshot.anchor.bottom, 40);
 
-            let empty_page = candidate_snapshot(&view(true, Vec::new()), ScreenRect::default())
-                .expect("empty page should validate");
+            let empty_page = candidate_snapshot(&view(true, Vec::new()), ScreenRect::default());
             assert!(empty_page.visible, "an empty page still permits display once content arrives");
             assert!(empty_page.candidates.is_empty());
             assert!(empty_page.selectable);
@@ -262,13 +258,11 @@ macro_rules! yivacy_tests {
                 candidates_selectable: false,
                 ..view(true, vec![candidate(4, 1, "旧候选")])
             };
-            let waiting = candidate_snapshot(&waiting_view, ScreenRect::default())
-                .expect("retained rows should validate");
+            let waiting = candidate_snapshot(&waiting_view, ScreenRect::default());
             assert!(waiting.visible);
             assert!(!waiting.selectable);
 
-            let ended = candidate_snapshot(&view(false, Vec::new()), ScreenRect::default())
-                .expect("ended composition should validate");
+            let ended = candidate_snapshot(&view(false, Vec::new()), ScreenRect::default());
             assert!(!ended.visible);
         }
 

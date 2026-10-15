@@ -140,7 +140,8 @@ fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
 #[test]
 fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("西安", "xian", 10),
+        DictionaryEntry::from_syllables("先", ["xian"], 20),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 10),
         DictionaryEntry::new("是", "shi", 20),
         DictionaryEntry::new("智", "zhi", 30),
     ]);
@@ -151,16 +152,33 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
         .any(|matched| matched.start == 0
             && matched.end == 4
             && matched.code == "xian"
+            && matched.syllables == ["xian"]
             && matched.correction_edits == 0));
 
     let separated_graph = PinyinGraph::new("xi'an", 0);
+    let separated_matches = dictionary.codes_matching_pinyin_graph(&separated_graph, 0, 128, 32);
+    assert!(separated_matches.iter().any(|matched| matched.start == 0
+        && matched.end == 5
+        && matched.code == "xian"
+        && matched.syllables == ["xi", "an"]
+        && matched.correction_edits == 0));
+    assert!(!separated_matches.iter().any(|matched| matched.start == 0
+        && matched.end == separated_graph.input_len()
+        && matched.code == "xian"
+        && matched.syllables == ["xian"]));
+    assert_eq!(
+        dictionary
+            .lookup_reading("xian", &["xi".to_owned(), "an".to_owned()], 8)
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["西安"]
+    );
+
+    let trailing_separator = PinyinGraph::new("xian'", 0);
     assert!(dictionary
-        .codes_matching_pinyin_graph(&separated_graph, 0, 128, 32)
+        .codes_matching_pinyin_graph(&trailing_separator, 0, 128, 32)
         .iter()
-        .any(|matched| matched.start == 0
-            && matched.end == 5
-            && matched.code == "xian"
-            && matched.correction_edits == 0));
+        .any(|matched| matched.start == 0 && matched.end == 5 && matched.code == "xian"));
 
     let correction_graph = PinyinGraph::new("sji", 1);
     assert!(dictionary
@@ -173,7 +191,9 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     assert!(!dictionary
         .codes_matching_pinyin_graph(&correction_graph, 0, 128, 32)
         .iter()
-        .any(|matched| matched.code == "shi"));
+        .any(|matched| matched.start == 0
+            && matched.end == correction_graph.input_len()
+            && matched.code == "shi"));
 
     let derived_graph = PinyinGraph::new("hzi", 1);
     assert!(dictionary
@@ -198,4 +218,44 @@ fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
             .map(|e| e.code()),
         Some(ErrorCode::Parse)
     );
+}
+
+#[test]
+fn authoritative_readings_round_trip_without_collapsing_flat_code_collisions() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("先", ["xian"], 10),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
+    ]);
+    assert_eq!(dictionary.candidate_count(), 2);
+    let jsonl = dictionary.to_jsonl();
+    assert!(jsonl.contains("\"syllables\":[\"xian\"]"));
+    assert!(jsonl.contains("\"syllables\":[\"xi\",\"an\"]"));
+    let restored = MemoryDictionary::from_jsonl(&jsonl).expect("authoritative readings decode");
+    assert_eq!(restored, dictionary);
+    assert_eq!(restored.lookup("xian", 8).len(), 2);
+}
+
+#[test]
+fn authoritative_syllable_boundaries_are_not_rewritten_as_uv_aliases() {
+    let dictionary =
+        MemoryDictionary::new([DictionaryEntry::from_syllables("卢尔", ["lu", "er"], 10)]);
+
+    assert_eq!(dictionary.candidate_count(), 1);
+    let graph = PinyinGraph::new("lu'er", 0);
+    assert!(dictionary
+        .codes_matching_pinyin_graph(&graph, 0, 128, 16)
+        .iter()
+        .any(|matched| matched.code == "luer"
+            && matched.syllables == ["lu", "er"]
+            && matched.end == graph.input_len()));
+
+    let jsonl = dictionary.to_jsonl();
+    assert_eq!(
+        super::decode_jsonl_entries(&jsonl).expect("flat code matches syllables"),
+        dictionary.lookup("luer", 1).to_vec()
+    );
+    assert!(super::decode_jsonl_entries(
+        r#"{"text":"先","code":"xi'an","weight":1,"syllables":["xian"]}"#
+    )
+    .is_err());
 }

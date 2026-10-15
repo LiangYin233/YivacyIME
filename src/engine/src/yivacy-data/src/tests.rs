@@ -211,6 +211,61 @@ fn first_runtime_config_creation_writes_struct_defaults_once() {
 }
 
 #[test]
+fn fresh_runtime_config_does_not_select_or_stage_an_octagram_model() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-no-default-model-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let root = DataRoot::from_path(&path).unwrap();
+    let fresh = root.read_or_create_runtime_config().unwrap();
+    assert_eq!(fresh.octagram_model_id, None);
+    assert!(!root.octagram_models_dir().exists());
+
+    let mut selected = fresh;
+    selected.octagram_model_id = Some("import-local-model".to_owned());
+    root.write_runtime_config(&selected).unwrap();
+    assert_eq!(root.read_or_create_runtime_config().unwrap(), selected);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn model_staging_requires_an_import_id_and_writes_metadata_with_the_model() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-stage-model-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let source = path.join("source.gram");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(&source, b"model bytes").unwrap();
+    let root = DataRoot::from_path(path.join("profile")).unwrap();
+    assert_eq!(
+        root.stage_octagram_model(&source, "bundled-model", "Model"),
+        Err(DataError::InvalidIdentifier)
+    );
+
+    root.stage_octagram_model(&source, "import-1", "Imported model")
+        .unwrap();
+    assert_eq!(
+        std::fs::read(root.octagram_model("import-1").unwrap()).unwrap(),
+        b"model bytes"
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.octagram_model_metadata("import-1").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(metadata, serde_json::json!({"name": "Imported model"}));
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn runtime_config_rejects_correction_limits_above_two() {
     let invalid_config = RuntimeConfig {
         max_correction_edits: 3,

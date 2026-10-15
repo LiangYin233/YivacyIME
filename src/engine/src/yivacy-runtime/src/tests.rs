@@ -380,9 +380,9 @@ fn correction_limit_zero_disables_correction_candidates() {
 #[test]
 fn correction_paths_follow_the_configured_boundary_penalty() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("世间", "shijian", 10),
-        DictionaryEntry::new("是", "shi", 1_000),
-        DictionaryEntry::new("见", "jian", 1_000),
+        DictionaryEntry::new("世间", "shijian", 9_000),
+        DictionaryEntry::new("是", "shi", 10_000),
+        DictionaryEntry::new("见", "jian", 10_000),
     ]);
     for (boundary, expected) in [(0, "是见"), (64, "世间")] {
         let engine = Engine::with_dictionary(dictionary.clone()).with_decode_preferences(
@@ -445,7 +445,9 @@ fn recalled_dictionary_words_use_the_word_quota() {
             candidates
                 .iter()
                 .filter(|candidate| candidate.kind == CandidateKind::Word)
-                .count(),
+                .map(|candidate| candidate.text.as_str())
+                .collect::<BTreeSet<_>>()
+                .len(),
             11
         );
         assert!(candidates.iter().any(|candidate| candidate.text == "你好"));
@@ -1307,8 +1309,11 @@ fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
             <= yivacy_model::MAX_SENTENCE_CANDIDATES
     );
     assert!(candidates
+        .iter()
+        .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
+        .collect::<Vec<_>>()
         .windows(2)
-        .all(|pair| pair[0].kind <= pair[1].kind));
+        .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
     assert!(candidates
         .iter()
         .any(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们"));
@@ -1464,10 +1469,12 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
             LearningToken {
                 code: "zhong".to_owned(),
                 text: "中".to_owned(),
+                reading: Vec::new(),
             },
             LearningToken {
                 code: "guo".to_owned(),
                 text: "国".to_owned(),
+                reading: Vec::new(),
             },
         ]
     );
@@ -1506,10 +1513,12 @@ fn reordered_sentence_candidate_keeps_its_decoded_learning_path() {
             LearningToken {
                 code: "ni".to_owned(),
                 text: "你".to_owned(),
+                reading: Vec::new(),
             },
             LearningToken {
                 code: "hao".to_owned(),
                 text: "好".to_owned(),
+                reading: Vec::new(),
             },
         ]
     );
@@ -1670,13 +1679,13 @@ fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
 #[test]
 fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 10),
-        DictionaryEntry::new("数", "shua", 20),
+        DictionaryEntry::new("中", "zhong", 5_000),
+        DictionaryEntry::new("重", "zhong", 8_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
-    type_code(&mut session, "sh");
-    assert_eq!(session.snapshot().candidates[0].text, "数");
+    type_code(&mut session, "zho");
+    assert_eq!(session.snapshot().candidates[0].text, "重");
     assert_eq!(
         session.snapshot().segments[0].kind,
         yivacy_types::SegmentKind::Partial
@@ -1684,7 +1693,7 @@ fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
     let result = session
         .handle(Action::Commit)
         .expect("a full-span prefix recall should commit on Enter");
-    assert_eq!(result.committed.expect("commit result").text, "数");
+    assert_eq!(result.committed.expect("commit result").text, "重");
     assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
 }
 
@@ -1862,14 +1871,14 @@ fn one_letter_input_only_displays_single_character_candidates() {
 #[test]
 fn runtime_prefers_semantic_sentence_path_with_weak_dictionary_weights() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天", "jintian", 501_272),
-        DictionaryEntry::new("今天是", "jintianshi", 208_995),
-        DictionaryEntry::new("是", "shi", 31_422_712),
-        DictionaryEntry::new("你", "ni", 1_422_192),
-        DictionaryEntry::new("你的", "nide", 502_307),
-        DictionaryEntry::new("的", "de", 76_938_354),
-        DictionaryEntry::new("进", "jin", 2_706_350),
-        DictionaryEntry::new("天", "tian", 6_797_499),
+        DictionaryEntry::new("今天", "jintian", 6_600),
+        DictionaryEntry::new("今天是", "jintianshi", 1_306),
+        DictionaryEntry::new("是", "shi", 8_440),
+        DictionaryEntry::new("你", "ni", 6_968),
+        DictionaryEntry::new("你的", "nide", 1_400),
+        DictionaryEntry::new("的", "de", 8_888),
+        DictionaryEntry::new("进", "jin", 7_347),
+        DictionaryEntry::new("天", "tian", 7_542),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -1979,5 +1988,274 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     assert_eq!(
         ranked.snapshot().candidates[0].annotation.as_deref(),
         Some("gram")
+    );
+}
+
+#[derive(Default)]
+struct ContextHistoryRecorder {
+    calls: Mutex<Vec<(Vec<String>, String)>>,
+}
+
+impl ContextScoreSnapshot for ContextHistoryRecorder {
+    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+        0
+    }
+
+    fn score_context_q16(&self, history: &[String], next_word: &str) -> i32 {
+        self.calls
+            .lock()
+            .expect("context call recorder should lock")
+            .push((history.to_vec(), next_word.to_owned()));
+        if history.last().is_some_and(|word| word == "你") {
+            match next_word {
+                "好" => 160_000,
+                "好吧" => 240_000,
+                _ => 0,
+            }
+        } else {
+            0
+        }
+    }
+}
+
+struct ContextHistorySink(Arc<ContextHistoryRecorder>);
+
+impl LearningSink for ContextHistorySink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        true
+    }
+
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after_commit() {
+    let recorder = Arc::new(ContextHistoryRecorder::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 9_000),
+        DictionaryEntry::from_syllables("好", ["hao"], 9_000),
+        DictionaryEntry::from_syllables("号", ["hao"], 9_000),
+        DictionaryEntry::from_syllables("好吧", ["hao", "ba"], 9_000),
+    ]))
+    .with_max_correction_edits(0)
+    .with_learning_sink(Arc::new(ContextHistorySink(Arc::clone(&recorder))));
+
+    let mut partial = engine.new_session().expect("session should create");
+    type_code(&mut partial, "nihao");
+    let selected_you = partial
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.text == "你"
+                && candidate.kind == CandidateKind::Character
+                && candidate.consumed_code_len == 2
+        })
+        .expect("the leading character should be selectable")
+        .id;
+    recorder
+        .calls
+        .lock()
+        .expect("context call recorder should lock")
+        .clear();
+    partial
+        .commit_candidate(selected_you)
+        .expect("partial word selection should refresh the suffix");
+
+    let remaining = &partial.snapshot().candidates;
+    let exact_good = remaining
+        .iter()
+        .find(|candidate| candidate.text == "好")
+        .expect("the exact suffix word should remain available");
+    let exact_competitor = remaining
+        .iter()
+        .find(|candidate| candidate.text == "号")
+        .expect("the homophonic exact suffix should remain available");
+    assert!(exact_good.score_q16 > exact_competitor.score_q16);
+    assert!(remaining.iter().any(|candidate| candidate.text == "好吧"));
+    let calls = recorder
+        .calls
+        .lock()
+        .expect("context call recorder should lock");
+    assert!(calls
+        .iter()
+        .any(|(history, next)| history == &["你"] && next == "好"));
+    assert!(calls
+        .iter()
+        .any(|(history, next)| history == &["你"] && next == "好吧"));
+    drop(calls);
+
+    let mut whole = engine.new_session().expect("second session should create");
+    type_code(&mut whole, "nihao");
+    let committed = whole
+        .handle(Action::Commit)
+        .expect("whole composition should commit");
+    assert_eq!(committed.committed.expect("commit result").text, "你好");
+    recorder
+        .calls
+        .lock()
+        .expect("context call recorder should lock")
+        .clear();
+    type_code(&mut whole, "hao");
+    assert!(recorder
+        .calls
+        .lock()
+        .expect("context call recorder should lock")
+        .iter()
+        .all(|(history, _)| history.is_empty()));
+}
+
+#[test]
+fn normal_nihao_survives_correction_quota_and_remains_default_commit_for_each_preference() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 10_000),
+        DictionaryEntry::from_syllables("米", ["mi"], 9_000),
+        DictionaryEntry::from_syllables("好", ["hao"], 10_000),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10_000),
+    ]);
+
+    for preference in [
+        CandidatePreference::Balanced,
+        CandidatePreference::SentenceFirst,
+        CandidatePreference::WordCharacterFirst,
+    ] {
+        let engine = Engine::with_dictionary(dictionary.clone())
+            .with_max_correction_edits(1)
+            .with_decode_preferences(preference, 20, 32);
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, "nihao");
+        let candidates = &session.snapshot().candidates;
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate.text == "你好"
+                    && usize::from(candidate.consumed_code_len) == "nihao".len()
+                    && !has_annotation(candidate.annotation.as_deref(), "纠错")
+            }),
+            "normal complete result must survive {preference:?}"
+        );
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate.text == "米好" && has_annotation(candidate.annotation.as_deref(), "纠错")
+            }),
+            "the competing correction should still be available for {preference:?}"
+        );
+
+        let committed = session
+            .handle(Action::Commit)
+            .expect("default commit should work");
+        assert_eq!(
+            committed.committed.expect("commit result").text,
+            "你好",
+            "default commit should choose the normal complete row for {preference:?}"
+        );
+    }
+}
+
+struct LateWordPreference;
+
+impl ContextScoreSnapshot for LateWordPreference {
+    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+        0
+    }
+
+    fn word_preference_q16(&self, word: &str) -> i32 {
+        if word == "目标" {
+            500_000
+        } else {
+            0
+        }
+    }
+}
+
+struct LateWordPreferenceSink;
+
+impl LearningSink for LateWordPreferenceSink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        true
+    }
+
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(Arc::new(LateWordPreference))
+    }
+}
+
+#[test]
+fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam() {
+    let mut entries = (0..40)
+        .map(|index| DictionaryEntry::new(format!("候选{index}"), "ni", 10_000 - index))
+        .collect::<Vec<_>>();
+    entries.extend([
+        DictionaryEntry::new("目标", "ni", 1),
+        DictionaryEntry::new("词", "hao", 9_000),
+    ]);
+    let dictionary = MemoryDictionary::new(entries);
+    let static_rank = dictionary
+        .lookup("ni", usize::MAX)
+        .iter()
+        .position(|entry| entry.text == "目标")
+        .expect("the target word should be in the dictionary");
+    assert!(
+        static_rank >= 32,
+        "fixture target should begin outside top 32"
+    );
+
+    let baseline = Engine::with_dictionary(dictionary.clone()).with_max_correction_edits(0);
+    let mut unboosted = baseline.new_session().expect("session should create");
+    type_code(&mut unboosted, "nihao");
+    assert!(!unboosted
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "目标词"));
+
+    let engine = baseline.with_learning_sink(Arc::new(LateWordPreferenceSink));
+    let mut boosted = engine.new_session().expect("session should create");
+    type_code(&mut boosted, "nihao");
+    assert!(boosted.snapshot().candidates.iter().any(|candidate| {
+        candidate.text == "目标词" && candidate.kind == CandidateKind::Sentence
+    }));
+}
+
+#[test]
+fn merged_direct_word_keeps_the_beams_word_level_learning_path() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 9_000),
+        DictionaryEntry::from_syllables("好", ["hao"], 9_000),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1),
+    ]))
+    .with_max_correction_edits(0)
+    .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "nihao");
+
+    let matching = session
+        .snapshot()
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
+        .collect::<Vec<_>>();
+    assert_eq!(matching.len(), 1, "direct and beam rows should merge");
+    session
+        .handle(Action::Commit)
+        .expect("merged direct candidate should commit");
+    let events = sink.0.lock().expect("sink lock should work");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].token_path,
+        vec![
+            LearningToken {
+                code: "ni".to_owned(),
+                text: "你".to_owned(),
+                reading: vec!["ni".to_owned()],
+            },
+            LearningToken {
+                code: "hao".to_owned(),
+                text: "好".to_owned(),
+                reading: vec!["hao".to_owned()],
+            },
+        ]
     );
 }

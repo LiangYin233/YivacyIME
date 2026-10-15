@@ -1,0 +1,302 @@
+[
+  {
+    "id": "sentence-001",
+    "tag": "authored-sentence",
+    "code": "wojintianxiangqubeijing",
+    "expected": "我今天想去北京"
+  },
+  {
+    "id": "sentence-002",
+    "tag": "authored-sentence",
+    "code": "wozaishuruzhongwen",
+    "expected": "我在输入中文"
+  },
+  {
+    "id": "sentence-003",
+    "tag": "authored-sentence",
+    "code": "qingshuruzhongwen",
+    "expected": "请输入中文"
+  },
+  {
+    "id": "sentence-004",
+    "tag": "authored-sentence",
+    "code": "jintiantianqihenhao",
+    "expected": "今天天气很好"
+  },
+  {
+    "id": "sentence-005",
+    "tag": "authored-sentence",
+    "code": "woxiangquyinhangquqian",
+    "expected": "我想去银行取钱"
+  },
+  {
+    "id": "sentence-006",
+    "tag": "authored-sentence",
+    "code": "wojintianyaoshangban",
+    "expected": "我今天要上班"
+  },
+  {
+    "id": "sentence-007",
+    "tag": "authored-sentence",
+    "code": "nihaoshijie",
+    "expected": "你好世界"
+  },
+  {
+    "id": "sentence-008",
+    "tag": "authored-sentence",
+    "code": "zhonghuarenmingongheguo",
+    "expected": "中华人民共和国"
+  },
+  {
+    "id": "sentence-009",
+    "tag": "authored-sentence",
+    "code": "zhongguorenminyinhang",
+    "expected": "中国人民银行"
+  },
+  {
+    "id": "sentence-010",
+    "tag": "authored-sentence",
+    "code": "beijingdaxue",
+    "expected": "北京大学"
+  },
+  {
+    "id": "sentence-011",
+    "tag": "authored-sentence",
+    "code": "mingtianzaoshangbadiankaihui",
+    "expected": "明天早上八点开会"
+  },
+  {
+    "id": "sentence-012",
+    "tag": "authored-sentence",
+    "code": "qingbangwodakaiwenjian",
+    "expected": "请帮我打开文件"
+  },
+  {
+    "id": "sentence-013",
+    "tag": "authored-sentence",
+    "code": "zhegewentiyijingjiejue",
+    "expected": "这个问题已经解决"
+  },
+  {
+    "id": "sentence-014",
+    "tag": "authored-sentence",
+    "code": "womenzhengzaiceshishurufa",
+    "expected": "我们正在测试输入法"
+  },
+  {
+    "id": "sentence-015",
+    "tag": "authored-sentence",
+    "code": "huanyingshiyongzhongwenshurufa",
+    "expected": "欢迎使用中文输入法"
+  },
+  {
+    "id": "sentence-016",
+    "tag": "authored-sentence",
+    "code": "xuexishirenjinbu",
+    "expected": "学习使人进步"
+  },
+  {
+    "id": "sentence-017",
+    "tag": "authored-sentence",
+    "code": "wozhengzaixieyigechengxu",
+    "expected": "我正在写一个程序"
+  },
+  {
+    "id": "sentence-018",
+    "tag": "authored-sentence",
+    "code": "qingshaodengyixia",
+    "expected": "请稍等一下"
+  },
+  {
+    "id": "sentence-019",
+    "tag": "authored-sentence",
+    "code": "nixianzaizainali",
+    "expected": "你现在在哪里"
+  },
+  {
+    "id": "sentence-020",
+    "tag": "authored-sentence",
+    "code": "zhejianshiqinghenzhongyao",
+    "expected": "这件事情很重要"
+  },
+  {
+    "id": "sentence-021",
+    "tag": "authored-sentence",
+    "code": "woxuyaoyibeishui",
+    "expected": "我需要一杯水"
+  },
+  {
+    "id": "sentence-022",
+    "tag": "authored-sentence",
+    "code": "womenmingtianzaitaolun",
+    "expected": "我们明天再讨论"
+  },
+  {
+    "id": "sentence-023",
+    "tag": "authored-sentence",
+    "code": "jintianwanshangchishenme",
+    "expected": "今天晚上吃什么"
+  },
+  {
+    "id": "sentence-024",
+    "tag": "authored-sentence",
+    "code": "woyijingshoudaonidexiaoxi",
+    "expected": "我已经收到你的消息"
+  },
+  {
+    "id": "sentence-025",
+    "tag": "authored-sentence",
+    "code": "xianzaikeyikaishigongzuole",
+    "expected": "现在可以开始工作了"
+  },
+  {
+    "id": "sentence-026",
+    "tag": "authored-sentence",
+    "code": "xitongzhengzaigengxin",
+    "expected": "系统正在更新"
+  },
+  {
+    "id": "sentence-027",
+    "tag": "authored-sentence",
+    "code": "zhegefangfabijiaojiandan",
+    "expected": "这个方法比较简单"
+  },
+  {
+    "id": "sentence-028",
+    "tag": "authored-sentence",
+    "code": "qingbawenjianbaocunxialai",
+    "expected": "请把文件保存下来"
+  },
+  {
+    "id": "sentence-029",
+    "tag": "authored-sentence",
+    "code": "woxiangmaiyizhanghuochepiao",
+    "expected": "我想买一张火车票"
+  },
+  {
+    "id": "sentence-030",
+    "tag": "authored-sentence",
+    "code": "womenyiqiqutushuguan",
+    "expected": "我们一起去图书馆"
+  },
+  {
+    "id": "sentence-031",
+    "tag": "authored-sentence",
+    "code": "jintiantianqibucuo",
+    "expected": "今天天气不错"
+  },
+  {
+    "id": "sentence-032",
+    "tag": "authored-sentence",
+    "code": "woxihuanxuexizhongwen",
+    "expected": "我喜欢学习中文"
+  },
+  {
+    "id": "sentence-033",
+    "tag": "authored-sentence",
+    "code": "zhegehouxuanyinggaipaizaiqianmian",
+    "expected": "这个候选应该排在前面"
+  },
+  {
+    "id": "sentence-034",
+    "tag": "authored-sentence",
+    "code": "tademingzijiaoliming",
+    "expected": "他的名字叫李明"
+  },
+  {
+    "id": "sentence-035",
+    "tag": "authored-sentence",
+    "code": "xianshiyizuomeilidechengshi",
+    "expected": "西安是一座美丽的城市"
+  },
+  {
+    "id": "sentence-036",
+    "tag": "authored-sentence",
+    "code": "womenxuyaolianxiyinhanghangzhang",
+    "expected": "我们需要联系银行行长"
+  },
+  {
+    "id": "sentence-037",
+    "tag": "authored-sentence",
+    "code": "jisuanjikexueyujishu",
+    "expected": "计算机科学与技术"
+  },
+  {
+    "id": "sentence-038",
+    "tag": "authored-sentence",
+    "code": "zheshiyizhongziranyuyanchulifangfa",
+    "expected": "这是一种自然语言处理方法"
+  },
+  {
+    "id": "sentence-039",
+    "tag": "authored-sentence",
+    "code": "woxiangdingyijianfang",
+    "expected": "我想订一间房"
+  },
+  {
+    "id": "sentence-040",
+    "tag": "authored-sentence",
+    "code": "xiazhouyixiawuzailianxi",
+    "expected": "下周一下午再联系"
+  },
+  {
+    "id": "sentence-041",
+    "tag": "authored-sentence",
+    "code": "tazaiyinyuexueyuanxuexi",
+    "expected": "他在音乐学院学习"
+  },
+  {
+    "id": "sentence-042",
+    "tag": "authored-sentence",
+    "code": "kuailedexuexishenghuo",
+    "expected": "快乐的学习生活"
+  },
+  {
+    "id": "sentence-043",
+    "tag": "authored-sentence",
+    "code": "yinhanghangzhangzhengzaigongzuo",
+    "expected": "银行行长正在工作"
+  },
+  {
+    "id": "sentence-044",
+    "tag": "authored-sentence",
+    "code": "chongxinkaishijisuan",
+    "expected": "重新开始计算"
+  },
+  {
+    "id": "sentence-045",
+    "tag": "authored-sentence",
+    "code": "zhongliangdanweishiqianke",
+    "expected": "重量单位是千克"
+  },
+  {
+    "id": "sentence-046",
+    "tag": "authored-sentence",
+    "code": "qingquerendangqianshurudeneirong",
+    "expected": "请确认当前输入的内容"
+  },
+  {
+    "id": "sentence-047",
+    "tag": "authored-sentence",
+    "code": "nikeyibangwojianchayixiama",
+    "expected": "你可以帮我检查一下吗"
+  },
+  {
+    "id": "sentence-048",
+    "tag": "authored-sentence",
+    "code": "zhegegongnengyijingwancheng",
+    "expected": "这个功能已经完成"
+  },
+  {
+    "id": "sentence-049",
+    "tag": "authored-sentence",
+    "code": "womenyinggaibaochilianxi",
+    "expected": "我们应该保持联系"
+  },
+  {
+    "id": "sentence-050",
+    "tag": "authored-sentence",
+    "code": "qinggaosuwojutideshijian",
+    "expected": "请告诉我具体的时间"
+  }
+]

@@ -3,6 +3,7 @@ mod host_file;
 
 use std::path::Path;
 use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
+use yivacy_engine::{default_runtime_config, validate_octagram_file, DataRoot};
 use yivacy_rime_import::{import_rime_path, RimeImportReport};
 use yivacy_types::ErrorCode;
 use yivacy_user::LearningStore;
@@ -57,11 +58,146 @@ fn run(args: Vec<String>) -> i32 {
         _ => {
             if args.first().is_some_and(|value| value == "dict") {
                 run_dict_extended(&args)
+            } else if args.first().is_some_and(|value| value == "model") {
+                run_model_extended(&args)
             } else {
-                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> [--strict] | dict import-rime <path> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
+                eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> [--strict] | dict import-rime <path> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
                 2
             }
         }
+    }
+}
+
+fn run_model_extended(args: &[String]) -> i32 {
+    if args.get(1).map(String::as_str) != Some("import") {
+        eprintln!("unsupported model command");
+        return 2;
+    }
+    let Some(source) = args.get(2).map(Path::new) else {
+        eprintln!("model import requires a .gram source file");
+        return 2;
+    };
+    let mut data_dir = None;
+    let mut enable = false;
+    let mut index = 3;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--data-dir" if data_dir.is_none() => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("model import --data-dir requires an absolute path");
+                    return 2;
+                };
+                data_dir = Some(Path::new(value));
+                index += 2;
+            }
+            "--enable" if !enable => {
+                enable = true;
+                index += 1;
+            }
+            other => {
+                eprintln!("unsupported model import argument: {other}");
+                return 2;
+            }
+        }
+    }
+    let Some(data_dir) = data_dir else {
+        eprintln!("model import requires --data-dir <absolute>");
+        return 2;
+    };
+    let Ok(root) = DataRoot::from_path(data_dir) else {
+        eprintln!("model import requires an absolute data directory");
+        return 2;
+    };
+    if let Err(error) = validate_octagram_file(source) {
+        eprintln!(
+            "Octagram model validation failed for {} ({})",
+            source.display(),
+            error.code().as_u32()
+        );
+        return if error.code() == ErrorCode::Io { 4 } else { 3 };
+    }
+    if root.ensure_layout().is_err() {
+        eprintln!("model data directory could not be created");
+        return 4;
+    }
+
+    let mut config = if enable {
+        match root.read_runtime_config() {
+            Ok(Some(config)) => Some(config),
+            Ok(None) => match default_runtime_config() {
+                Ok(config) => Some(config),
+                Err(_) => {
+                    eprintln!("default runtime config could not be created");
+                    return 4;
+                }
+            },
+            Err(_) => {
+                eprintln!("runtime config could not be read");
+                return 4;
+            }
+        }
+    } else {
+        None
+    };
+    let next_generation = if let Some(config) = config.as_ref() {
+        match config.generation.checked_add(1) {
+            Some(generation) => Some(generation),
+            None => {
+                eprintln!("runtime config generation is exhausted");
+                return 4;
+            }
+        }
+    } else {
+        None
+    };
+
+    let id = match next_octagram_import_id(&root) {
+        Ok(id) => id,
+        Err(()) => {
+            eprintln!("no available imported Octagram model id");
+            return 4;
+        }
+    };
+    let name = source
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.trim().is_empty() && name.chars().count() <= 256)
+        .unwrap_or_else(|| "Octagram model".to_owned());
+    if root.stage_octagram_model(source, &id, &name).is_err() {
+        eprintln!("Octagram model could not be staged in the data directory");
+        return 4;
+    }
+    if let (Some(config), Some(generation)) = (config.as_mut(), next_generation) {
+        config.generation = generation;
+        config.octagram_model_id = Some(id.clone());
+        if root.write_runtime_config(config).is_err() {
+            eprintln!("Octagram model was staged, but runtime config could not be written");
+            return 4;
+        }
+    }
+    println!(
+        "imported Octagram model {name:?} as {id}{}",
+        if enable { " and enabled it" } else { "" }
+    );
+    0
+}
+
+fn next_octagram_import_id(root: &DataRoot) -> Result<String, ()> {
+    let entries = std::fs::read_dir(root.octagram_models_dir()).map_err(|_| ())?;
+    let used: std::collections::BTreeSet<_> = entries
+        .map(|entry| {
+            entry
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .map_err(|_| ())
+        })
+        .collect::<Result<_, _>>()?;
+    let mut serial = 1u64;
+    loop {
+        let id = format!("import-{serial}");
+        if !used.contains(&id) {
+            return Ok(id);
+        }
+        serial = serial.checked_add(1).ok_or(())?;
     }
 }
 
@@ -588,5 +724,122 @@ fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
         let _ = dll_path;
         eprintln!("TSF profile registration requires a Windows host");
         2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temporary_root(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "yivacy-cli-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock should be after epoch")
+                .as_nanos()
+        ))
+    }
+
+    fn valid_grammar_bytes() -> Vec<u8> {
+        let mut bytes = vec![0u8; 52];
+        const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+        bytes[..FORMAT.len()].copy_from_slice(FORMAT);
+        bytes[36..40].copy_from_slice(&2u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+        bytes[48..52].copy_from_slice(&1u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn model_import_stages_without_changing_existing_config_unless_enabled() {
+        let path = temporary_root("model-import");
+        std::fs::create_dir_all(&path).expect("test root should be created");
+        let source = path.join("user-grammar.gram");
+        std::fs::write(&source, valid_grammar_bytes()).expect("grammar should be written");
+        let data_dir = path.join("profile");
+        let root = DataRoot::from_path(&data_dir).expect("profile path is absolute");
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            0
+        );
+        assert_eq!(root.read_runtime_config().unwrap(), None);
+        assert_eq!(
+            std::fs::read(root.octagram_model("import-1").unwrap()).unwrap(),
+            valid_grammar_bytes()
+        );
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.octagram_model_metadata("import-1").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(metadata, serde_json::json!({"name": "user-grammar"}));
+
+        let mut existing = yivacy_engine::RuntimeConfig::default();
+        existing.generation = 12;
+        existing.dictionary_ids = vec!["my-dictionary".to_owned()];
+        existing.learning_enabled = false;
+        existing.log_level = "info".to_owned();
+        root.write_runtime_config(&existing).unwrap();
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            0
+        );
+        assert_eq!(root.read_runtime_config().unwrap(), Some(existing.clone()));
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+                "--enable".to_owned(),
+            ]),
+            0
+        );
+        let enabled = root.read_runtime_config().unwrap().unwrap();
+        assert_eq!(enabled.generation, 13);
+        assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-3"));
+        assert_eq!(enabled.dictionary_ids, existing.dictionary_ids);
+        assert_eq!(enabled.learning_enabled, existing.learning_enabled);
+        assert_eq!(enabled.log_level, existing.log_level);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn invalid_model_import_does_not_create_a_profile() {
+        let path = temporary_root("invalid-model-import");
+        std::fs::create_dir_all(&path).expect("test root should be created");
+        let source = path.join("invalid.gram");
+        std::fs::write(&source, b"not an Octagram model").expect("invalid model should be written");
+        let data_dir = path.join("profile");
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            3
+        );
+        assert!(!data_dir.exists());
+        let _ = std::fs::remove_dir_all(path);
     }
 }

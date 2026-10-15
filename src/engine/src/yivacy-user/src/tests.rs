@@ -44,6 +44,7 @@ fn event_with_path(tokens: &[(&str, &str)]) -> LearningEvent {
         .map(|(code, text)| LearningToken {
             code: (*code).to_owned(),
             text: (*text).to_owned(),
+            reading: Vec::new(),
         })
         .collect();
     event
@@ -97,6 +98,54 @@ fn accepted_commits_are_reloaded_from_sqlite() {
     );
     drop(store);
     remove_database(&path);
+}
+
+#[test]
+fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() {
+    let database_path = path("learned-reading");
+    let store = LearningStore::open(&database_path).expect("store should open");
+    let mut learned = event_with_path(&[("j", "甲"), ("y", "乙")]);
+    learned.code = "jy".to_owned();
+    learned.text = "甲乙".to_owned();
+    learned.token_path[0].reading = vec!["jia".to_owned()];
+    learned.token_path[1].reading = vec!["yi".to_owned()];
+    assert!(store.record(learned));
+    store.flush().expect("phrase should persist");
+
+    let snapshot = store.overlay().context_snapshot();
+    assert_eq!(snapshot.word_preference_q16("甲"), 4_096);
+    assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
+    assert_eq!(snapshot.phrase_bonus_q16("jy", "甲乙"), 0);
+    assert_eq!(snapshot.learned_words().len(), 1);
+    assert_eq!(snapshot.learned_words()[0].code, "jiayi");
+    assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
+    let bytes = store.export_json().expect("export should work");
+    let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export should parse");
+    assert_eq!(exported.format_version, 3);
+    assert_eq!(exported.entries[0].code, "jiayi");
+    assert_eq!(exported.entries[0].reading, ["jia", "yi"]);
+    drop(store);
+
+    let imported_path = path("learned-reading-import");
+    let imported = LearningStore::open(&imported_path).expect("target should open");
+    imported
+        .import_json(&bytes)
+        .expect("v3 export should import");
+    assert_eq!(
+        imported.overlay().context_snapshot().learned_words()[0].reading,
+        ["jia", "yi"]
+    );
+    drop(imported);
+    remove_database(&imported_path);
+
+    let reopened = LearningStore::open(&database_path).expect("store should reopen");
+    let snapshot = reopened.overlay().context_snapshot();
+    assert_eq!(snapshot.learned_words().len(), 1);
+    assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
+    assert_eq!(snapshot.learned_words()[0].text, "甲乙");
+    assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
+    drop(reopened);
+    remove_database(&database_path);
 }
 
 #[test]
@@ -218,7 +267,7 @@ fn runtime_sink_adapter_enqueues_without_store_lock_and_flushes() {
 }
 
 #[test]
-fn export_import_round_trip_is_v2_and_replaces_rows_transactionally() {
+fn export_import_round_trip_is_v3_and_replaces_rows_transactionally() {
     let source_path = path("export-source");
     let target_path = path("export-target");
     let source = LearningStore::open(&source_path).expect("source should open");
@@ -230,7 +279,7 @@ fn export_import_round_trip_is_v2_and_replaces_rows_transactionally() {
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
     assert_eq!(exported.format_version, USER_DATA_FORMAT_VERSION);
-    assert_eq!(exported.schema_version, 2);
+    assert_eq!(exported.schema_version, 3);
     assert_eq!(exported.entries.len(), 1);
     assert_eq!(exported.context_unigrams.len(), 2);
     assert_eq!(exported.context_bigrams.len(), 1);
@@ -365,7 +414,7 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 
     let empty_export = UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: 2,
+        schema_version: 3,
         event_sequence: 0,
         entries: Vec::new(),
         context_unigrams: Vec::new(),
@@ -385,10 +434,10 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
-fn database_schema_is_v2_and_other_versions_are_rejected() {
-    let database_path = path("schema-v2");
-    let unsupported_path = path("schema-v3");
-    let store = LearningStore::open(&database_path).expect("fresh v2 database should open");
+fn database_schema_is_v3_and_other_versions_are_rejected() {
+    let database_path = path("schema-v3");
+    let unsupported_path = path("schema-v4");
+    let store = LearningStore::open(&database_path).expect("fresh v3 database should open");
     drop(store);
     let connection =
         rusqlite::Connection::open(&database_path).expect("database should remain openable");
@@ -399,7 +448,7 @@ fn database_schema_is_v2_and_other_versions_are_rejected() {
             |row| row.get(0),
         )
         .expect("schema version should be queryable");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     drop(connection);
 
     {
@@ -408,7 +457,7 @@ fn database_schema_is_v2_and_other_versions_are_rejected() {
         connection
             .execute_batch(
                 "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
-                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 3);",
+                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 4);",
             )
             .expect("unsupported schema fixture should be created");
     }
@@ -420,4 +469,79 @@ fn database_schema_is_v2_and_other_versions_are_rejected() {
     );
     remove_database(&database_path);
     remove_database(&unsupported_path);
+}
+
+#[test]
+fn v2_database_and_export_are_rejected_without_migration() {
+    let database_path = path("schema-v2-unsupported");
+    {
+        let connection =
+            rusqlite::Connection::open(&database_path).expect("v2 database should be creatable");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
+                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 2);\
+                 CREATE TABLE user_entry (code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(code, text));\
+                 INSERT INTO user_entry(code, text, frequency, last_sequence, source) VALUES ('jy', '甲乙', 2, 4, 1);",
+            )
+            .expect("v2 database fixture should be inserted");
+    }
+    assert_eq!(
+        LearningStore::open(&database_path)
+            .err()
+            .map(|error| error.code()),
+        Some(yivacy_types::ErrorCode::UnsupportedPack)
+    );
+    let connection = rusqlite::Connection::open(&database_path)
+        .expect("rejected v2 database should remain intact");
+    let schema_version: i32 = connection
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("original schema version should remain");
+    let journal_mode: String = connection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .expect("original journal mode should remain");
+    let has_reading_column: bool = connection
+        .prepare("PRAGMA table_info(user_entry)")
+        .expect("legacy table should remain queryable")
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("legacy columns should be queryable")
+        .filter_map(Result::ok)
+        .any(|column| column == "reading_json");
+    assert_eq!(schema_version, 2);
+    assert_eq!(journal_mode, "delete");
+    assert!(!has_reading_column);
+    let saved_frequency: i64 = connection
+        .query_row(
+            "SELECT frequency FROM user_entry WHERE code = 'jy' AND text = '甲乙'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("legacy learning row should remain");
+    assert_eq!(saved_frequency, 2);
+    drop(connection);
+
+    let imported_path = path("v2-json-unsupported");
+    let imported = LearningStore::open(&imported_path).expect("current target store should open");
+    imported.record(event());
+    imported
+        .flush()
+        .expect("current learning row should persist");
+    let v2_json = r#"{
+      "format_version": 2,
+      "schema_version": 2,
+      "event_sequence": 0,
+      "entries": [],
+      "context_unigrams": [],
+      "context_bigrams": []
+    }"#
+    .as_bytes();
+    assert!(imported.import_json(v2_json).is_err());
+    assert_eq!(imported.overlay().frequency("shu", "数"), 1);
+    drop(imported);
+    remove_database(&database_path);
+    remove_database(&imported_path);
 }

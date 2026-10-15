@@ -3,6 +3,44 @@ use serde::Deserialize;
 use yivacy_engine::{Action, Candidate, CommitResult, KeyStroke, Segment, SnapshotStatus};
 use yivacy_tsf::{virtual_key, TsfKeyEvent};
 
+#[test]
+fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
+    use super::evaluation::{evaluate_engine, EvaluationCase};
+    use yivacy_engine::{DictionaryEntry, Engine, MemoryDictionary};
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("书", "shu", 10_000),
+        DictionaryEntry::new("树", "shu", 8_000),
+    ]))
+    .with_max_correction_edits(0);
+    let cases = [
+        EvaluationCase {
+            id: "preferred".into(),
+            code: "shu".into(),
+            expected: "书".into(),
+            tag: "homophone".into(),
+        },
+        EvaluationCase {
+            id: "missing".into(),
+            code: "shu".into(),
+            expected: "不存在".into(),
+            tag: "recall".into(),
+        },
+    ];
+    let report = evaluate_engine(&engine, &cases, false).unwrap();
+    assert_eq!(
+        (
+            report.total,
+            report.top1,
+            report.recalled,
+            report.correct_commits
+        ),
+        (2, 1, 1, 1)
+    );
+    let incremental = evaluate_engine(&engine, &cases[..1], true).unwrap();
+    assert_eq!(incremental.refresh_count, 3);
+    assert_eq!(incremental.results[0].expected_rank, Some(1));
+}
+
 fn key(ch: char) -> ScriptedAction {
     ScriptedAction {
         action: Action::Key(KeyStroke::text(ch)),

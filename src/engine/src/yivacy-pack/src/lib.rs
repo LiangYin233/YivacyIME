@@ -13,7 +13,7 @@ pub const FORMAT_VERSION: u16 = 1;
 const HEADER_SIZE: usize = 64;
 const SECTION_TABLE_ENTRY_SIZE: usize = 36;
 const SECTION_KIND_ENTRIES: u16 = 3;
-const SECTION_VERSION: u16 = 1;
+const SECTION_VERSION: u16 = 2;
 const SECTION_FLAG_REQUIRED: u32 = 1;
 const KNOWN_HEADER_FLAGS: u32 = 0;
 const MAGIC: &[u8; 4] = b"YVP1";
@@ -209,7 +209,13 @@ pub fn decode_with_manifest(
     let decoded_entries = decode_jsonl_entries(payload_text)?;
     let unique_key_count = decoded_entries
         .iter()
-        .map(|entry| (entry.code.as_str(), entry.text.as_str()))
+        .map(|entry| {
+            (
+                entry.code.as_str(),
+                entry.syllables.as_slice(),
+                entry.text.as_str(),
+            )
+        })
         .collect::<HashSet<_>>()
         .len();
     if decoded_entries.len() != entries.item_count

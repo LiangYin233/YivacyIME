@@ -9,6 +9,12 @@ fn main() {
 
 fn run() -> Result<(), (i32, String)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|argument| argument == "--evaluate")
+    {
+        return evaluate(&args);
+    }
     if args.len() != 2 || !matches!(args[0].as_str(), "--script" | "--tsf-script") {
         return Err((
             2,
@@ -36,5 +42,57 @@ fn run() -> Result<(), (i32, String)> {
     }
     .map_err(|_| (10, "harness could not serialize its report".to_owned()))?;
     println!("{json}");
+    Ok(())
+}
+
+fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
+    let usage = "usage: yivacy-harness --evaluate <cases.json> --pack <dictionary.yvp> [--gram <model.gram>] [--report <report.json>] [--incremental]";
+    let mut pack = None;
+    let mut gram = None;
+    let mut report_path = None;
+    let mut incremental = false;
+    let mut index = 2;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        if flag == "--incremental" {
+            incremental = true;
+            index += 1;
+            continue;
+        }
+        let value = args.get(index + 1).ok_or((2, usage.to_owned()))?;
+        match flag {
+            "--pack" => pack = Some(PathBuf::from(value)),
+            "--gram" => gram = Some(PathBuf::from(value)),
+            "--report" => report_path = Some(PathBuf::from(value)),
+            _ => return Err((2, usage.to_owned())),
+        }
+        index += 2;
+    }
+    let cases = args.get(1).ok_or((2, usage.to_owned()))?;
+    let pack = pack.ok_or((2, usage.to_owned()))?;
+    let report = yivacy_harness::evaluation::evaluate_file(
+        &pack,
+        gram.as_deref(),
+        std::path::Path::new(cases),
+        incremental,
+    )
+    .map_err(|error| (3, format!("evaluation failed: {error}")))?;
+    let json = serde_json::to_string_pretty(&report)
+        .map_err(|error| (10, format!("could not serialize evaluation: {error}")))?;
+    if let Some(path) = report_path {
+        std::fs::write(path, &json)
+            .map_err(|error| (10, format!("could not write report: {error}")))?;
+        println!(
+            "cases={} top1={} top3={} top5={} recalled={} refresh_p95_ms={:.3}",
+            report.total,
+            report.top1,
+            report.top3,
+            report.top5,
+            report.recalled,
+            report.refresh_p95_ms,
+        );
+    } else {
+        println!("{json}");
+    }
     Ok(())
 }

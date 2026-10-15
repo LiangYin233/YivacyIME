@@ -4,7 +4,9 @@ use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-use yivacy_pinyin::{contains_code_char, normalize_code_char, MAX_CODE_LENGTH};
+use yivacy_pinyin::{
+    canonicalize_code, contains_code_char, is_pinyin_syllable, normalize_code_char, MAX_CODE_LENGTH,
+};
 use yivacy_types::{ErrorCode, YivacyError};
 
 /// Severity of one build-time import diagnostic.
@@ -119,11 +121,11 @@ pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
         .count();
     Ok(RimeImportReport {
         manifest: RimeManifest {
-            format_version: 1,
+            format_version: 2,
             importer_version: env!("CARGO_PKG_VERSION").to_owned(),
             source_files: sources,
-            normalization_rules: "trim_fields;nfc_not_applied;lowercase_code".to_owned(),
-            dedupe_policy: "max".to_owned(),
+            normalization_rules: "trim_fields;nfc_not_applied;lowercase_code;preserve_explicit_syllable_boundaries;preserve_literal_code_kind".to_owned(),
+            dedupe_policy: "max_weight_by_pronunciation_and_text".to_owned(),
             entry_count: dictionary.candidate_count(),
             warning_count,
             error_count,
@@ -163,7 +165,7 @@ fn parse_rime_file(
     contents: &str,
     entries: &mut Vec<DictionaryEntry>,
     diagnostics: &mut Vec<ImportDiagnostic>,
-    seen: &mut BTreeSet<(String, String)>,
+    seen: &mut BTreeSet<(String, Vec<String>, String)>,
 ) {
     let file = path
         .file_name()
@@ -181,7 +183,7 @@ fn parse_rime_file(
             )
         })
         .unwrap_or_else(|| (contents.to_owned(), 1, lines.clone()));
-    let columns = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
+    let parsed_header = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
         Ok(value) => parse_rime_header(&value, &file, diagnostics),
         Err(_) => {
             diagnostics.push(ImportDiagnostic {
@@ -190,14 +192,15 @@ fn parse_rime_file(
                 severity: DiagnosticSeverity::Error,
                 message: "invalid_yaml_header".to_owned(),
             });
-            Some(vec![
-                "text".to_owned(),
-                "code".to_owned(),
-                "weight".to_owned(),
-            ])
+            Some((
+                vec!["text".to_owned(), "code".to_owned(), "weight".to_owned()],
+                false,
+            ))
         }
     };
-    let Some(columns) = columns else { return };
+    let Some((columns, literal_codes)) = parsed_header else {
+        return;
+    };
     let text_index = columns.iter().position(|column| column == "text");
     let code_index = columns.iter().position(|column| column == "code");
     let weight_index = columns.iter().position(|column| column == "weight");
@@ -229,11 +232,16 @@ fn parse_rime_file(
         }
         let text = fields[text_index.unwrap()].trim();
         let raw_code = fields[code_index.unwrap()].trim();
-        let code: String = raw_code
+        let normalized_raw_code: String = raw_code.chars().map(normalize_code_char).collect();
+        let has_explicit_boundaries = normalized_raw_code
             .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .map(normalize_code_char)
+            .any(|ch| ch.is_whitespace() || ch == '\'');
+        let raw_syllables: Vec<String> = normalized_raw_code
+            .split(|ch: char| ch.is_whitespace() || ch == '\'')
+            .filter(|syllable| !syllable.is_empty())
+            .map(canonicalize_code)
             .collect();
+        let code = raw_syllables.concat();
         if text.is_empty() || text.chars().count() > 256 {
             diagnostics.push(ImportDiagnostic {
                 file: file.clone(),
@@ -271,7 +279,29 @@ fn parse_rime_file(
             },
             None => 0,
         };
-        let key = (code.clone(), text.to_owned());
+        let authoritative_syllables = if literal_codes {
+            None
+        } else if has_explicit_boundaries {
+            (!raw_syllables.is_empty()
+                && raw_syllables
+                    .iter()
+                    .all(|syllable| is_pinyin_syllable(syllable)))
+            .then_some(raw_syllables)
+        } else {
+            is_pinyin_syllable(&code).then(|| vec![code.clone()])
+        };
+        let entry = if literal_codes {
+            DictionaryEntry::from_literal_code(text, code, weight)
+        } else if let Some(syllables) = authoritative_syllables {
+            DictionaryEntry::from_syllables(text, syllables, weight)
+        } else {
+            DictionaryEntry::new(text, code, weight)
+        };
+        let key = (
+            entry.code.clone(),
+            entry.syllables.clone(),
+            entry.text.clone(),
+        );
         if !seen.insert(key) {
             diagnostics.push(ImportDiagnostic {
                 file: file.clone(),
@@ -280,7 +310,7 @@ fn parse_rime_file(
                 message: "duplicate_merged_max".to_owned(),
             });
         }
-        entries.push(DictionaryEntry::new(text, code, weight));
+        entries.push(entry);
     }
 }
 
@@ -288,7 +318,7 @@ fn parse_rime_header(
     value: &serde_yaml::Value,
     file: &str,
     diagnostics: &mut Vec<ImportDiagnostic>,
-) -> Option<Vec<String>> {
+) -> Option<(Vec<String>, bool)> {
     let Some(mapping) = value.as_mapping() else {
         diagnostics.push(ImportDiagnostic {
             file: file.to_owned(),
@@ -304,6 +334,7 @@ fn parse_rime_header(
         "sort",
         "columns",
         "use_preset_vocabulary",
+        "yivacy_code_kind",
     ];
     for key in mapping.keys().filter_map(serde_yaml::Value::as_str) {
         if !allowed.contains(&key) {
@@ -373,7 +404,21 @@ fn parse_rime_header(
         });
         return None;
     }
-    Some(columns)
+    let literal_codes = match mapping.get(serde_yaml::Value::String("yivacy_code_kind".to_owned()))
+    {
+        None => false,
+        Some(value) if value.as_str() == Some("literal") => true,
+        Some(_) => {
+            diagnostics.push(ImportDiagnostic {
+                file: file.to_owned(),
+                line: 1,
+                severity: DiagnosticSeverity::Error,
+                message: "yivacy_code_kind_must_be_literal".to_owned(),
+            });
+            return None;
+        }
+    };
+    Some((columns, literal_codes))
 }
 
 fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
@@ -418,7 +463,7 @@ fn parse_rime_row(line: &str, columns: &[String]) -> Vec<String> {
     let mut fields = vec![String::new(); columns.len()];
     if text_index < code_index {
         fields[text_index] = values[0].to_owned();
-        fields[code_index] = values[1..].concat();
+        fields[code_index] = values[1..].join(" ");
     } else {
         fields[code_index] = values[0].to_owned();
         fields[text_index] = values[1..].join(" ");

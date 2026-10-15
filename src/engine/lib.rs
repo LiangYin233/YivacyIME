@@ -18,9 +18,9 @@ pub use yivacy_pack::load_file as load_dictionary_pack;
 pub use yivacy_runtime::{Engine, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateKind, CandidatePreference, CandidateQuotas, CandidateSource,
-    CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, KeyStroke, LearningEvent,
-    LearningSink, LearningToken, Modifiers, Segment, SegmentKind, Snapshot, SnapshotStatus,
-    YivacyError,
+    CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, KeyStroke, LearnedWord,
+    LearningEvent, LearningSink, LearningToken, Modifiers, Segment, SegmentKind, Snapshot,
+    SnapshotStatus, YivacyError,
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore};
 

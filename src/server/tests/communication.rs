@@ -109,6 +109,9 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     ));
     let root = yivacy_engine::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
+    // Start the settings transaction test from its persisted profile state.
+    root.write_runtime_config(&yivacy_engine::default_runtime_config().unwrap())
+        .unwrap();
     install_correction_pack(&root);
     let mut server = Server::start(&name, &path);
     let mut bridge = connect(&name);

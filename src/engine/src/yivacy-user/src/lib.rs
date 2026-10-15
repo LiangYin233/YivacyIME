@@ -13,11 +13,13 @@ use std::sync::mpsc::{self, Sender, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use yivacy_types::{CandidateSource, ContextScoreSnapshot, ErrorCode, LearningSink, YivacyError};
+use yivacy_types::{
+    CandidateSource, ContextScoreSnapshot, ErrorCode, LearnedWord, LearningSink, YivacyError,
+};
 pub use yivacy_types::{LearningEvent, LearningToken};
 
-const SCHEMA_VERSION: i32 = 2;
-pub const USER_DATA_FORMAT_VERSION: u16 = 2;
+const SCHEMA_VERSION: i32 = 3;
+pub const USER_DATA_FORMAT_VERSION: u16 = 3;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_IMPORTED_ENTRIES: usize = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
@@ -43,6 +45,8 @@ pub struct UserDataExport {
 pub struct UserDataEntry {
     pub code: String,
     pub text: String,
+    /// Canonical syllables of the selected token path, when known.
+    pub reading: Vec<String>,
     pub frequency: i64,
     pub last_sequence: i64,
     pub source: CandidateSource,
@@ -89,6 +93,7 @@ impl UserDataExport {
                 || entry.code.len() > 256
                 || entry.text.is_empty()
                 || entry.text.chars().count() > 256
+                || !valid_reading(&entry.reading)
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
             {
@@ -136,11 +141,12 @@ pub struct UserOverlay {
     context_bigrams: BTreeMap<(String, String), ContextCount>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct OverlayEntry {
     frequency: i64,
     last_sequence: i64,
     source: CandidateSource,
+    reading: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -155,6 +161,7 @@ impl Default for OverlayEntry {
             frequency: 0,
             last_sequence: 0,
             source: CandidateSource::Dictionary,
+            reading: Vec::new(),
         }
     }
 }
@@ -163,12 +170,6 @@ impl UserOverlay {
     pub fn increment(&mut self, event: &LearningEvent) {
         self.event_sequence = self.event_sequence.saturating_add(1);
         let sequence = self.event_sequence;
-        let key = (event.code.clone(), event.text.clone());
-        let count = self.counts.entry(key).or_default();
-        count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
-        count.last_sequence = sequence;
-        count.source = event.source;
-
         let tokens: Vec<_> = event
             .token_path
             .iter()
@@ -180,6 +181,15 @@ impl UserOverlay {
             })
             .take(32)
             .collect();
+        let reading = authoritative_reading(&tokens);
+        let code = learning_phrase_code(&event.code, &reading);
+        let count = self.counts.entry((code, event.text.clone())).or_default();
+        count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
+        count.last_sequence = sequence;
+        count.source = event.source;
+        if !reading.is_empty() {
+            count.reading = reading;
+        }
         for token in &tokens {
             increment_context_count(&mut self.context_unigrams, token.text.clone(), sequence);
         }
@@ -222,6 +232,7 @@ impl UserOverlay {
             .map(|((code, text), entry)| UserDataEntry {
                 code: code.clone(),
                 text: text.clone(),
+                reading: entry.reading.clone(),
                 frequency: entry.frequency,
                 last_sequence: entry.last_sequence,
                 source: entry.source,
@@ -275,11 +286,55 @@ impl UserOverlay {
             *outgoing.entry(previous.clone()).or_default() += next_counts.values().sum::<f64>();
         }
         let total_unigrams = unigram.values().sum();
+        let word_preference = self
+            .context_unigrams
+            .iter()
+            .map(|(word, count)| {
+                (
+                    word.clone(),
+                    preference_q16(event_weighted_count(
+                        count.frequency,
+                        count.last_sequence,
+                        self.event_sequence,
+                    )),
+                )
+            })
+            .collect();
+        let phrase_preference: BTreeMap<_, _> = self
+            .counts
+            .iter()
+            .map(|(key, entry)| {
+                (
+                    key.clone(),
+                    preference_q16(event_weighted_count(
+                        entry.frequency,
+                        entry.last_sequence,
+                        self.event_sequence,
+                    )),
+                )
+            })
+            .collect();
+        let learned_words = self
+            .counts
+            .iter()
+            .map(|((code, text), entry)| LearnedWord {
+                code: code.clone(),
+                text: text.clone(),
+                reading: entry.reading.clone(),
+                preference_q16: phrase_preference
+                    .get(&(code.clone(), text.clone()))
+                    .copied()
+                    .unwrap_or_default(),
+            })
+            .collect();
         UserContextSnapshot {
             unigram,
             bigram,
             outgoing,
             total_unigrams,
+            word_preference,
+            phrase_preference,
+            learned_words,
         }
     }
 
@@ -308,12 +363,53 @@ fn event_weighted_count(frequency: i64, last_sequence: i64, current_sequence: i6
     (frequency.max(0) as f64) * 2.0_f64.powf(-elapsed / LEARNING_HALF_LIFE_EVENTS as f64)
 }
 
+fn preference_q16(weighted_frequency: f64) -> i32 {
+    (weighted_frequency * 4_096.0)
+        .round()
+        .clamp(0.0, i32::MAX as f64) as i32
+}
+
+fn valid_reading(reading: &[String]) -> bool {
+    reading.len() <= 256
+        && reading.iter().map(String::len).sum::<usize>() <= 1_024
+        && reading
+            .iter()
+            .all(|syllable| !syllable.is_empty() && syllable.len() <= 64)
+}
+
+fn authoritative_reading(tokens: &[&LearningToken]) -> Vec<String> {
+    if tokens.is_empty() || tokens.iter().any(|token| token.reading.is_empty()) {
+        return Vec::new();
+    }
+    let reading: Vec<_> = tokens
+        .iter()
+        .flat_map(|token| token.reading.iter().cloned())
+        .collect();
+    if valid_reading(&reading) {
+        reading
+    } else {
+        Vec::new()
+    }
+}
+
+fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
+    let canonical_code = reading.concat();
+    if !canonical_code.is_empty() && canonical_code.len() <= 256 {
+        canonical_code
+    } else {
+        raw_code.to_owned()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct UserContextSnapshot {
     unigram: BTreeMap<String, f64>,
     bigram: BTreeMap<String, BTreeMap<String, f64>>,
     outgoing: BTreeMap<String, f64>,
     total_unigrams: f64,
+    word_preference: BTreeMap<String, i32>,
+    phrase_preference: BTreeMap<(String, String), i32>,
+    learned_words: Vec<LearnedWord>,
 }
 
 impl ContextScoreSnapshot for UserContextSnapshot {
@@ -340,6 +436,21 @@ impl ContextScoreSnapshot for UserContextSnapshot {
             return 0;
         }
         score.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+    }
+
+    fn word_preference_q16(&self, word: &str) -> i32 {
+        self.word_preference.get(word).copied().unwrap_or_default()
+    }
+
+    fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
+        self.phrase_preference
+            .get(&(code.to_owned(), text.to_owned()))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn learned_words(&self) -> &[LearnedWord] {
+        &self.learned_words
     }
 }
 
@@ -727,9 +838,6 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
         .busy_timeout(Duration::from_millis(100))
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     connection
-        .pragma_update(None, "journal_mode", "WAL")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    connection
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )
@@ -755,6 +863,9 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
         Some(SCHEMA_VERSION) => create_user_tables(&connection)?,
         Some(_) => return Err(YivacyError::new(ErrorCode::UnsupportedPack)),
     }
+    connection
+        .pragma_update(None, "journal_mode", "WAL")
+        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     Ok(connection)
 }
 
@@ -763,7 +874,8 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS user_entry (\
                code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
-               last_sequence INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(code, text)\
+               last_sequence INTEGER NOT NULL, source INTEGER NOT NULL,\
+               reading_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(code, text)\
              );\
              CREATE TABLE IF NOT EXISTS user_context_unigram (\
                word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL\
@@ -797,7 +909,7 @@ fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
     let mut statement = connection
         .prepare(
-            "SELECT code, text, frequency, last_sequence, source FROM user_entry ORDER BY code, text",
+            "SELECT code, text, frequency, last_sequence, source, reading_json FROM user_entry ORDER BY code, text",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
@@ -807,9 +919,13 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 2 => CandidateSource::Fallback,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
+            let reading_json = row.get::<_, String>(5)?;
+            let reading =
+                serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
             Ok(UserDataEntry {
                 code: row.get(0)?,
                 text: row.get(1)?,
+                reading,
                 frequency: row.get(2)?,
                 last_sequence: row.get(3)?,
                 source,
@@ -877,6 +993,7 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
                 last_sequence: entry.last_sequence,
                 source: entry.source,
+                reading: entry.reading.clone(),
             },
         );
     }
@@ -917,13 +1034,15 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     for entry in &export.entries {
         transaction
             .execute(
-                "INSERT INTO user_entry(code, text, frequency, last_sequence, source) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     entry.code,
                     entry.text,
                     entry.frequency,
                     entry.last_sequence,
                     source_value(entry.source),
+                    serde_json::to_string(&entry.reading)
+                        .map_err(|_| YivacyError::new(ErrorCode::Parse))?,
                 ],
             )
             .map_err(map_io)?;
@@ -989,22 +1108,6 @@ fn write_event(
 ) -> Result<(), YivacyError> {
     let source = source_value(event.source);
     let transaction = connection.transaction().map_err(map_io)?;
-    transaction
-        .execute(
-            "INSERT INTO user_entry(code, text, frequency, last_sequence, source) \
-             VALUES (?1, ?2, 1, ?3, ?4) \
-             ON CONFLICT(code, text) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?5), \
-               last_sequence = excluded.last_sequence, source = excluded.source",
-            params![
-                event.code,
-                event.text,
-                event_sequence,
-                source,
-                DEFAULT_COUNT_LIMIT
-            ],
-        )
-        .map_err(map_io)?;
     let tokens: Vec<_> = event
         .token_path
         .iter()
@@ -1016,6 +1119,29 @@ fn write_event(
         })
         .take(32)
         .collect();
+    let reading = authoritative_reading(&tokens);
+    let code = learning_phrase_code(&event.code, &reading);
+    let reading_json =
+        serde_json::to_string(&reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+    transaction
+        .execute(
+            "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) \
+             VALUES (?1, ?2, 1, ?3, ?4, ?5) \
+             ON CONFLICT(code, text) DO UPDATE SET \
+               frequency = MIN(frequency + 1, ?6), \
+               last_sequence = excluded.last_sequence, source = excluded.source, \
+               reading_json = CASE WHEN excluded.reading_json != '[]' \
+                                   THEN excluded.reading_json ELSE user_entry.reading_json END",
+            params![
+                code,
+                event.text,
+                event_sequence,
+                source,
+                reading_json,
+                DEFAULT_COUNT_LIMIT,
+            ],
+        )
+        .map_err(map_io)?;
     for token in &tokens {
         write_context_unigram(&transaction, &token.text, event_sequence)?;
     }

@@ -604,6 +604,7 @@ dependencies = [
  "windows",
  "yivacy-compile",
  "yivacy-dict",
+ "yivacy-engine",
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-pinyin",

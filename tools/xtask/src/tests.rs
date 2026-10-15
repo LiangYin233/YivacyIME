@@ -77,6 +77,36 @@ fn every_file_the_installer_requires_is_packaged() {
 }
 
 #[test]
+fn default_package_does_not_require_or_stage_external_grammar_models() {
+    let artifacts = super::packaged_artifacts("release");
+    assert!(artifacts
+        .iter()
+        .all(|artifact| !artifact.name.ends_with(".gram")));
+
+    let root = std::env::temp_dir().join(format!(
+        "yivacy-xtask-no-grammar-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let dictionary = root.join(super::DEFAULT_DICTIONARY_SOURCE_DIR);
+    std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
+    std::fs::write(
+        dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME),
+        b"dictionary fixture",
+    )
+    .expect("dictionary fixture should be written");
+    std::fs::write(
+        dictionary.join(super::DEFAULT_DICTIONARY_LICENSES_NAME),
+        b"license fixture",
+    )
+    .expect("license fixture should be written");
+
+    assert!(super::ensure_default_dictionary_payload(&root).is_ok());
+    assert!(!root.join("assets/models").exists());
+    std::fs::remove_dir_all(root).expect("temporary package fixture should be removed");
+}
+
+#[test]
 fn utc_timestamps_are_calendar_correct() {
     // Expected values cross-checked against .NET's
     // DateTimeOffset.FromUnixTimeSeconds.

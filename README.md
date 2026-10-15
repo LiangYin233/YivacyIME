@@ -6,7 +6,7 @@ Yivacy IME is a privacy-first, offline input engine. Its portable session/model 
 
 This workspace implements the portable core and its testable boundaries: stable value types and ABI version, built-in full-Pinyin input, an immutable in-memory dictionary, bounded multi-entry beam ranking, a thread-owned `Engine -> Session -> Snapshot` loop, a versioned local pack container, asynchronous SQLite learning with versioned import/export and decay, a JSON harness, TSF key/composition adaptation, and versioned engine and candidate channels.
 
-The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its entries payload is deterministic JSONL for fixture-scale development. A standalone tool under `tools/` imports the supported Rime YAML subset into YVP packs; the runtime reads only those packs. mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface; the full settings UI and the optional reranker remain release-stage work.
+The `.yvp` container follows a 64-byte fixed header and a 36-byte aligned section-table contract, with fixed-width little-endian lengths, CRC-32, and an optional source-manifest SHA-256. Its current entries payload is deterministic JSONL. Entries retain canonical syllables so `xian` and `xi an` remain distinct readings; literal shortcut codes are tagged separately. A standalone tool under `tools/` imports the supported Rime YAML subset into YVP packs; the runtime reads those packs. mmap validation, source-manifest verification, and rollback are implemented. The candidate window is a Tauri/WebView2 surface.
 
 On Windows the product runs as three parts with independent build and restart scopes: the engine server process (`yivacy-server.exe`, which links the engine library `yivacy-engine`), the TSF bridge DLL, and the candidate window. See [Three parts, three restart scopes](#three-parts-three-restart-scopes).
 
@@ -108,6 +108,30 @@ The portable golden harness runs without starting TSF. The CLI emits only succes
 cargo run --package yivacy-harness-cli -- --script tests/fixtures/basic.json
 ```
 
+Evaluate complete candidate matches and actual commits against the real dictionary:
+
+```powershell
+cargo run --release --locked --offline -p yivacy-harness-cli -- --evaluate tests/fixtures/decoder-sentences.json --pack assets/dictionary/yivacyime.yvp --report build/sentence-evaluation.json
+```
+
+The evaluation runs without an external language model by default. To compare a
+local Octagram model, add `--gram G:\path\to\model.gram`.
+
+Add `--incremental` to refresh after every input character and measure the typing path.
+Reports include Top-1/3/5, complete-match recall, commit accuracy, pack/index startup
+times, refresh latency percentiles, and per-case candidates. Reports contain the
+supplied test text and stay local. The authored fixture is a regression set. For
+separate corpus calibration and evaluation, `tools/dev/prepare-evaluation.py`
+extracts disjoint page-based splits from a local Chinese Wikipedia XML shard and
+records case hashes, source attribution, dependency versions, and label limits.
+Its pinyin labels are generated automatically; a supplied pre-trained model may
+have seen the original corpus.
+
+`tools/dev/stage-dictionary.py` stages the TextData Rime dictionaries, applies
+single-character reading priors from source frequency counts, and marks poetry
+initial codes as literal shortcuts. Import the staged files with
+`tools/dev/import-rime.ps1`; provenance and generated data belong under `build/`.
+
 On Windows, registration is a separate developer step. Open an elevated PowerShell because the TSF profile/category manager may require administrator access, then register the staged DLL's absolute path:
 
 ```powershell
@@ -155,6 +179,19 @@ artifacts/
 ```
 
 The package loads `yivacyime.yvp` beside the server as its default dictionary. Installed dictionaries are added on top of it, while an explicitly selected `--pack` remains an override. The verified pack and its `LICENSES` file live together in `assets/dictionary/`; packaging copies both into `artifacts/` and the installed runtime, and records their hashes in the package manifest.
+
+Octagram language models are optional local resources and are not included in
+the default package. New profiles start with no model selected. To import a
+local model and enable it, pass its path to the CLI or use the model controls in
+settings:
+
+```powershell
+.\artifacts\yivacy.exe model import G:\path\to\model.gram --data-dir C:\absolute\profile --enable
+```
+
+Current-composition selections contribute context to the remaining words.
+Committing the complete composition resets immediate context; learned word and
+phrase preferences remain in the local profile.
 
 Every package run also writes `install.ps1`, which is the script the folder is meant to be used through:
 

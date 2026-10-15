@@ -505,12 +505,65 @@ impl DataRoot {
         Ok(config)
     }
 
+    /// Stages an Octagram model and its discovery metadata under an `import-*`
+    /// id. Existing model files are reused and never overwritten.
+    pub fn stage_octagram_model(
+        &self,
+        source: &Path,
+        model_id: &str,
+        name: &str,
+    ) -> Result<(), DataError> {
+        if !model_id.starts_with("import-") || !validate_identifier(model_id) {
+            return Err(DataError::InvalidIdentifier);
+        }
+        if name.trim().is_empty() || name.chars().count() > 256 {
+            return Err(DataError::InvalidConfig);
+        }
+        if !source.is_file() {
+            return Err(DataError::Io);
+        }
+
+        std::fs::create_dir_all(self.octagram_models_dir()).map_err(|_| DataError::Io)?;
+        let model_path = self.octagram_model(model_id)?;
+        let copied_model = if model_path.exists() {
+            if !model_path.is_file() {
+                return Err(DataError::Io);
+            }
+            false
+        } else {
+            atomic_copy_if_absent(source, &model_path)?
+        };
+
+        let metadata_path = self.octagram_model_metadata(model_id)?;
+        if metadata_path.exists() {
+            if !metadata_path.is_file() {
+                if copied_model {
+                    let _ = std::fs::remove_file(model_path);
+                }
+                return Err(DataError::Io);
+            }
+        } else if let Err(error) =
+            atomic_write_json(&metadata_path, &OctagramModelMetadata { name })
+        {
+            if copied_model {
+                let _ = std::fs::remove_file(model_path);
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn checked_child(&self, parent: &Path, id: &str) -> Result<PathBuf, DataError> {
         if !validate_identifier(id) {
             return Err(DataError::InvalidIdentifier);
         }
         Ok(parent.join(id))
     }
+}
+
+#[derive(Serialize)]
+struct OctagramModelMetadata<'a> {
+    name: &'a str,
 }
 
 fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
@@ -599,11 +652,54 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DataErr
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| DataError::Parse)?;
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temporary = parent.join(format!(
-        ".{}.{}.tmp",
+        ".{}.{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
         sequence
     ));
     write_json_to_temporary(path, &temporary, &bytes)
+}
+
+fn atomic_copy_if_absent(source: &Path, target: &Path) -> Result<bool, DataError> {
+    let parent = target.parent().ok_or(DataError::InvalidPath)?;
+    std::fs::create_dir_all(parent).map_err(|_| DataError::Io)?;
+    let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let temporary = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        target.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id(),
+        sequence
+    ));
+    let mut source_file = std::fs::File::open(source).map_err(|_| DataError::Io)?;
+    let mut temporary_file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+    {
+        Ok(file) => file,
+        Err(_) => return Err(DataError::Io),
+    };
+    let copy_result = (|| -> Result<(), DataError> {
+        std::io::copy(&mut source_file, &mut temporary_file).map_err(|_| DataError::Io)?;
+        temporary_file.sync_all().map_err(|_| DataError::Io)?;
+        Ok(())
+    })();
+    drop(temporary_file);
+    if let Err(error) = copy_result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    match std::fs::rename(&temporary, target) {
+        Ok(()) => Ok(true),
+        Err(_) if target.is_file() => {
+            let _ = std::fs::remove_file(&temporary);
+            Ok(false)
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&temporary);
+            Err(DataError::Io)
+        }
+    }
 }
 
 fn write_json_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> Result<(), DataError> {

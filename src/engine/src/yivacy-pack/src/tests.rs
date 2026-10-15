@@ -90,6 +90,40 @@ fn encoded_pack_round_trips_and_rejects_corruption() {
 }
 
 #[test]
+fn entries_section_v1_is_rejected() {
+    let mut bytes = encode(&test_dictionary());
+    bytes[HEADER_SIZE + 2..HEADER_SIZE + 4].copy_from_slice(&1u16.to_le_bytes());
+    assert_eq!(
+        decode(&bytes).err().map(|error| error.code()),
+        Some(ErrorCode::UnsupportedPack)
+    );
+}
+
+#[test]
+fn entries_section_v2_keeps_two_readings_with_the_same_flat_code() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("先", ["xian"], 10),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
+    ]);
+    let bytes = encode(&dictionary);
+    assert_eq!(
+        u16::from_le_bytes(bytes[HEADER_SIZE + 2..HEADER_SIZE + 4].try_into().unwrap()),
+        2
+    );
+    let decoded = decode(&bytes).expect("v2 readings should decode");
+    assert_eq!(decoded, dictionary.entries().cloned().collect::<Vec<_>>());
+}
+
+#[test]
+fn entries_section_v2_round_trips_literal_codes_that_look_like_syllables() {
+    let dictionary =
+        MemoryDictionary::new([DictionaryEntry::from_literal_code("蛙声两岸", "wa", 9)]);
+    let decoded = decode(&encode(&dictionary)).expect("literal entry should decode");
+    assert_eq!(decoded, dictionary.entries().cloned().collect::<Vec<_>>());
+    assert!(decoded[0].syllables.is_empty());
+}
+
+#[test]
 fn unsupported_pack_versions_are_rejected() {
     for version in [2u16, 3] {
         let mut unsupported = encode(&test_dictionary());

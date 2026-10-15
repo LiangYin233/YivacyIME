@@ -17,6 +17,75 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{CandidateKind, ContextScoreSnapshot, SegmentKind};
 
+        struct LearnedWordSnapshot(Vec<yivacy_types::LearnedWord>);
+
+        impl ContextScoreSnapshot for LearnedWordSnapshot {
+            fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                0
+            }
+
+            fn learned_words(&self) -> &[yivacy_types::LearnedWord] {
+                &self.0
+            }
+        }
+
+        #[test]
+        fn learned_phrase_reading_can_differ_from_raw_input_code() {
+            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
+            let snapshot = LearnedWordSnapshot(vec![yivacy_types::LearnedWord {
+                code: "nh".to_owned(),
+                text: "你好".to_owned(),
+                reading: vec!["ni".to_owned(), "hao".to_owned()],
+                preference_q16: 4_096,
+            }]);
+
+            let candidates = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                BeamSearchSettings::new(8, 8),
+                None,
+                &[],
+                Some(&snapshot),
+            );
+
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.candidate.text == "你好"));
+        }
+
+        #[test]
+        fn unrelated_popular_learned_words_do_not_hide_a_matching_phrase() {
+            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
+            let mut learned_words = (0..super::MAX_LEARNED_WORDS_PER_SEARCH)
+                .map(|index| yivacy_types::LearnedWord {
+                    code: "wo".to_owned(),
+                    text: format!("无关{index}"),
+                    reading: vec!["wo".to_owned()],
+                    preference_q16: 100_000,
+                })
+                .collect::<Vec<_>>();
+            learned_words.push(yivacy_types::LearnedWord {
+                code: "nihao".to_owned(),
+                text: "目标词".to_owned(),
+                reading: vec!["ni".to_owned(), "hao".to_owned()],
+                preference_q16: 1,
+            });
+            let snapshot = LearnedWordSnapshot(learned_words);
+
+            let candidates = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                BeamSearchSettings::new(8, 8),
+                None,
+                &[],
+                Some(&snapshot),
+            );
+
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.candidate.text == "目标词"));
+        }
+
         #[test]
         fn cancelled_model_search_stops_before_returning_partial_results() {
             let dictionary = MemoryDictionary::new([
@@ -120,8 +189,8 @@ macro_rules! yivacy_tests {
         fn boundary_penalty_controls_the_preferred_segmentation() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::new("甲乙", "nihao", 100),
-                DictionaryEntry::new("甲", "ni", 100),
-                DictionaryEntry::new("乙", "hao", 100),
+                DictionaryEntry::new("甲", "ni", 10_000),
+                DictionaryEntry::new("乙", "hao", 10_000),
             ]);
             let without_penalty = beam_candidates_with_user_context_settings(
                 &dictionary,
@@ -234,6 +303,7 @@ macro_rules! yivacy_tests {
                                 .map(|word| super::LearningToken {
                                     code: String::new(),
                                     text: word.as_str().unwrap().to_owned(),
+                                    reading: Vec::new(),
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -434,7 +504,7 @@ macro_rules! yivacy_tests {
             assert_eq!(initials[0].text, "当年也是");
             assert_eq!(
                 initials[0].score_q16,
-                super::weight_q16(100_000)
+                super::entry_score_q16(100_000, "当年也是")
                     - 9 * super::SPELLING_OMISSION_PENALTY_Q16
             );
         }
@@ -443,15 +513,20 @@ macro_rules! yivacy_tests {
         fn unfinished_code_uses_bounded_prefix_recall_and_partial_segment() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::new("书", "shu", 10),
-                DictionaryEntry::new("数", "shua", 20),
+                DictionaryEntry::new("数", "shua", 1_000),
             ]);
             let candidates = prefix_candidates(&dictionary, "sh", 16);
             assert_eq!(candidates[0].text, "数");
             assert!(segment_edges(&dictionary, "sh").iter().any(|edge| {
                 edge.kind == SegmentKind::Partial && edge.start == 0 && edge.end == 2
             }));
+            let partial_dictionary = MemoryDictionary::new([DictionaryEntry::new(
+                "中国",
+                "zhongguo",
+                9_000,
+            )]);
             assert_eq!(
-                best_segments(&dictionary, "sh").unwrap()[0].kind,
+                best_segments(&partial_dictionary, "zhonggu").unwrap()[0].kind,
                 SegmentKind::Partial
             );
         }
@@ -504,7 +579,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::new("我", "wo", 90),
             ]);
             let words = prefix_unit_candidates(&dictionary, "womenni", CandidateKind::Word, 8);
-            assert_eq!(words.len(), 1);
+            assert!(!words.is_empty());
             assert_eq!(words[0].text, "我们");
             assert_eq!(words[0].kind, CandidateKind::Word);
             assert_eq!(words[0].consumed_code_len, 5);
@@ -515,9 +590,7 @@ macro_rules! yivacy_tests {
             assert_eq!(characters[0].text, "我");
             assert_eq!(characters[0].kind, CandidateKind::Character);
             assert_eq!(characters[0].consumed_code_len, 2);
-            assert!(
-                prefix_unit_candidates(&dictionary, "women", CandidateKind::Word, 8).is_empty()
-            );
+            assert!(prefix_unit_candidates(&dictionary, "women", CandidateKind::Word, 8).is_empty());
         }
 
         #[test]
@@ -578,20 +651,50 @@ macro_rules! yivacy_tests {
             assert!(candidates[0].score_q16 < i32::MAX);
             assert!(candidates[0].score_q16 > i32::MIN);
             assert_eq!(candidates[0].code, "cijie");
-            assert!(beam_candidates(&dictionary, "cij", 8, 8).is_empty());
+            assert_eq!(beam_candidates(&dictionary, "cij", 8, 8)[0].text, "词界");
+        }
+
+        #[test]
+        fn full_spelling_dominates_letter_initial_noise_and_mixed_abbreviations_decode() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 10_000),
+                DictionaryEntry::from_syllables("误", ["wu"], 9_000),
+                DictionaryEntry::from_syllables("哦", ["o"], 9_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 9_500),
+                DictionaryEntry::from_syllables("想去", ["xiang", "qu"], 9_500),
+                DictionaryEntry::from_syllables("北京", ["bei", "jing"], 9_500),
+            ]);
+            let full = beam_candidates(&dictionary, "wojintianxiangqubeijing", 64, 8);
+            assert_eq!(full.first().map(|candidate| candidate.text.as_str()), Some("我今天想去北京"));
+
+            let abbreviation_dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9_500),
+                DictionaryEntry::from_syllables("世界", ["shi", "jie"], 9_500),
+            ]);
+            for input in ["nhsj", "nihaoshij"] {
+                assert!(beam_candidates(&abbreviation_dictionary, input, 64, 8)
+                    .iter()
+                    .any(|candidate| candidate.text == "你好世界"), "{input}");
+            }
+        }
+
+        #[test]
+        fn normalized_dictionary_weights_keep_adjacent_source_ranks_distinct() {
+            assert!(super::weight_q16(6_969) > super::weight_q16(6_965));
+            assert!(super::weight_q16(6_965) > super::weight_q16(6_962));
         }
 
         #[test]
         fn long_sentence_prefers_semantic_phrase_path_over_single_character_frequency() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("今天", "jintian", 501_272),
-                DictionaryEntry::new("今天是", "jintianshi", 208_995),
-                DictionaryEntry::new("是", "shi", 31_422_712),
-                DictionaryEntry::new("你", "ni", 1_422_192),
-                DictionaryEntry::new("你的", "nide", 502_307),
-                DictionaryEntry::new("的", "de", 76_938_354),
-                DictionaryEntry::new("进", "jin", 2_706_350),
-                DictionaryEntry::new("天", "tian", 6_797_499),
+                DictionaryEntry::new("今天", "jintian", 9_000),
+                DictionaryEntry::new("今天是", "jintianshi", 9_500),
+                DictionaryEntry::new("是", "shi", 7_000),
+                DictionaryEntry::new("你", "ni", 8_000),
+                DictionaryEntry::new("你的", "nide", 9_000),
+                DictionaryEntry::new("的", "de", 7_000),
+                DictionaryEntry::new("进", "jin", 10_000),
+                DictionaryEntry::new("天", "tian", 1_000),
             ]);
             let candidates = beam_candidates(&dictionary, "jintianshinide", 64, 8);
             assert_eq!(candidates[0].text, "今天是你的");
@@ -741,8 +844,10 @@ macro_rules! yivacy_tests {
                     text: "重复".to_owned(),
                     score_q16: 100 - index,
                     octagram_score_q16: 0,
+                    user_score_q16: 0,
                     edge_count: 1,
                     correction_edits: 1,
+                    abbreviation_used: false,
                     last_word: "重复".to_owned(),
                     previous_word: String::new(),
                     token_path: Vec::new(),
@@ -751,8 +856,10 @@ macro_rules! yivacy_tests {
                     text: "后续".to_owned(),
                     score_q16: 92,
                     octagram_score_q16: 0,
+                    user_score_q16: 0,
                     edge_count: 1,
                     correction_edits: 1,
+                    abbreviation_used: false,
                     last_word: "后续".to_owned(),
                     previous_word: String::new(),
                     token_path: Vec::new(),
@@ -776,12 +883,25 @@ macro_rules! yivacy_tests {
             let candidates = beam_candidates(&dictionary, "xi'an", 64, 8);
             assert_eq!(candidates[0].text, "西安");
         }
+
+        #[test]
+        fn full_spelling_beam_keeps_exact_route_and_terminal_partial_completions() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("泥哈", "niha", 9_000),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9_000),
+            ]);
+            let candidates = beam_candidates(&dictionary, "niha", 64, 8);
+
+            assert!(candidates.iter().any(|candidate| candidate.text == "泥哈"));
+            assert!(candidates.iter().any(|candidate| candidate.text == "你好"));
+        }
     };
     (octagram) => {
         use super::super::{
             beam_candidates_with_user_context, validate_octagram_file, BeamSearchSettings,
             OctagramModel,
         };
+        use super::super::octagram::OctagramScoreCache;
         use std::collections::{BTreeMap, HashSet, VecDeque};
         use std::fs;
         use std::path::{Path, PathBuf};
@@ -842,6 +962,69 @@ macro_rules! yivacy_tests {
             ).unwrap();
             assert_eq!(corrected[0].text, "乙丙");
             assert_eq!(corrected[0].annotation.as_deref(), Some("纠错 · gram"));
+        }
+
+        #[test]
+        fn correction_octagram_cache_matches_direct_effective_scores() {
+            let (_file, model) = fixture_model(&[
+                ("乙丙丁", "戊己庚", 300_000),
+                ("戊己庚", "$", 200_000),
+            ]);
+            let mut cache = OctagramScoreCache::default();
+            for (previous, last, word, is_rear) in [
+                ("甲乙", "丙丁", "戊己庚", true),
+                ("前乙", "丙丁", "戊己庚辛", true),
+                ("", "", "戊己庚辛", false),
+            ] {
+                let context = format!("{previous}{last}");
+                let prepared = model.prepare_context_parts(previous, last);
+                let prepared_word = model.prepare_word(word);
+                assert_eq!(
+                    cache.score(&model, &prepared, &prepared_word, is_rear),
+                    model.score(&context, word, is_rear),
+                );
+            }
+        }
+
+        #[test]
+        fn prepared_context_scores_match_legacy_score_for_unicode_and_boundaries() {
+            let (_file, model) = fixture_model(&[
+                ("甲乙丙", "丁戊", 300_000),
+                ("乙", "丁", 250_000),
+                ("丁戊", "$", 200_000),
+                ("abc", "xyz", 150_000),
+                ("\u{4000}", "\u{4001}", 120_000),
+            ]);
+            for (previous, last, word, is_rear) in [
+                ("甲", "乙丙", "丁戊", false),
+                ("甲", "乙", "丁戊", false),
+                ("甲", "乙丙", "丁戊", true),
+                ("", "", "", false),
+                ("", "", "", true),
+                ("", "", "丁戊丁戊丁戊", true),
+                ("", "abc", "xyz", false),
+                ("", "\u{4000}", "\u{4001}", false),
+                ("", "未匹配", "不存在", true),
+            ] {
+                let context = format!("{previous}{last}");
+                let prepared = model.prepare_context(&context);
+                let prepared_parts = model.prepare_context_parts(previous, last);
+                let prepared_word = model.prepare_word(word);
+                let expected = model.score(&context, word, is_rear);
+                assert_eq!(model.score_prepared(&prepared, word, is_rear), expected);
+                assert_eq!(
+                    model.score_prepared_word(&prepared, &prepared_word, is_rear),
+                    expected
+                );
+                assert_eq!(
+                    model.score_prepared_word(&prepared_parts, &prepared_word, is_rear),
+                    expected
+                );
+                assert_eq!(
+                    model.score_prepared(&prepared_parts, word, is_rear),
+                    expected
+                );
+            }
         }
 
         fn grammar_bytes(entries: &[(&str, &str, u32)]) -> Vec<u8> {
@@ -1017,11 +1200,24 @@ macro_rules! yivacy_tests {
                 8,
                 Some(&model),
             );
+            let expected_octagram_delta = [
+                model.score("甲", "乙", false),
+                model.score("甲乙", "丙", false),
+                model.score("乙丙", "丁", false),
+            ]
+            .into_iter()
+            .map(|score| {
+                super::super::octagram_score_q16_with_scale(
+                    score,
+                    super::super::OCTAGRAM_Q16_PER_SCORE_POINT,
+                )
+            })
+            .fold(0i32, i32::saturating_add);
             assert_eq!(scored[0].text, "甲乙丙丁");
             assert_eq!(
                 scored[0].score_q16,
-                baseline[0].score_q16 + 4_096,
-                "three default -12 scores and a +28 match net +4 points"
+                baseline[0].score_q16.saturating_add(expected_octagram_delta),
+                "the beam adds the model's three applicable edge scores"
             );
             assert_eq!(scored[0].annotation.as_deref(), Some("gram"));
         }

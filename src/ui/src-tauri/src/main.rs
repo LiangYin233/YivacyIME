@@ -50,14 +50,14 @@ fn configure_settings_backdrop(window: &WebviewWindow) {
 
 #[cfg(windows)]
 fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
-    };
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 
     let hwnd = match window.hwnd() {
         Ok(hwnd) => hwnd,
         Err(error) => {
-            ui_debug(&format!("candidate DWM transitions could not be disabled: {error}"));
+            ui_debug(&format!(
+                "candidate DWM transitions could not be disabled: {error}"
+            ));
             return;
         }
     };
@@ -71,7 +71,9 @@ fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
         )
     };
     if let Err(error) = result {
-        ui_debug(&format!("candidate DWM transitions could not be disabled: {error}"));
+        ui_debug(&format!(
+            "candidate DWM transitions could not be disabled: {error}"
+        ));
     } else {
         ui_debug("candidate DWM transitions disabled");
     }
@@ -83,9 +85,7 @@ fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
 
-    let name: Vec<u16> = "Local\\YivacyIME-UI\0"
-        .encode_utf16()
-        .collect();
+    let name: Vec<u16> = "Local\\YivacyIME-UI\0".encode_utf16().collect();
     let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
     if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
@@ -127,7 +127,7 @@ fn ui_debug(message: &str) {
 }
 use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
 use yivacy_data::{
-    default_runtime_config, CandidatePreference, DataRoot, MAX_DICTIONARY_IDS,
+    default_runtime_config, CandidatePreference, DataError, DataRoot, MAX_DICTIONARY_IDS,
     RUNTIME_CONFIG_VERSION,
 };
 use yivacy_ipc::engine::{
@@ -275,16 +275,15 @@ impl SettingsStateStore {
     }
 
     fn reset_key_mappings(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
-        let defaults = default_runtime_config()
-            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        let defaults =
+            default_runtime_config().map_err(|_| UiError::new("runtime_config_read_failed"))?;
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
         let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
         let current = state.get_or_insert_with(default_settings);
         let mut next = current.clone();
-        let mut config = root
-            .read_or_create_runtime_config()
+        let mut config = read_or_create_runtime_config(root)
             .map_err(|_| UiError::new("runtime_config_read_failed"))?;
         config.generation = config
             .generation
@@ -311,14 +310,13 @@ impl SettingsStateStore {
 fn default_settings() -> SettingsState {
     let root = default_data_root();
     let _ = root.ensure_layout();
-    let config = root
-        .read_or_create_runtime_config()
+    let config = read_or_create_runtime_config(&root)
         .ok()
         .unwrap_or_default();
     let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
     let octagram_models = discover_octagram_models(&root, config.octagram_model_id.as_deref());
-    let key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
-        .unwrap_or_else(|_| "[]".to_owned());
+    let key_mapping_json =
+        serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
         learning_enabled: config.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
@@ -338,6 +336,10 @@ fn default_settings() -> SettingsState {
 fn default_data_root() -> DataRoot {
     DataRoot::from_path(host_data::default_data_dir())
         .expect("the host data directory should be absolute")
+}
+
+fn read_or_create_runtime_config(root: &DataRoot) -> Result<StoredRuntimeConfig, DataError> {
+    root.read_or_create_runtime_config()
 }
 
 fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Vec<DictionaryItem> {
@@ -678,8 +680,7 @@ fn restart_engine(
         Err(error) if error.code == "engine_unavailable" => None,
         Err(error) => return Err(error),
     };
-    let existing = root
-        .read_or_create_runtime_config()
+    let existing = read_or_create_runtime_config(&root)
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     let generation = engine_status
         .as_ref()
@@ -821,11 +822,19 @@ fn candidate_fallback_anchor(
 ) -> ScreenRect {
     let (x, y) = cursor.unwrap_or_else(|| {
         (
-            work_area.left.saturating_add((work_area.width() / 2) as i32),
-            work_area.top.saturating_add((work_area.height() / 2) as i32),
+            work_area
+                .left
+                .saturating_add((work_area.width() / 2) as i32),
+            work_area
+                .top
+                .saturating_add((work_area.height() / 2) as i32),
         )
     });
-    let y = if cursor.is_some() { y.saturating_add(20) } else { y };
+    let y = if cursor.is_some() {
+        y.saturating_add(20)
+    } else {
+        y
+    };
     ScreenRect {
         left: x,
         top: y,
@@ -909,10 +918,7 @@ fn candidate_display(
     let effective_anchor = if candidate_anchor_is_valid(anchor) && anchor_monitor_is_valid {
         anchor
     } else {
-        candidate_fallback_anchor(
-            cursor.filter(|_| cursor_monitor_is_valid),
-            work_area,
-        )
+        candidate_fallback_anchor(cursor.filter(|_| cursor_monitor_is_valid), work_area)
     };
     let scale_factor = monitor.scale_factor();
     Ok(CandidateDisplay {
@@ -946,8 +952,7 @@ fn candidate_window_position(
     let width = size.width.min(work_area.width()).max(1);
     let height = size.height.min(work_area.height()).max(1);
     let x_padding = (f64::from(CANDIDATE_SHADOW_PADDING_X_PX) * scale_factor).round() as i64;
-    let top_padding =
-        (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale_factor).round() as i64;
+    let top_padding = (f64::from(CANDIDATE_SHADOW_PADDING_TOP_PX) * scale_factor).round() as i64;
     let bottom_padding =
         (f64::from(CANDIDATE_SHADOW_PADDING_BOTTOM_PX) * scale_factor).round() as i64;
     let area_left = i64::from(work_area.left);
@@ -1164,8 +1169,7 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
     {
         Some(existing) => existing,
-        None => root
-            .read_or_create_runtime_config()
+        None => read_or_create_runtime_config(root)
             .map_err(|_| UiError::new("runtime_config_write_failed"))?,
     };
     let generation = existing
@@ -1205,8 +1209,7 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
 }
 
 fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
-    let config = root
-        .read_or_create_runtime_config()
+    let config = read_or_create_runtime_config(root)
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     serde_json::to_string_pretty(&config.key_mappings)
         .map_err(|_| UiError::new("runtime_config_read_failed"))
@@ -1409,8 +1412,7 @@ fn import_octagram_model_from_path(
     let original_state = settings_state.get_or_insert_with(default_settings).clone();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
+    let mut runtime_config = read_or_create_runtime_config(root)
         .map_err(|_| UiError::new("octagram_config_read_failed"))?;
 
     let mut serial = 1u64;
@@ -1563,8 +1565,7 @@ fn remove_octagram_model_paused(
     let target = root
         .octagram_model(id)
         .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
+    let mut runtime_config = read_or_create_runtime_config(root)
         .map_err(|_| UiError::new("octagram_config_read_failed"))?;
     let original_config = runtime_config.clone();
     if runtime_config.octagram_model_id.as_deref() == Some(id) {
@@ -1648,8 +1649,7 @@ fn import_dictionary_from_path(
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
 
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
+    let mut runtime_config = read_or_create_runtime_config(root)
         .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
     if runtime_config.dictionary_ids.len() >= MAX_DICTIONARY_IDS {
         return Err(UiError::new("dictionary_limit_reached"));
@@ -1741,8 +1741,7 @@ fn remove_dictionary(
     let target = root
         .dictionary_pack(id)
         .map_err(|_| UiError::new("invalid_dictionary_id"))?;
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
+    let mut runtime_config = read_or_create_runtime_config(root)
         .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
     let original_config = runtime_config.clone();
     runtime_config
@@ -1860,7 +1859,9 @@ fn get_candidate_snapshot(
         .map_err(|_| UiError::new("state_lock"))
 }
 
-fn current_candidate_snapshot(state: &CandidateState) -> Result<Option<CandidateSnapshot>, UiError> {
+fn current_candidate_snapshot(
+    state: &CandidateState,
+) -> Result<Option<CandidateSnapshot>, UiError> {
     let routing = state
         .routing
         .lock()
@@ -1898,8 +1899,7 @@ fn candidate_content_size(
     let display = candidate_display(&window, snapshot.anchor)?;
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
-    show_candidate_window(&state, &window)
-        .map_err(|_| UiError::new("candidate_show_failed"))?;
+    show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
     Ok(true)
 }
 
@@ -2007,7 +2007,9 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                         });
                     match result {
                         Ok(Some(snapshot)) => {
-                            if let Err(error) = render_candidate_snapshot(&target, &current, &snapshot) {
+                            if let Err(error) =
+                                render_candidate_snapshot(&target, &current, &snapshot)
+                            {
                                 ui_debug(&format!("snapshot apply failed {}", error.code));
                             }
                         }
@@ -2100,7 +2102,9 @@ fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateState) {
             }
             if let Some(window) = main_app.get_webview_window("candidate") {
                 if let Err(error) = set_candidate_window_visible(&window, false) {
-                    ui_debug(&format!("candidate window hide failed after fade-out: {error}"));
+                    ui_debug(&format!(
+                        "candidate window hide failed after fade-out: {error}"
+                    ));
                 }
             }
         });

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::LazyLock;
 
 use yivacy_rules::{
+    decoder::{PARTIAL_PREFIX_PENALTY_Q16, SPELLING_OMISSION_PENALTY_Q16},
     pinyin::{AbbreviationRule, UvAliasRule},
     ENGINE_RULES,
 };
@@ -17,17 +18,36 @@ pub fn is_erased_spelling(spelling: &str) -> bool {
     ENGINE_RULES.pinyin.erased_spellings.contains(&spelling)
 }
 
-/// One legal syllable or apostrophe-boundary edge in a pinyin input graph.
+/// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PinyinGraphEdge {
     /// Inclusive input offset in Unicode scalar values.
     pub start: usize,
     /// Exclusive input offset in Unicode scalar values.
     pub end: usize,
-    /// Canonical dictionary spelling; `None` marks a hard apostrophe boundary.
+    /// Canonical target syllable; `None` marks a hard apostrophe boundary.
     pub syllable: Option<String>,
     /// Number of spelling corrections used to produce this syllable.
     pub correction_edits: u8,
+    /// Omitted abbreviation letters and terminal-partial surcharge in Q16 units.
+    pub match_penalty: i32,
+    /// True only for a strict syllable prefix at the end of the input.
+    pub is_partial: bool,
+}
+
+/// One match of a supplied syllable sequence against a pinyin graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PinyinGraphMatch {
+    /// Inclusive input offset in Unicode scalar values.
+    pub start: usize,
+    /// Exclusive input offset in Unicode scalar values.
+    pub end: usize,
+    /// Number of spelling corrections used by the match.
+    pub correction_edits: u8,
+    /// Omitted abbreviation letters and terminal-partial surcharge in Q16 units.
+    pub match_penalty: i32,
+    /// True when the final reading syllable was matched by a strict prefix.
+    pub is_partial: bool,
 }
 
 /// All legal bounded pinyin paths through one input string.
@@ -35,6 +55,7 @@ pub struct PinyinGraphEdge {
 pub struct PinyinGraph {
     input_len: usize,
     edges_by_start: Vec<Vec<PinyinGraphEdge>>,
+    abbreviation_edges_by_start: Vec<Vec<PinyinGraphEdge>>,
 }
 
 impl PinyinGraph {
@@ -42,10 +63,12 @@ impl PinyinGraph {
     pub fn new(code: &str, max_correction_edits: u8) -> Self {
         let chars: Vec<char> = code.chars().collect();
         let mut edges_by_start = vec![Vec::new(); chars.len() + 1];
+        let mut abbreviation_edges_by_start = vec![Vec::new(); chars.len() + 1];
         if max_correction_edits > ENGINE_RULES.pinyin.max_correction_edits {
             return Self {
                 input_len: chars.len(),
                 edges_by_start,
+                abbreviation_edges_by_start,
             };
         }
 
@@ -56,6 +79,8 @@ impl PinyinGraph {
                     end: start + 1,
                     syllable: None,
                     correction_edits: 0,
+                    match_penalty: 0,
+                    is_partial: false,
                 });
                 continue;
             }
@@ -71,15 +96,49 @@ impl PinyinGraph {
                 typed.push(chars[end]);
                 end += 1;
                 let variants = build_syllable_variants(&typed, max_correction_edits);
-                for (syllable, correction_edits) in variants {
-                    let syllable = canonicalize_code(&syllable);
-                    if PINYIN_SYLLABLES.contains(syllable.as_str()) {
+                for (variant, correction_edits) in variants {
+                    let variant = canonicalize_code(&variant);
+                    if PINYIN_SYLLABLES.contains(variant.as_str()) {
                         edges_by_start[start].push(PinyinGraphEdge {
                             start,
                             end,
-                            syllable: Some(syllable),
+                            syllable: Some(variant.clone()),
                             correction_edits,
+                            match_penalty: 0,
+                            is_partial: false,
                         });
+                    }
+
+                    if let Some(targets) = PINYIN_ABBREVIATIONS.get(&variant) {
+                        for target in targets {
+                            abbreviation_edges_by_start[start].push(PinyinGraphEdge {
+                                start,
+                                end,
+                                syllable: Some(target.clone()),
+                                correction_edits,
+                                match_penalty: (target.len().saturating_sub(variant.len()) as i32)
+                                    .saturating_mul(SPELLING_OMISSION_PENALTY_Q16),
+                                is_partial: false,
+                            });
+                        }
+                    }
+
+                    if end == chars.len() {
+                        if let Some(targets) = PINYIN_STRICT_PREFIXES.get(&variant) {
+                            for target in targets {
+                                edges_by_start[start].push(PinyinGraphEdge {
+                                    start,
+                                    end,
+                                    syllable: Some(target.clone()),
+                                    correction_edits,
+                                    match_penalty: (target.len().saturating_sub(variant.len())
+                                        as i32)
+                                        .saturating_mul(SPELLING_OMISSION_PENALTY_Q16)
+                                        .saturating_add(PARTIAL_PREFIX_PENALTY_Q16),
+                                    is_partial: true,
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -89,6 +148,18 @@ impl PinyinGraph {
                 left.end
                     .cmp(&right.end)
                     .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+                    .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+                    .then_with(|| left.is_partial.cmp(&right.is_partial))
+                    .then_with(|| left.syllable.cmp(&right.syllable))
+            });
+            edges.dedup();
+        }
+        for edges in &mut abbreviation_edges_by_start {
+            edges.sort_by(|left, right| {
+                left.end
+                    .cmp(&right.end)
+                    .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+                    .then_with(|| left.match_penalty.cmp(&right.match_penalty))
                     .then_with(|| left.syllable.cmp(&right.syllable))
             });
             edges.dedup();
@@ -96,6 +167,7 @@ impl PinyinGraph {
         Self {
             input_len: chars.len(),
             edges_by_start,
+            abbreviation_edges_by_start,
         }
     }
 
@@ -111,6 +183,169 @@ impl PinyinGraph {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+
+    /// Outgoing full, abbreviation, partial, and apostrophe-boundary edges.
+    ///
+    /// [`Self::edges_from`] keeps its original full-spelling contract for
+    /// callers that inspect ordinary syllabification. Dictionary matching uses
+    /// this combined view to recognize configured initials.
+    pub fn matching_edges_from(&self, position: usize) -> impl Iterator<Item = &PinyinGraphEdge> {
+        self.edges_from(position).iter().chain(
+            self.abbreviation_edges_by_start
+                .get(position)
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    /// Matches one canonical syllable sequence against this graph.
+    ///
+    /// Full spellings and configured initials may match any syllable. A strict
+    /// partial spelling is accepted only for the final reading syllable and only
+    /// when it reaches the end of the input.
+    pub fn matches_reading(
+        &self,
+        reading: &[String],
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+    ) -> Vec<PinyinGraphMatch> {
+        if reading.is_empty()
+            || self.input_len == 0
+            || max_edits > ENGINE_RULES.pinyin.max_correction_edits
+            || max_states_per_start == 0
+            || limit == 0
+        {
+            return Vec::new();
+        }
+
+        let mut matches = BTreeMap::<(usize, usize, bool), (i32, u8)>::new();
+        for start in 0..self.input_len {
+            let mut pending = std::collections::BinaryHeap::new();
+            pending.push(std::cmp::Reverse((0i32, 0u8, start, 0usize)));
+            let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
+            let mut scheduled = 1usize;
+            let mut visited = 0usize;
+
+            while let Some(std::cmp::Reverse((penalty, edits, position, reading_index))) =
+                pending.pop()
+            {
+                if best_seen
+                    .get(&(position, reading_index))
+                    .is_some_and(|best| *best < (penalty, edits))
+                {
+                    continue;
+                }
+                if visited >= max_states_per_start {
+                    break;
+                }
+                visited += 1;
+
+                if reading_index == reading.len() {
+                    matches
+                        .entry((start, position, false))
+                        .and_modify(|best| *best = (*best).min((penalty, edits)))
+                        .or_insert((penalty, edits));
+                }
+
+                for edge in self.matching_edges_from(position) {
+                    let next_edits = edits.saturating_add(edge.correction_edits);
+                    if next_edits > max_edits {
+                        continue;
+                    }
+                    let next_penalty = penalty.saturating_add(edge.match_penalty);
+                    let Some(syllable) = edge.syllable.as_deref() else {
+                        if reading_index == reading.len() {
+                            matches
+                                .entry((start, edge.end, false))
+                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
+                                .or_insert((next_penalty, next_edits));
+                        }
+                        schedule_reading_state(
+                            &mut pending,
+                            &mut best_seen,
+                            &mut scheduled,
+                            (edge.end, reading_index),
+                            next_penalty,
+                            next_edits,
+                            max_states_per_start,
+                        );
+                        continue;
+                    };
+
+                    if reading_index == reading.len() || reading[reading_index] != syllable {
+                        continue;
+                    }
+                    if edge.is_partial {
+                        if reading_index + 1 == reading.len() && edge.end == self.input_len {
+                            matches
+                                .entry((start, edge.end, true))
+                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
+                                .or_insert((next_penalty, next_edits));
+                        }
+                        continue;
+                    }
+                    schedule_reading_state(
+                        &mut pending,
+                        &mut best_seen,
+                        &mut scheduled,
+                        (edge.end, reading_index + 1),
+                        next_penalty,
+                        next_edits,
+                        max_states_per_start,
+                    );
+                }
+            }
+        }
+
+        let mut result: Vec<_> = matches
+            .into_iter()
+            .map(
+                |((start, end, is_partial), (match_penalty, correction_edits))| PinyinGraphMatch {
+                    start,
+                    end,
+                    correction_edits,
+                    match_penalty,
+                    is_partial,
+                },
+            )
+            .collect();
+        result.sort_by(|left, right| {
+            left.match_penalty
+                .cmp(&right.match_penalty)
+                .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+                .then_with(|| right.end.cmp(&left.end))
+                .then_with(|| left.start.cmp(&right.start))
+                .then_with(|| left.is_partial.cmp(&right.is_partial))
+        });
+        result.truncate(limit);
+        result
+    }
+}
+
+fn schedule_reading_state(
+    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, usize, usize)>>,
+    best_seen: &mut BTreeMap<(usize, usize), (i32, u8)>,
+    scheduled: &mut usize,
+    state: (usize, usize),
+    penalty: i32,
+    edits: u8,
+    max_states: usize,
+) {
+    let score = (penalty, edits);
+    if let Some(best) = best_seen.get_mut(&state) {
+        if *best <= score {
+            return;
+        }
+        *best = score;
+    } else {
+        if *scheduled >= max_states {
+            return;
+        }
+        best_seen.insert(state, score);
+        *scheduled += 1;
+    }
+    pending.push(std::cmp::Reverse((penalty, edits, state.0, state.1)));
 }
 
 fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
@@ -470,6 +705,45 @@ pub fn for_each_abbreviation_prefix(syllable: &str, mut visit: impl FnMut(usize)
 
 static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| ENGINE_RULES.pinyin.syllables.iter().copied().collect());
+
+static PINYIN_ABBREVIATIONS: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    let mut prefixes = BTreeMap::<String, Vec<String>>::new();
+    for syllable in ENGINE_RULES.pinyin.syllables.iter().copied() {
+        for_each_abbreviation_prefix(syllable, |length| {
+            prefixes
+                .entry(syllable[..length].to_owned())
+                .or_default()
+                .push(syllable.to_owned());
+        });
+    }
+    for targets in prefixes.values_mut() {
+        targets.sort();
+        targets.dedup();
+    }
+    prefixes
+});
+
+static PINYIN_STRICT_PREFIXES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
+    let mut prefixes = BTreeMap::<String, Vec<String>>::new();
+    for syllable in ENGINE_RULES.pinyin.syllables.iter().copied() {
+        for length in 1..syllable.len() {
+            prefixes
+                .entry(syllable[..length].to_owned())
+                .or_default()
+                .push(syllable.to_owned());
+        }
+    }
+    for targets in prefixes.values_mut() {
+        targets.sort();
+        targets.dedup();
+    }
+    prefixes
+});
+
+/// Returns whether `syllable` is one complete canonical full-Pinyin syllable.
+pub fn is_pinyin_syllable(syllable: &str) -> bool {
+    PINYIN_SYLLABLES.contains(syllable)
+}
 
 fn split_from(
     code: &str,

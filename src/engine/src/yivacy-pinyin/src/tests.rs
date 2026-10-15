@@ -1,6 +1,7 @@
 use super::{
     abbreviation_forms, canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path,
-    is_single_vowel_syllable, legacy_alias_code, split_pinyin, split_pinyin_paths, PinyinGraph,
+    is_pinyin_syllable, is_single_vowel_syllable, legacy_alias_code, split_pinyin,
+    split_pinyin_paths, PinyinGraph,
 };
 
 #[test]
@@ -64,6 +65,61 @@ fn apostrophes_are_hard_syllable_boundaries_and_invalid_syllables_make_no_edge()
 
     let invalid = PinyinGraph::new("xqz", 0);
     assert!(invalid.edges_from(0).is_empty());
+}
+
+#[test]
+fn pinyin_graph_matches_full_mixed_initials_and_terminal_partial_readings() {
+    let reading = vec!["ni".to_owned(), "hao".to_owned()];
+    let initials = PinyinGraph::new("nh", 0).matches_reading(&reading, 0, 128, 16);
+    assert!(initials.iter().any(|matched| {
+        matched.start == 0 && matched.end == 2 && matched.match_penalty > 0 && !matched.is_partial
+    }));
+
+    let mixed_full_and_initial = PinyinGraph::new("nih", 0).matches_reading(&reading, 0, 128, 16);
+    assert!(mixed_full_and_initial
+        .iter()
+        .any(|matched| matched.start == 0 && matched.end == 3 && !matched.is_partial));
+
+    for (typed, syllables) in [
+        ("zhh", vec!["zhi".to_owned(), "hui".to_owned()]),
+        ("chsh", vec!["cheng".to_owned(), "shi".to_owned()]),
+    ] {
+        assert!(PinyinGraph::new(typed, 0)
+            .matches_reading(&syllables, 0, 128, 16)
+            .iter()
+            .any(|matched| matched.start == 0 && matched.end == typed.len()));
+    }
+
+    let mixed_reading = vec!["ni".to_owned(), "hao".to_owned(), "shi".to_owned()];
+    let mixed = PinyinGraph::new("nihaosh", 0).matches_reading(&mixed_reading, 0, 256, 16);
+    assert!(mixed
+        .iter()
+        .any(|matched| { matched.start == 0 && matched.end == 7 && matched.is_partial }));
+
+    let too_long_reading = vec![
+        "ni".to_owned(),
+        "hao".to_owned(),
+        "shi".to_owned(),
+        "jie".to_owned(),
+    ];
+    let no_interior_partial =
+        PinyinGraph::new("nihaosh", 0).matches_reading(&too_long_reading, 0, 256, 16);
+    assert!(!no_interior_partial
+        .iter()
+        .any(|matched| matched.start == 0 && matched.end == 7 && matched.is_partial));
+
+    let trailing_separator = PinyinGraph::new("nihao'", 0).matches_reading(&reading, 0, 128, 16);
+    assert!(trailing_separator
+        .iter()
+        .any(|matched| matched.start == 0 && matched.end == 6 && !matched.is_partial));
+}
+
+#[test]
+fn pinyin_syllable_validation_accepts_only_complete_canonical_syllables() {
+    assert!(is_pinyin_syllable("xian"));
+    assert!(is_pinyin_syllable("nve"));
+    assert!(!is_pinyin_syllable("x"));
+    assert!(!is_pinyin_syllable("xian'"));
 }
 
 #[test]

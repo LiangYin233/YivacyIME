@@ -1,5 +1,7 @@
 //! Deterministic JSON script runner for portable and Windows TSF harnesses.
 
+pub mod evaluation;
+
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use yivacy_engine::{

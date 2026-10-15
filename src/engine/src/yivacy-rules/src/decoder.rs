@@ -22,8 +22,13 @@ pub struct DecoderRules {
     pub max_pinyin_graph_states_per_start: usize,
     pub max_pinyin_code_matches: usize,
     pub max_context_entries: usize,
+    pub max_learned_words_per_search: usize,
+    pub max_paths_per_context: usize,
     pub octagram_q16_per_score_point: f64,
+    pub segment_boundary_q16_per_unit: i32,
     pub default_length_bonus_per_character_q16: i32,
+    pub normalized_dictionary_weight_max: i32,
+    pub dictionary_weight_q16_at_max: i32,
     pub default_user_context_weight_percent: u8,
     pub max_user_context_weight_percent: u8,
     pub q16_score_unit: i32,
@@ -43,7 +48,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     correction_edit_penalty_q16: 32_768,
     max_abbreviation_codes: 64,
     max_spelling_states: 4_096,
-    spelling_omission_penalty_q16: 1 << 8,
+    spelling_omission_penalty_q16: 1 << 12,
     partial_prefix_penalty_q16: 1 << 12,
     prefix_completion_penalty_per_letter_q16: 1 << 8,
     complete_code_extension_penalty_q16: 1 << 16,
@@ -52,8 +57,13 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_pinyin_graph_states_per_start: 4_096,
     max_pinyin_code_matches: 4_096,
     max_context_entries: 65_536,
+    max_learned_words_per_search: 256,
+    max_paths_per_context: 4,
     octagram_q16_per_score_point: 1_024.0,
-    default_length_bonus_per_character_q16: 16_384,
+    segment_boundary_q16_per_unit: 1_024,
+    default_length_bonus_per_character_q16: 2_048,
+    normalized_dictionary_weight_max: 10_000,
+    dictionary_weight_q16_at_max: 65_536,
     default_user_context_weight_percent: 20,
     max_user_context_weight_percent: 50,
     q16_score_unit: 4_096,
@@ -99,17 +109,27 @@ pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 =
 pub const DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS: u8 =
     DECODER_RULES.default_segment_boundary_penalty_units;
 pub const SEGMENT_BOUNDARY_PENALTY_Q16: i32 =
-    DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS as i32 * DECODER_RULES.q16_score_unit;
+    DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS as i32 * DECODER_RULES.segment_boundary_q16_per_unit;
 pub const MAX_PINYIN_GRAPH_STATES_PER_START: usize =
     DECODER_RULES.max_pinyin_graph_states_per_start;
 pub const MAX_PINYIN_CODE_MATCHES: usize = DECODER_RULES.max_pinyin_code_matches;
 
 /// Maximum number of context entries retained by one immutable model snapshot.
 pub const MAX_CONTEXT_ENTRIES: usize = DECODER_RULES.max_context_entries;
+/// Maximum learned phrase rows matched against the spelling graph per refresh.
+pub const MAX_LEARNED_WORDS_PER_SEARCH: usize = DECODER_RULES.max_learned_words_per_search;
+/// Maximum beam paths retained for any two-word history.
+pub const MAX_PATHS_PER_CONTEXT: usize = DECODER_RULES.max_paths_per_context;
 /// Fixed conversion from one Octagram score point into the engine's Q16 rank units.
 pub const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = DECODER_RULES.octagram_q16_per_score_point;
+/// Q16 penalty per configured word-boundary unit.
+pub const SEGMENT_BOUNDARY_Q16_PER_UNIT: i32 = DECODER_RULES.segment_boundary_q16_per_unit;
 pub const DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16: i32 =
     DECODER_RULES.default_length_bonus_per_character_q16;
+/// Highest built-in source-independent dictionary rank before logarithmic tail handling.
+pub const NORMALIZED_DICTIONARY_WEIGHT_MAX: i32 = DECODER_RULES.normalized_dictionary_weight_max;
+/// Q16 rank assigned to [`NORMALIZED_DICTIONARY_WEIGHT_MAX`].
+pub const DICTIONARY_WEIGHT_Q16_AT_MAX: i32 = DECODER_RULES.dictionary_weight_q16_at_max;
 /// Default contribution from user-history context, in percent.
 pub const DEFAULT_USER_CONTEXT_WEIGHT_PERCENT: u8 =
     DECODER_RULES.default_user_context_weight_percent;

@@ -330,6 +330,20 @@ pub struct LearningEvent {
 pub struct LearningToken {
     pub code: String,
     pub text: String,
+    /// Canonical syllables from the selected dictionary entry. Empty when the
+    /// entry only has an inferred reading.
+    pub reading: Vec<String>,
+}
+
+/// A phrase learned by the user and its canonical pronunciation when known.
+/// Legacy rows may have an empty reading for dictionary-based resolution.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LearnedWord {
+    pub code: String,
+    pub text: String,
+    pub reading: Vec<String>,
+    /// Decayed preference for this learned phrase at the current snapshot.
+    pub preference_q16: i32,
 }
 
 impl LearningEvent {
@@ -359,6 +373,28 @@ impl LearningEvent {
 pub trait ContextScoreSnapshot: Send + Sync {
     /// Returns an unweighted, fixed-point log probability-ratio score.
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32;
+
+    /// Scores an edge using the words already selected in this composition.
+    fn score_context_q16(&self, history: &[String], next_word: &str) -> i32 {
+        history
+            .last()
+            .map_or(0, |previous_word| self.score_q16(previous_word, next_word))
+    }
+
+    /// Returns the decayed user preference for a word used as one decode edge.
+    fn word_preference_q16(&self, _word: &str) -> i32 {
+        0
+    }
+
+    /// Returns the decayed preference for a complete learned phrase.
+    fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
+        0
+    }
+
+    /// Learned phrases included in this immutable refresh snapshot.
+    fn learned_words(&self) -> &[LearnedWord] {
+        &[]
+    }
 }
 
 /// Thread-safe, non-blocking consumer for successful commit events.

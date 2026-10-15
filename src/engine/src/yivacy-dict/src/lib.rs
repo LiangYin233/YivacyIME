@@ -1,10 +1,10 @@
 //! Deterministic in-memory dictionary values used by fixtures and the future pack loader.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_pinyin::{
-    canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, split_pinyin_paths,
+    canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, is_pinyin_syllable,
     PinyinGraph,
 };
 use yivacy_types::{ErrorCode, YivacyError};
@@ -18,8 +18,13 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
 pub struct DictionaryEntry {
     /// Candidate surface form.
     pub text: String,
-    /// Full input code mapped to this surface form.
+    /// Canonical flattened spelling, retained for compatibility with exact lookups.
     pub code: String,
+    /// Canonical pronunciation syllables. A legacy `new` row carries one
+    /// deterministic inferred reading; it is not an exhaustive split set.
+    pub syllables: Vec<String>,
+    /// True only when the source supplied explicit syllable boundaries.
+    pub reading_is_authoritative: bool,
     /// Non-negative, source-independent ranking weight.
     pub weight: i32,
 }
@@ -27,15 +32,106 @@ pub struct DictionaryEntry {
 impl DictionaryEntry {
     /// Creates one candidate row.
     pub fn new(text: impl Into<String>, code: impl Into<String>, weight: i32) -> Self {
+        let text = text.into();
+        let code = flatten_code(&code.into());
+        let syllables = infer_legacy_reading(&text, &code);
+        Self {
+            text,
+            code,
+            syllables,
+            reading_is_authoritative: false,
+            weight,
+        }
+    }
+
+    /// Creates one candidate row with source-provided pronunciation boundaries.
+    pub fn from_syllables<I, S>(text: impl Into<String>, syllables: I, weight: i32) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let syllables: Vec<String> = syllables
+            .into_iter()
+            .map(|syllable| flatten_code(&syllable.into()))
+            .collect();
+        let code = syllables.concat();
         Self {
             text: text.into(),
-            code: code.into(),
+            code,
+            syllables,
+            reading_is_authoritative: true,
+            weight,
+        }
+    }
+
+    /// Creates a literal shortcut whose code is not a pinyin reading.
+    ///
+    /// The empty syllable sequence is a deliberate marker used for custom
+    /// source codes that can coincidentally spell a valid pinyin syllable.
+    pub fn from_literal_code(
+        text: impl Into<String>,
+        code: impl Into<String>,
+        weight: i32,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            code: flatten_code(&code.into()),
+            syllables: Vec::new(),
+            reading_is_authoritative: false,
             weight,
         }
     }
 }
 
-/// Decodes JSONL dictionary rows without constructing lookup indexes.
+fn flatten_code(code: &str) -> String {
+    canonicalize_code(&flatten_code_without_aliases(code))
+}
+
+fn flatten_code_without_aliases(code: &str) -> String {
+    code.chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '\'')
+        .map(|ch| {
+            if ch.is_ascii_alphabetic() {
+                ch.to_ascii_lowercase()
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+fn code_matches_authoritative_reading(code: &str, syllables: &[String]) -> bool {
+    if code.chars().any(|ch| ch.is_whitespace() || ch == '\'') {
+        let source_syllables: Vec<_> = code
+            .split(|ch: char| ch.is_whitespace() || ch == '\'')
+            .map(str::trim)
+            .collect();
+        !source_syllables.iter().any(|syllable| syllable.is_empty())
+            && source_syllables.len() == syllables.len()
+            && source_syllables
+                .iter()
+                .zip(syllables)
+                .all(|(source, expected)| flatten_code(source) == *expected)
+    } else {
+        flatten_code_without_aliases(code) == syllables.concat()
+    }
+}
+
+fn infer_legacy_reading(text: &str, code: &str) -> Vec<String> {
+    if code.is_empty() {
+        return Vec::new();
+    }
+    let paths = yivacy_pinyin::split_pinyin_paths(code);
+    let text_syllable_count = text.chars().count();
+    paths
+        .iter()
+        .find(|path| path.len() == text_syllable_count)
+        .cloned()
+        .or_else(|| paths.into_iter().next())
+        .unwrap_or_else(|| vec![code.to_owned()])
+}
+
+/// Decodes the current JSONL dictionary row format without constructing lookup indexes.
 pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, YivacyError> {
     let mut entries = Vec::new();
     for line in contents.lines().filter(|line| !line.trim().is_empty()) {
@@ -54,7 +150,40 @@ pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, Yiva
             .and_then(serde_json::Value::as_i64)
             .filter(|weight| (0..=i64::from(i32::MAX)).contains(weight))
             .ok_or_else(|| YivacyError::new(ErrorCode::Parse))? as i32;
-        entries.push(DictionaryEntry::new(text, code, weight));
+        let entry = match value.get("syllables") {
+            Some(serde_json::Value::Null) => {
+                let entry = DictionaryEntry::from_literal_code(text, code, weight);
+                if flatten_code(code) != entry.code {
+                    return Err(YivacyError::new(ErrorCode::Parse));
+                }
+                entry
+            }
+            Some(syllables) => {
+                let syllables = syllables
+                    .as_array()
+                    .and_then(|values| {
+                        values
+                            .iter()
+                            .map(serde_json::Value::as_str)
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
+                if syllables.is_empty()
+                    || syllables
+                        .iter()
+                        .any(|syllable| !is_pinyin_syllable(&flatten_code(syllable)))
+                {
+                    return Err(YivacyError::new(ErrorCode::Parse));
+                }
+                let entry = DictionaryEntry::from_syllables(text, syllables, weight);
+                if !code_matches_authoritative_reading(code, &entry.syllables) {
+                    return Err(YivacyError::new(ErrorCode::Parse));
+                }
+                entry
+            }
+            None => DictionaryEntry::new(text, code, weight),
+        };
+        entries.push(entry);
     }
     Ok(entries)
 }
@@ -73,6 +202,8 @@ pub struct MemoryDictionary {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingCodeMatch {
     pub code: String,
+    /// Pronunciation whose syllable path matched the spelling input.
+    pub syllables: Vec<String>,
     pub omitted_letters: usize,
 }
 
@@ -85,14 +216,20 @@ pub struct PinyinCodeMatch {
     pub end: usize,
     /// Canonical dictionary code reached in the code prefix index.
     pub code: String,
+    /// Exact dictionary reading matched by the graph.
+    pub syllables: Vec<String>,
     /// Keyboard and spelling corrections used by the input path.
     pub correction_edits: u8,
+    /// Omission and terminal-partial penalties in Q16 units.
+    pub match_penalty: i32,
+    /// True when the final typed edge only prefixes the final reading syllable.
+    pub is_partial: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct SpellingNode {
     children: BTreeMap<String, usize>,
-    code: Option<String>,
+    readings: BTreeSet<(String, Vec<String>)>,
     max_weight: i32,
 }
 
@@ -104,23 +241,54 @@ struct PinyinCodeNode {
 }
 
 impl MemoryDictionary {
-    /// Builds a memory dictionary and merges duplicate `(code, text)` rows by maximum weight.
+    /// Builds a memory dictionary and merges duplicate `(pronunciation, text)` rows by maximum weight.
     pub fn new(entries: impl IntoIterator<Item = DictionaryEntry>) -> Self {
-        let mut grouped: BTreeMap<String, BTreeMap<String, i32>> = BTreeMap::new();
+        let mut grouped: BTreeMap<String, BTreeMap<(Vec<String>, String), (i32, bool)>> =
+            BTreeMap::new();
         for mut entry in entries {
-            if entry.text.is_empty() || entry.code.is_empty() {
+            if entry.text.is_empty() {
                 continue;
             }
-            entry.code = canonicalize_code(&entry.code);
+            entry.syllables = entry
+                .syllables
+                .iter()
+                .map(|syllable| flatten_code(syllable))
+                .collect();
+            if (entry.syllables.is_empty() && entry.reading_is_authoritative)
+                || entry.syllables.iter().any(String::is_empty)
+                || (entry.reading_is_authoritative
+                    && entry
+                        .syllables
+                        .iter()
+                        .any(|syllable| !is_pinyin_syllable(syllable)))
+            {
+                continue;
+            }
+            // Authoritative boundaries were normalized syllable by syllable
+            // when the entry was constructed. Re-normalizing their flattened
+            // spelling can apply a u/v alias across a real syllable boundary
+            // (for example `[lu, er]` -> `lver`) and then discard the row.
+            entry.code = if entry.reading_is_authoritative {
+                entry.syllables.concat()
+            } else {
+                flatten_code(&entry.code)
+            };
+            if !entry.syllables.is_empty() && entry.syllables.concat() != entry.code {
+                continue;
+            }
             if entry.code.is_empty() || is_erased_spelling(&entry.code) {
                 continue;
             }
+            let key = (entry.syllables, entry.text);
             grouped
                 .entry(entry.code)
                 .or_default()
-                .entry(entry.text)
-                .and_modify(|weight| *weight = (*weight).max(entry.weight))
-                .or_insert(entry.weight.max(0));
+                .entry(key)
+                .and_modify(|(weight, authoritative)| {
+                    *weight = (*weight).max(entry.weight);
+                    *authoritative |= entry.reading_is_authoritative;
+                })
+                .or_insert((entry.weight.max(0), entry.reading_is_authoritative));
         }
 
         let entries: BTreeMap<String, Vec<DictionaryEntry>> = grouped
@@ -128,13 +296,22 @@ impl MemoryDictionary {
             .map(|(code, candidates)| {
                 let mut values: Vec<_> = candidates
                     .into_iter()
-                    .map(|(text, weight)| DictionaryEntry::new(text, code.clone(), weight))
+                    .map(|((syllables, text), (weight, reading_is_authoritative))| {
+                        DictionaryEntry {
+                            text,
+                            code: code.clone(),
+                            syllables,
+                            reading_is_authoritative,
+                            weight,
+                        }
+                    })
                     .collect();
                 values.sort_by(|left, right| {
                     right
                         .weight
                         .cmp(&left.weight)
                         .then_with(|| left.text.cmp(&right.text))
+                        .then_with(|| left.syllables.cmp(&right.syllables))
                 });
                 (code, values)
             })
@@ -167,26 +344,28 @@ impl MemoryDictionary {
                 }
                 pinyin_code_index[node_index].code = Some(code.clone());
             }
-            let syllable_paths = split_pinyin_paths(code);
-            if syllable_paths.is_empty() {
-                continue;
-            }
-            if let Some(initial) = syllable_paths
-                .iter()
-                .find(|path| path.len() == 1)
-                .and_then(|path| path[0].chars().next())
-            {
-                single_syllable_codes_by_initial
-                    .entry(initial)
-                    .or_default()
-                    .push(code.clone());
-            }
-            for syllables in syllable_paths.into_iter().filter(|path| path.len() > 1) {
+            let mut indexed_readings = BTreeSet::new();
+            for entry in values {
+                let syllables = &entry.syllables;
+                if syllables.is_empty()
+                    || syllables.iter().any(|item| !is_pinyin_syllable(item))
+                    || !indexed_readings.insert(syllables.clone())
+                {
+                    continue;
+                }
+                if syllables.len() == 1 && is_pinyin_syllable(&syllables[0]) {
+                    if let Some(initial) = syllables[0].chars().next() {
+                        single_syllable_codes_by_initial
+                            .entry(initial)
+                            .or_default()
+                            .push(code.clone());
+                    }
+                }
                 let mut node_index = 0;
                 spelling_index[0].max_weight = spelling_index[0].max_weight.max(max_weight);
                 for syllable in syllables {
                     let next_index = if let Some(next_index) =
-                        spelling_index[node_index].children.get(&syllable).copied()
+                        spelling_index[node_index].children.get(syllable).copied()
                     {
                         next_index
                     } else {
@@ -194,15 +373,21 @@ impl MemoryDictionary {
                         spelling_index.push(SpellingNode::default());
                         spelling_index[node_index]
                             .children
-                            .insert(syllable, next_index);
+                            .insert(syllable.clone(), next_index);
                         next_index
                     };
                     node_index = next_index;
                     spelling_index[node_index].max_weight =
                         spelling_index[node_index].max_weight.max(max_weight);
                 }
-                spelling_index[node_index].code = Some(code.clone());
+                spelling_index[node_index]
+                    .readings
+                    .insert((code.clone(), syllables.clone()));
             }
+        }
+        for codes in single_syllable_codes_by_initial.values_mut() {
+            codes.sort();
+            codes.dedup();
         }
         Self {
             entries,
@@ -220,7 +405,39 @@ impl MemoryDictionary {
             .map_or(&[], |entries| &entries[..entries.len().min(limit)])
     }
 
-    /// Returns the total number of distinct `(code, text)` dictionary rows.
+    /// Returns exact candidates for one flattened code and pronunciation.
+    pub fn lookup_reading<'a>(
+        &'a self,
+        code: &str,
+        syllables: &'a [String],
+        limit: usize,
+    ) -> impl Iterator<Item = &'a DictionaryEntry> + 'a {
+        self.lookup_edge(code, Some(syllables), limit)
+    }
+
+    /// Returns candidates for one code, optionally restricted to one reading.
+    ///
+    /// The iterator borrows the code bucket and filters it in place, avoiding a
+    /// temporary allocation during decoder beam expansion.
+    pub fn lookup_edge<'a>(
+        &'a self,
+        code: &str,
+        reading: Option<&'a [String]>,
+        limit: usize,
+    ) -> impl Iterator<Item = &'a DictionaryEntry> + 'a {
+        self.lookup(code, usize::MAX)
+            .iter()
+            .filter(move |entry| reading.is_none_or(|reading| entry.syllables == reading))
+            .take(limit)
+    }
+
+    fn reading_max_weight(&self, code: &str, syllables: &[String]) -> i32 {
+        self.lookup_reading(code, syllables, 1)
+            .next()
+            .map_or(0, |entry| entry.weight)
+    }
+
+    /// Returns the total number of distinct `(code, reading, text)` dictionary rows.
     pub fn candidate_count(&self) -> usize {
         self.candidate_count
     }
@@ -286,7 +503,7 @@ impl MemoryDictionary {
             0usize,
         )));
         let mut best_seen = BTreeMap::from([((0usize, 0usize), 0usize)]);
-        let mut matches = BTreeMap::<String, usize>::new();
+        let mut matches = BTreeMap::<(String, Vec<String>), usize>::new();
         let mut visited_states = 0usize;
         let mut scheduled_states = 1usize;
 
@@ -310,10 +527,10 @@ impl MemoryDictionary {
                 syllable_offset += 1;
             }
             if syllable_offset == bytes.len() {
-                if let Some(code) = self.spelling_index[node_index].code.as_ref() {
-                    if omitted_letters > 0 {
+                if omitted_letters > 0 {
+                    for reading in &self.spelling_index[node_index].readings {
                         matches
-                            .entry(code.clone())
+                            .entry(reading.clone())
                             .and_modify(|best| *best = (*best).min(omitted_letters))
                             .or_insert(omitted_letters);
                     }
@@ -363,27 +580,28 @@ impl MemoryDictionary {
 
         let mut result: Vec<_> = matches
             .into_iter()
-            .map(|(code, omitted_letters)| SpellingCodeMatch {
+            .map(|((code, syllables), omitted_letters)| SpellingCodeMatch {
                 code,
+                syllables,
                 omitted_letters,
             })
             .collect();
         result.sort_by(|left, right| {
-            self.entries[&right.code][0]
-                .weight
-                .cmp(&self.entries[&left.code][0].weight)
+            self.reading_max_weight(&right.code, &right.syllables)
+                .cmp(&self.reading_max_weight(&left.code, &left.syllables))
                 .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
                 .then_with(|| left.code.cmp(&right.code))
+                .then_with(|| left.syllables.cmp(&right.syllables))
         });
         result.truncate(limit);
         Some(result)
     }
 
-    /// Intersects legal pinyin syllable paths with the canonical code prefix index.
+    /// Intersects full, abbreviated, and partial graph edges with exact readings.
     ///
     /// The graph carries raw input ranges and edit counts, while this index walks
-    /// canonical dictionary codes one character at a time. Each input start has a
-    /// bounded traversal budget so malformed or highly ambiguous input stays cheap.
+    /// dictionary readings one syllable at a time. Each input start has a bounded
+    /// traversal budget so malformed or highly ambiguous input stays cheap.
     pub fn codes_matching_pinyin_graph(
         &self,
         graph: &PinyinGraph,
@@ -421,7 +639,7 @@ impl MemoryDictionary {
         limit: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<PinyinCodeMatch>> {
-        if self.pinyin_code_index.is_empty()
+        if self.spelling_index.is_empty()
             || graph.input_len() == 0
             || max_edits > 2
             || max_states_per_start == 0
@@ -433,24 +651,24 @@ impl MemoryDictionary {
             return None;
         }
 
-        let mut matches = BTreeMap::<(usize, usize, String), u8>::new();
+        let mut matches = BTreeMap::<(usize, usize, String, Vec<String>, bool), (i32, u8)>::new();
         for start in 0..graph.input_len() {
             if is_cancelled(cancellation) {
                 return None;
             }
             let mut pending = BinaryHeap::new();
-            pending.push(Reverse((0u8, start, 0usize)));
-            let mut best_seen = BTreeMap::from([((start, 0usize), 0u8)]);
+            pending.push(Reverse((0i32, 0u8, start, 0usize)));
+            let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
             let mut scheduled_states = 1usize;
             let mut visited = 0usize;
 
-            while let Some(Reverse((edits, position, node_index))) = pending.pop() {
+            while let Some(Reverse((penalty, edits, position, node_index))) = pending.pop() {
                 if is_cancelled(cancellation) {
                     return None;
                 }
                 if best_seen
                     .get(&(position, node_index))
-                    .is_some_and(|best| *best < edits)
+                    .is_some_and(|best| *best < (penalty, edits))
                 {
                     continue;
                 }
@@ -459,7 +677,14 @@ impl MemoryDictionary {
                 }
                 visited += 1;
 
-                for edge in graph.edges_from(position) {
+                for (code, syllables) in &self.spelling_index[node_index].readings {
+                    matches
+                        .entry((start, position, code.clone(), syllables.clone(), false))
+                        .and_modify(|best| *best = (*best).min((penalty, edits)))
+                        .or_insert((penalty, edits));
+                }
+
+                for edge in graph.matching_edges_from(position) {
                     if is_cancelled(cancellation) {
                         return None;
                     }
@@ -467,49 +692,49 @@ impl MemoryDictionary {
                     if next_edits > max_edits {
                         continue;
                     }
+                    let next_penalty = penalty.saturating_add(edge.match_penalty);
                     let Some(syllable) = edge.syllable.as_deref() else {
+                        for (code, syllables) in &self.spelling_index[node_index].readings {
+                            matches
+                                .entry((start, edge.end, code.clone(), syllables.clone(), false))
+                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
+                                .or_insert((next_penalty, next_edits));
+                        }
                         schedule_graph_state(
                             &mut pending,
                             &mut best_seen,
                             &mut scheduled_states,
                             (edge.end, node_index),
+                            next_penalty,
                             next_edits,
                             max_states_per_start,
                         );
                         continue;
                     };
 
-                    let mut next_node = node_index;
-                    let mut matched = true;
-                    for byte in syllable.bytes() {
-                        if is_cancelled(cancellation) {
-                            return None;
-                        }
-                        let Some(child) = self.pinyin_code_index[next_node]
-                            .children
-                            .get(&byte)
-                            .copied()
-                        else {
-                            matched = false;
-                            break;
-                        };
-                        next_node = child;
-                    }
-                    if !matched {
+                    let Some(next_node) = self.spelling_index[node_index]
+                        .children
+                        .get(syllable)
+                        .copied()
+                    else {
                         continue;
-                    }
+                    };
 
-                    if let Some(code) = self.pinyin_code_index[next_node].code.as_ref() {
-                        matches
-                            .entry((start, edge.end, code.clone()))
-                            .and_modify(|best| *best = (*best).min(next_edits))
-                            .or_insert(next_edits);
+                    if edge.is_partial {
+                        for (code, syllables) in &self.spelling_index[next_node].readings {
+                            matches
+                                .entry((start, edge.end, code.clone(), syllables.clone(), true))
+                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
+                                .or_insert((next_penalty, next_edits));
+                        }
+                        continue;
                     }
                     schedule_graph_state(
                         &mut pending,
                         &mut best_seen,
                         &mut scheduled_states,
                         (edge.end, next_node),
+                        next_penalty,
                         next_edits,
                         max_states_per_start,
                     );
@@ -519,19 +744,30 @@ impl MemoryDictionary {
 
         let mut result: Vec<_> = matches
             .into_iter()
-            .map(|((start, end, code), correction_edits)| PinyinCodeMatch {
-                start,
-                end,
-                code,
-                correction_edits,
-            })
+            .map(
+                |((start, end, code, syllables, is_partial), (match_penalty, correction_edits))| {
+                    PinyinCodeMatch {
+                        start,
+                        end,
+                        code,
+                        syllables,
+                        correction_edits,
+                        match_penalty,
+                        is_partial,
+                    }
+                },
+            )
             .collect();
         result.sort_by(|left, right| {
-            left.start
-                .cmp(&right.start)
-                .then_with(|| left.end.cmp(&right.end))
+            self.reading_max_weight(&right.code, &right.syllables)
+                .cmp(&self.reading_max_weight(&left.code, &left.syllables))
+                .then_with(|| left.match_penalty.cmp(&right.match_penalty))
                 .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+                .then_with(|| right.end.cmp(&left.end))
+                .then_with(|| left.start.cmp(&right.start))
                 .then_with(|| left.code.cmp(&right.code))
+                .then_with(|| left.syllables.cmp(&right.syllables))
+                .then_with(|| left.is_partial.cmp(&right.is_partial))
         });
         result.truncate(limit);
         Some(result)
@@ -654,10 +890,24 @@ impl MemoryDictionary {
             for entry in entries {
                 let text = serde_json::to_string(&entry.text).expect("a Rust string is valid JSON");
                 let code = serde_json::to_string(&entry.code).expect("a Rust string is valid JSON");
-                output.push_str(&format!(
-                    "{{\"text\":{text},\"code\":{code},\"weight\":{}}}\n",
-                    entry.weight
-                ));
+                if entry.reading_is_authoritative {
+                    let syllables = serde_json::to_string(&entry.syllables)
+                        .expect("a syllable sequence is valid JSON");
+                    output.push_str(&format!(
+                        "{{\"text\":{text},\"code\":{code},\"syllables\":{syllables},\"weight\":{}}}\n",
+                        entry.weight
+                    ));
+                } else if entry.syllables.is_empty() {
+                    output.push_str(&format!(
+                        "{{\"text\":{text},\"code\":{code},\"syllables\":null,\"weight\":{}}}\n",
+                        entry.weight
+                    ));
+                } else {
+                    output.push_str(&format!(
+                        "{{\"text\":{text},\"code\":{code},\"weight\":{}}}\n",
+                        entry.weight
+                    ));
+                }
             }
         }
         output
@@ -670,26 +920,28 @@ impl MemoryDictionary {
 }
 
 fn schedule_graph_state(
-    pending: &mut BinaryHeap<Reverse<(u8, usize, usize)>>,
-    best_seen: &mut BTreeMap<(usize, usize), u8>,
+    pending: &mut BinaryHeap<Reverse<(i32, u8, usize, usize)>>,
+    best_seen: &mut BTreeMap<(usize, usize), (i32, u8)>,
     scheduled_states: &mut usize,
     state: (usize, usize),
+    match_penalty: i32,
     edits: u8,
     max_states: usize,
 ) {
+    let score = (match_penalty, edits);
     if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= edits {
+        if *best <= score {
             return;
         }
-        *best = edits;
+        *best = score;
     } else {
         if *scheduled_states >= max_states {
             return;
         }
-        best_seen.insert(state, edits);
+        best_seen.insert(state, score);
         *scheduled_states += 1;
     }
-    pending.push(Reverse((edits, state.0, state.1)));
+    pending.push(Reverse((match_penalty, edits, state.0, state.1)));
 }
 
 /// The product ships without default dictionary rows; users load verified YVP

@@ -46,6 +46,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
     let token = |code: &str, text: &str| LearningToken {
         code: code.to_owned(),
         text: text.to_owned(),
+        reading: vec![code.to_owned()],
     };
     for _ in 0..20 {
         store.record(train(vec![token("ni", "你"), token("hao", "好")]));

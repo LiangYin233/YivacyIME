@@ -60,7 +60,21 @@ fn prefix_consumption_and_undo_preserve_the_raw_cursor() {
     assert_eq!(input.consume_prefix(5).as_deref(), Some("women"));
     assert_eq!(input.as_string(), "ni");
     assert_eq!(input.cursor(), 0);
-    input.prepend("women");
+    input.prepend("women").expect("restored code should fit");
     assert_eq!(input.as_string(), "womenni");
     assert_eq!(input.cursor(), 5);
+}
+
+#[test]
+fn prepend_rejects_restoration_past_the_input_limit() {
+    let mut input = InputBuffer::new();
+    input
+        .apply(&Action::InsertText("a".repeat(64)))
+        .expect("the input limit should fit");
+
+    assert_eq!(
+        input.prepend("ni").unwrap_err().code(),
+        yivacy_types::ErrorCode::InputTooLong
+    );
+    assert_eq!(input.as_string().chars().count(), 64);
 }

@@ -9,7 +9,8 @@ macro_rules! yivacy_tests {
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
             exact_candidates, prefix_candidates, prefix_candidates_with_analysis,
             prefix_unit_candidates, prefix_unit_candidates_with_analysis, BeamSearchSettings,
-            SegmentationAnalysis, segment_edges, segment_edges_cancellable, ContextModel,
+            SegmentationAnalysis, segment_edges, segment_edges_cancellable,
+            correction_candidates_from_paths, ContextModel, PartialPath,
             CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_PREFIX_ENTRIES,
         };
         use std::sync::atomic::AtomicBool;
@@ -681,6 +682,42 @@ macro_rules! yivacy_tests {
             assert!(corrected
                 .iter()
                 .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
+        }
+
+        #[test]
+        fn correction_candidate_limit_counts_unique_texts() {
+            let paths = (0..8)
+                .map(|index| PartialPath {
+                    text: "重复".to_owned(),
+                    score_q16: 100 - index,
+                    octagram_score_q16: 0,
+                    edge_count: 1,
+                    correction_edits: 1,
+                    last_word: "重复".to_owned(),
+                    previous_word: String::new(),
+                    token_path: Vec::new(),
+                })
+                .chain([PartialPath {
+                    text: "后续".to_owned(),
+                    score_q16: 92,
+                    octagram_score_q16: 0,
+                    edge_count: 1,
+                    correction_edits: 1,
+                    last_word: "后续".to_owned(),
+                    previous_word: String::new(),
+                    token_path: Vec::new(),
+                }])
+                .collect();
+
+            let candidates =
+                correction_candidates_from_paths(paths, "sji", 8, None).unwrap();
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["重复", "后续"]
+            );
         }
 
         #[test]

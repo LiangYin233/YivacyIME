@@ -321,6 +321,9 @@ impl EngineSession {
         }
 
         let mut decision = self.commit_active(context)?;
+        if self.is_composing() {
+            decision = self.apply_action(Action::Commit)?;
+        }
         if let Some(committed) = decision
             .snapshot
             .as_mut()

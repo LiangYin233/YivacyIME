@@ -4,8 +4,9 @@ use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use super::{
     default_runtime_config, Action, CandidateSource, ConfigInputMode, ConfigKeyMapping,
     ConfigKeyMappingTrigger, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine,
-    EngineSession, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext,
-    KeyStroke, LearningEvent, LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke,
+    EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    KeyRoutingContext, KeyStroke, LearningEvent, LearningSinkAdapter, LearningStore, LearningToken,
+    PhysicalKeyStroke,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -179,6 +180,54 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
         .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
         .unwrap();
     assert_eq!(shift_up.effect, None);
+}
+
+#[test]
+fn punctuation_commits_the_remaining_composition_after_partial_selection() {
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: 0xbc,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        trigger: ConfigKeyMappingTrigger::Down,
+        output: ConfigKeyOutput::CommitTextAfterComposition {
+            text: "，".to_owned(),
+        },
+    };
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 100),
+        DictionaryEntry::new("好吗", "haoma", 90),
+    ]));
+    let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
+    for character in "nihaoma".chars() {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .unwrap();
+    }
+    let partial = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
+        .expect("the first word should be selectable");
+    let context = KeyRoutingContext {
+        input_mode: ConfigInputMode::Chinese,
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: vec![partial.id],
+            selected_id: Some(partial.id),
+        }),
+        navigation_pending: false,
+    };
+
+    let decision = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .unwrap();
+    let committed = decision.snapshot.unwrap().committed.unwrap();
+    assert_eq!(committed.text, "你好吗，");
 }
 
 #[test]

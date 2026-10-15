@@ -584,20 +584,26 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DataErr
         path.file_name().unwrap_or_default().to_string_lossy(),
         sequence
     ));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|_| DataError::Io)?;
+    write_json_to_temporary(path, &temporary, &bytes)
+}
+
+fn write_json_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> Result<(), DataError> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temporary)
+        .map_err(|_| DataError::Io)?;
+    let write_result = (|| -> Result<(), DataError> {
         use std::io::Write;
-        file.write_all(&bytes).map_err(|_| DataError::Io)?;
+        file.write_all(bytes).map_err(|_| DataError::Io)?;
         file.sync_all().map_err(|_| DataError::Io)?;
-        drop(file);
-        std::fs::rename(&temporary, path).map_err(|_| DataError::Io)
+        Ok(())
     })();
+    drop(file);
+    let result =
+        write_result.and_then(|()| std::fs::rename(temporary, path).map_err(|_| DataError::Io));
     if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(temporary);
     }
     result
 }

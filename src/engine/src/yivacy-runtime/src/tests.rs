@@ -223,6 +223,48 @@ fn maximum_length_edit_sequence_stays_composable_through_refresh() {
 }
 
 #[test]
+fn partial_selection_keeps_total_code_within_limit_and_can_be_undone() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 100),
+        DictionaryEntry::new("好吗", "haoma", 90),
+    ]));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "nihaoma");
+    let candidate = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
+        .expect("the first word should be selectable")
+        .clone();
+    session
+        .commit_candidate(candidate.id)
+        .expect("partial selection should remain in composition");
+
+    session
+        .edit(Action::InsertText("a".repeat(57)))
+        .expect("remaining code plus the selection should fit the limit");
+    let before_overflow = session.snapshot().clone();
+    assert_eq!(
+        session
+            .edit(Action::InsertText("a".to_owned()))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InputTooLong
+    );
+    assert_eq!(session.snapshot(), &before_overflow);
+
+    session
+        .handle(Action::MoveCursor { delta: -62 })
+        .expect("cursor should move to the remaining code start");
+    session
+        .edit(Action::Backspace)
+        .expect("the selected prefix should be undoable at the limit");
+    assert_eq!(session.snapshot().preedit.chars().count(), 64);
+    assert!(session.snapshot().preedit.starts_with("nihaoma"));
+}
+
+#[test]
 fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(

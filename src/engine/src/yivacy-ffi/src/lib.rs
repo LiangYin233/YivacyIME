@@ -61,6 +61,9 @@ pub mod snapshot_field {
     pub const CANDIDATE_CODE: u32 = 3;
     /// Segment code; index is zero-based in the snapshot.
     pub const SEGMENT_CODE: u32 = 4;
+    /// Text committed by this action; index must be zero.
+    /// The field is empty when no commit occurred.
+    pub const COMMITTED_TEXT: u32 = 5;
 }
 
 /// ABI-safe fixed-width action argument. Unused payload fields must be zeroed.
@@ -181,6 +184,7 @@ pub struct YivacySegmentView {
 
 struct OwnedSnapshot {
     preedit: Vec<u16>,
+    committed_text: Vec<u16>,
     candidate_text: Vec<Vec<u16>>,
     candidate_code: Vec<Vec<u16>>,
     segment_code: Vec<Vec<u16>>,
@@ -196,6 +200,12 @@ pub struct YivacySnapshotStorage {
 impl OwnedSnapshot {
     fn from_snapshot(snapshot: &Snapshot) -> Result<Self, ErrorCode> {
         let preedit = utf16_buffer(&snapshot.preedit)?;
+        let committed_text = utf16_buffer(
+            snapshot
+                .committed
+                .as_ref()
+                .map_or("", |commit| commit.text.as_str()),
+        )?;
         let candidate_text: Vec<Vec<u16>> = snapshot
             .candidates
             .iter()
@@ -253,6 +263,7 @@ impl OwnedSnapshot {
 
         Ok(Self {
             preedit,
+            committed_text,
             candidate_text,
             candidate_code,
             segment_code,
@@ -282,6 +293,8 @@ impl OwnedSnapshot {
         match field {
             snapshot_field::PREEDIT if index == 0 => Ok(&self.preedit),
             snapshot_field::PREEDIT => Err(ErrorCode::CandidateOutOfRange),
+            snapshot_field::COMMITTED_TEXT if index == 0 => Ok(&self.committed_text),
+            snapshot_field::COMMITTED_TEXT => Err(ErrorCode::CandidateOutOfRange),
             snapshot_field::CANDIDATE_TEXT => self
                 .candidate_text
                 .get(index as usize)

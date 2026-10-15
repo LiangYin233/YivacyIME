@@ -1664,17 +1664,27 @@ fn correction_candidates_inner(
         }
     }
 
-    let mut complete: Vec<_> = beams[chars.len()]
+    let complete: Vec<_> = beams[chars.len()]
         .iter()
         .skip(1)
         .flat_map(|paths| paths.iter().cloned())
         .collect();
-    complete.sort_by(path_order);
-    let mut candidates = Vec::new();
-    for path in complete
-        .into_iter()
-        .take(limit.min(MAX_CORRECTION_CANDIDATES))
-    {
+    correction_candidates_from_paths(complete, code, limit, cancellation)
+}
+
+fn correction_candidates_from_paths(
+    mut paths: Vec<PartialPath>,
+    code: &str,
+    limit: usize,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    let limit = limit.min(MAX_CORRECTION_CANDIDATES);
+    paths.sort_by(path_order);
+    let mut candidates = Vec::with_capacity(limit);
+    for path in paths {
+        if candidates.len() == limit {
+            break;
+        }
         if is_cancelled(cancellation) {
             return None;
         }

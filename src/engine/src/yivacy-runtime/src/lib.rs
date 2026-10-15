@@ -335,7 +335,7 @@ impl Session {
                                 .truncate(selected_text.len().saturating_sub(selection.text.len()));
                             selected_code
                                 .truncate(selected_code.len().saturating_sub(selection.code.len()));
-                            draft_input.prepend(&selection.code);
+                            draft_input.prepend(&selection.code)?;
                         }
                     }
                 } else {
@@ -438,6 +438,15 @@ impl Session {
                 selected_code.clear();
                 selection_history.clear();
             }
+        }
+
+        // Count the locked pinyin prefix with the remaining raw code.
+        if draft_input
+            .len()
+            .saturating_add(selected_code.chars().count())
+            > yivacy_pinyin::MAX_CODE_LENGTH
+        {
+            return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
 
         let code = draft_input.as_string();

@@ -68,7 +68,8 @@ enum {
     YIVACY_FIELD_PREEDIT = 1,
     YIVACY_FIELD_CANDIDATE_TEXT = 2,
     YIVACY_FIELD_CANDIDATE_CODE = 3,
-    YIVACY_FIELD_SEGMENT_CODE = 4
+    YIVACY_FIELD_SEGMENT_CODE = 4,
+    YIVACY_FIELD_COMMITTED_TEXT = 5 /* empty when the action made no commit */
 };
 
 uint32_t yivacy_abi_version(void);

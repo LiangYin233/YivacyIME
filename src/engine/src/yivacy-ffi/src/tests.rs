@@ -120,13 +120,49 @@ fn host_can_commit_a_candidate_by_snapshot_id() {
             storage = std::ptr::null_mut();
         }
     }
-    let id = unsafe { (*snapshot.candidates).id };
+    let candidate: YivacyCandidateView = unsafe { *snapshot.candidates };
+    let id = candidate.id;
+    assert!(candidate.text_len > 0);
+    let expected_text = String::from_utf16(unsafe {
+        std::slice::from_raw_parts(candidate.text_utf16, candidate.text_len as usize)
+    })
+    .unwrap();
+    unsafe { yivacy_snapshot_storage_free(storage) };
+    storage = std::ptr::null_mut();
     let status =
         unsafe { yivacy_session_commit(ABI_VERSION, session, id, &mut storage, &mut snapshot) };
     assert_eq!(status.code, 0);
     assert_eq!(snapshot.status, 0);
     assert_eq!(snapshot.preedit_len, 0);
     assert!(id > 0);
+    let mut required = 0;
+    let sizing = unsafe {
+        yivacy_snapshot_copy_utf16(
+            ABI_VERSION,
+            storage,
+            snapshot_field::COMMITTED_TEXT,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        )
+    };
+    assert_eq!(sizing.code, ErrorCode::BufferTooSmall.as_u32());
+    let mut committed = vec![0u16; required as usize];
+    let copied = unsafe {
+        yivacy_snapshot_copy_utf16(
+            ABI_VERSION,
+            storage,
+            snapshot_field::COMMITTED_TEXT,
+            0,
+            committed.as_mut_ptr(),
+            committed.len() as u32,
+            &mut required,
+        )
+    };
+    assert_eq!(copied.code, ErrorCode::Ok.as_u32());
+    let committed_text = String::from_utf16(&committed[..required as usize - 1]).unwrap();
+    assert_eq!(committed_text, expected_text);
     unsafe {
         yivacy_snapshot_storage_free(storage);
         yivacy_session_free(session);

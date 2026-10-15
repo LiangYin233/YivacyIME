@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn temporary_file_collision_preserves_the_existing_file() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-collision-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&path).unwrap();
+    let target = path.join("config.json");
+    let temporary = path.join(".config.json.collision.tmp");
+    std::fs::write(&temporary, b"keep").unwrap();
+
+    assert!(write_json_to_temporary(&target, &temporary, b"new").is_err());
+    assert_eq!(std::fs::read(&temporary).unwrap(), b"keep");
+    assert!(!target.exists());
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn layout_and_config_are_idempotent() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-test-{}-{}",

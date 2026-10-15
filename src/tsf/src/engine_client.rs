@@ -387,17 +387,9 @@ fn validate_response(
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
         | (EngineRequest::Shutdown, EngineResponse::Shutdown) => true,
-        (EngineRequest::RouteKey(_), EngineResponse::KeyDecision(decision)) => decision
-            .view
-            .as_ref()
-            .is_none_or(|view| view.validate().is_ok()),
+        (EngineRequest::RouteKey(_), EngineResponse::KeyDecision(_)) => true,
         (EngineRequest::RouteKeyEvent(route), EngineResponse::KeyDecision(decision)) => {
-            decision
-                .view
-                .as_ref()
-                .is_none_or(|view| view.validate().is_ok())
-                && (route.phase == yivacy_ipc::engine::KeyEventPhase::Down
-                    || decision.view.is_none())
+            route.phase == yivacy_ipc::engine::KeyEventPhase::Down || decision.view.is_none()
         }
         _ => false,
     };

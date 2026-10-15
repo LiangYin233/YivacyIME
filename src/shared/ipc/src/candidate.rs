@@ -172,9 +172,6 @@ pub fn validate_candidates(candidates: &[CandidateItem]) -> Result<(), ProtocolE
 
 impl CandidateSnapshot {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.candidates.len() > MAX_CANDIDATES {
-            return Err(ProtocolErrorCode::InvalidCandidateSnapshot);
-        }
         validate_candidates(&self.candidates)
     }
 }

@@ -1708,6 +1708,29 @@ fn abbreviation_inputs_recall_and_commit_hello() {
 }
 
 #[test]
+fn complete_pinyin_sentence_outranks_colliding_abbreviation() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("输入", "shuru", 10_000),
+        DictionaryEntry::new("法", "fa", 10_000),
+        DictionaryEntry::new("输入方案", "shurufangan", 1_000_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "shurufa");
+
+    let candidates = &session.snapshot().candidates;
+    let sentence_rank = candidates
+        .iter()
+        .position(|candidate| candidate.text == "输入法")
+        .expect("complete pinyin should decode the phrase");
+    let abbreviation_rank = candidates
+        .iter()
+        .position(|candidate| candidate.text == "输入方案")
+        .expect("the colliding shorthand candidate should remain available");
+    assert!(sentence_rank < abbreviation_rank);
+}
+
+#[test]
 fn retroflex_digraph_abbreviations_recall_city() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
         "城市", "chengshi", 100,

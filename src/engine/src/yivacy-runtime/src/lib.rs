@@ -722,6 +722,26 @@ impl Session {
             }
             self.apply_learning_bonus(candidate, code, &canonical_code, legacy_code.as_deref());
         }
+        if let Some(best_full_pinyin_score) = sentences
+            .iter()
+            .filter(|candidate| {
+                candidate.kind == CandidateKind::Sentence
+                    && candidate.code == canonical_code
+                    && !has_annotation(candidate.annotation.as_deref(), "abbrev")
+            })
+            .map(|candidate| candidate.score_q16)
+            .max()
+        {
+            for candidate in &mut sentences {
+                let extends_full_input = candidate.code.len() > canonical_code.len()
+                    && candidate.code.starts_with(&canonical_code);
+                if extends_full_input || has_annotation(candidate.annotation.as_deref(), "abbrev") {
+                    candidate.score_q16 = candidate
+                        .score_q16
+                        .min(best_full_pinyin_score.saturating_sub(1));
+                }
+            }
+        }
         sentences = merge_candidates(sentences, &canonical_code, yivacy_model::MAX_CANDIDATES);
         if single_final_query {
             let has_exact_character = !exact_characters.is_empty();

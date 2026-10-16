@@ -72,22 +72,19 @@ enum {
     YIVACY_FIELD_COMMITTED_TEXT = 5 /* empty when the action made no commit */
 };
 
-uint32_t yivacy_abi_version(void);
-YivacyStatus yivacy_engine_load(uint32_t abi_version, YivacyEngine **out_engine);
-YivacyStatus yivacy_engine_load_pack(uint32_t abi_version, const char *pack_path_utf8,
+YivacyStatus yivacy_engine_load(YivacyEngine **out_engine);
+YivacyStatus yivacy_engine_load_pack(const char *pack_path_utf8,
                                      YivacyEngine **out_engine);
-YivacyStatus yivacy_session_new(uint32_t abi_version, YivacyEngine *engine,
-                                YivacySession **out_session);
-YivacyStatus yivacy_session_handle(uint32_t abi_version, YivacySession *session,
+YivacyStatus yivacy_session_new(YivacyEngine *engine, YivacySession **out_session);
+YivacyStatus yivacy_session_handle(YivacySession *session,
                                    const YivacyAction *action,
                                    YivacySnapshotStorage **out_storage,
                                    YivacySnapshot *out_snapshot);
-YivacyStatus yivacy_session_commit(uint32_t abi_version, YivacySession *session,
+YivacyStatus yivacy_session_commit(YivacySession *session,
                                    uint32_t candidate_id,
                                    YivacySnapshotStorage **out_storage,
                                    YivacySnapshot *out_snapshot);
-YivacyStatus yivacy_snapshot_copy_utf16(uint32_t abi_version,
-                                        const YivacySnapshotStorage *storage,
+YivacyStatus yivacy_snapshot_copy_utf16(const YivacySnapshotStorage *storage,
                                         uint32_t field, uint32_t index, uint16_t *buffer,
                                         uint32_t capacity, uint32_t *out_required);
 void yivacy_snapshot_storage_free(YivacySnapshotStorage *storage);

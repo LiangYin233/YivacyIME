@@ -30,8 +30,6 @@ pub struct ImportDiagnostic {
 /// Stable manifest emitted beside a Rime-derived pack.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RimeManifest {
-    pub format_version: u16,
-    pub importer_version: String,
     pub source_files: Vec<ManifestSource>,
     pub normalization_rules: String,
     pub dedupe_policy: String,
@@ -122,8 +120,6 @@ pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
         .count();
     Ok(RimeImportReport {
         manifest: RimeManifest {
-            format_version: 2,
-            importer_version: env!("CARGO_PKG_VERSION").to_owned(),
             source_files: sources,
             normalization_rules: "trim_fields;nfc_not_applied;lowercase_code;preserve_explicit_syllable_boundaries;preserve_literal_code_kind".to_owned(),
             dedupe_policy: "max_weight_by_pronunciation_and_text".to_owned(),

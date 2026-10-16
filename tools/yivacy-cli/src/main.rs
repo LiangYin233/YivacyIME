@@ -322,10 +322,7 @@ fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
 fn verify_pack(path: &Path) -> i32 {
     match load_pack(path) {
         Ok(dictionary) => {
-            println!(
-                "{{\"format_version\":1,\"candidate_count\":{}}}",
-                dictionary.len()
-            );
+            println!("{{\"candidate_count\":{}}}", dictionary.len());
             0
         }
         Err(code) => {
@@ -355,10 +352,7 @@ fn verify_pack_with_source(path: &Path, manifest: &Path) -> i32 {
     let expected: [u8; 32] = Sha256::digest(bytes).into();
     match yivacy_pack::load_file_with_manifest(Some(expected), path) {
         Ok(dictionary) => {
-            println!(
-                "{{\"format_version\":1,\"candidate_count\":{}}}",
-                dictionary.len()
-            );
+            println!("{{\"candidate_count\":{}}}", dictionary.len());
             0
         }
         Err(error) => {
@@ -381,7 +375,7 @@ fn inspect_pack(path: &Path) -> i32 {
         Ok(dictionary) => {
             let prefix = hash_prefix(path).unwrap_or_else(|| "unknown".to_owned());
             println!(
-                "{{\"format_version\":1,\"candidate_count\":{},\"hash_prefix\":\"{}\"}}",
+                "{{\"candidate_count\":{},\"hash_prefix\":\"{}\"}}",
                 dictionary.len(),
                 prefix
             );
@@ -734,6 +728,7 @@ fn tsf_registration(register: bool, dll_path: Option<&Path>) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
 
     fn temporary_root(label: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(
@@ -845,5 +840,40 @@ mod tests {
         );
         assert!(!data_dir.exists());
         let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn rime_import_writes_a_single_version_yvp_pack() {
+        let root = temporary_root("rime-import");
+        std::fs::create_dir_all(&root).expect("test root should be created");
+        let source = root.join("fixture.dict.yaml");
+        let output = root.join("fixture.yvp");
+        std::fs::write(
+            &source,
+            "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
+        )
+        .expect("Rime fixture should be written");
+
+        assert_eq!(import_rime(&source, &output, false), 0);
+        let pack = std::fs::read(&output).expect("YVP pack should be written");
+        assert_eq!(&pack[..4], b"YVP\0");
+        assert_eq!(u16::from_le_bytes(pack[4..6].try_into().unwrap()), 1);
+        let entries_offset = u64::from_le_bytes(pack[66..74].try_into().unwrap()) as usize;
+        assert_eq!(entries_offset, 104);
+
+        let manifest_path = output.with_extension("manifest.json");
+        let manifest_bytes =
+            std::fs::read(&manifest_path).expect("Rime manifest should be written");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).expect("manifest should be JSON");
+        assert!(manifest.get("format_version").is_none());
+        assert!(manifest.get("importer_version").is_none());
+        let manifest_hash: [u8; 32] = sha2::Sha256::digest(&manifest_bytes).into();
+        let entries = yivacy_pack::load_file_with_manifest(Some(manifest_hash), &output)
+            .expect("new YVP layout should verify with the Rime manifest");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "书");
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

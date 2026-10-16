@@ -131,7 +131,7 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
     let bytes = store.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export should parse");
-    assert_eq!(exported.format_version, 4);
+    assert_eq!(exported.format_version, 1);
     assert_eq!(exported.entries[0].code, "jiayi");
     assert_eq!(exported.entries[0].reading, ["jia", "yi"]);
     drop(store);
@@ -140,7 +140,7 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     let imported = LearningStore::open(&imported_path).expect("target should open");
     imported
         .import_json(&bytes)
-        .expect("v4 export should import");
+        .expect("v1 export should import");
     assert_eq!(
         imported.overlay().context_snapshot().learned_words()[0].reading,
         ["jia", "yi"]
@@ -277,7 +277,7 @@ fn runtime_sink_adapter_enqueues_without_store_lock_and_flushes() {
 }
 
 #[test]
-fn export_import_round_trip_is_v4_and_replaces_rows_transactionally() {
+fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
     let source_path = path("export-source");
     let target_path = path("export-target");
     let source = LearningStore::open(&source_path).expect("source should open");
@@ -290,7 +290,7 @@ fn export_import_round_trip_is_v4_and_replaces_rows_transactionally() {
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
     assert_eq!(exported.format_version, USER_DATA_FORMAT_VERSION);
-    assert_eq!(exported.schema_version, 4);
+    assert_eq!(exported.schema_version, 1);
     assert_eq!(exported.entries.len(), 2);
     assert_eq!(exported.context_unigrams.len(), 2);
     assert_eq!(exported.context_bigrams.len(), 1);
@@ -316,12 +316,43 @@ fn export_import_round_trip_is_v4_and_replaces_rows_transactionally() {
 }
 
 #[test]
-fn settings_dictionary_export_shape_imports_both_layers_as_v4() {
+fn legacy_v4_export_imports_and_is_reexported_as_v1() {
+    let source_path = path("legacy-v4-export-source");
+    let target_path = path("legacy-v4-export-target");
+    let source = LearningStore::open(&source_path).expect("source should open");
+    assert!(source.record(event()));
+    source.flush().expect("source should flush");
+    let mut legacy_export: serde_json::Value =
+        serde_json::from_slice(&source.export_json().expect("export should work"))
+            .expect("export should be JSON");
+    legacy_export["format_version"] = serde_json::json!(4);
+    legacy_export["schema_version"] = serde_json::json!(4);
+    let legacy_bytes = serde_json::to_vec(&legacy_export).expect("legacy export should serialize");
+
+    let target = LearningStore::open(&target_path).expect("target should open");
+    target
+        .import_json(&legacy_bytes)
+        .expect("v4 export should import");
+    assert_eq!(target.overlay().frequency("shu", "数"), 1);
+    let normalized: UserDataExport =
+        serde_json::from_slice(&target.export_json().expect("normalized export should work"))
+            .expect("normalized export should parse");
+    assert_eq!(normalized.format_version, 1);
+    assert_eq!(normalized.schema_version, 1);
+
+    drop(source);
+    drop(target);
+    remove_database(&source_path);
+    remove_database(&target_path);
+}
+
+#[test]
+fn settings_dictionary_export_shape_imports_both_layers_as_v1() {
     let database_path = path("settings-export-shape");
     let store = LearningStore::open(&database_path).expect("store should open");
     let exported = serde_json::json!({
-        "format_version": 4,
-        "schema_version": 4,
+        "format_version": 1,
+        "schema_version": 1,
         "event_sequence": 0,
         "entries": [
             {
@@ -772,7 +803,7 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 
     let empty_export = UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: 4,
+        schema_version: 1,
         event_sequence: 0,
         entries: Vec::new(),
         context_unigrams: Vec::new(),
@@ -794,10 +825,11 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
-fn database_schema_is_v4_and_unsupported_versions_are_rejected_without_mutation() {
-    let database_path = path("schema-v4");
+fn database_schema_is_v1_and_normalizes_v4_while_rejecting_other_versions() {
+    let database_path = path("schema-v1");
+    let legacy_path = path("schema-v4");
     let unsupported_path = path("schema-v3");
-    let store = LearningStore::open(&database_path).expect("fresh v4 database should open");
+    let store = LearningStore::open(&database_path).expect("fresh v1 database should open");
     drop(store);
     let connection =
         rusqlite::Connection::open(&database_path).expect("database should remain openable");
@@ -808,7 +840,44 @@ fn database_schema_is_v4_and_unsupported_versions_are_rejected_without_mutation(
             |row| row.get(0),
         )
         .expect("schema version should be queryable");
-    assert_eq!(version, 4);
+    assert_eq!(version, 1);
+    drop(connection);
+
+    let store = LearningStore::open(&legacy_path).expect("legacy fixture should open");
+    assert!(store.record(event()));
+    store.flush().expect("legacy fixture row should persist");
+    drop(store);
+    let connection =
+        rusqlite::Connection::open(&legacy_path).expect("legacy database should remain openable");
+    connection
+        .execute(
+            "UPDATE schema_meta SET value = 4 WHERE key = 'schema_version'",
+            [],
+        )
+        .expect("legacy schema marker should be set");
+    drop(connection);
+
+    let store = LearningStore::open(&legacy_path).expect("v4 database should normalize and open");
+    assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    drop(store);
+    let connection = rusqlite::Connection::open(&legacy_path)
+        .expect("normalized database should remain openable");
+    let normalized_version: i32 = connection
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("normalized schema version should be queryable");
+    let preserved_frequency: i64 = connection
+        .query_row(
+            "SELECT frequency FROM user_entry WHERE code = 'shu' AND text = '数'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("previous learning row should remain");
+    assert_eq!(normalized_version, 1);
+    assert_eq!(preserved_frequency, 1);
     drop(connection);
 
     {
@@ -828,6 +897,7 @@ fn database_schema_is_v4_and_unsupported_versions_are_rejected_without_mutation(
         Some(yivacy_types::ErrorCode::UnsupportedPack)
     );
     remove_database(&database_path);
+    remove_database(&legacy_path);
     remove_database(&unsupported_path);
 
     let database_path = path("schema-v2-unsupported");

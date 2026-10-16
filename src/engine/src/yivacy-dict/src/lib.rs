@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_pinyin::{
     canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, is_pinyin_syllable,
-    PinyinGraph,
+    split_pinyin_paths, PinyinGraph,
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -104,7 +104,8 @@ fn code_matches_authoritative_reading(code: &str, syllables: &[String]) -> bool 
 
 /// Decodes the JSONL dictionary row format without constructing lookup indexes.
 ///
-/// Every row must carry a `syllables` field, which is `null` for literal codes.
+/// Rows may omit `syllables` when importing legacy Rime JSONL; in that case
+/// syllable boundaries use the same deterministic inference as the Rime importer.
 pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, YivacyError> {
     let mut entries = Vec::new();
     for line in contents.lines().filter(|line| !line.trim().is_empty()) {
@@ -154,11 +155,30 @@ pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, Yiva
                 }
                 entry
             }
-            None => return Err(YivacyError::new(ErrorCode::Parse)),
+            None => infer_legacy_entry(text, code, weight),
         };
         entries.push(entry);
     }
     Ok(entries)
+}
+
+fn infer_legacy_entry(text: &str, code: &str, weight: i32) -> DictionaryEntry {
+    let code = flatten_code(code);
+    let syllables = if is_pinyin_syllable(&code) {
+        Some(vec![code.clone()])
+    } else {
+        let paths = split_pinyin_paths(&code);
+        paths
+            .iter()
+            .find(|path| path.len() == text.chars().count())
+            .cloned()
+            .or_else(|| paths.into_iter().next())
+    };
+
+    match syllables {
+        Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
+        None => DictionaryEntry::from_literal_code(text, code, weight),
+    }
 }
 
 /// Immutable, deterministic mapping of exact codes to candidate rows.

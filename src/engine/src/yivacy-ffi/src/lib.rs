@@ -333,14 +333,6 @@ fn status_for_error(code: ErrorCode) -> YivacyStatus {
     YivacyStatus::from_code(code)
 }
 
-fn validate_abi(version: u32) -> Result<(), ErrorCode> {
-    if version == yivacy_types::ABI_VERSION {
-        Ok(())
-    } else {
-        Err(ErrorCode::AbiMismatch)
-    }
-}
-
 unsafe fn out_pointer<'a, T>(pointer: *mut *mut T) -> Result<&'a mut *mut T, ErrorCode> {
     if pointer.is_null() {
         return Err(ErrorCode::InvalidInput);
@@ -365,23 +357,13 @@ fn create_snapshot_storage(
     Ok((Box::new(YivacySnapshotStorage { owned }), abi_snapshot))
 }
 
-/// Returns the fixed C ABI version.
-#[no_mangle]
-pub extern "C" fn yivacy_abi_version() -> u32 {
-    yivacy_types::ABI_VERSION
-}
-
 /// Allocates an engine using the built-in exact-lookup dictionary.
 ///
 /// # Safety
 /// `out_engine` must point to writable storage for one engine pointer.
 #[no_mangle]
-pub unsafe extern "C" fn yivacy_engine_load(
-    abi_version: u32,
-    out_engine: *mut *mut YivacyEngine,
-) -> YivacyStatus {
+pub unsafe extern "C" fn yivacy_engine_load(out_engine: *mut *mut YivacyEngine) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
-        validate_abi(abi_version)?;
         let output = unsafe { out_pointer(out_engine)? };
         *output = ptr::null_mut();
         *output = Box::into_raw(Box::new(YivacyEngine {
@@ -402,12 +384,10 @@ pub unsafe extern "C" fn yivacy_engine_load(
 /// `out_engine` must point to writable storage for one engine pointer.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_engine_load_pack(
-    abi_version: u32,
     pack_path_utf8: *const std::ffi::c_char,
     out_engine: *mut *mut YivacyEngine,
 ) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
-        validate_abi(abi_version)?;
         let output = unsafe { out_pointer(out_engine)? };
         *output = ptr::null_mut();
         if pack_path_utf8.is_null() {
@@ -436,12 +416,10 @@ pub unsafe extern "C" fn yivacy_engine_load_pack(
 /// writable pointer storage.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_session_new(
-    abi_version: u32,
     engine: *mut YivacyEngine,
     out_session: *mut *mut YivacySession,
 ) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
-        validate_abi(abi_version)?;
         let output = unsafe { out_pointer(out_session)? };
         *output = ptr::null_mut();
         if engine.is_null() {
@@ -466,14 +444,12 @@ pub unsafe extern "C" fn yivacy_session_new(
 /// be readable; both output pointers must refer to writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_session_handle(
-    abi_version: u32,
     session: *mut YivacySession,
     action: *const YivacyAction,
     out_storage: *mut *mut YivacySnapshotStorage,
     out_snapshot: *mut YivacySnapshot,
 ) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
-        validate_abi(abi_version)?;
         if session.is_null() || action.is_null() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -504,14 +480,12 @@ pub unsafe extern "C" fn yivacy_session_handle(
 /// must refer to writable storage. The returned snapshot storage must be freed exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_session_commit(
-    abi_version: u32,
     session: *mut YivacySession,
     candidate_id: u32,
     out_storage: *mut *mut YivacySnapshotStorage,
     out_snapshot: *mut YivacySnapshot,
 ) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
-        validate_abi(abi_version)?;
         if session.is_null() {
             return Err(ErrorCode::InvalidInput);
         }
@@ -545,7 +519,6 @@ pub unsafe extern "C" fn yivacy_session_commit(
 /// `capacity` writable UTF-16 code units whenever it is non-null.
 #[no_mangle]
 pub unsafe extern "C" fn yivacy_snapshot_copy_utf16(
-    abi_version: u32,
     storage: *const YivacySnapshotStorage,
     field: u32,
     index: u32,
@@ -554,7 +527,6 @@ pub unsafe extern "C" fn yivacy_snapshot_copy_utf16(
     out_required: *mut u32,
 ) -> YivacyStatus {
     match catch_unwind(AssertUnwindSafe(|| {
-        validate_abi(abi_version)?;
         if storage.is_null() {
             return Err(ErrorCode::InvalidInput);
         }

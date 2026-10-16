@@ -635,11 +635,15 @@ fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
             .map(|e| e.code()),
         Some(ErrorCode::Parse)
     );
+    let inferred = decode_jsonl_entries("{\"text\":\"输入法\",\"code\":\"shurufa\",\"weight\":7}")
+        .expect("legacy Rime row should infer syllable boundaries");
     assert_eq!(
-        MemoryDictionary::from_jsonl("{\"text\":\"输入法\",\"code\":\"shurufa\",\"weight\":7}")
-            .err()
-            .map(|e| e.code()),
-        Some(ErrorCode::Parse)
+        inferred,
+        vec![DictionaryEntry::from_syllables(
+            "输入法",
+            ["shu", "ru", "fa"],
+            7
+        )]
     );
 }
 

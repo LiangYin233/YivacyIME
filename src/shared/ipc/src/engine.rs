@@ -43,8 +43,6 @@ pub mod error_code {
     pub const INVALID_INPUT: u32 = 1001;
     /// This connection does not own the active engine session.
     pub const NO_ACTIVE_SESSION: u32 = 3002;
-    /// The loaded engine library uses a different C ABI.
-    pub const ABI_MISMATCH: u32 = 3001;
     /// This connection must greet the current engine before issuing requests.
     pub const HELLO_REQUIRED: u32 = 3003;
     /// A bounded backend limit was exceeded.

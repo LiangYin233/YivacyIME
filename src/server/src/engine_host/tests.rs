@@ -1807,7 +1807,6 @@ fn internal_error_codes_match_the_wire_mirror() {
         ErrorCode::InvalidHandle.as_u32(),
         error_code::NO_ACTIVE_SESSION
     );
-    assert_eq!(ErrorCode::AbiMismatch.as_u32(), error_code::ABI_MISMATCH);
     assert_eq!(
         ErrorCode::ResourceLimit.as_u32(),
         error_code::RESOURCE_LIMIT

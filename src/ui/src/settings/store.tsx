@@ -258,8 +258,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       }
     }
     const payload = JSON.stringify({
-      format_version: 4,
-      schema_version: 4,
+      format_version: 1,
+      schema_version: 1,
       event_sequence: 0,
       entries,
       context_unigrams: [],

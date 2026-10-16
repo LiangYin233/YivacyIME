@@ -21,7 +21,6 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
     let mut report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 7);
     assert_eq!(report.manifest.entry_count, 1);
-    assert_eq!(report.manifest.format_version, 2);
     assert_eq!(report.manifest.warning_count, 1);
     assert_eq!(report.manifest.error_count, 2);
     assert!(report.diagnostics.iter().any(|diagnostic| {

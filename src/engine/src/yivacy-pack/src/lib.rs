@@ -1,4 +1,4 @@
-//! Minimal versioned YVP container and defensive section validation.
+//! Single-version YVP container and defensive section validation.
 //!
 //! M0 writes one `Entries` JSONL section. The fixed-size header, section table,
 //! little-endian offsets, required-section flag, and per-section checksum follow
@@ -11,17 +11,15 @@ use yivacy_types::{ErrorCode, YivacyError};
 /// Current full-Pinyin YVP container version.
 pub const FORMAT_VERSION: u16 = 1;
 const HEADER_SIZE: usize = 64;
-const SECTION_TABLE_ENTRY_SIZE: usize = 36;
+const SECTION_TABLE_ENTRY_SIZE: usize = 34;
 const SECTION_KIND_ENTRIES: u16 = 3;
-const SECTION_VERSION: u16 = 3;
 const SECTION_FLAG_REQUIRED: u32 = 1;
 const KNOWN_HEADER_FLAGS: u32 = 0;
-const MAGIC: &[u8; 4] = b"YVP1";
+const MAGIC: &[u8; 4] = b"YVP\0";
 
 #[derive(Clone, Copy, Debug)]
 struct Section {
     kind: u16,
-    version: u16,
     offset: usize,
     length: usize,
     item_count: usize,
@@ -60,9 +58,8 @@ pub fn encode_with_manifest(
     output.extend_from_slice(&[0u8; 10]); // reserved
     debug_assert_eq!(output.len(), HEADER_SIZE);
 
-    // One 36-byte section-table entry: kind, version, offset, length, item count, CRC, flags.
+    // One 34-byte section-table entry: kind, offset, length, item count, CRC, flags.
     output.extend_from_slice(&SECTION_KIND_ENTRIES.to_le_bytes());
-    output.extend_from_slice(&SECTION_VERSION.to_le_bytes());
     output.extend_from_slice(
         &u64::try_from(payload_offset)
             .expect("pack offset fits in u64")
@@ -137,15 +134,14 @@ pub fn decode_with_manifest(
             )
             .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
         let kind = read_u16(bytes, entry_offset)?;
-        let section_version = read_u16(bytes, entry_offset + 2)?;
-        let offset = usize::try_from(read_u64(bytes, entry_offset + 4)?)
+        let offset = usize::try_from(read_u64(bytes, entry_offset + 2)?)
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-        let length = usize::try_from(read_u64(bytes, entry_offset + 12)?)
+        let length = usize::try_from(read_u64(bytes, entry_offset + 10)?)
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-        let item_count = usize::try_from(read_u64(bytes, entry_offset + 20)?)
+        let item_count = usize::try_from(read_u64(bytes, entry_offset + 18)?)
             .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-        let checksum = read_u32(bytes, entry_offset + 28)?;
-        let section_flags = read_u32(bytes, entry_offset + 32)?;
+        let checksum = read_u32(bytes, entry_offset + 26)?;
+        let section_flags = read_u32(bytes, entry_offset + 30)?;
         let end = offset
             .checked_add(length)
             .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
@@ -163,7 +159,6 @@ pub fn decode_with_manifest(
         }
         sections.push(Section {
             kind,
-            version: section_version,
             offset,
             length,
             item_count,
@@ -180,9 +175,6 @@ pub fn decode_with_manifest(
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
     let entries = entries[0];
-    if entries.version != SECTION_VERSION {
-        return Err(YivacyError::new(ErrorCode::UnsupportedPack));
-    }
     for section in &sections {
         if section.kind != SECTION_KIND_ENTRIES && section.flags & SECTION_FLAG_REQUIRED != 0 {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));

@@ -47,9 +47,6 @@ impl CandidatePreference {
 use std::fmt;
 use std::sync::Arc;
 
-/// Current version of the public C ABI.
-pub const ABI_VERSION: u32 = 3;
-
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]
@@ -64,8 +61,6 @@ pub enum ErrorCode {
     CandidateOutOfRange = 1005,
     /// There is no active composition to commit.
     NoComposition = 2002,
-    /// The caller and library use different ABI versions.
-    AbiMismatch = 3001,
     /// A handle is unknown, belongs to another thread, or was already released.
     InvalidHandle = 3002,
     /// A caller-provided output buffer is too small.
@@ -98,7 +93,7 @@ impl ErrorCode {
                 ErrorClass::Input
             }
             Self::NoComposition => ErrorClass::State,
-            Self::AbiMismatch | Self::InvalidHandle | Self::BufferTooSmall => ErrorClass::Platform,
+            Self::InvalidHandle | Self::BufferTooSmall => ErrorClass::Platform,
             Self::ResourceLimit | Self::Io => ErrorClass::Resource,
             Self::CorruptPack | Self::UnsupportedPack | Self::Parse => ErrorClass::Data,
             Self::Internal => ErrorClass::Internal,

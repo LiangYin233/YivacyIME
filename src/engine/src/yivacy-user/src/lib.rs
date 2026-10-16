@@ -18,8 +18,10 @@ use yivacy_types::{
 };
 pub use yivacy_types::{LearningEvent, LearningToken};
 
-const SCHEMA_VERSION: i32 = 4;
-pub const USER_DATA_FORMAT_VERSION: u16 = 4;
+const SCHEMA_VERSION: i32 = 1;
+const LEGACY_SCHEMA_VERSION: i32 = 4;
+pub const USER_DATA_FORMAT_VERSION: u16 = 1;
+const LEGACY_USER_DATA_FORMAT_VERSION: u16 = 4;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
 const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
@@ -1130,7 +1132,15 @@ fn queue_stats(stats: &QueueCounters) -> QueueStats {
 }
 
 fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
-    serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
+    let mut export: UserDataExport =
+        serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+    if (export.format_version, export.schema_version)
+        == (LEGACY_USER_DATA_FORMAT_VERSION, LEGACY_SCHEMA_VERSION)
+    {
+        export.format_version = USER_DATA_FORMAT_VERSION;
+        export.schema_version = SCHEMA_VERSION;
+    }
+    Ok(export)
 }
 
 fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
@@ -1168,6 +1178,15 @@ fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
                 .map_err(|_| YivacyError::new(ErrorCode::Io))?;
         }
         Some(SCHEMA_VERSION) => create_user_tables(&connection)?,
+        Some(LEGACY_SCHEMA_VERSION) => {
+            create_user_tables(&connection)?;
+            connection
+                .execute(
+                    "UPDATE schema_meta SET value = ?1 WHERE key = 'schema_version'",
+                    params![SCHEMA_VERSION],
+                )
+                .map_err(|_| YivacyError::new(ErrorCode::Io))?;
+        }
         Some(_) => return Err(YivacyError::new(ErrorCode::UnsupportedPack)),
     }
     connection

@@ -444,8 +444,43 @@ fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
             }
         }
 
+        let initial = pinyin_initial(&spelling);
+        let body = &spelling[initial.len()..];
         let mut derived = Vec::new();
-        derive_rime_spelling_corrections(&spelling, &mut derived);
+        for rule in ENGINE_RULES.pinyin.final_spelling_derivations {
+            if !rule.initials.contains(&initial) {
+                continue;
+            }
+            for misspelling in rule.misspellings {
+                if body == *misspelling {
+                    derived.push(format!("{initial}{}", rule.canonical_suffix));
+                }
+            }
+        }
+
+        for rule in ENGINE_RULES.pinyin.initial_spelling_derivations {
+            let Some(final_part) = spelling.strip_prefix(rule.typed_initial) else {
+                continue;
+            };
+            if rule.finals.contains(&final_part) {
+                derived.push(format!("{}{final_part}", rule.canonical_initial));
+            }
+        }
+
+        for rule in ENGINE_RULES.pinyin.missing_vowel_derivations {
+            if initial.len() != 1
+                || !rule.initials.contains(initial)
+                || body != rule.misspelled_final
+            {
+                continue;
+            }
+            derived.extend(
+                rule.canonical_finals
+                    .iter()
+                    .map(|final_part| format!("{initial}{final_part}")),
+            );
+        }
+
         for candidate in derived {
             enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
         }
@@ -465,41 +500,6 @@ fn enqueue_spelling_variant(
     }
     best_edits.insert(spelling.clone(), edits);
     pending.push_back((spelling, edits));
-}
-
-fn derive_rime_spelling_corrections(spelling: &str, output: &mut Vec<String>) {
-    let initial = pinyin_initial(spelling);
-    let body = &spelling[initial.len()..];
-    for rule in ENGINE_RULES.pinyin.final_spelling_derivations {
-        if !rule.initials.contains(&initial) {
-            continue;
-        }
-        for misspelling in rule.misspellings {
-            if body == *misspelling {
-                output.push(format!("{initial}{}", rule.canonical_suffix));
-            }
-        }
-    }
-
-    for rule in ENGINE_RULES.pinyin.initial_spelling_derivations {
-        let Some(final_part) = spelling.strip_prefix(rule.typed_initial) else {
-            continue;
-        };
-        if rule.finals.contains(&final_part) {
-            output.push(format!("{}{final_part}", rule.canonical_initial));
-        }
-    }
-
-    for rule in ENGINE_RULES.pinyin.missing_vowel_derivations {
-        if initial.len() != 1 || !rule.initials.contains(initial) || body != rule.misspelled_final {
-            continue;
-        }
-        output.extend(
-            rule.canonical_finals
-                .iter()
-                .map(|final_part| format!("{initial}{final_part}")),
-        );
-    }
 }
 
 fn pinyin_initial(spelling: &str) -> &'static str {

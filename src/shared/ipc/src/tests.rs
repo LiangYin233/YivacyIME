@@ -174,6 +174,56 @@ macro_rules! yivacy_tests {
     (engine) => {
         use super::*;
 
+        #[test]
+        fn user_dictionary_management_messages_validate_and_round_trip() {
+            let page = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                layer: UserDictionaryLayer::Permanent,
+                offset: 32,
+                page_size: MAX_USER_DICTIONARY_PAGE_SIZE,
+            });
+            let encoded = encode_engine_request(&page).unwrap();
+            assert_eq!(decode_engine_request(&encoded).unwrap(), page);
+
+            for page_size in [0, MAX_USER_DICTIONARY_PAGE_SIZE + 1] {
+                let invalid = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+                    layer: UserDictionaryLayer::Frequency,
+                    offset: 0,
+                    page_size,
+                });
+                assert_eq!(
+                    invalid.validate(),
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                );
+            }
+
+            let delete = EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest {
+                layer: UserDictionaryLayer::Frequency,
+                code: "nihao".to_owned(),
+                text: "你好".to_owned(),
+            });
+            let encoded = encode_engine_request(&delete).unwrap();
+            assert_eq!(decode_engine_request(&encoded).unwrap(), delete);
+
+            let clear = EngineRequest::UserDictionaryClear(UserDictionaryClearRequest {
+                scope: UserDictionaryClearScope::All,
+            });
+            let encoded = encode_engine_request(&clear).unwrap();
+            assert_eq!(decode_engine_request(&encoded).unwrap(), clear);
+
+            let response = EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
+                layer: UserDictionaryLayer::Permanent,
+                offset: 0,
+                total_count: 1,
+                entries: vec![UserDictionaryEntry {
+                    code: "nihao".to_owned(),
+                    text: "你好".to_owned(),
+                    frequency: None,
+                }],
+            });
+            let encoded = encode_engine_response(&response).unwrap();
+            assert_eq!(decode_engine_response(&encoded).unwrap(), response);
+        }
+
         fn view() -> SessionView {
             SessionView {
                 composing: true,

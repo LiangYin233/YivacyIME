@@ -12,13 +12,15 @@ use yivacy_engine::{
     built_in_entries, default_runtime_config, Action, Candidate,
     CandidateKind as EngineCandidateKind, CandidateSource, ConfigInputMode, ConfigKeyMapping,
     ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DataRoot, DictionaryEntry, Engine,
-    ErrorCode, KeyStroke, MemoryDictionary, Modifiers, Snapshot, SnapshotStatus,
+    ErrorCode, KeyStroke, LearningEvent, LearningStore, LearningToken, MemoryDictionary, Modifiers,
+    Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
     EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyContext,
     KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyModifiers, KeyRouteRequest,
-    KeyStrokeView, SessionView,
+    KeyStrokeView, SessionView, UserDictionaryClearRequest, UserDictionaryClearScope,
+    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -232,7 +234,7 @@ fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
 fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
     let path = temp_root("learning-recovery");
     std::fs::create_dir_all(&path).expect("data root should be created");
-    let database_path = path.join("user.db");
+    let database_path = path.join("user-v4.db");
     std::fs::create_dir(&database_path).expect("database path should be unusable");
     let mut backend = Backend::open(BackendOptions::new(path.clone()))
         .expect("learning storage failure must not stop the engine");
@@ -257,6 +259,156 @@ fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
     );
     assert!(backend.status().learning_available);
 
+    drop(backend);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
+    let path = temp_root("user-dictionary-ipc");
+    let root = DataRoot::from_path(&path).expect("data root should be valid");
+    root.ensure_layout().expect("data layout should exist");
+    let store = LearningStore::open(root.user_db()).expect("user dictionary should open");
+    let event = LearningEvent {
+        code: "nihao".to_owned(),
+        text: "你好".to_owned(),
+        source: CandidateSource::Dictionary,
+        token_path: vec![
+            LearningToken {
+                code: "ni".to_owned(),
+                text: "你".to_owned(),
+                reading: vec!["ni".to_owned()],
+            },
+            LearningToken {
+                code: "hao".to_owned(),
+                text: "好".to_owned(),
+                reading: vec!["hao".to_owned()],
+            },
+        ],
+        permanent: false,
+    };
+    assert!(store.record(event.clone()));
+    let mut permanent_event = event;
+    permanent_event.permanent = true;
+    assert!(store.record(permanent_event));
+    store.flush().expect("both test rows should persist");
+    drop(store);
+
+    let mut backend = Backend::open(BackendOptions {
+        default_dictionary_enabled: false,
+        learning_enabled: false,
+        ..BackendOptions::new(path.clone())
+    })
+    .expect("backend should open with learning disabled");
+    backend.handle(1, hello());
+    assert!(!backend.status().learning_available);
+
+    let frequency_page = match backend.handle(
+        1,
+        EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer: UserDictionaryLayer::Frequency,
+            offset: 0,
+            page_size: 8,
+        }),
+    ) {
+        EngineResponse::UserDictionaryPage(page) => page,
+        other => panic!("expected frequency page, got {other:?}"),
+    };
+    assert_eq!(frequency_page.total_count, 1);
+    assert_eq!(frequency_page.entries[0].frequency, Some(2));
+
+    let permanent_page = match backend.handle(
+        1,
+        EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer: UserDictionaryLayer::Permanent,
+            offset: 0,
+            page_size: 8,
+        }),
+    ) {
+        EngineResponse::UserDictionaryPage(page) => page,
+        other => panic!("expected permanent page, got {other:?}"),
+    };
+    assert_eq!(permanent_page.total_count, 1);
+    assert_eq!(permanent_page.entries[0].frequency, None);
+
+    assert!(matches!(
+        backend.handle(1, attach()),
+        EngineResponse::Update(_)
+    ));
+    let mut view = None;
+    for key in "nihao".chars() {
+        view = Some(update(
+            backend.handle(1, input(EngineAction::Key(KeyStrokeView::text(key)))),
+        ));
+    }
+    assert!(view
+        .unwrap()
+        .candidates
+        .iter()
+        .all(|candidate| candidate.text != "你好"));
+    assert!(matches!(
+        backend.handle(1, input(EngineAction::Commit)),
+        EngineResponse::Update(_)
+    ));
+    let frequency_page = match backend.handle(
+        1,
+        EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer: UserDictionaryLayer::Frequency,
+            offset: 0,
+            page_size: 8,
+        }),
+    ) {
+        EngineResponse::UserDictionaryPage(page) => page,
+        other => panic!("expected frequency page after disabled commit, got {other:?}"),
+    };
+    assert_eq!(frequency_page.total_count, 1);
+    assert_eq!(frequency_page.entries[0].frequency, Some(2));
+
+    assert_eq!(
+        backend.handle(
+            1,
+            EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest {
+                layer: UserDictionaryLayer::Permanent,
+                code: "nihao".to_owned(),
+                text: "你好".to_owned(),
+            }),
+        ),
+        EngineResponse::Ack
+    );
+    let permanent_page = match backend.handle(
+        1,
+        EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer: UserDictionaryLayer::Permanent,
+            offset: 0,
+            page_size: 8,
+        }),
+    ) {
+        EngineResponse::UserDictionaryPage(page) => page,
+        other => panic!("expected permanent page after deletion, got {other:?}"),
+    };
+    assert_eq!(permanent_page.total_count, 0);
+
+    assert_eq!(
+        backend.handle(
+            1,
+            EngineRequest::UserDictionaryClear(UserDictionaryClearRequest {
+                scope: UserDictionaryClearScope::All,
+            }),
+        ),
+        EngineResponse::Ack
+    );
+    let frequency_page = match backend.handle(
+        1,
+        EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer: UserDictionaryLayer::Frequency,
+            offset: 0,
+            page_size: 8,
+        }),
+    ) {
+        EngineResponse::UserDictionaryPage(page) => page,
+        other => panic!("expected empty frequency page, got {other:?}"),
+    };
+    assert_eq!(frequency_page.total_count, 0);
     drop(backend);
     let _ = std::fs::remove_dir_all(path);
 }
@@ -1626,7 +1778,7 @@ fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
         code_of(backend.handle(1, EngineRequest::Apply(runtime_config(&[])))),
         error_code::HELLO_REQUIRED
     );
-    assert_eq!(backend.shutdown().learning, LearningDrain::NotAttached);
+    assert_eq!(backend.shutdown().learning, LearningDrain::Drained);
 }
 
 // ---------------------------------------------------------------------------

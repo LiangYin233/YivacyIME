@@ -27,6 +27,7 @@ const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label:
 
 export function SettingsApp() {
   const { settings, activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
+  const dictionaryCounts = settings.user_dictionary_counts;
 
   useEffect(() => {
     document.documentElement.classList.add("settings-document");
@@ -61,7 +62,9 @@ export function SettingsApp() {
             <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} onClick={() => setActiveSection(section)}>
               <span className="nav-icon"><Icon fontSize="inherit" /></span>
               <span>{label}</span>
-              {section === "user" && settings.user_entries.length ? <span className="nav-count">{settings.user_entries.length}</span> : null}
+              {section === "user" ? <span className="nav-count" title="永久层 / 调频层" aria-label={`永久层 ${dictionaryCounts?.permanent_count ?? "不可用"} 条，调频层 ${dictionaryCounts?.frequency_count ?? "不可用"} 条`}>
+                {dictionaryCounts ? `${dictionaryCounts.permanent_count.toLocaleString()} / ${dictionaryCounts.frequency_count.toLocaleString()}` : "— / —"}
+              </span> : null}
             </button>
           ))}
         </nav>

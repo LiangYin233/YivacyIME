@@ -37,7 +37,7 @@ fn layout_and_config_are_idempotent() {
     for name in ["dictionaries", "octagram", "logs", "tmp"] {
         assert!(path.join(name).is_dir());
     }
-    assert_eq!(root.user_db(), path.join("user.db"));
+    assert_eq!(root.user_db(), path.join("user-v4.db"));
 
     root.write_runtime_config(&RuntimeConfig::default())
         .unwrap();

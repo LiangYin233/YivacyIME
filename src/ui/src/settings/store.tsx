@@ -1,6 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { downloadJson, hasTauri, invokeSettings } from "../ipc";
-import type { EngineRuntimeStatus, SettingsSection, SettingsState } from "../types";
+import type {
+  EngineRuntimeStatus,
+  SettingsSection,
+  SettingsState,
+  UserDictionaryLayer,
+  UserDictionaryPage,
+} from "../types";
+
+export const USER_DICTIONARY_PAGE_SIZE = 8;
 
 const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
   ? ""
@@ -17,20 +25,12 @@ const defaultSettings: SettingsState = {
   log_level: "warn",
   dictionaries: [],
   octagram_models: [],
-  user_entries: [],
+  user_dictionary_counts: null,
   key_mapping_json: "[]",
 };
 
 function cloneDefault(): SettingsState {
   return structuredClone(defaultSettings);
-}
-
-function isDefaultDemoEntry(entry: SettingsState["user_entries"][number]): boolean {
-  return (
-    (entry.id === "1" && entry.text === "隐私计算" && entry.code === "ysjs")
-    || (entry.id === "2" && entry.text === "输入法" && entry.code === "srf")
-    || (entry.id === "3" && entry.text === "候选快照" && entry.code === "hxkz")
-  );
 }
 
 function loadLocalSettings(): SettingsState {
@@ -47,7 +47,7 @@ function loadLocalSettings(): SettingsState {
         merged.data_dir = previewDataDirectory;
       }
       merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
-      merged.user_entries = merged.user_entries.filter((entry) => !isDefaultDemoEntry(entry));
+      merged.user_dictionary_counts = null;
       return merged;
     }
   } catch {
@@ -58,7 +58,7 @@ function loadLocalSettings(): SettingsState {
 
 function persistSettings(settings: SettingsState) {
   try {
-    localStorage.setItem("yivacy-settings", JSON.stringify(settings));
+    localStorage.setItem("yivacy-settings", JSON.stringify({ ...settings, user_dictionary_counts: null }));
   } catch {
     /* optional preview persistence */
   }
@@ -81,6 +81,8 @@ export type SettingsContextValue = {
     localApply: (draft: SettingsState) => void,
     message?: string,
   ) => Promise<void>;
+  getUserDictionaryPage: (layer: UserDictionaryLayer, offset: number) => Promise<UserDictionaryPage | null>;
+  deleteUserDictionaryEntry: (layer: UserDictionaryLayer, code: string, text: string) => Promise<boolean>;
   clearUserData: () => Promise<void>;
   exportUserData: () => Promise<void>;
   toast: { message: string; tone: ToastTone } | null;
@@ -187,20 +189,89 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [showToast],
   );
 
+  const getUserDictionaryPage = useCallback(async (layer: UserDictionaryLayer, offset: number) => {
+    const page = await invokeSettings<UserDictionaryPage>(
+      "settings_get_user_dictionary_page",
+      { layer, offset, pageSize: USER_DICTIONARY_PAGE_SIZE },
+      (message) => showToast(message, "error"),
+    );
+    if (!page && !hasTauri) showToast("请在桌面应用中查看用户词典", "error");
+    return page;
+  }, [showToast]);
+
+  const deleteUserDictionaryEntry = useCallback(async (
+    layer: UserDictionaryLayer,
+    code: string,
+    text: string,
+  ) => {
+    const deleted = await invokeSettings<void>(
+      "settings_delete_user_entry",
+      { layer, code, text },
+      (message) => showToast(message, "error"),
+    );
+    if (deleted === null) return false;
+    await refresh();
+    return true;
+  }, [refresh, showToast]);
+
   const clearUserData = useCallback(async () => {
     if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
-    await update("settings_reset_user_data", {}, (draft) => { draft.user_entries = []; }, "用户词典已清空");
-  }, [update]);
+    const cleared = await invokeSettings<void>(
+      "settings_reset_user_data",
+      { scope: "all" },
+      (message) => showToast(message, "error"),
+    );
+    if (cleared === null) return;
+    await refresh();
+    showToast("用户词典已清空");
+  }, [refresh, showToast]);
 
   const exportUserData = useCallback(async () => {
-    const payload = JSON.stringify({ format_version: 2, schema_version: 2, event_sequence: 0, entries: settings.user_entries.map(({ code, text, frequency }) => ({ code, text, frequency, last_sequence: 0, source: "dictionary" })), context_unigrams: [], context_bigrams: [] }, null, 2);
+    const entries: Array<{
+      layer: UserDictionaryLayer;
+      code: string;
+      text: string;
+      reading: string[];
+      frequency: number | null;
+      last_sequence: number | null;
+      source: "dictionary" | null;
+    }> = [];
+    for (const layer of ["permanent", "frequency"] as const) {
+      const firstPage = await getUserDictionaryPage(layer, 0);
+      if (!firstPage) return;
+      const appendEntries = (page: UserDictionaryPage) => {
+        entries.push(...page.entries.map((entry) => ({
+          layer,
+          code: entry.code,
+          text: entry.text,
+          reading: [],
+          frequency: layer === "frequency" ? entry.frequency : null,
+          last_sequence: layer === "frequency" ? 0 : null,
+          source: layer === "frequency" ? "dictionary" as const : null,
+        })));
+      };
+      appendEntries(firstPage);
+      for (let offset = USER_DICTIONARY_PAGE_SIZE; offset < firstPage.total_count; offset += USER_DICTIONARY_PAGE_SIZE) {
+        const page = await getUserDictionaryPage(layer, offset);
+        if (!page) return;
+        appendEntries(page);
+      }
+    }
+    const payload = JSON.stringify({
+      format_version: 4,
+      schema_version: 4,
+      event_sequence: 0,
+      entries,
+      context_unigrams: [],
+      context_bigrams: [],
+    }, null, 2);
     downloadJson("yivacy-user-data.json", payload);
     showToast("用户数据已导出");
-  }, [settings.user_entries, showToast]);
+  }, [getUserDictionaryPage, showToast]);
 
   const value = useMemo<SettingsContextValue>(
-    () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, clearUserData, exportUserData, toast, showToast }),
-    [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, clearUserData, exportUserData, toast, showToast],
+    () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserData, exportUserData, toast, showToast }),
+    [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserData, exportUserData, toast, showToast],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

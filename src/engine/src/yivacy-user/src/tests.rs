@@ -1,6 +1,7 @@
 use super::{
     ContextCount, LearningEvent, LearningSinkAdapter, LearningStore, UserContextSnapshot,
-    UserDataExport, UserOverlay, USER_DATA_FORMAT_VERSION,
+    UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserOverlay,
+    MAX_CONTEXT_ENTRIES, USER_DATA_FORMAT_VERSION,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -34,6 +35,7 @@ fn event() -> LearningEvent {
         text: "数".to_owned(),
         source: CandidateSource::Dictionary,
         token_path: Vec::new(),
+        permanent: false,
     }
 }
 
@@ -62,10 +64,17 @@ fn accepted_commits_are_reloaded_from_sqlite() {
         serde_json::from_slice(&store.export_json().expect("export should work"))
             .expect("export should parse");
     assert_eq!(exported.event_sequence, 1);
-    assert_eq!(exported.entries[0].last_sequence, 1);
+    assert_eq!(exported.entries[0].last_sequence, Some(1));
     drop(store);
     let store = LearningStore::open(&path).expect("store should reopen");
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    assert_eq!(
+        store
+            .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+            .expect("permanent page should be queryable")
+            .total_count,
+        0
+    );
     let mut next_event = event();
     next_event.text = "书".to_owned();
     assert!(store.record(next_event));
@@ -81,7 +90,7 @@ fn accepted_commits_are_reloaded_from_sqlite() {
             .find(|entry| entry.text == "数")
             .expect("first learning row should remain")
             .last_sequence,
-        1
+        Some(1)
     );
     assert_eq!(
         exported
@@ -90,7 +99,7 @@ fn accepted_commits_are_reloaded_from_sqlite() {
             .find(|entry| entry.text == "书")
             .expect("second learning row should exist")
             .last_sequence,
-        2
+        Some(2)
     );
     assert!(
         store.overlay().ranked_frequency("shu", "数")
@@ -122,7 +131,7 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
     let bytes = store.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export should parse");
-    assert_eq!(exported.format_version, 3);
+    assert_eq!(exported.format_version, 4);
     assert_eq!(exported.entries[0].code, "jiayi");
     assert_eq!(exported.entries[0].reading, ["jia", "yi"]);
     drop(store);
@@ -131,7 +140,7 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     let imported = LearningStore::open(&imported_path).expect("target should open");
     imported
         .import_json(&bytes)
-        .expect("v3 export should import");
+        .expect("v4 export should import");
     assert_eq!(
         imported.overlay().context_snapshot().learned_words()[0].reading,
         ["jia", "yi"]
@@ -268,20 +277,21 @@ fn runtime_sink_adapter_enqueues_without_store_lock_and_flushes() {
 }
 
 #[test]
-fn export_import_round_trip_is_v3_and_replaces_rows_transactionally() {
+fn export_import_round_trip_is_v4_and_replaces_rows_transactionally() {
     let source_path = path("export-source");
     let target_path = path("export-target");
     let source = LearningStore::open(&source_path).expect("source should open");
     let mut source_event = event_with_path(&[("jia", "甲"), ("yi", "乙")]);
     source_event.code = "jiayi".to_owned();
     source_event.text = "甲乙".to_owned();
+    source_event.permanent = true;
     source.record(source_event);
     source.flush().expect("source should flush");
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
     assert_eq!(exported.format_version, USER_DATA_FORMAT_VERSION);
-    assert_eq!(exported.schema_version, 3);
-    assert_eq!(exported.entries.len(), 1);
+    assert_eq!(exported.schema_version, 4);
+    assert_eq!(exported.entries.len(), 2);
     assert_eq!(exported.context_unigrams.len(), 2);
     assert_eq!(exported.context_bigrams.len(), 1);
 
@@ -292,10 +302,247 @@ fn export_import_round_trip_is_v3_and_replaces_rows_transactionally() {
         .expect("import should replace rows");
     assert_eq!(target.overlay().frequency("shu", "数"), 0);
     assert!(target.overlay().context_snapshot().score_q16("甲", "乙") > 0);
+    assert_eq!(
+        target
+            .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+            .expect("imported permanent page should be queryable")
+            .total_count,
+        1
+    );
     drop(source);
     drop(target);
     remove_database(&source_path);
     remove_database(&target_path);
+}
+
+#[test]
+fn settings_dictionary_export_shape_imports_both_layers_as_v4() {
+    let database_path = path("settings-export-shape");
+    let store = LearningStore::open(&database_path).expect("store should open");
+    let exported = serde_json::json!({
+        "format_version": 4,
+        "schema_version": 4,
+        "event_sequence": 0,
+        "entries": [
+            {
+                "layer": "permanent",
+                "code": "jiayi",
+                "text": "甲乙",
+                "reading": [],
+                "frequency": null,
+                "last_sequence": null,
+                "source": null
+            },
+            {
+                "layer": "frequency",
+                "code": "shu",
+                "text": "书",
+                "reading": [],
+                "frequency": 3,
+                "last_sequence": 0,
+                "source": "dictionary"
+            }
+        ],
+        "context_unigrams": [],
+        "context_bigrams": []
+    });
+
+    store
+        .import_json(exported.to_string().as_bytes())
+        .expect("settings export shape should import");
+    let permanent = store
+        .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+        .expect("permanent page should load");
+    let frequency = store
+        .dictionary_page(UserDictionaryLayer::Frequency, 0, 8)
+        .expect("frequency page should load");
+    assert_eq!(permanent.total_count, 1);
+    assert_eq!(frequency.total_count, 1);
+    assert_eq!(frequency.entries[0].frequency, Some(3));
+
+    drop(store);
+    remove_database(&database_path);
+}
+
+#[test]
+fn permanent_dictionary_deduplicates_reopens_and_has_no_entry_limit() {
+    let database_path = path("permanent-deduplicate");
+    let store = LearningStore::open(&database_path).expect("store should open");
+    let mut permanent = event_with_path(&[("jia", "甲"), ("yi", "乙")]);
+    permanent.code = "jiayi".to_owned();
+    permanent.text = "甲乙".to_owned();
+    permanent.permanent = true;
+    permanent.token_path[0].reading = vec!["jia".to_owned()];
+    permanent.token_path[1].reading = vec!["yi".to_owned()];
+    assert!(store.record(permanent.clone()));
+    assert!(store.record(permanent));
+    store.flush().expect("both commits should persist");
+
+    let page = store
+        .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+        .expect("permanent page should be queryable");
+    assert_eq!(page.total_count, 1);
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].frequency, None);
+    assert_eq!(store.overlay().frequency("jiayi", "甲乙"), 2);
+    let exported: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("export should work"))
+            .expect("export should parse");
+    let permanent_export = exported
+        .entries
+        .iter()
+        .find(|entry| entry.layer == UserDictionaryLayer::Permanent)
+        .expect("permanent row should be exported");
+    assert_eq!(permanent_export.frequency, None);
+    assert_eq!(permanent_export.reading, ["jia", "yi"]);
+    drop(store);
+
+    let connection = rusqlite::Connection::open(&database_path)
+        .expect("database should be accessible to advance the decay clock");
+    connection
+        .execute(
+            "UPDATE learning_state SET event_sequence = 100000 WHERE singleton = 1",
+            [],
+        )
+        .expect("decay clock should advance");
+    drop(connection);
+
+    let reopened = LearningStore::open(&database_path).expect("store should reopen");
+    let snapshot = reopened.overlay().context_snapshot();
+    assert_eq!(snapshot.learned_words().len(), 1);
+    assert_eq!(snapshot.learned_words()[0].text, "甲乙");
+    assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
+    assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
+    assert_eq!(
+        reopened
+            .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+            .expect("reopened permanent page should be queryable")
+            .total_count,
+        1
+    );
+    drop(reopened);
+    remove_database(&database_path);
+
+    let database_path = path("permanent-unbounded");
+    drop(LearningStore::open(&database_path).expect("fresh database should open"));
+    let mut connection = rusqlite::Connection::open(&database_path)
+        .expect("database should be accessible for a direct fixture write");
+    let transaction = connection
+        .transaction()
+        .expect("bulk insert transaction should start");
+    {
+        let mut insert = transaction
+            .prepare(
+                "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, '[]')",
+            )
+            .expect("permanent insert should prepare");
+        for index in 0..=MAX_CONTEXT_ENTRIES {
+            insert
+                .execute(rusqlite::params![
+                    format!("code{index}"),
+                    format!("word{index}")
+                ])
+                .expect("permanent rows should have no count limit");
+        }
+    }
+    transaction.commit().expect("bulk insert should commit");
+    drop(connection);
+    let reopened = LearningStore::open(&database_path).expect("unbounded database should reopen");
+    let page = reopened
+        .dictionary_page(
+            UserDictionaryLayer::Permanent,
+            MAX_CONTEXT_ENTRIES as u64,
+            8,
+        )
+        .expect("last permanent page should be queryable");
+    assert_eq!(page.total_count, (MAX_CONTEXT_ENTRIES + 1) as u64);
+    assert_eq!(page.entries.len(), 1);
+    drop(reopened);
+    remove_database(&database_path);
+}
+
+#[test]
+fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
+    let database_path = path("dictionary-management");
+    let store = LearningStore::open(&database_path).expect("store should open");
+    let mut permanent = event();
+    permanent.code = "permanent".to_owned();
+    permanent.text = "永久词".to_owned();
+    permanent.permanent = true;
+    assert!(store.record(event()));
+    assert!(store.record(permanent.clone()));
+    store.flush().expect("both layers should persist");
+
+    let frequency_page = store
+        .dictionary_page(UserDictionaryLayer::Frequency, 0, 1)
+        .expect("frequency page should be queryable");
+    assert_eq!(frequency_page.total_count, 2);
+    assert_eq!(frequency_page.entries.len(), 1);
+    assert_eq!(frequency_page.entries[0].frequency, Some(1));
+    let permanent_page = store
+        .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+        .expect("permanent page should be queryable");
+    assert_eq!(permanent_page.total_count, 1);
+    assert_eq!(permanent_page.entries[0].frequency, None);
+
+    store
+        .delete_dictionary_entry(
+            UserDictionaryLayer::Permanent,
+            "permanent".to_owned(),
+            "永久词".to_owned(),
+        )
+        .expect("one permanent entry should delete");
+    assert_eq!(
+        store
+            .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+            .unwrap()
+            .total_count,
+        0
+    );
+    assert_eq!(store.overlay().context_snapshot().learned_words().len(), 2);
+
+    assert!(store.record(permanent.clone()));
+    store.flush().expect("permanent row should return");
+    store
+        .clear_dictionary(UserDictionaryClearScope::Permanent)
+        .expect("permanent layer should clear");
+    assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    assert_eq!(store.overlay().context_snapshot().learned_words().len(), 2);
+
+    assert!(store.record(permanent));
+    store.flush().expect("permanent row should return");
+    store
+        .clear_dictionary(UserDictionaryClearScope::Frequency)
+        .expect("frequency layer should clear");
+    assert_eq!(store.overlay().frequency("shu", "数"), 0);
+    assert_eq!(
+        store
+            .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+            .unwrap()
+            .total_count,
+        1
+    );
+    assert_eq!(store.overlay().context_snapshot().learned_words().len(), 1);
+    store
+        .clear_dictionary(UserDictionaryClearScope::All)
+        .expect("both layers should clear");
+    assert!(store.overlay().is_empty());
+    assert_eq!(
+        store
+            .dictionary_page(UserDictionaryLayer::Frequency, 0, 8)
+            .unwrap()
+            .total_count,
+        0
+    );
+    assert_eq!(
+        store
+            .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+            .unwrap()
+            .total_count,
+        0
+    );
+    drop(store);
+    remove_database(&database_path);
 }
 
 #[test]
@@ -525,7 +772,7 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 
     let empty_export = UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: 3,
+        schema_version: 4,
         event_sequence: 0,
         entries: Vec::new(),
         context_unigrams: Vec::new(),
@@ -547,10 +794,10 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
-fn database_schema_is_v3_and_unsupported_versions_are_rejected_without_mutation() {
-    let database_path = path("schema-v3");
-    let unsupported_path = path("schema-v4");
-    let store = LearningStore::open(&database_path).expect("fresh v3 database should open");
+fn database_schema_is_v4_and_unsupported_versions_are_rejected_without_mutation() {
+    let database_path = path("schema-v4");
+    let unsupported_path = path("schema-v3");
+    let store = LearningStore::open(&database_path).expect("fresh v4 database should open");
     drop(store);
     let connection =
         rusqlite::Connection::open(&database_path).expect("database should remain openable");
@@ -561,7 +808,7 @@ fn database_schema_is_v3_and_unsupported_versions_are_rejected_without_mutation(
             |row| row.get(0),
         )
         .expect("schema version should be queryable");
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     drop(connection);
 
     {
@@ -570,7 +817,7 @@ fn database_schema_is_v3_and_unsupported_versions_are_rejected_without_mutation(
         connection
             .execute_batch(
                 "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
-                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 4);",
+                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 3);",
             )
             .expect("unsupported schema fixture should be created");
     }

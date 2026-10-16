@@ -622,6 +622,44 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
 }
 
 #[test]
+fn correction_after_a_partial_selection_does_not_enter_either_learning_layer() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("中", ["zhong"], 100),
+        DictionaryEntry::from_syllables("是", ["shi"], 100),
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "zhongsji");
+    let first_segment = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.text == "中"
+                && candidate.consumed_code_len == 5
+                && candidate.annotation.as_deref() != Some("纠错")
+        })
+        .expect("first segment should be selectable")
+        .id;
+    session
+        .commit_candidate(first_segment)
+        .expect("partial selection should preserve the composition");
+    let correction = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "是" && candidate.annotation.as_deref() == Some("纠错"))
+        .expect("final suffix should have a correction candidate")
+        .id;
+    let commit = session
+        .commit_candidate(correction)
+        .expect("corrected final selection should commit");
+    assert_eq!(commit.committed.unwrap().text, "中是");
+    assert!(sink.0.lock().expect("sink lock should work").is_empty());
+}
+
+#[test]
 fn correction_limit_zero_disables_correction_candidates() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
         "是",
@@ -1686,6 +1724,7 @@ fn learning_sink_receives_only_successful_commit_events() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].code, "shu");
     assert_eq!(events[0].text, "书");
+    assert!(!events[0].permanent);
 }
 
 #[test]
@@ -1741,6 +1780,7 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
             },
         ]
     );
+    assert!(events[0].permanent);
 }
 
 #[test]

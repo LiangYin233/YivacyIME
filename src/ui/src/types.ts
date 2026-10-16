@@ -62,8 +62,27 @@ export type OctagramModelItem = {
   enabled: boolean;
 };
 
-export type UserEntry = { id: string; text: string; code: string; frequency: number };
 export type CandidatePreference = "balanced" | "sentence_first" | "word_character_first";
+
+export type UserDictionaryLayer = "frequency" | "permanent";
+
+export type UserDictionaryEntry = {
+  code: string;
+  text: string;
+  frequency: number | null;
+};
+
+export type UserDictionaryPage = {
+  layer: UserDictionaryLayer;
+  offset: number;
+  total_count: number;
+  entries: UserDictionaryEntry[];
+};
+
+export type UserDictionaryCounts = {
+  frequency_count: number;
+  permanent_count: number;
+};
 
 export type EngineRuntimeStatus = {
   engine_commit: string;
@@ -87,7 +106,7 @@ export type SettingsState = {
   log_level: string;
   dictionaries: DictionaryItem[];
   octagram_models: OctagramModelItem[];
-  user_entries: UserEntry[];
+  user_dictionary_counts: UserDictionaryCounts | null;
   /** Read-only serialized effective engine key mappings. */
   key_mapping_json: string;
 };

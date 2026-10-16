@@ -26,6 +26,9 @@ pub const MAX_PREEDIT_UTF16: usize = 256;
 pub const MAX_COMMIT_UTF16: usize = 1024;
 /// Leaves ample room in the 64 KiB engine frame for routing/config metadata.
 pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
+/// Maximum entries returned by one user-dictionary page, keeping responses
+/// comfortably below the engine frame limit.
+pub const MAX_USER_DICTIONARY_PAGE_SIZE: u8 = 8;
 
 /// Stable runtime error codes carried by [`EngineResponse::Error`].
 ///
@@ -245,6 +248,45 @@ pub struct InputInterruptRequest {
     pub input_mode: InputMode,
 }
 
+/// One independently managed layer of the user's dictionary.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionaryLayer {
+    Frequency,
+    Permanent,
+}
+
+/// Scope used when clearing user dictionary data.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionaryClearScope {
+    Frequency,
+    Permanent,
+    All,
+}
+
+/// Requests one bounded page from a user dictionary layer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryPageRequest {
+    pub layer: UserDictionaryLayer,
+    pub offset: u64,
+    pub page_size: u8,
+}
+
+/// Identifies one word for deletion from a user dictionary layer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryDeleteRequest {
+    pub layer: UserDictionaryLayer,
+    pub code: String,
+    pub text: String,
+}
+
+/// Clears one or both user dictionary layers.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryClearRequest {
+    pub scope: UserDictionaryClearScope,
+}
+
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -262,6 +304,12 @@ pub enum EngineRequest {
         refresh_id: u64,
     },
     InputInterrupt(InputInterruptRequest),
+    /// Returns a bounded page and the current total for one dictionary layer.
+    UserDictionaryPage(UserDictionaryPageRequest),
+    /// Deletes one word from one dictionary layer.
+    UserDictionaryDelete(UserDictionaryDeleteRequest),
+    /// Clears one or both dictionary layers.
+    UserDictionaryClear(UserDictionaryClearRequest),
     Apply(RuntimeConfig),
     Status,
     Shutdown,
@@ -337,7 +385,27 @@ pub enum EngineResponse {
     Ack,
     /// Result of a sideband input-interrupt request.
     InputInterrupt(InputInterruptResponse),
+    /// One bounded user dictionary page.
+    UserDictionaryPage(UserDictionaryPageResponse),
     Shutdown,
+}
+
+/// One word in a user dictionary page. Frequency is absent for permanent
+/// entries because that layer does not maintain a count.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryEntry {
+    pub code: String,
+    pub text: String,
+    pub frequency: Option<u64>,
+}
+
+/// A bounded page from one user dictionary layer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDictionaryPageResponse {
+    pub layer: UserDictionaryLayer,
+    pub offset: u64,
+    pub total_count: u64,
+    pub entries: Vec<UserDictionaryEntry>,
 }
 
 /// Whether a key appends input and whether it interrupted the named refresh.
@@ -531,8 +599,26 @@ impl EngineRequest {
                 }
                 Ok(())
             }
+            Self::UserDictionaryPage(page) => {
+                if page.page_size == 0 || page.page_size > MAX_USER_DICTIONARY_PAGE_SIZE {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::UserDictionaryDelete(delete) => {
+                if delete.code.is_empty() || delete.text.is_empty() {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                } else {
+                    Ok(())
+                }
+            }
             Self::Apply(config) => config.validate(),
-            Self::Detach | Self::ResetKeyState | Self::Status | Self::Shutdown => Ok(()),
+            Self::UserDictionaryClear(_)
+            | Self::Detach
+            | Self::ResetKeyState
+            | Self::Status
+            | Self::Shutdown => Ok(()),
         }
     }
 }

@@ -23,6 +23,9 @@ pub use yivacy_types::{
     SnapshotStatus, YivacyError,
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore};
+pub use yivacy_user::{
+    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+};
 
 mod key_routing;
 pub use key_routing::{

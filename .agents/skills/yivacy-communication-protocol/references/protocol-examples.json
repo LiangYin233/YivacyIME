@@ -47,8 +47,7 @@
       "direction": "TSF -> server",
       "message": {
         "kind": "attach",
-        "payload": {
-        }
+        "payload": {}
       }
     },
     {
@@ -765,6 +764,112 @@
           "view": null
         }
       }
+    },
+    {
+      "label": "user-dictionary-page-permanent",
+      "channel": "engine",
+      "direction": "UI -> server",
+      "message": {
+        "kind": "user_dictionary_page",
+        "payload": {
+          "layer": "permanent",
+          "offset": 0,
+          "page_size": 8
+        }
+      }
+    },
+    {
+      "label": "user-dictionary-page-permanent-result",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "user_dictionary_page",
+        "payload": {
+          "layer": "permanent",
+          "offset": 0,
+          "total_count": 1,
+          "entries": [
+            {
+              "code": "nihao",
+              "text": "你好",
+              "frequency": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "user-dictionary-page-frequency",
+      "channel": "engine",
+      "direction": "UI -> server",
+      "message": {
+        "kind": "user_dictionary_page",
+        "payload": {
+          "layer": "frequency",
+          "offset": 0,
+          "page_size": 8
+        }
+      }
+    },
+    {
+      "label": "user-dictionary-page-frequency-result",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "user_dictionary_page",
+        "payload": {
+          "layer": "frequency",
+          "offset": 0,
+          "total_count": 1,
+          "entries": [
+            {
+              "code": "nihao",
+              "text": "你好",
+              "frequency": 7
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "user-dictionary-delete",
+      "channel": "engine",
+      "direction": "UI -> server",
+      "message": {
+        "kind": "user_dictionary_delete",
+        "payload": {
+          "layer": "permanent",
+          "code": "nihao",
+          "text": "你好"
+        }
+      }
+    },
+    {
+      "label": "user-dictionary-delete-result",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ack"
+      }
+    },
+    {
+      "label": "user-dictionary-clear",
+      "channel": "engine",
+      "direction": "UI -> server",
+      "message": {
+        "kind": "user_dictionary_clear",
+        "payload": {
+          "scope": "all"
+        }
+      }
+    },
+    {
+      "label": "user-dictionary-clear-result",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ack"
+      }
     }
   ],
   "tauri_examples": [
@@ -791,8 +896,11 @@
             "enabled": true
           }
         ],
-        "user_entries": [],
-        "key_mapping_json": "[\n  {\n    \"key\": {\n      \"virtual_key\": 124,\n      \"scan_code\": null,\n      \"extended\": null,\n      \"unicode\": null,\n      \"modifiers\": 0,\n      \"input_mode\": \"chinese\"\n    },\n    \"output\": {\n      \"type\": \"insert_code\",\n      \"text\": \"shu\"\n    }\n  }\n]"
+        "key_mapping_json": "[\n  {\n    \"key\": {\n      \"virtual_key\": 124,\n      \"scan_code\": null,\n      \"extended\": null,\n      \"unicode\": null,\n      \"modifiers\": 0,\n      \"input_mode\": \"chinese\"\n    },\n    \"output\": {\n      \"type\": \"insert_code\",\n      \"text\": \"shu\"\n    }\n  }\n]",
+        "user_dictionary_counts": {
+          "frequency_count": 7,
+          "permanent_count": 1
+        }
       }
     },
     {
@@ -820,7 +928,10 @@
             "enabled": true
           }
         ],
-        "user_entries": []
+        "user_dictionary_counts": {
+          "frequency_count": 7,
+          "permanent_count": 1
+        }
       }
     },
     {
@@ -856,7 +967,10 @@
             "enabled": false
           }
         ],
-        "user_entries": []
+        "user_dictionary_counts": {
+          "frequency_count": 7,
+          "permanent_count": 1
+        }
       }
     },
     {
@@ -876,7 +990,10 @@
         "log_level": "warn",
         "dictionaries": [],
         "octagram_models": [],
-        "user_entries": []
+        "user_dictionary_counts": {
+          "frequency_count": 7,
+          "permanent_count": 1
+        }
       }
     },
     {
@@ -898,8 +1015,11 @@
         "log_level": "warn",
         "dictionaries": [],
         "octagram_models": [],
-        "user_entries": [],
-        "key_mapping_json": "[]"
+        "key_mapping_json": "[]",
+        "user_dictionary_counts": {
+          "frequency_count": 7,
+          "permanent_count": 1
+        }
       }
     },
     {
@@ -1037,6 +1157,45 @@
         },
         "navigation_id": 1
       }
+    },
+    {
+      "name": "settings_get_user_dictionary_page",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "layer": "permanent",
+        "offset": 0,
+        "pageSize": 8
+      },
+      "result": {
+        "layer": "permanent",
+        "offset": 0,
+        "total_count": 1,
+        "entries": [
+          {
+            "code": "nihao",
+            "text": "你好",
+            "frequency": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "settings_delete_user_entry",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "layer": "permanent",
+        "code": "nihao",
+        "text": "你好"
+      },
+      "result": null
+    },
+    {
+      "name": "settings_reset_user_data",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "scope": "all"
+      },
+      "result": null
     }
   ],
   "runtime_config_examples": [

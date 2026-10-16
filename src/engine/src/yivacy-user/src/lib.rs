@@ -18,10 +18,9 @@ use yivacy_types::{
 };
 pub use yivacy_types::{LearningEvent, LearningToken};
 
-const SCHEMA_VERSION: i32 = 3;
-pub const USER_DATA_FORMAT_VERSION: u16 = 3;
+const SCHEMA_VERSION: i32 = 4;
+pub const USER_DATA_FORMAT_VERSION: u16 = 4;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
-const MAX_IMPORTED_ENTRIES: usize = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
 const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
 const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
@@ -43,13 +42,46 @@ pub struct UserDataExport {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserDataEntry {
+    pub layer: UserDictionaryLayer,
     pub code: String,
     pub text: String,
     /// Canonical syllables of the selected token path, when known.
     pub reading: Vec<String>,
-    pub frequency: i64,
-    pub last_sequence: i64,
-    pub source: CandidateSource,
+    pub frequency: Option<i64>,
+    pub last_sequence: Option<i64>,
+    pub source: Option<CandidateSource>,
+}
+
+/// One managed dictionary layer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionaryLayer {
+    Frequency,
+    Permanent,
+}
+
+/// Scope used to clear managed dictionary data.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserDictionaryClearScope {
+    Frequency,
+    Permanent,
+    All,
+}
+
+/// A single page row returned to the settings service.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserDictionaryRow {
+    pub code: String,
+    pub text: String,
+    pub frequency: Option<u64>,
+}
+
+/// A bounded page and database count for one dictionary layer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserDictionaryPage {
+    pub total_count: u64,
+    pub entries: Vec<UserDictionaryRow>,
 }
 
 /// One persisted word count used by the contextual ranker.
@@ -75,15 +107,8 @@ impl UserDataExport {
     fn validate(&self) -> Result<(), YivacyError> {
         if (self.format_version, self.schema_version) != (USER_DATA_FORMAT_VERSION, SCHEMA_VERSION)
             || self.event_sequence < 0
-            || self.entries.len() > MAX_IMPORTED_ENTRIES
             || self.context_unigrams.len() > MAX_CONTEXT_ENTRIES
             || self.context_bigrams.len() > MAX_CONTEXT_ENTRIES
-            || self
-                .entries
-                .len()
-                .saturating_add(self.context_unigrams.len())
-                .saturating_add(self.context_bigrams.len())
-                > MAX_IMPORTED_ENTRIES
         {
             return Err(YivacyError::new(ErrorCode::UnsupportedPack));
         }
@@ -94,12 +119,26 @@ impl UserDataExport {
                 || entry.text.is_empty()
                 || entry.text.chars().count() > 256
                 || !valid_reading(&entry.reading)
-                || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
-                || !(0..=self.event_sequence).contains(&entry.last_sequence)
+                || match entry.layer {
+                    UserDictionaryLayer::Frequency => {
+                        !entry
+                            .frequency
+                            .is_some_and(|value| (0..=DEFAULT_COUNT_LIMIT).contains(&value))
+                            || !entry
+                                .last_sequence
+                                .is_some_and(|value| (0..=self.event_sequence).contains(&value))
+                            || entry.source.is_none()
+                    }
+                    UserDictionaryLayer::Permanent => {
+                        entry.frequency.is_some()
+                            || entry.last_sequence.is_some()
+                            || entry.source.is_some()
+                    }
+                }
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
-            let key = (&entry.code, &entry.text);
+            let key = (entry.layer, &entry.code, &entry.text);
             if !keys.insert(key) {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
@@ -137,6 +176,7 @@ impl UserDataExport {
 pub struct UserOverlay {
     event_sequence: i64,
     counts: BTreeMap<(String, String), OverlayEntry>,
+    permanent_entries: BTreeMap<(String, String), PermanentOverlayEntry>,
     context_unigrams: BTreeMap<String, ContextCount>,
     context_bigrams: BTreeMap<(String, String), ContextCount>,
 }
@@ -146,6 +186,11 @@ struct OverlayEntry {
     frequency: i64,
     last_sequence: i64,
     source: CandidateSource,
+    reading: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PermanentOverlayEntry {
     reading: Vec<String>,
 }
 
@@ -189,12 +234,22 @@ impl UserOverlay {
             .collect();
         let reading = authoritative_reading(&tokens);
         let code = learning_phrase_code(&event.code, &reading);
-        let count = self.counts.entry((code, event.text.clone())).or_default();
+        let count = self
+            .counts
+            .entry((code.clone(), event.text.clone()))
+            .or_default();
         count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
         count.last_sequence = sequence;
         count.source = event.source;
         if !reading.is_empty() {
             count.reading = reading;
+        }
+        if event.permanent {
+            self.permanent_entries
+                .entry((code, event.text.clone()))
+                .or_insert_with(|| PermanentOverlayEntry {
+                    reading: authoritative_reading(&tokens),
+                });
         }
         for token in &tokens {
             increment_context_count(&mut self.context_unigrams, token.text.clone(), sequence);
@@ -228,22 +283,39 @@ impl UserOverlay {
 
     pub fn is_empty(&self) -> bool {
         self.counts.is_empty()
+            && self.permanent_entries.is_empty()
             && self.context_unigrams.is_empty()
             && self.context_bigrams.is_empty()
     }
 
     fn to_entries(&self) -> Vec<UserDataEntry> {
-        self.counts
+        let mut entries: Vec<_> = self
+            .counts
             .iter()
             .map(|((code, text), entry)| UserDataEntry {
+                layer: UserDictionaryLayer::Frequency,
                 code: code.clone(),
                 text: text.clone(),
                 reading: entry.reading.clone(),
-                frequency: entry.frequency,
-                last_sequence: entry.last_sequence,
-                source: entry.source,
+                frequency: Some(entry.frequency),
+                last_sequence: Some(entry.last_sequence),
+                source: Some(entry.source),
             })
-            .collect()
+            .collect();
+        entries.extend(
+            self.permanent_entries
+                .iter()
+                .map(|((code, text), entry)| UserDataEntry {
+                    layer: UserDictionaryLayer::Permanent,
+                    code: code.clone(),
+                    text: text.clone(),
+                    reading: entry.reading.clone(),
+                    frequency: None,
+                    last_sequence: None,
+                    source: None,
+                }),
+        );
+        entries
     }
 
     fn to_context_unigrams(&self) -> Vec<UserContextUnigram> {
@@ -329,20 +401,49 @@ impl UserOverlay {
                 )),
             );
         }
-        let learned_words = self
-            .counts
-            .iter()
-            .map(|((code, text), entry)| LearnedWord {
-                code: code.clone(),
-                text: text.clone(),
-                reading: entry.reading.clone(),
-                preference_q16: phrase_preference
-                    .get(code)
-                    .and_then(|preferences| preferences.get(text))
-                    .copied()
-                    .unwrap_or_default(),
-            })
-            .collect();
+        for (code, text) in self.permanent_entries.keys() {
+            let preference = phrase_preference
+                .entry(code.clone())
+                .or_default()
+                .entry(text.clone())
+                .or_default();
+            *preference = (*preference).max(4_096);
+        }
+        let mut learned = BTreeMap::<(String, String), LearnedWord>::new();
+        for ((code, text), entry) in &self.counts {
+            learned.insert(
+                (code.clone(), text.clone()),
+                LearnedWord {
+                    code: code.clone(),
+                    text: text.clone(),
+                    reading: entry.reading.clone(),
+                    preference_q16: phrase_preference
+                        .get(code)
+                        .and_then(|preferences| preferences.get(text))
+                        .copied()
+                        .unwrap_or_default(),
+                },
+            );
+        }
+        for ((code, text), entry) in &self.permanent_entries {
+            let phrase = learned
+                .entry((code.clone(), text.clone()))
+                .or_insert_with(|| LearnedWord {
+                    code: code.clone(),
+                    text: text.clone(),
+                    reading: entry.reading.clone(),
+                    preference_q16: 4_096,
+                });
+            if phrase.reading.is_empty() {
+                phrase.reading = entry.reading.clone();
+            }
+            phrase.preference_q16 = phrase_preference
+                .get(code)
+                .and_then(|preferences| preferences.get(text))
+                .copied()
+                .unwrap_or(4_096);
+        }
+        let learned_words = learned.into_values().collect();
         UserContextSnapshot {
             unigram,
             bigram,
@@ -357,8 +458,28 @@ impl UserOverlay {
     fn clear(&mut self) {
         self.event_sequence = 0;
         self.counts.clear();
+        self.permanent_entries.clear();
         self.context_unigrams.clear();
         self.context_bigrams.clear();
+    }
+
+    fn clear_frequency(&mut self) {
+        self.event_sequence = 0;
+        self.counts.clear();
+        self.context_unigrams.clear();
+        self.context_bigrams.clear();
+    }
+
+    fn remove_entry(&mut self, layer: UserDictionaryLayer, code: &str, text: &str) {
+        match layer {
+            UserDictionaryLayer::Frequency => {
+                self.counts.remove(&(code.to_owned(), text.to_owned()));
+            }
+            UserDictionaryLayer::Permanent => {
+                self.permanent_entries
+                    .remove(&(code.to_owned(), text.to_owned()));
+            }
+        }
     }
 }
 
@@ -586,6 +707,37 @@ impl LearningSinkAdapter {
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?
             .import_json(bytes)
     }
+
+    pub fn dictionary_page(
+        &self,
+        layer: UserDictionaryLayer,
+        offset: u64,
+        page_size: u8,
+    ) -> Result<UserDictionaryPage, YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .dictionary_page(layer, offset, page_size)
+    }
+
+    pub fn delete_dictionary_entry(
+        &self,
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+    ) -> Result<(), YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .delete_dictionary_entry(layer, code, text)
+    }
+
+    pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .clear_dictionary(scope)
+    }
 }
 
 impl LearningSink for LearningSinkAdapter {
@@ -734,16 +886,66 @@ impl LearningStore {
             .map_err(|_| YivacyError::new(ErrorCode::Io))?
     }
 
-    pub fn clear(&self) -> Result<(), YivacyError> {
+    pub fn dictionary_page(
+        &self,
+        layer: UserDictionaryLayer,
+        offset: u64,
+        page_size: u8,
+    ) -> Result<UserDictionaryPage, YivacyError> {
         self.flush()?;
         let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
         self.sender
-            .send(WriterMessage::Clear(ack_sender))
+            .send(WriterMessage::Page {
+                layer,
+                offset,
+                page_size,
+                ack: ack_sender,
+            })
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        ack_receiver
+            .recv()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+    }
+
+    pub fn delete_dictionary_entry(
+        &self,
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+    ) -> Result<(), YivacyError> {
+        self.flush()?;
+        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
+        self.sender
+            .send(WriterMessage::Delete {
+                layer,
+                code,
+                text,
+                ack: ack_sender,
+            })
             .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
         ack_receiver
             .recv()
             .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
         Ok(())
+    }
+
+    pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
+        self.flush()?;
+        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
+        self.sender
+            .send(WriterMessage::Clear {
+                scope,
+                ack: ack_sender,
+            })
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        ack_receiver
+            .recv()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<(), YivacyError> {
+        self.clear_dictionary(UserDictionaryClearScope::All)
     }
 }
 
@@ -759,7 +961,22 @@ impl Drop for LearningStore {
 enum WriterMessage {
     Event(LearningEvent),
     Flush(SyncSender<Result<(), YivacyError>>),
-    Clear(SyncSender<Result<(), YivacyError>>),
+    Page {
+        layer: UserDictionaryLayer,
+        offset: u64,
+        page_size: u8,
+        ack: SyncSender<Result<UserDictionaryPage, YivacyError>>,
+    },
+    Delete {
+        layer: UserDictionaryLayer,
+        code: String,
+        text: String,
+        ack: SyncSender<Result<(), YivacyError>>,
+    },
+    Clear {
+        scope: UserDictionaryClearScope,
+        ack: SyncSender<Result<(), YivacyError>>,
+    },
     Replace {
         export: UserDataExport,
         ack: SyncSender<Result<(), YivacyError>>,
@@ -824,16 +1041,48 @@ fn writer_loop(
             WriterMessage::Flush(ack) => {
                 let _ = ack.send(Ok(()));
             }
-            WriterMessage::Clear(ack) => {
-                let result = clear_user_rows(&mut connection);
+            WriterMessage::Page {
+                layer,
+                offset,
+                page_size,
+                ack,
+            } => {
+                let _ = ack.send(read_dictionary_page(&connection, layer, offset, page_size));
+            }
+            WriterMessage::Delete {
+                layer,
+                code,
+                text,
+                ack,
+            } => {
+                let result = delete_dictionary_entry(&mut connection, layer, &code, &text);
                 if result.is_ok() {
                     let mut context_cache = context_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Ok(mut current) = overlay.write() {
-                        current.clear();
-                        *context_cache = None;
+                    let mut current = overlay
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    current.remove_entry(layer, &code, &text);
+                    *context_cache = None;
+                }
+                let _ = ack.send(result);
+            }
+            WriterMessage::Clear { scope, ack } => {
+                let result = clear_user_rows(&mut connection, scope);
+                if result.is_ok() {
+                    let mut context_cache = context_cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut current = overlay
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    match scope {
+                        UserDictionaryClearScope::Frequency => current.clear_frequency(),
+                        UserDictionaryClearScope::Permanent => current.permanent_entries.clear(),
+                        UserDictionaryClearScope::All => current.clear(),
                     }
+                    *context_cache = None;
                 }
                 let _ = ack.send(result);
             }
@@ -935,6 +1184,10 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
                last_sequence INTEGER NOT NULL, source INTEGER NOT NULL,\
                reading_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(code, text)\
              );\
+             CREATE TABLE IF NOT EXISTS user_permanent_entry (\
+               code TEXT NOT NULL, text TEXT NOT NULL, reading_json TEXT NOT NULL,\
+               PRIMARY KEY(code, text)\
+             );\
              CREATE TABLE IF NOT EXISTS user_context_unigram (\
                word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL\
              );\
@@ -967,25 +1220,36 @@ fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
     let mut statement = connection
         .prepare(
-            "SELECT code, text, frequency, last_sequence, source, reading_json FROM user_entry ORDER BY code, text",
+            "SELECT layer, code, text, frequency, last_sequence, source, reading_json FROM ( \
+               SELECT 0 AS layer, code, text, frequency, last_sequence, source, reading_json FROM user_entry \
+               UNION ALL \
+               SELECT 1 AS layer, code, text, NULL, NULL, NULL, reading_json FROM user_permanent_entry \
+             ) ORDER BY layer, code, text",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
-            let source = match row.get::<_, i64>(4)? {
-                1 => CandidateSource::Dictionary,
-                2 => CandidateSource::Fallback,
+            let layer = match row.get::<_, i64>(0)? {
+                0 => UserDictionaryLayer::Frequency,
+                1 => UserDictionaryLayer::Permanent,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
-            let reading_json = row.get::<_, String>(5)?;
+            let source = match row.get::<_, Option<i64>>(5)? {
+                Some(1) => Some(CandidateSource::Dictionary),
+                Some(2) => Some(CandidateSource::Fallback),
+                Some(_) => return Err(rusqlite::Error::InvalidQuery),
+                None => None,
+            };
+            let reading_json = row.get::<_, String>(6)?;
             let reading =
                 serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
             Ok(UserDataEntry {
-                code: row.get(0)?,
-                text: row.get(1)?,
+                layer,
+                code: row.get(1)?,
+                text: row.get(2)?,
                 reading,
-                frequency: row.get(2)?,
-                last_sequence: row.get(3)?,
+                frequency: row.get(3)?,
+                last_sequence: row.get(4)?,
                 source,
             })
         })
@@ -1045,15 +1309,27 @@ fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
         ..UserOverlay::default()
     };
     for entry in &export.entries {
-        overlay.counts.insert(
-            (entry.code.clone(), entry.text.clone()),
-            OverlayEntry {
-                frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                last_sequence: entry.last_sequence,
-                source: entry.source,
-                reading: entry.reading.clone(),
-            },
-        );
+        match entry.layer {
+            UserDictionaryLayer::Frequency => {
+                overlay.counts.insert(
+                    (entry.code.clone(), entry.text.clone()),
+                    OverlayEntry {
+                        frequency: entry.frequency.unwrap().clamp(0, DEFAULT_COUNT_LIMIT),
+                        last_sequence: entry.last_sequence.unwrap(),
+                        source: entry.source.unwrap(),
+                        reading: entry.reading.clone(),
+                    },
+                );
+            }
+            UserDictionaryLayer::Permanent => {
+                overlay.permanent_entries.insert(
+                    (entry.code.clone(), entry.text.clone()),
+                    PermanentOverlayEntry {
+                        reading: entry.reading.clone(),
+                    },
+                );
+            }
+        }
     }
     for entry in export.context_unigrams.iter().take(MAX_CONTEXT_ENTRIES) {
         overlay.context_unigrams.insert(
@@ -1084,26 +1360,42 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
         .execute("DELETE FROM user_entry", [])
         .map_err(map_io)?;
     transaction
+        .execute("DELETE FROM user_permanent_entry", [])
+        .map_err(map_io)?;
+    transaction
         .execute("DELETE FROM user_context_unigram", [])
         .map_err(map_io)?;
     transaction
         .execute("DELETE FROM user_context_bigram", [])
         .map_err(map_io)?;
     for entry in &export.entries {
-        transaction
-            .execute(
-                "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    entry.code,
-                    entry.text,
-                    entry.frequency,
-                    entry.last_sequence,
-                    source_value(entry.source),
-                    serde_json::to_string(&entry.reading)
-                        .map_err(|_| YivacyError::new(ErrorCode::Parse))?,
-                ],
-            )
-            .map_err(map_io)?;
+        let reading_json = serde_json::to_string(&entry.reading)
+            .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        match entry.layer {
+            UserDictionaryLayer::Frequency => {
+                transaction
+                    .execute(
+                        "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            entry.code,
+                            entry.text,
+                            entry.frequency.unwrap(),
+                            entry.last_sequence.unwrap(),
+                            source_value(entry.source.unwrap()),
+                            reading_json,
+                        ],
+                    )
+                    .map_err(map_io)?;
+            }
+            UserDictionaryLayer::Permanent => {
+                transaction
+                    .execute(
+                        "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, ?3)",
+                        params![entry.code, entry.text, reading_json],
+                    )
+                    .map_err(map_io)?;
+            }
+        }
     }
     for entry in &export.context_unigrams {
         transaction
@@ -1135,18 +1427,112 @@ fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<
     transaction.commit().map_err(map_io)
 }
 
-fn clear_user_rows(connection: &mut Connection) -> Result<(), YivacyError> {
+fn clear_user_rows(
+    connection: &mut Connection,
+    scope: UserDictionaryClearScope,
+) -> Result<(), YivacyError> {
     let transaction = connection
         .transaction()
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    for table in ["user_entry", "user_context_unigram", "user_context_bigram"] {
-        let statement = format!("DELETE FROM {table}");
-        transaction.execute(&statement, []).map_err(map_io)?;
+    match scope {
+        UserDictionaryClearScope::Frequency => {
+            transaction
+                .execute("DELETE FROM user_entry", [])
+                .map_err(map_io)?;
+            transaction
+                .execute("DELETE FROM user_context_unigram", [])
+                .map_err(map_io)?;
+            transaction
+                .execute("DELETE FROM user_context_bigram", [])
+                .map_err(map_io)?;
+            transaction
+                .execute(
+                    "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
+                    [],
+                )
+                .map_err(map_io)?;
+        }
+        UserDictionaryClearScope::Permanent => {
+            transaction
+                .execute("DELETE FROM user_permanent_entry", [])
+                .map_err(map_io)?;
+        }
+        UserDictionaryClearScope::All => {
+            for table in [
+                "user_entry",
+                "user_permanent_entry",
+                "user_context_unigram",
+                "user_context_bigram",
+            ] {
+                let statement = format!("DELETE FROM {table}");
+                transaction.execute(&statement, []).map_err(map_io)?;
+            }
+            transaction
+                .execute(
+                    "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
+                    [],
+                )
+                .map_err(map_io)?;
+        }
     }
+    transaction.commit().map_err(map_io)
+}
+
+fn read_dictionary_page(
+    connection: &Connection,
+    layer: UserDictionaryLayer,
+    offset: u64,
+    page_size: u8,
+) -> Result<UserDictionaryPage, YivacyError> {
+    let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+    let (table, columns) = match layer {
+        UserDictionaryLayer::Frequency => ("user_entry", "code, text, frequency"),
+        UserDictionaryLayer::Permanent => ("user_permanent_entry", "code, text, NULL"),
+    };
+    let total_count: i64 = connection
+        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .map_err(map_io)?;
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {columns} FROM {table} ORDER BY code, text LIMIT ?1 OFFSET ?2"
+        ))
+        .map_err(map_io)?;
+    let rows = statement
+        .query_map(params![i64::from(page_size), offset], |row| {
+            let frequency = row.get::<_, Option<i64>>(2)?.map(|value| value as u64);
+            Ok(UserDictionaryRow {
+                code: row.get(0)?,
+                text: row.get(1)?,
+                frequency,
+            })
+        })
+        .map_err(map_io)?;
+    let entries = rows
+        .map(|row| row.map_err(map_io))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(UserDictionaryPage {
+        total_count: total_count as u64,
+        entries,
+    })
+}
+
+fn delete_dictionary_entry(
+    connection: &mut Connection,
+    layer: UserDictionaryLayer,
+    code: &str,
+    text: &str,
+) -> Result<(), YivacyError> {
+    let table = match layer {
+        UserDictionaryLayer::Frequency => "user_entry",
+        UserDictionaryLayer::Permanent => "user_permanent_entry",
+    };
+    let transaction = connection.transaction().map_err(map_io)?;
     transaction
         .execute(
-            "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
-            [],
+            &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
+            params![code, text],
         )
         .map_err(map_io)?;
     transaction.commit().map_err(map_io)
@@ -1200,6 +1586,15 @@ fn write_event(
             ],
         )
         .map_err(map_io)?;
+    if event.permanent {
+        transaction
+            .execute(
+                "INSERT INTO user_permanent_entry(code, text, reading_json) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO NOTHING",
+                params![code, event.text, reading_json],
+            )
+            .map_err(map_io)?;
+    }
     for token in &tokens {
         write_context_unigram(&transaction, &token.text, event_sequence)?;
     }

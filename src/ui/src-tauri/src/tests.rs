@@ -780,7 +780,7 @@ macro_rules! yivacy_tests {
                 log_level: "warn".to_owned(),
                 dictionaries: Vec::new(),
                 octagram_models: Vec::new(),
-                user_entries: Vec::new(),
+                user_dictionary_counts: None,
                 key_mapping_json: "[]".to_owned(),
             }))))
         }
@@ -1109,7 +1109,7 @@ macro_rules! yivacy_tests {
                     source: "test".to_owned(),
                 }],
                 octagram_models: Vec::new(),
-                user_entries: Vec::new(),
+                user_dictionary_counts: None,
                 key_mapping_json: "[]".to_owned(),
             };
 
@@ -1225,7 +1225,7 @@ macro_rules! yivacy_tests {
                 log_level: "info".to_owned(),
                 dictionaries: Vec::new(),
                 octagram_models: Vec::new(),
-                user_entries: Vec::new(),
+                user_dictionary_counts: None,
                 key_mapping_json: "custom".to_owned(),
             }))));
 

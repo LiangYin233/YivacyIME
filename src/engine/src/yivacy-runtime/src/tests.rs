@@ -22,6 +22,41 @@ impl LearningSink for RecordingSink {
     }
 }
 
+/// Discards learning events and serves one fixed context snapshot.
+struct SnapshotSink<S: ContextScoreSnapshot + 'static>(Arc<S>);
+
+impl<S: ContextScoreSnapshot + 'static> LearningSink for SnapshotSink<S> {
+    fn record(&self, _event: LearningEvent) -> bool {
+        true
+    }
+
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(self.0.clone())
+    }
+}
+
+/// Serves a fixed rank bonus for the listed texts, optionally restricted to one code.
+struct RankBonusSink {
+    code: Option<&'static str>,
+    texts: &'static [&'static str],
+    bonus_q16: i32,
+}
+
+impl LearningSink for RankBonusSink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        true
+    }
+
+    fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
+        let matches_text = self.texts.iter().any(|expected| *expected == text);
+        if matches_text && self.code.is_none_or(|expected| expected == code) {
+            self.bonus_q16
+        } else {
+            0
+        }
+    }
+}
+
 fn type_code(session: &mut super::Session, code: &str) {
     for key in code.chars() {
         session
@@ -240,7 +275,8 @@ fn jie_query_inserts_two_words_after_three_top_candidates() {
 
 #[test]
 fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
-    let engine = dictionary_engine().with_learning_sink(Arc::new(ContextRankingSink));
+    let engine =
+        dictionary_engine().with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     let before_edit_candidates = session.snapshot().candidates.clone();
@@ -299,18 +335,6 @@ impl ContextScoreSnapshot for CancellingContextSnapshot {
     }
 }
 
-struct CancellingContextSink(Arc<CancellingContextSnapshot>);
-
-impl LearningSink for CancellingContextSink {
-    fn record(&self, _event: LearningEvent) -> bool {
-        true
-    }
-
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        Some(self.0.clone())
-    }
-}
-
 #[test]
 fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot() {
     if !should_run_beams_in_parallel(10, false) {
@@ -333,7 +357,7 @@ fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot()
     ]);
     let engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(1)
-        .with_learning_sink(Arc::new(CancellingContextSink(context.clone())));
+        .with_learning_sink(Arc::new(SnapshotSink(context.clone())));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "chang");
     session
@@ -687,21 +711,6 @@ fn recalled_dictionary_words_use_the_word_quota() {
 
 #[test]
 fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
-    struct LearnedCandidate;
-    impl LearningSink for LearnedCandidate {
-        fn record(&self, _event: LearningEvent) -> bool {
-            true
-        }
-
-        fn rank_bonus_q16(&self, _code: &str, text: &str) -> i32 {
-            if matches!(text, "弑" | "偏好词") {
-                81_920
-            } else {
-                0
-            }
-        }
-    }
-
     for (code, target, kind) in [
         ("shi", "弑", CandidateKind::Character),
         ("nihao", "偏好词", CandidateKind::Word),
@@ -727,7 +736,11 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
         .score_q16;
         let engine = Engine::with_dictionary(dictionary)
             .with_max_correction_edits(0)
-            .with_learning_sink(Arc::new(LearnedCandidate));
+            .with_learning_sink(Arc::new(RankBonusSink {
+                code: None,
+                texts: &["弑", "偏好词"],
+                bonus_q16: 81_920,
+            }));
 
         for input in [code.to_owned(), format!("{code}ren")] {
             let mut session = engine.new_session().unwrap();
@@ -1277,26 +1290,15 @@ fn single_vowel_syllable_falls_back_to_exact_full_code_words() {
 
 #[test]
 fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
-    struct LearnedSecond;
-    impl LearningSink for LearnedSecond {
-        fn record(&self, _event: LearningEvent) -> bool {
-            true
-        }
-
-        fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
-            if code == "de" && text == "第二" {
-                1_000_000
-            } else {
-                0
-            }
-        }
-    }
-
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("的", "de", 100),
         DictionaryEntry::new("第二", "dier", 1),
     ]);
-    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(LearnedSecond));
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(RankBonusSink {
+        code: Some("de"),
+        texts: &["第二"],
+        bonus_q16: 1_000_000,
+    }));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "de");
 
@@ -1419,25 +1421,14 @@ fn erased_spellings_no_longer_take_exact_lookup_from_initials() {
 
 #[test]
 fn canonical_spellings_keep_learning_from_legacy_aliases() {
-    struct LearnedLegacyAlias;
-    impl LearningSink for LearnedLegacyAlias {
-        fn record(&self, _event: LearningEvent) -> bool {
-            true
-        }
-
-        fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
-            if code == "lue" && text == "略" {
-                4_096
-            } else {
-                0
-            }
-        }
-    }
-
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
         "略", "lve", 100,
     )]))
-    .with_learning_sink(Arc::new(LearnedLegacyAlias));
+    .with_learning_sink(Arc::new(RankBonusSink {
+        code: Some("lue"),
+        texts: &["略"],
+        bonus_q16: 4_096,
+    }));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "lve");
 
@@ -1767,18 +1758,6 @@ impl ContextScoreSnapshot for FixedContextScore {
     }
 }
 
-struct ContextRankingSink;
-
-impl LearningSink for ContextRankingSink {
-    fn record(&self, _event: LearningEvent) -> bool {
-        true
-    }
-
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        Some(Arc::new(FixedContextScore))
-    }
-}
-
 #[derive(Default)]
 struct EmptyRankingSnapshot {
     calls: AtomicUsize,
@@ -1932,7 +1911,7 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
 
     let learned = baseline
         .clone()
-        .with_learning_sink(Arc::new(ContextRankingSink));
+        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
     let mut with_history = learned.new_session().expect("session should create");
     type_code(&mut with_history, "nihao");
 
@@ -1940,7 +1919,7 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     assert_eq!(with_history.snapshot().candidates[0].text, "你好");
 
     let context_disabled = baseline
-        .with_learning_sink(Arc::new(ContextRankingSink))
+        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))))
         .with_decode_preferences(CandidatePreference::Balanced, 0, 32);
     let mut without_context_weight = context_disabled
         .new_session()
@@ -1962,7 +1941,7 @@ fn corrected_sentences_follow_the_user_context_weight() {
     ]);
     for (weight, expected) in [(0, "你们"), (20, "你好")] {
         let engine = Engine::with_dictionary(dictionary.clone())
-            .with_learning_sink(Arc::new(ContextRankingSink))
+            .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))))
             .with_decode_preferences(CandidatePreference::Balanced, weight, 32);
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, "mihao");
@@ -1978,22 +1957,11 @@ fn corrected_sentences_follow_the_user_context_weight() {
 
 #[test]
 fn learning_bonus_reorders_equal_code_candidates() {
-    #[derive(Default)]
-    struct RankingSink;
-    impl LearningSink for RankingSink {
-        fn record(&self, _event: LearningEvent) -> bool {
-            true
-        }
-
-        fn rank_bonus_q16(&self, _code: &str, text: &str) -> i32 {
-            if text == "书" {
-                4_096
-            } else {
-                0
-            }
-        }
-    }
-    let sink = Arc::new(RankingSink);
+    let sink = Arc::new(RankBonusSink {
+        code: None,
+        texts: &["书"],
+        bonus_q16: 4_096,
+    });
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("树", "shu", 20),
         DictionaryEntry::new("书", "shu", 20),
@@ -2398,18 +2366,6 @@ impl ContextScoreSnapshot for ContextHistoryRecorder {
     }
 }
 
-struct ContextHistorySink(Arc<ContextHistoryRecorder>);
-
-impl LearningSink for ContextHistorySink {
-    fn record(&self, _event: LearningEvent) -> bool {
-        true
-    }
-
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        Some(self.0.clone())
-    }
-}
-
 #[test]
 fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after_commit() {
     let recorder = Arc::new(ContextHistoryRecorder::default());
@@ -2420,7 +2376,7 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
         DictionaryEntry::from_syllables("好吧", ["hao", "ba"], 9_000),
     ]))
     .with_max_correction_edits(0)
-    .with_learning_sink(Arc::new(ContextHistorySink(Arc::clone(&recorder))));
+    .with_learning_sink(Arc::new(SnapshotSink(Arc::clone(&recorder))));
 
     let mut partial = engine.new_session().expect("session should create");
     type_code(&mut partial, "nihao");
@@ -2549,18 +2505,6 @@ impl ContextScoreSnapshot for LateWordPreference {
     }
 }
 
-struct LateWordPreferenceSink;
-
-impl LearningSink for LateWordPreferenceSink {
-    fn record(&self, _event: LearningEvent) -> bool {
-        true
-    }
-
-    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        Some(Arc::new(LateWordPreference))
-    }
-}
-
 #[test]
 fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam() {
     let mut entries = (0..40)
@@ -2590,7 +2534,7 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
         .iter()
         .any(|candidate| candidate.text == "目标词"));
 
-    let engine = baseline.with_learning_sink(Arc::new(LateWordPreferenceSink));
+    let engine = baseline.with_learning_sink(Arc::new(SnapshotSink(Arc::new(LateWordPreference))));
     let mut boosted = engine.new_session().expect("session should create");
     type_code(&mut boosted, "nihao");
     assert!(boosted.snapshot().candidates.iter().any(|candidate| {

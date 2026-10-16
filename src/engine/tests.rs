@@ -12,21 +12,6 @@ use super::{
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
 
 #[test]
-fn core_can_drive_a_session_without_ipc_or_filesystem_setup() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "书", "shu", 100,
-    )]));
-    let mut session = engine.new_session().expect("session should create");
-    for key in ['s', 'h', 'u'] {
-        session
-            .handle(Action::Key(KeyStroke::text(key)))
-            .expect("key should be accepted");
-    }
-    assert_eq!(session.snapshot().preedit, "shu");
-    assert_eq!(session.snapshot().candidates[0].text, "书");
-}
-
-#[test]
 fn persisted_user_bigram_ranking_follows_commit_order() {
     let db_path = std::env::temp_dir().join(format!(
         "yivacy-engine-context-{}-{}.db",

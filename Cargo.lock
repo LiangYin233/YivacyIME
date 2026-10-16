@@ -706,7 +706,6 @@ name = "yivacy-model"
 version = "0.1.0"
 dependencies = [
  "memmap2",
- "serde_json",
  "yivacy-dict",
  "yivacy-pinyin",
  "yivacy-rules",

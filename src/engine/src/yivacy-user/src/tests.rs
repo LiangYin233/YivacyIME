@@ -341,30 +341,6 @@ fn unsupported_export_shapes_and_versions_are_rejected_without_mutation() {
 }
 
 #[test]
-fn invalid_version_import_is_rejected_without_mutating_existing_overlay() {
-    let path = path("invalid-import");
-    let store = LearningStore::open(&path).expect("store should open");
-    store.record(event());
-    store.flush().expect("baseline event should persist");
-    let invalid = serde_json::to_vec(&UserDataExport {
-        format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: 999,
-        event_sequence: 0,
-        entries: Vec::new(),
-        context_unigrams: Vec::new(),
-        context_bigrams: Vec::new(),
-    })
-    .expect("invalid fixture should serialize");
-    assert_eq!(
-        store.import_json(&invalid).err().map(|error| error.code()),
-        Some(yivacy_types::ErrorCode::UnsupportedPack)
-    );
-    assert_eq!(store.overlay().frequency("shu", "数"), 1);
-    drop(store);
-    remove_database(&path);
-}
-
-#[test]
 fn recency_decay_uses_learning_event_order() {
     let mut overlay = UserOverlay::default();
     overlay.increment(&event());
@@ -571,7 +547,7 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
-fn database_schema_is_v3_and_other_versions_are_rejected() {
+fn database_schema_is_v3_and_unsupported_versions_are_rejected_without_mutation() {
     let database_path = path("schema-v3");
     let unsupported_path = path("schema-v4");
     let store = LearningStore::open(&database_path).expect("fresh v3 database should open");
@@ -606,10 +582,7 @@ fn database_schema_is_v3_and_other_versions_are_rejected() {
     );
     remove_database(&database_path);
     remove_database(&unsupported_path);
-}
 
-#[test]
-fn v2_database_and_export_are_rejected_without_migration() {
     let database_path = path("schema-v2-unsupported");
     {
         let connection =

@@ -12,8 +12,5 @@ yivacy-pinyin.workspace = true
 yivacy-rules.workspace = true
 yivacy-types.workspace = true
 
-[dev-dependencies]
-serde_json.workspace = true
-
 [lints]
 workspace = true

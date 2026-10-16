@@ -23,21 +23,16 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_snapshot_and_action_round_trip_without_snapshot_version_fields() {
-            let snapshot = snapshot();
-            let encoded = encode_candidate_snapshot(&snapshot).expect("snapshot should encode");
-            assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), snapshot);
-            let mut waiting = snapshot.clone();
+        fn candidate_snapshot_and_action_round_trip_without_semantic_candidate_validation() {
+            let mut waiting = snapshot();
             waiting.selectable = false;
             let encoded = encode_candidate_snapshot(&waiting).expect("stale rows should encode");
             assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), waiting);
+
             let action = CandidateAction::Select { candidate_id: 42 };
             let encoded = encode_candidate_action(&action).expect("action should encode");
             assert_eq!(decode_candidate_action(&encoded).unwrap(), action);
-        }
 
-        #[test]
-        fn candidate_snapshot_round_trips_without_semantic_candidate_validation() {
             let mut unrestricted = snapshot();
             unrestricted.candidates = vec![
                 CandidateItem {

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+#[cfg(feature = "benchmark-timings")]
+use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     load_dictionary_pack, Action, Candidate, Engine, MemoryDictionary, OctagramModel,
 };
@@ -48,7 +50,100 @@ pub struct EvaluationReport {
     pub refresh_p50_ms: f64,
     pub refresh_p95_ms: f64,
     pub refresh_p99_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage_timings: Option<StageTimingReport>,
     pub results: Vec<CaseResult>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StageTimingSummary {
+    pub sample_count: usize,
+    pub total_ms: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StageTimingReport {
+    pub analysis: StageTimingSummary,
+    pub segments: StageTimingSummary,
+    pub exact_candidates: StageTimingSummary,
+    pub direct_texts: StageTimingSummary,
+    pub normal_beam: StageTimingSummary,
+    pub abbreviation: StageTimingSummary,
+    pub prefix_recall: StageTimingSummary,
+    pub correction_beam: StageTimingSummary,
+    pub prefix_unit_candidates: StageTimingSummary,
+    pub other: StageTimingSummary,
+}
+
+#[cfg(feature = "benchmark-timings")]
+#[derive(Default)]
+struct StageTimingSamples {
+    analysis: Vec<f64>,
+    segments: Vec<f64>,
+    exact_candidates: Vec<f64>,
+    direct_texts: Vec<f64>,
+    normal_beam: Vec<f64>,
+    abbreviation: Vec<f64>,
+    prefix_recall: Vec<f64>,
+    correction_beam: Vec<f64>,
+    prefix_unit_candidates: Vec<f64>,
+    other: Vec<f64>,
+}
+
+#[cfg(feature = "benchmark-timings")]
+impl StageTimingSamples {
+    fn record(&mut self, timings: CandidateStageTimings, elapsed_ns: u128) {
+        let values = [
+            timings.analysis_ns,
+            timings.segments_ns,
+            timings.exact_candidates_ns,
+            timings.direct_texts_ns,
+            timings.normal_beam_ns,
+            timings.abbreviation_ns,
+            timings.prefix_recall_ns,
+            timings.correction_beam_ns,
+            timings.prefix_unit_candidates_ns,
+        ];
+        let stage_ns: u128 = values.into_iter().map(u128::from).sum();
+        let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
+        self.analysis.push(to_ms(u128::from(timings.analysis_ns)));
+        self.segments.push(to_ms(u128::from(timings.segments_ns)));
+        self.exact_candidates
+            .push(to_ms(u128::from(timings.exact_candidates_ns)));
+        self.direct_texts
+            .push(to_ms(u128::from(timings.direct_texts_ns)));
+        self.normal_beam
+            .push(to_ms(u128::from(timings.normal_beam_ns)));
+        self.abbreviation
+            .push(to_ms(u128::from(timings.abbreviation_ns)));
+        self.prefix_recall
+            .push(to_ms(u128::from(timings.prefix_recall_ns)));
+        if timings.correction_beam_invocations > 0 {
+            self.correction_beam
+                .push(to_ms(u128::from(timings.correction_beam_ns)));
+        }
+        self.prefix_unit_candidates
+            .push(to_ms(u128::from(timings.prefix_unit_candidates_ns)));
+        self.other.push(to_ms(elapsed_ns.saturating_sub(stage_ns)));
+    }
+
+    fn finish(self) -> StageTimingReport {
+        StageTimingReport {
+            analysis: summarize_times(self.analysis),
+            segments: summarize_times(self.segments),
+            exact_candidates: summarize_times(self.exact_candidates),
+            direct_texts: summarize_times(self.direct_texts),
+            normal_beam: summarize_times(self.normal_beam),
+            abbreviation: summarize_times(self.abbreviation),
+            prefix_recall: summarize_times(self.prefix_recall),
+            correction_beam: summarize_times(self.correction_beam),
+            prefix_unit_candidates: summarize_times(self.prefix_unit_candidates),
+            other: summarize_times(self.other),
+        }
+    }
 }
 
 pub fn evaluate_file(
@@ -88,6 +183,8 @@ pub fn evaluate_engine(
     }
     let mut results = Vec::with_capacity(cases.len());
     let mut refresh_times = Vec::new();
+    #[cfg(feature = "benchmark-timings")]
+    let mut stage_samples = StageTimingSamples::default();
     for case in cases {
         if case.code.is_empty() || case.expected.is_empty() {
             return Err(format!("case {} has empty input or expected text", case.id).into());
@@ -99,13 +196,19 @@ pub fn evaluate_engine(
                 session.edit(Action::InsertText(letter.to_string()))?;
                 let start = Instant::now();
                 session.refresh_candidates()?;
-                refresh_times.push(start.elapsed().as_secs_f64() * 1000.0);
+                let elapsed = start.elapsed();
+                refresh_times.push(elapsed.as_secs_f64() * 1000.0);
+                #[cfg(feature = "benchmark-timings")]
+                stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
             }
         } else {
             session.edit(Action::InsertText(case.code.clone()))?;
             let start = Instant::now();
             session.refresh_candidates()?;
-            refresh_times.push(start.elapsed().as_secs_f64() * 1000.0);
+            let elapsed = start.elapsed();
+            refresh_times.push(elapsed.as_secs_f64() * 1000.0);
+            #[cfg(feature = "benchmark-timings")]
+            stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
         }
         let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
         let candidates = session.snapshot().candidates.clone();
@@ -134,6 +237,10 @@ pub fn evaluate_engine(
         });
     }
     refresh_times.sort_by(f64::total_cmp);
+    #[cfg(feature = "benchmark-timings")]
+    let stage_timings = Some(stage_samples.finish());
+    #[cfg(not(feature = "benchmark-timings"))]
+    let stage_timings = None;
     let top = |limit| {
         results
             .iter()
@@ -160,10 +267,32 @@ pub fn evaluate_engine(
         refresh_p50_ms: percentile(&refresh_times, 0.50),
         refresh_p95_ms: percentile(&refresh_times, 0.95),
         refresh_p99_ms: percentile(&refresh_times, 0.99),
+        stage_timings,
         results,
     })
 }
 
 fn percentile(sorted: &[f64], quantile: f64) -> f64 {
     sorted[((sorted.len() as f64 * quantile).ceil() as usize).saturating_sub(1)]
+}
+
+#[cfg(feature = "benchmark-timings")]
+fn summarize_times(mut values: Vec<f64>) -> StageTimingSummary {
+    values.sort_by(f64::total_cmp);
+    if values.is_empty() {
+        return StageTimingSummary {
+            sample_count: 0,
+            total_ms: 0.0,
+            p50_ms: 0.0,
+            p95_ms: 0.0,
+            p99_ms: 0.0,
+        };
+    }
+    StageTimingSummary {
+        sample_count: values.len(),
+        total_ms: values.iter().sum(),
+        p50_ms: percentile(&values, 0.50),
+        p95_ms: percentile(&values, 0.95),
+        p99_ms: percentile(&values, 0.99),
+    }
 }

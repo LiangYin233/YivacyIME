@@ -12,8 +12,8 @@ use yivacy_pinyin::{
 };
 use yivacy_types::{
     Action, Candidate, CandidateKind, CandidatePreference, CandidateSource, CommitResult,
-    ErrorCode, HandleResult, LearningEvent, LearningSink, LearningToken, Snapshot, SnapshotStatus,
-    YivacyError,
+    ErrorCode, HandleResult, LearningEvent, LearningSink, LearningToken, Segment, Snapshot,
+    SnapshotStatus, YivacyError,
 };
 
 use yivacy_rules::{runtime::LongWordFilter, ENGINE_RULES};
@@ -21,6 +21,50 @@ use yivacy_rules::{runtime::LongWordFilter, ENGINE_RULES};
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
 type CandidatePathKey = (CandidateKind, u16, String);
 type DictionaryContextRanks = BTreeMap<(bool, String), BTreeMap<String, (i32, Option<String>)>>;
+
+/// Per-refresh phase timings, populated only with the `benchmark-timings` feature.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CandidateStageTimings {
+    #[cfg(feature = "benchmark-timings")]
+    pub analysis_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub segments_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub exact_candidates_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub direct_texts_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub normal_beam_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub abbreviation_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub prefix_recall_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub correction_beam_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub correction_beam_invocations: u32,
+    #[cfg(feature = "benchmark-timings")]
+    pub prefix_unit_candidates_ns: u64,
+}
+
+#[cfg(feature = "benchmark-timings")]
+macro_rules! measure_stage {
+    ($timings:expr, $field:ident, $value:expr) => {{
+        let started = std::time::Instant::now();
+        let value = $value;
+        $timings.$field = $timings
+            .$field
+            .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+        value
+    }};
+}
+
+#[cfg(not(feature = "benchmark-timings"))]
+macro_rules! measure_stage {
+    ($timings:expr, $field:ident, $value:expr) => {{
+        $value
+    }};
+}
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
@@ -112,6 +156,8 @@ impl Engine {
             candidate_paths: BTreeMap::new(),
             next_candidate_id: 1,
             candidates_current: true,
+            #[cfg(feature = "benchmark-timings")]
+            last_candidate_timings: CandidateStageTimings::default(),
             snapshot: Snapshot {
                 preedit: String::new(),
                 cursor_utf16: 0,
@@ -152,6 +198,8 @@ pub struct Session {
     candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
     next_candidate_id: u32,
     candidates_current: bool,
+    #[cfg(feature = "benchmark-timings")]
+    last_candidate_timings: CandidateStageTimings,
     snapshot: Snapshot,
 }
 
@@ -166,12 +214,21 @@ struct PartialSelection {
 }
 
 struct RankedCandidates {
+    #[cfg(feature = "benchmark-timings")]
+    timings: CandidateStageTimings,
+    segments: Vec<Segment>,
     candidates: Vec<Candidate>,
     next_candidate_id: u32,
     candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
 }
 
 impl Session {
+    /// Returns and clears the last refresh's phase timings.
+    #[cfg(feature = "benchmark-timings")]
+    pub fn take_candidate_stage_timings(&mut self) -> CandidateStageTimings {
+        std::mem::take(&mut self.last_candidate_timings)
+    }
+
     /// Returns the current immutable snapshot.
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
@@ -217,6 +274,10 @@ impl Session {
         cancellation: &AtomicBool,
     ) -> Result<Option<HandleResult>, YivacyError> {
         self.ensure_owner_thread()?;
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.last_candidate_timings = CandidateStageTimings::default();
+        }
         if cancellation.load(AtomicOrdering::Acquire) {
             return Ok(None);
         }
@@ -239,17 +300,16 @@ impl Session {
             } else {
                 self.max_correction_edits
             };
-            let Some(analysis) = yivacy_model::SegmentationAnalysis::new_cancellable(
-                &self.dictionary,
-                &code,
-                correction_edits,
-                cancellation,
-            ) else {
-                return Ok(None);
-            };
-            let Some(segments) =
-                yivacy_model::best_segments_with_analysis_cancellable(&analysis, cancellation)?
-            else {
+            #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
+            let mut timings = CandidateStageTimings::default();
+            let Some(analysis) = measure_stage!(&mut timings, analysis_ns, {
+                yivacy_model::SegmentationAnalysis::new_cancellable(
+                    &self.dictionary,
+                    &code,
+                    correction_edits,
+                    cancellation,
+                )
+            }) else {
                 return Ok(None);
             };
             let Some(ranked) = self.rank_candidates_inner(
@@ -258,12 +318,17 @@ impl Session {
                 &self.selection_history,
                 Some(&analysis),
                 Some(cancellation),
+                timings,
             )?
             else {
                 return Ok(None);
             };
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = ranked.timings;
+            }
             (
-                segments,
+                ranked.segments,
                 ranked.candidates,
                 ranked.next_candidate_id,
                 ranked.candidate_paths,
@@ -475,11 +540,14 @@ impl Session {
             let segments = self.snapshot.segments.clone();
             (segments, self.snapshot.candidates.clone(), true, None)
         } else {
-            let segments = yivacy_model::best_segments(&self.dictionary, &code)?;
             let ranked = self.rank_candidates(&code, next_candidate_id, &selection_history)?;
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = ranked.timings;
+            }
             next_candidate_id = ranked.next_candidate_id;
             (
-                segments,
+                ranked.segments,
                 ranked.candidates,
                 true,
                 Some(ranked.candidate_paths),
@@ -540,8 +608,15 @@ impl Session {
         next_candidate_id: u32,
         prior_selections: &[PartialSelection],
     ) -> Result<RankedCandidates, YivacyError> {
-        self.rank_candidates_inner(code, next_candidate_id, prior_selections, None, None)?
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+        self.rank_candidates_inner(
+            code,
+            next_candidate_id,
+            prior_selections,
+            None,
+            None,
+            CandidateStageTimings::default(),
+        )?
+        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
     fn rank_candidates_inner(
@@ -551,6 +626,11 @@ impl Session {
         prior_selections: &[PartialSelection],
         analysis: Option<&yivacy_model::SegmentationAnalysis>,
         cancellation: Option<&AtomicBool>,
+        #[cfg_attr(
+            not(feature = "benchmark-timings"),
+            allow(unused_mut, unused_variables)
+        )]
+        mut timings: CandidateStageTimings,
     ) -> Result<Option<RankedCandidates>, YivacyError> {
         if is_cancelled(cancellation) {
             return Ok(None);
@@ -566,23 +646,35 @@ impl Session {
             } else {
                 self.max_correction_edits
             };
-            match cancellation {
-                Some(token) => yivacy_model::SegmentationAnalysis::new_cancellable(
-                    &self.dictionary,
-                    code,
-                    correction_edits,
-                    token,
-                ),
-                None => Some(yivacy_model::SegmentationAnalysis::new(
-                    &self.dictionary,
-                    code,
-                    correction_edits,
-                )),
-            }
+            measure_stage!(&mut timings, analysis_ns, {
+                match cancellation {
+                    Some(token) => yivacy_model::SegmentationAnalysis::new_cancellable(
+                        &self.dictionary,
+                        code,
+                        correction_edits,
+                        token,
+                    ),
+                    None => Some(yivacy_model::SegmentationAnalysis::new(
+                        &self.dictionary,
+                        code,
+                        correction_edits,
+                    )),
+                }
+            })
         } else {
             None
         };
         let Some(analysis) = analysis.or(owned_analysis.as_ref()) else {
+            return Ok(None);
+        };
+        let Some(segments) = measure_stage!(&mut timings, segments_ns, {
+            match cancellation {
+                Some(token) => {
+                    yivacy_model::best_segments_with_analysis_cancellable(analysis, token)?
+                }
+                None => Some(yivacy_model::best_segments_with_analysis(analysis)?),
+            }
+        }) else {
             return Ok(None);
         };
         let user_context_snapshot = self
@@ -630,52 +722,62 @@ impl Session {
             }
             apply_incomplete_code_penalty(candidate, input_code_len);
         };
-        let Some(mut exact_words) = yivacy_model::exact_candidates_with_analysis(
-            &self.dictionary,
-            analysis,
-            CandidateKind::Word,
-            quotas.words,
-            &mut rank_dictionary_candidate,
-            cancellation,
-        ) else {
+        let Some(mut exact_words) = measure_stage!(&mut timings, exact_candidates_ns, {
+            yivacy_model::exact_candidates_with_analysis(
+                &self.dictionary,
+                analysis,
+                CandidateKind::Word,
+                quotas.words,
+                &mut rank_dictionary_candidate,
+                cancellation,
+            )
+        }) else {
             return Ok(None);
         };
-        let Some(mut exact_characters) = yivacy_model::exact_candidates_with_analysis(
-            &self.dictionary,
-            analysis,
-            CandidateKind::Character,
-            quotas.characters,
-            &mut rank_dictionary_candidate,
-            cancellation,
-        ) else {
+        let Some(mut exact_characters) = measure_stage!(&mut timings, exact_candidates_ns, {
+            yivacy_model::exact_candidates_with_analysis(
+                &self.dictionary,
+                analysis,
+                CandidateKind::Character,
+                quotas.characters,
+                &mut rank_dictionary_candidate,
+                cancellation,
+            )
+        }) else {
             return Ok(None);
         };
         // Direct dictionary entries keep their category even when its quota is full.
-        let direct_texts = yivacy_model::exact_texts_with_analysis(&self.dictionary, analysis);
+        let direct_texts = measure_stage!(&mut timings, direct_texts_ns, {
+            yivacy_model::exact_texts_with_analysis(&self.dictionary, analysis)
+        });
         let best_complete_score = exact_words
             .iter()
             .chain(exact_characters.iter())
             .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"))
             .map(|candidate| candidate.score_q16)
             .max();
-        let Some(decoded_sentences) = (match cancellation {
-            Some(token) => yivacy_model::beam_candidates_with_user_context_analysis_cancellable(
-                &self.dictionary,
-                analysis,
-                beam_settings,
-                self.octagram_model.as_deref(),
-                &initial_context,
-                user_context_snapshot.as_deref(),
-                token,
-            ),
-            None => Some(yivacy_model::beam_candidates_with_user_context_analysis(
-                &self.dictionary,
-                analysis,
-                beam_settings,
-                self.octagram_model.as_deref(),
-                &initial_context,
-                user_context_snapshot.as_deref(),
-            )),
+        let Some(decoded_sentences) = measure_stage!(&mut timings, normal_beam_ns, {
+            match cancellation {
+                Some(token) => {
+                    yivacy_model::beam_candidates_with_user_context_analysis_cancellable(
+                        &self.dictionary,
+                        analysis,
+                        beam_settings,
+                        self.octagram_model.as_deref(),
+                        &initial_context,
+                        user_context_snapshot.as_deref(),
+                        token,
+                    )
+                }
+                None => Some(yivacy_model::beam_candidates_with_user_context_analysis(
+                    &self.dictionary,
+                    analysis,
+                    beam_settings,
+                    self.octagram_model.as_deref(),
+                    &initial_context,
+                    user_context_snapshot.as_deref(),
+                )),
+            }
         }) else {
             return Ok(None);
         };
@@ -754,34 +856,38 @@ impl Session {
                 sentences.push(decoded.candidate);
             }
         }
-        let Some(abbreviations) = (match cancellation {
-            Some(token) => yivacy_model::abbreviation_candidates_cancellable(
-                &self.dictionary,
-                code,
-                yivacy_model::MAX_PREFIX_ENTRIES,
-                token,
-            ),
-            None => Some(yivacy_model::abbreviation_candidates(
-                &self.dictionary,
-                code,
-                yivacy_model::MAX_PREFIX_ENTRIES,
-            )),
+        let Some(abbreviations) = measure_stage!(&mut timings, abbreviation_ns, {
+            match cancellation {
+                Some(token) => yivacy_model::abbreviation_candidates_cancellable(
+                    &self.dictionary,
+                    code,
+                    yivacy_model::MAX_PREFIX_ENTRIES,
+                    token,
+                ),
+                None => Some(yivacy_model::abbreviation_candidates(
+                    &self.dictionary,
+                    code,
+                    yivacy_model::MAX_PREFIX_ENTRIES,
+                )),
+            }
         }) else {
             return Ok(None);
         };
         sentences.extend(abbreviations);
-        let Some(mut prefixes) = (match cancellation {
-            Some(token) => yivacy_model::prefix_candidates_with_analysis_cancellable(
-                &self.dictionary,
-                analysis,
-                yivacy_model::MAX_PREFIX_ENTRIES,
-                token,
-            ),
-            None => Some(yivacy_model::prefix_candidates_with_analysis(
-                &self.dictionary,
-                analysis,
-                yivacy_model::MAX_PREFIX_ENTRIES,
-            )),
+        let Some(mut prefixes) = measure_stage!(&mut timings, prefix_recall_ns, {
+            match cancellation {
+                Some(token) => yivacy_model::prefix_candidates_with_analysis_cancellable(
+                    &self.dictionary,
+                    analysis,
+                    yivacy_model::MAX_PREFIX_ENTRIES,
+                    token,
+                ),
+                None => Some(yivacy_model::prefix_candidates_with_analysis(
+                    &self.dictionary,
+                    analysis,
+                    yivacy_model::MAX_PREFIX_ENTRIES,
+                )),
+            }
         }) else {
             return Ok(None);
         };
@@ -845,19 +951,26 @@ impl Session {
         let mut corrections = if single_final_query {
             Vec::new()
         } else {
-            let Some(candidates) = yivacy_model::correction_candidates_with_user_context_analysis(
-                &self.dictionary,
-                analysis,
-                yivacy_model::BeamSearchSettings {
-                    limit: RESERVED_CORRECTION_CANDIDATE_SLOTS,
-                    ..beam_settings
-                },
-                self.max_correction_edits,
-                self.octagram_model.as_deref(),
-                &initial_context,
-                user_context_snapshot.as_deref(),
-                cancellation,
-            ) else {
+            #[cfg(feature = "benchmark-timings")]
+            {
+                timings.correction_beam_invocations =
+                    timings.correction_beam_invocations.saturating_add(1);
+            }
+            let Some(candidates) = measure_stage!(&mut timings, correction_beam_ns, {
+                yivacy_model::correction_candidates_with_user_context_analysis(
+                    &self.dictionary,
+                    analysis,
+                    yivacy_model::BeamSearchSettings {
+                        limit: RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                        ..beam_settings
+                    },
+                    self.max_correction_edits,
+                    self.octagram_model.as_deref(),
+                    &initial_context,
+                    user_context_snapshot.as_deref(),
+                    cancellation,
+                )
+            }) else {
                 return Ok(None);
             };
             candidates
@@ -920,24 +1033,28 @@ impl Session {
         } else {
             quotas.characters
         };
-        let Some(mut words) = yivacy_model::prefix_unit_candidates_with_ranking(
-            &self.dictionary,
-            analysis,
-            CandidateKind::Word,
-            word_limit,
-            &mut rank_dictionary_candidate,
-            cancellation,
-        ) else {
+        let Some(mut words) = measure_stage!(&mut timings, prefix_unit_candidates_ns, {
+            yivacy_model::prefix_unit_candidates_with_ranking(
+                &self.dictionary,
+                analysis,
+                CandidateKind::Word,
+                word_limit,
+                &mut rank_dictionary_candidate,
+                cancellation,
+            )
+        }) else {
             return Ok(None);
         };
-        let Some(mut characters) = yivacy_model::prefix_unit_candidates_with_ranking(
-            &self.dictionary,
-            analysis,
-            CandidateKind::Character,
-            character_limit,
-            &mut rank_dictionary_candidate,
-            cancellation,
-        ) else {
+        let Some(mut characters) = measure_stage!(&mut timings, prefix_unit_candidates_ns, {
+            yivacy_model::prefix_unit_candidates_with_ranking(
+                &self.dictionary,
+                analysis,
+                CandidateKind::Character,
+                character_limit,
+                &mut rank_dictionary_candidate,
+                cancellation,
+            )
+        }) else {
             return Ok(None);
         };
         words.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
@@ -992,6 +1109,9 @@ impl Session {
                 .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
         }
         Ok(Some(RankedCandidates {
+            #[cfg(feature = "benchmark-timings")]
+            timings,
+            segments,
             candidates: ranked,
             next_candidate_id,
             candidate_paths,
@@ -1116,14 +1236,17 @@ impl Session {
                 ),
             });
             let suffix = draft_input.as_string();
-            let segments = yivacy_model::best_segments(&self.dictionary, &suffix)?;
             let ranked = self.rank_candidates(&suffix, next_candidate_id, &selection_history)?;
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = ranked.timings;
+            }
             next_candidate_id = ranked.next_candidate_id;
             (
                 selected_text,
                 selected_code,
                 selection_history,
-                segments,
+                ranked.segments,
                 ranked.candidates,
                 ranked.candidate_paths,
                 SnapshotStatus::CandidateVisible,

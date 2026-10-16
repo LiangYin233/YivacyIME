@@ -25,6 +25,18 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
             expected: "不存在".into(),
             tag: "recall".into(),
         },
+        EvaluationCase {
+            id: "single-final".into(),
+            code: "a".into(),
+            expected: "啊".into(),
+            tag: "single-final".into(),
+        },
+        EvaluationCase {
+            id: "multisyllable".into(),
+            code: "nihao".into(),
+            expected: "你好".into(),
+            tag: "multisyllable".into(),
+        },
     ];
     let report = evaluate_engine(&engine, &cases, false).unwrap();
     assert_eq!(
@@ -34,8 +46,17 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
             report.recalled,
             report.correct_commits
         ),
-        (2, 1, 1, 1)
+        (4, 1, 1, 1)
     );
+    #[cfg(feature = "benchmark-timings")]
+    {
+        let timings = report
+            .stage_timings
+            .as_ref()
+            .expect("timings feature is enabled");
+        assert_eq!(timings.normal_beam.sample_count, report.refresh_count);
+        assert_eq!(timings.correction_beam.sample_count, 1);
+    }
     let incremental = evaluate_engine(&engine, &cases[..1], true).unwrap();
     assert_eq!(incremental.refresh_count, 3);
     assert_eq!(incremental.results[0].expected_rank, Some(1));

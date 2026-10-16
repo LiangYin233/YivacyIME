@@ -300,20 +300,17 @@ impl UserOverlay {
                 )
             })
             .collect();
-        let phrase_preference: BTreeMap<_, _> = self
-            .counts
-            .iter()
-            .map(|(key, entry)| {
-                (
-                    key.clone(),
-                    preference_q16(event_weighted_count(
-                        entry.frequency,
-                        entry.last_sequence,
-                        self.event_sequence,
-                    )),
-                )
-            })
-            .collect();
+        let mut phrase_preference = BTreeMap::<String, BTreeMap<String, i32>>::new();
+        for ((code, text), entry) in &self.counts {
+            phrase_preference.entry(code.clone()).or_default().insert(
+                text.clone(),
+                preference_q16(event_weighted_count(
+                    entry.frequency,
+                    entry.last_sequence,
+                    self.event_sequence,
+                )),
+            );
+        }
         let learned_words = self
             .counts
             .iter()
@@ -322,7 +319,8 @@ impl UserOverlay {
                 text: text.clone(),
                 reading: entry.reading.clone(),
                 preference_q16: phrase_preference
-                    .get(&(code.clone(), text.clone()))
+                    .get(code)
+                    .and_then(|preferences| preferences.get(text))
                     .copied()
                     .unwrap_or_default(),
             })
@@ -408,7 +406,7 @@ struct UserContextSnapshot {
     outgoing: BTreeMap<String, f64>,
     total_unigrams: f64,
     word_preference: BTreeMap<String, i32>,
-    phrase_preference: BTreeMap<(String, String), i32>,
+    phrase_preference: BTreeMap<String, BTreeMap<String, i32>>,
     learned_words: Vec<LearnedWord>,
 }
 
@@ -444,7 +442,8 @@ impl ContextScoreSnapshot for UserContextSnapshot {
 
     fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
         self.phrase_preference
-            .get(&(code.to_owned(), text.to_owned()))
+            .get(code)
+            .and_then(|preferences| preferences.get(text))
             .copied()
             .unwrap_or_default()
     }

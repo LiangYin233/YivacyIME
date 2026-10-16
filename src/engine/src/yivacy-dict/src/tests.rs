@@ -138,6 +138,26 @@ fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
 }
 
 #[test]
+fn ranked_prefix_codes_use_code_order_for_equal_weights() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你好么", "nihaome", 10),
+        DictionaryEntry::new("你好", "nihao", 10),
+        DictionaryEntry::new("你好了", "nihaole", 10),
+        DictionaryEntry::new("你好的", "nihaode", 10),
+        DictionaryEntry::new("你好嘛", "nihaoma", 10),
+    ]);
+
+    assert_eq!(
+        dictionary.ranked_codes_with_prefix("niha", 4_096, 3),
+        vec![
+            "nihao".to_owned(),
+            "nihaode".to_owned(),
+            "nihaole".to_owned()
+        ]
+    );
+}
+
+#[test]
 fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("先", ["xian"], 20),

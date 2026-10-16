@@ -833,7 +833,10 @@ impl MemoryDictionary {
 
         let mut pending =
             BinaryHeap::from([(self.pinyin_code_index[root].max_weight, Reverse(root))]);
-        let mut result = Vec::new();
+        // Keep only the current top `limit` codes. The heap root is the worst
+        // retained result: lowest weight first, then lexicographically largest
+        // code, which is the inverse of the final result ordering.
+        let mut result = BinaryHeap::<Reverse<(i32, Reverse<String>)>>::new();
         for _ in 0..max_states {
             if is_cancelled(cancellation) {
                 return None;
@@ -843,34 +846,41 @@ impl MemoryDictionary {
             };
             let node = &self.pinyin_code_index[index];
             if let Some(code) = &node.code {
-                result.push(code.clone());
+                let weight = self.entries[code][0].weight;
+                if result.len() < limit {
+                    result.push(Reverse((weight, Reverse(code.clone()))));
+                } else if let Some(Reverse((worst_weight, Reverse(worst_code)))) = result.peek() {
+                    if weight > *worst_weight
+                        || (weight == *worst_weight && code.as_str() < worst_code.as_str())
+                    {
+                        result.pop();
+                        result.push(Reverse((weight, Reverse(code.clone()))));
+                    }
+                }
             }
             for child in node.children.values().copied() {
                 pending.push((self.pinyin_code_index[child].max_weight, Reverse(child)));
             }
-            if result.len() >= limit {
-                result.sort_by(|left, right| {
-                    self.entries[right][0]
-                        .weight
-                        .cmp(&self.entries[left][0].weight)
-                        .then_with(|| left.cmp(right))
-                });
-                result.truncate(limit);
+            if result.len() == limit {
+                let Reverse((worst_weight, _)) = result.peek().expect("full result heap");
                 if pending
                     .peek()
-                    .is_none_or(|(weight, _)| *weight < self.entries[&result[limit - 1]][0].weight)
+                    .is_none_or(|(weight, _)| *weight < *worst_weight)
                 {
                     break;
                 }
             }
         }
+        let mut result = result
+            .into_iter()
+            .map(|Reverse((_, Reverse(code)))| code)
+            .collect::<Vec<_>>();
         result.sort_by(|left, right| {
             self.entries[right][0]
                 .weight
                 .cmp(&self.entries[left][0].weight)
                 .then_with(|| left.cmp(right))
         });
-        result.truncate(limit);
         Some(result)
     }
 

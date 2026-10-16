@@ -1057,6 +1057,14 @@ pub fn best_segments_with_analysis_cancellable(
     best_segments_from_edges(analysis.code(), &analysis.edges, Some(cancellation))
 }
 
+/// Chooses segments from an already-built analysis without cancellation.
+pub fn best_segments_with_analysis(
+    analysis: &SegmentationAnalysis,
+) -> Result<Vec<Segment>, YivacyError> {
+    best_segments_from_edges(analysis.code(), &analysis.edges, None)?
+        .ok_or_else(|| YivacyError::new(yivacy_types::ErrorCode::Internal))
+}
+
 fn best_segments_from_edges(
     code: &str,
     edges: &[SegmentEdge],

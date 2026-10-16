@@ -115,6 +115,7 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     let snapshot = store.overlay().context_snapshot();
     assert_eq!(snapshot.word_preference_q16("甲"), 4_096);
     assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
+    assert_eq!(snapshot.phrase_bonus_q16("jiayi", "家一"), 0);
     assert_eq!(snapshot.phrase_bonus_q16("jy", "甲乙"), 0);
     assert_eq!(snapshot.learned_words().len(), 1);
     assert_eq!(snapshot.learned_words()[0].code, "jiayi");

@@ -154,6 +154,7 @@ impl Engine {
             selected_code: String::new(),
             selection_history: Vec::new(),
             candidate_paths: BTreeMap::new(),
+            analysis_cache: None,
             next_candidate_id: 1,
             candidates_current: true,
             #[cfg(feature = "benchmark-timings")]
@@ -196,6 +197,7 @@ pub struct Session {
     selected_code: String,
     selection_history: Vec<PartialSelection>,
     candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
+    analysis_cache: Option<yivacy_model::SegmentationAnalysis>,
     next_candidate_id: u32,
     candidates_current: bool,
     #[cfg(feature = "benchmark-timings")]
@@ -282,6 +284,7 @@ impl Session {
             return Ok(None);
         }
         let code = self.input.as_string();
+        let mut analysis_update = None;
         let (segments, candidates, next_candidate_id, candidate_paths) = if code.is_empty() {
             (
                 Vec::new(),
@@ -303,10 +306,11 @@ impl Session {
             #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
             let mut timings = CandidateStageTimings::default();
             let Some(analysis) = measure_stage!(&mut timings, analysis_ns, {
-                yivacy_model::SegmentationAnalysis::new_cancellable(
+                yivacy_model::SegmentationAnalysis::new_incremental_cancellable(
                     &self.dictionary,
                     &code,
                     correction_edits,
+                    self.analysis_cache.as_ref(),
                     cancellation,
                 )
             }) else {
@@ -323,6 +327,7 @@ impl Session {
             else {
                 return Ok(None);
             };
+            analysis_update = Some(analysis);
             #[cfg(feature = "benchmark-timings")]
             {
                 self.last_candidate_timings = ranked.timings;
@@ -356,6 +361,11 @@ impl Session {
         );
         self.next_candidate_id = next_candidate_id;
         self.candidate_paths = candidate_paths;
+        if let Some(analysis) = analysis_update {
+            self.analysis_cache = Some(analysis);
+        } else if code.is_empty() {
+            self.analysis_cache = None;
+        }
         self.candidates_current = true;
         self.snapshot = snapshot.clone();
         Ok(Some(HandleResult {
@@ -524,6 +534,7 @@ impl Session {
 
         let code = draft_input.as_string();
         let composing = !code.is_empty() || !selected_text.is_empty();
+        let mut analysis_update = None;
         let (segments, candidates, candidates_current, candidate_paths) = if !composing {
             (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
         } else if !refresh_candidates {
@@ -540,7 +551,13 @@ impl Session {
             let segments = self.snapshot.segments.clone();
             (segments, self.snapshot.candidates.clone(), true, None)
         } else {
-            let ranked = self.rank_candidates(&code, next_candidate_id, &selection_history)?;
+            let (ranked, analysis) = self.rank_candidates(
+                &code,
+                next_candidate_id,
+                &selection_history,
+                self.analysis_cache.as_ref(),
+            )?;
+            analysis_update = Some(analysis);
             #[cfg(feature = "benchmark-timings")]
             {
                 self.last_candidate_timings = ranked.timings;
@@ -584,6 +601,13 @@ impl Session {
         if let Some(candidate_paths) = candidate_paths {
             self.candidate_paths = candidate_paths;
         }
+        if refresh_candidates {
+            if let Some(analysis) = analysis_update {
+                self.analysis_cache = Some(analysis);
+            } else if code.is_empty() {
+                self.analysis_cache = None;
+            }
+        }
         self.snapshot = snapshot.clone();
 
         if let (Some(sink), Some(commit), Some(code_before_action)) =
@@ -607,16 +631,38 @@ impl Session {
         code: &str,
         next_candidate_id: u32,
         prior_selections: &[PartialSelection],
-    ) -> Result<RankedCandidates, YivacyError> {
-        self.rank_candidates_inner(
-            code,
-            next_candidate_id,
-            prior_selections,
-            None,
-            None,
-            CandidateStageTimings::default(),
-        )?
-        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+        previous_analysis: Option<&yivacy_model::SegmentationAnalysis>,
+    ) -> Result<(RankedCandidates, yivacy_model::SegmentationAnalysis), YivacyError> {
+        let canonical_code = canonicalize_code(code);
+        let correction_edits = if !code.contains('\'')
+            && split_pinyin(&canonical_code).is_some_and(|syllables| {
+                syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
+            }) {
+            0
+        } else {
+            self.max_correction_edits
+        };
+        #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
+        let mut timings = CandidateStageTimings::default();
+        let analysis = measure_stage!(&mut timings, analysis_ns, {
+            yivacy_model::SegmentationAnalysis::new_incremental(
+                &self.dictionary,
+                code,
+                correction_edits,
+                previous_analysis,
+            )
+        });
+        let ranked = self
+            .rank_candidates_inner(
+                code,
+                next_candidate_id,
+                prior_selections,
+                Some(&analysis),
+                None,
+                timings,
+            )?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        Ok((ranked, analysis))
     }
 
     fn rank_candidates_inner(
@@ -756,10 +802,11 @@ impl Session {
             .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"))
             .map(|candidate| candidate.score_q16)
             .max();
+        let mut beam_score_cache = yivacy_model::BeamScoreCache::default();
         let Some(decoded_sentences) = measure_stage!(&mut timings, normal_beam_ns, {
             match cancellation {
                 Some(token) => {
-                    yivacy_model::beam_candidates_with_user_context_analysis_cancellable(
+                    yivacy_model::beam_candidates_with_user_context_analysis_cancellable_cached(
                         &self.dictionary,
                         analysis,
                         beam_settings,
@@ -767,16 +814,20 @@ impl Session {
                         &initial_context,
                         user_context_snapshot.as_deref(),
                         token,
+                        &mut beam_score_cache,
                     )
                 }
-                None => Some(yivacy_model::beam_candidates_with_user_context_analysis(
-                    &self.dictionary,
-                    analysis,
-                    beam_settings,
-                    self.octagram_model.as_deref(),
-                    &initial_context,
-                    user_context_snapshot.as_deref(),
-                )),
+                None => Some(
+                    yivacy_model::beam_candidates_with_user_context_analysis_cached(
+                        &self.dictionary,
+                        analysis,
+                        beam_settings,
+                        self.octagram_model.as_deref(),
+                        &initial_context,
+                        user_context_snapshot.as_deref(),
+                        &mut beam_score_cache,
+                    ),
+                ),
             }
         }) else {
             return Ok(None);
@@ -957,7 +1008,7 @@ impl Session {
                     timings.correction_beam_invocations.saturating_add(1);
             }
             let Some(candidates) = measure_stage!(&mut timings, correction_beam_ns, {
-                yivacy_model::correction_candidates_with_user_context_analysis(
+                yivacy_model::correction_candidates_with_user_context_analysis_cached(
                     &self.dictionary,
                     analysis,
                     yivacy_model::BeamSearchSettings {
@@ -969,6 +1020,7 @@ impl Session {
                     &initial_context,
                     user_context_snapshot.as_deref(),
                     cancellation,
+                    &mut beam_score_cache,
                 )
             }) else {
                 return Ok(None);
@@ -1190,6 +1242,7 @@ impl Session {
             .collect();
         learning_token_path.extend(candidate_token_path.clone());
         let mut next_candidate_id = self.next_candidate_id;
+        let mut analysis_update = None;
         let (
             selected_text,
             selected_code,
@@ -1236,7 +1289,13 @@ impl Session {
                 ),
             });
             let suffix = draft_input.as_string();
-            let ranked = self.rank_candidates(&suffix, next_candidate_id, &selection_history)?;
+            let (ranked, analysis) = self.rank_candidates(
+                &suffix,
+                next_candidate_id,
+                &selection_history,
+                self.analysis_cache.as_ref(),
+            )?;
+            analysis_update = Some(analysis);
             #[cfg(feature = "benchmark-timings")]
             {
                 self.last_candidate_timings = ranked.timings;
@@ -1268,6 +1327,11 @@ impl Session {
         self.candidate_paths = candidate_paths;
         self.next_candidate_id = next_candidate_id;
         self.candidates_current = true;
+        if let Some(analysis) = analysis_update {
+            self.analysis_cache = Some(analysis);
+        } else if self.input.is_empty() {
+            self.analysis_cache = None;
+        }
         self.snapshot = snapshot.clone();
 
         if let Some(commit) = &commit {

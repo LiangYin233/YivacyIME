@@ -226,6 +226,29 @@ pub struct PinyinCodeMatch {
     pub is_partial: bool,
 }
 
+/// Reusable per-input-start results from pinyin graph matching.
+///
+/// Pass this value only with the same immutable dictionary. Changed inputs
+/// reuse a start only when its previous traversal never depended on the
+/// changed graph suffix.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PinyinGraphMatchCache {
+    input: String,
+    dictionary_identity: usize,
+    graph_correction_edits: u8,
+    max_edits: u8,
+    max_states_per_start: usize,
+    result_limit: usize,
+    starts: Vec<CachedPinyinStartMatches>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct CachedPinyinStartMatches {
+    matches: std::sync::Arc<[(PinyinCodeMatch, i32)]>,
+    max_dependency_position: usize,
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct SpellingNode {
     children: BTreeMap<String, usize>,
@@ -578,22 +601,34 @@ impl MemoryDictionary {
             }
         }
 
-        let mut result: Vec<_> = matches
+        let mut ranked: Vec<_> = matches
             .into_iter()
-            .map(|((code, syllables), omitted_letters)| SpellingCodeMatch {
-                code,
-                syllables,
-                omitted_letters,
+            .map(|((code, syllables), omitted_letters)| {
+                let max_weight = self.reading_max_weight(&code, &syllables);
+                (
+                    SpellingCodeMatch {
+                        code,
+                        syllables,
+                        omitted_letters,
+                    },
+                    max_weight,
+                )
             })
             .collect();
-        result.sort_by(|left, right| {
-            self.reading_max_weight(&right.code, &right.syllables)
-                .cmp(&self.reading_max_weight(&left.code, &left.syllables))
+        let order = |(left, left_weight): &(SpellingCodeMatch, i32),
+                     (right, right_weight): &(SpellingCodeMatch, i32)| {
+            right_weight
+                .cmp(left_weight)
                 .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
                 .then_with(|| left.code.cmp(&right.code))
                 .then_with(|| left.syllables.cmp(&right.syllables))
-        });
-        result.truncate(limit);
+        };
+        if ranked.len() > limit {
+            ranked.select_nth_unstable_by(limit, order);
+            ranked.truncate(limit);
+        }
+        ranked.sort_unstable_by(order);
+        let result = ranked.into_iter().map(|(matched, _)| matched).collect();
         Some(result)
     }
 
@@ -622,12 +657,39 @@ impl MemoryDictionary {
         limit: usize,
         cancellation: &AtomicBool,
     ) -> Option<Vec<PinyinCodeMatch>> {
-        self.codes_matching_pinyin_graph_inner(
+        self.codes_matching_pinyin_graph_incremental_inner(
             graph,
             max_edits,
             max_states_per_start,
             limit,
             Some(cancellation),
+            None,
+        )
+        .map(|(matches, _)| matches)
+    }
+
+    /// Looks up pinyin graph matches while reusing safe per-start search results.
+    ///
+    /// A cached start is reusable only when the old traversal did not inspect
+    /// any graph position in the changed suffix. Global ranking is always
+    /// repeated after cached and newly searched starts are combined.
+    #[doc(hidden)]
+    pub fn codes_matching_pinyin_graph_incremental(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+        previous: Option<&PinyinGraphMatchCache>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
+        self.codes_matching_pinyin_graph_incremental_inner(
+            graph,
+            max_edits,
+            max_states_per_start,
+            limit,
+            cancellation,
+            previous,
         )
     }
 
@@ -639,138 +701,263 @@ impl MemoryDictionary {
         limit: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<PinyinCodeMatch>> {
+        self.codes_matching_pinyin_graph_incremental_inner(
+            graph,
+            max_edits,
+            max_states_per_start,
+            limit,
+            cancellation,
+            None,
+        )
+        .map(|(matches, _)| matches)
+    }
+
+    fn codes_matching_pinyin_graph_incremental_inner(
+        &self,
+        graph: &PinyinGraph,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+        cancellation: Option<&AtomicBool>,
+        previous: Option<&PinyinGraphMatchCache>,
+    ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         if self.spelling_index.is_empty()
             || graph.input_len() == 0
             || max_edits > 2
             || max_states_per_start == 0
             || limit == 0
         {
-            return Some(Vec::new());
+            return Some((
+                Vec::new(),
+                PinyinGraphMatchCache {
+                    input: graph.input().to_owned(),
+                    dictionary_identity: self as *const Self as usize,
+                    graph_correction_edits: graph.max_correction_edits(),
+                    max_edits,
+                    max_states_per_start,
+                    result_limit: limit,
+                    starts: Vec::new(),
+                },
+            ));
         }
         if is_cancelled(cancellation) {
             return None;
         }
 
-        let mut matches = BTreeMap::<(usize, usize, String, Vec<String>, bool), (i32, u8)>::new();
+        let dictionary_identity = self as *const Self as usize;
+        let previous_is_compatible = previous.is_some_and(|cache| {
+            cache.dictionary_identity == dictionary_identity
+                && cache.graph_correction_edits == graph.max_correction_edits()
+                && cache.max_edits == max_edits
+                && cache.max_states_per_start == max_states_per_start
+                && cache.result_limit >= limit
+        });
+        let common_prefix = previous
+            .filter(|_| previous_is_compatible)
+            .map_or(0, |cache| {
+                cache
+                    .input
+                    .chars()
+                    .zip(graph.input().chars())
+                    .take_while(|(left, right)| left == right)
+                    .count()
+            });
+        let same_input = previous
+            .filter(|_| previous_is_compatible)
+            .is_some_and(|cache| cache.input == graph.input());
+        let reusable_position = if same_input {
+            usize::MAX
+        } else {
+            common_prefix.saturating_sub(yivacy_pinyin::MAX_PINYIN_SYLLABLE_LENGTH)
+        };
+        let mut cached_starts = Vec::with_capacity(graph.input_len());
         for start in 0..graph.input_len() {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let mut pending = BinaryHeap::new();
-            pending.push(Reverse((0i32, 0u8, start, 0usize)));
-            let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
-            let mut scheduled_states = 1usize;
-            let mut visited = 0usize;
+            let reusable = previous
+                .filter(|_| previous_is_compatible)
+                .and_then(|cache| cache.starts.get(start))
+                .filter(|cached| {
+                    same_input
+                        || (start < reusable_position
+                            && cached.max_dependency_position < reusable_position)
+                });
+            if let Some(cached) = reusable {
+                cached_starts.push(CachedPinyinStartMatches {
+                    matches: std::sync::Arc::clone(&cached.matches),
+                    max_dependency_position: cached.max_dependency_position,
+                });
+            } else {
+                cached_starts.push(self.search_pinyin_graph_start(
+                    graph,
+                    start,
+                    max_edits,
+                    max_states_per_start,
+                    limit,
+                    cancellation,
+                )?);
+            }
+        }
 
-            while let Some(Reverse((penalty, edits, position, node_index))) = pending.pop() {
+        let mut ranked = Vec::new();
+        for cached in &cached_starts {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            ranked.extend(cached.matches.iter().cloned());
+        }
+        let order = pinyin_code_match_order;
+        if ranked.len() > limit {
+            ranked.select_nth_unstable_by(limit, order);
+            ranked.truncate(limit);
+        }
+        ranked.sort_unstable_by(order);
+        let result = ranked.into_iter().map(|(matched, _)| matched).collect();
+        Some((
+            result,
+            PinyinGraphMatchCache {
+                input: graph.input().to_owned(),
+                dictionary_identity,
+                graph_correction_edits: graph.max_correction_edits(),
+                max_edits,
+                max_states_per_start,
+                result_limit: limit,
+                starts: cached_starts,
+            },
+        ))
+    }
+
+    fn search_pinyin_graph_start(
+        &self,
+        graph: &PinyinGraph,
+        start: usize,
+        max_edits: u8,
+        max_states_per_start: usize,
+        limit: usize,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<CachedPinyinStartMatches> {
+        let mut pending = BinaryHeap::new();
+        pending.push(Reverse((0i32, 0u8, start, 0usize)));
+        let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
+        let mut scheduled_states = 1usize;
+        let mut visited = 0usize;
+        let mut max_dependency_position = start;
+        let mut matches = BTreeMap::<(usize, String, Vec<String>, bool), (i32, u8)>::new();
+
+        while let Some(Reverse((penalty, edits, position, node_index))) = pending.pop() {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            if best_seen
+                .get(&(position, node_index))
+                .is_some_and(|best| *best < (penalty, edits))
+            {
+                continue;
+            }
+            if visited >= max_states_per_start {
+                break;
+            }
+            visited += 1;
+            // This is recorded before reading outgoing edges, including the
+            // terminal position whose edge list is empty.
+            max_dependency_position = max_dependency_position.max(position);
+
+            for (code, syllables) in &self.spelling_index[node_index].readings {
+                matches
+                    .entry((position, code.clone(), syllables.clone(), false))
+                    .and_modify(|best| *best = (*best).min((penalty, edits)))
+                    .or_insert((penalty, edits));
+            }
+
+            for edge in graph.matching_edges_from(position) {
                 if is_cancelled(cancellation) {
                     return None;
                 }
-                if best_seen
-                    .get(&(position, node_index))
-                    .is_some_and(|best| *best < (penalty, edits))
-                {
+                let next_edits = edits.saturating_add(edge.correction_edits);
+                if next_edits > max_edits {
                     continue;
                 }
-                if visited >= max_states_per_start {
-                    break;
-                }
-                visited += 1;
-
-                for (code, syllables) in &self.spelling_index[node_index].readings {
-                    matches
-                        .entry((start, position, code.clone(), syllables.clone(), false))
-                        .and_modify(|best| *best = (*best).min((penalty, edits)))
-                        .or_insert((penalty, edits));
-                }
-
-                for edge in graph.matching_edges_from(position) {
-                    if is_cancelled(cancellation) {
-                        return None;
-                    }
-                    let next_edits = edits.saturating_add(edge.correction_edits);
-                    if next_edits > max_edits {
-                        continue;
-                    }
-                    let next_penalty = penalty.saturating_add(edge.match_penalty);
-                    let Some(syllable) = edge.syllable.as_deref() else {
-                        for (code, syllables) in &self.spelling_index[node_index].readings {
-                            matches
-                                .entry((start, edge.end, code.clone(), syllables.clone(), false))
-                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
-                                .or_insert((next_penalty, next_edits));
-                        }
-                        schedule_graph_state(
-                            &mut pending,
-                            &mut best_seen,
-                            &mut scheduled_states,
-                            (edge.end, node_index),
-                            next_penalty,
-                            next_edits,
-                            max_states_per_start,
-                        );
-                        continue;
-                    };
-
-                    let Some(next_node) = self.spelling_index[node_index]
-                        .children
-                        .get(syllable)
-                        .copied()
-                    else {
-                        continue;
-                    };
-
-                    if edge.is_partial {
-                        for (code, syllables) in &self.spelling_index[next_node].readings {
-                            matches
-                                .entry((start, edge.end, code.clone(), syllables.clone(), true))
-                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
-                                .or_insert((next_penalty, next_edits));
-                        }
-                        continue;
+                let next_penalty = penalty.saturating_add(edge.match_penalty);
+                let Some(syllable) = edge.syllable.as_deref() else {
+                    for (code, syllables) in &self.spelling_index[node_index].readings {
+                        matches
+                            .entry((edge.end, code.clone(), syllables.clone(), false))
+                            .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
+                            .or_insert((next_penalty, next_edits));
                     }
                     schedule_graph_state(
                         &mut pending,
                         &mut best_seen,
                         &mut scheduled_states,
-                        (edge.end, next_node),
+                        (edge.end, node_index),
                         next_penalty,
                         next_edits,
                         max_states_per_start,
                     );
+                    continue;
+                };
+
+                let Some(next_node) = self.spelling_index[node_index]
+                    .children
+                    .get(syllable)
+                    .copied()
+                else {
+                    continue;
+                };
+
+                if edge.is_partial {
+                    for (code, syllables) in &self.spelling_index[next_node].readings {
+                        matches
+                            .entry((edge.end, code.clone(), syllables.clone(), true))
+                            .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
+                            .or_insert((next_penalty, next_edits));
+                    }
+                    continue;
                 }
+                schedule_graph_state(
+                    &mut pending,
+                    &mut best_seen,
+                    &mut scheduled_states,
+                    (edge.end, next_node),
+                    next_penalty,
+                    next_edits,
+                    max_states_per_start,
+                );
             }
         }
 
-        let mut result: Vec<_> = matches
+        let mut ranked: Vec<_> = matches
             .into_iter()
             .map(
-                |((start, end, code, syllables, is_partial), (match_penalty, correction_edits))| {
-                    PinyinCodeMatch {
-                        start,
-                        end,
-                        code,
-                        syllables,
-                        correction_edits,
-                        match_penalty,
-                        is_partial,
-                    }
+                |((end, code, syllables, is_partial), (match_penalty, correction_edits))| {
+                    let max_weight = self.reading_max_weight(&code, &syllables);
+                    (
+                        PinyinCodeMatch {
+                            start,
+                            end,
+                            code,
+                            syllables,
+                            correction_edits,
+                            match_penalty,
+                            is_partial,
+                        },
+                        max_weight,
+                    )
                 },
             )
             .collect();
-        result.sort_by(|left, right| {
-            self.reading_max_weight(&right.code, &right.syllables)
-                .cmp(&self.reading_max_weight(&left.code, &left.syllables))
-                .then_with(|| left.match_penalty.cmp(&right.match_penalty))
-                .then_with(|| left.correction_edits.cmp(&right.correction_edits))
-                .then_with(|| right.end.cmp(&left.end))
-                .then_with(|| left.start.cmp(&right.start))
-                .then_with(|| left.code.cmp(&right.code))
-                .then_with(|| left.syllables.cmp(&right.syllables))
-                .then_with(|| left.is_partial.cmp(&right.is_partial))
-        });
-        result.truncate(limit);
-        Some(result)
+        // Every start uses the same total order as the global merge, so a
+        // start's rows below its own top `limit` cannot enter the global top K.
+        if ranked.len() > limit {
+            ranked.select_nth_unstable_by(limit, pinyin_code_match_order);
+            ranked.truncate(limit);
+        }
+        ranked.sort_unstable_by(pinyin_code_match_order);
+        Some(CachedPinyinStartMatches {
+            matches: std::sync::Arc::from(ranked),
+            max_dependency_position,
+        })
     }
 
     /// Returns all normalized codes in deterministic byte order for model
@@ -927,6 +1114,21 @@ impl MemoryDictionary {
     pub fn from_jsonl(contents: &str) -> Result<Self, YivacyError> {
         Ok(Self::new(decode_jsonl_entries(contents)?))
     }
+}
+
+fn pinyin_code_match_order(
+    (left, left_weight): &(PinyinCodeMatch, i32),
+    (right, right_weight): &(PinyinCodeMatch, i32),
+) -> std::cmp::Ordering {
+    right_weight
+        .cmp(left_weight)
+        .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+        .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+        .then_with(|| right.end.cmp(&left.end))
+        .then_with(|| left.start.cmp(&right.start))
+        .then_with(|| left.code.cmp(&right.code))
+        .then_with(|| left.syllables.cmp(&right.syllables))
+        .then_with(|| left.is_partial.cmp(&right.is_partial))
 }
 
 fn schedule_graph_state(

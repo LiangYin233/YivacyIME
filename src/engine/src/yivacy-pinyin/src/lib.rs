@@ -1,6 +1,7 @@
 //! Full-Pinyin parsing, segmentation, and correction primitives.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use yivacy_rules::{
@@ -53,122 +54,83 @@ pub struct PinyinGraphMatch {
 /// All legal bounded pinyin paths through one input string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PinyinGraph {
+    input: String,
+    max_correction_edits: u8,
     input_len: usize,
-    edges_by_start: Vec<Vec<PinyinGraphEdge>>,
-    abbreviation_edges_by_start: Vec<Vec<PinyinGraphEdge>>,
+    edges_by_start: Vec<Arc<[PinyinGraphEdge]>>,
+    abbreviation_edges_by_start: Vec<Arc<[PinyinGraphEdge]>>,
 }
 
 impl PinyinGraph {
     /// Builds every legal syllable path, preserving apostrophes as hard boundaries.
     pub fn new(code: &str, max_correction_edits: u8) -> Self {
+        Self::new_incremental(code, max_correction_edits, None)
+    }
+
+    /// Builds a graph while sharing per-start edges outside the changed suffix.
+    ///
+    /// An input edit can affect edges from positions up to one maximum syllable
+    /// length before the common prefix, and it can change which edges are
+    /// terminal partials. Those starts are rebuilt against the new input.
+    pub fn new_incremental(code: &str, max_correction_edits: u8, previous: Option<&Self>) -> Self {
         let chars: Vec<char> = code.chars().collect();
-        let mut edges_by_start = vec![Vec::new(); chars.len() + 1];
-        let mut abbreviation_edges_by_start = vec![Vec::new(); chars.len() + 1];
-        if max_correction_edits > ENGINE_RULES.pinyin.max_correction_edits {
-            return Self {
-                input_len: chars.len(),
-                edges_by_start,
-                abbreviation_edges_by_start,
-            };
-        }
-
+        let common_prefix = previous
+            .filter(|old| old.max_correction_edits == max_correction_edits)
+            .map_or(0, |old| {
+                old.input
+                    .chars()
+                    .zip(chars.iter().copied())
+                    .take_while(|(left, right)| left == right)
+                    .count()
+            });
+        let reusable_starts = if previous.is_some_and(|old| {
+            old.max_correction_edits == max_correction_edits
+                && max_correction_edits <= ENGINE_RULES.pinyin.max_correction_edits
+        }) {
+            common_prefix.saturating_sub(ENGINE_RULES.pinyin.max_syllable_length)
+        } else {
+            0
+        };
+        let valid_correction_setting =
+            max_correction_edits <= ENGINE_RULES.pinyin.max_correction_edits;
+        let mut edges_by_start = Vec::with_capacity(chars.len() + 1);
+        let mut abbreviation_edges_by_start = Vec::with_capacity(chars.len() + 1);
         for start in 0..chars.len() {
-            if chars[start] == ENGINE_RULES.pinyin.syllable_separator {
-                edges_by_start[start].push(PinyinGraphEdge {
-                    start,
-                    end: start + 1,
-                    syllable: None,
-                    correction_edits: 0,
-                    match_penalty: 0,
-                    is_partial: false,
-                });
-                continue;
-            }
-            if !chars[start].is_ascii_lowercase() {
-                continue;
-            }
-            let mut end = start;
-            let mut typed = String::new();
-            while end < chars.len()
-                && chars[end].is_ascii_lowercase()
-                && end - start < ENGINE_RULES.pinyin.max_syllable_length
-            {
-                typed.push(chars[end]);
-                end += 1;
-                let variants = build_syllable_variants(&typed, max_correction_edits);
-                for (variant, correction_edits) in variants {
-                    let variant = canonicalize_code(&variant);
-                    if PINYIN_SYLLABLES.contains(variant.as_str()) {
-                        edges_by_start[start].push(PinyinGraphEdge {
-                            start,
-                            end,
-                            syllable: Some(variant.clone()),
-                            correction_edits,
-                            match_penalty: 0,
-                            is_partial: false,
-                        });
-                    }
-
-                    if let Some(targets) = PINYIN_ABBREVIATIONS.get(&variant) {
-                        for target in targets {
-                            abbreviation_edges_by_start[start].push(PinyinGraphEdge {
-                                start,
-                                end,
-                                syllable: Some(target.clone()),
-                                correction_edits,
-                                match_penalty: (target.len().saturating_sub(variant.len()) as i32)
-                                    .saturating_mul(SPELLING_OMISSION_PENALTY_Q16),
-                                is_partial: false,
-                            });
-                        }
-                    }
-
-                    if end == chars.len() {
-                        if let Some(targets) = PINYIN_STRICT_PREFIXES.get(&variant) {
-                            for target in targets {
-                                edges_by_start[start].push(PinyinGraphEdge {
-                                    start,
-                                    end,
-                                    syllable: Some(target.clone()),
-                                    correction_edits,
-                                    match_penalty: (target.len().saturating_sub(variant.len())
-                                        as i32)
-                                        .saturating_mul(SPELLING_OMISSION_PENALTY_Q16)
-                                        .saturating_add(PARTIAL_PREFIX_PENALTY_Q16),
-                                    is_partial: true,
-                                });
-                            }
-                        }
-                    }
+            if start < reusable_starts {
+                if let Some(old) = previous {
+                    edges_by_start.push(Arc::clone(&old.edges_by_start[start]));
+                    abbreviation_edges_by_start
+                        .push(Arc::clone(&old.abbreviation_edges_by_start[start]));
+                    continue;
                 }
             }
+            let (edges, abbreviation_edges) = if valid_correction_setting {
+                build_graph_edges_for_start(&chars, start, max_correction_edits)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            edges_by_start.push(Arc::from(edges));
+            abbreviation_edges_by_start.push(Arc::from(abbreviation_edges));
         }
-        for edges in &mut edges_by_start {
-            edges.sort_by(|left, right| {
-                left.end
-                    .cmp(&right.end)
-                    .then_with(|| left.correction_edits.cmp(&right.correction_edits))
-                    .then_with(|| left.match_penalty.cmp(&right.match_penalty))
-                    .then_with(|| left.is_partial.cmp(&right.is_partial))
-                    .then_with(|| left.syllable.cmp(&right.syllable))
-            });
-            edges.dedup();
-        }
-        for edges in &mut abbreviation_edges_by_start {
-            edges.sort_by(|left, right| {
-                left.end
-                    .cmp(&right.end)
-                    .then_with(|| left.correction_edits.cmp(&right.correction_edits))
-                    .then_with(|| left.match_penalty.cmp(&right.match_penalty))
-                    .then_with(|| left.syllable.cmp(&right.syllable))
-            });
-            edges.dedup();
-        }
+        edges_by_start.push(Arc::from([]));
+        abbreviation_edges_by_start.push(Arc::from([]));
         Self {
+            input: code.to_owned(),
+            max_correction_edits,
             input_len: chars.len(),
             edges_by_start,
             abbreviation_edges_by_start,
         }
+    }
+
+    /// Original input used to construct this graph.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// Correction depth used to build the graph.
+    pub fn max_correction_edits(&self) -> u8 {
+        self.max_correction_edits
     }
 
     /// Input length in Unicode scalar offsets.
@@ -180,7 +142,7 @@ impl PinyinGraph {
     pub fn edges_from(&self, position: usize) -> &[PinyinGraphEdge] {
         self.edges_by_start
             .get(position)
-            .map(Vec::as_slice)
+            .map(AsRef::as_ref)
             .unwrap_or(&[])
     }
 
@@ -194,7 +156,7 @@ impl PinyinGraph {
             self.abbreviation_edges_by_start
                 .get(position)
                 .into_iter()
-                .flatten(),
+                .flat_map(|edges| edges.iter()),
         )
     }
 
@@ -321,6 +283,102 @@ impl PinyinGraph {
         result.truncate(limit);
         result
     }
+}
+
+fn build_graph_edges_for_start(
+    chars: &[char],
+    start: usize,
+    max_correction_edits: u8,
+) -> (Vec<PinyinGraphEdge>, Vec<PinyinGraphEdge>) {
+    let mut edges = Vec::new();
+    let mut abbreviation_edges = Vec::new();
+    if chars[start] == ENGINE_RULES.pinyin.syllable_separator {
+        edges.push(PinyinGraphEdge {
+            start,
+            end: start + 1,
+            syllable: None,
+            correction_edits: 0,
+            match_penalty: 0,
+            is_partial: false,
+        });
+        return (edges, abbreviation_edges);
+    }
+    if !chars[start].is_ascii_lowercase() {
+        return (edges, abbreviation_edges);
+    }
+
+    let mut end = start;
+    let mut typed = String::new();
+    while end < chars.len()
+        && chars[end].is_ascii_lowercase()
+        && end - start < ENGINE_RULES.pinyin.max_syllable_length
+    {
+        typed.push(chars[end]);
+        end += 1;
+        let variants = build_syllable_variants(&typed, max_correction_edits);
+        for (variant, correction_edits) in variants {
+            let variant = canonicalize_code(&variant);
+            if PINYIN_SYLLABLES.contains(variant.as_str()) {
+                edges.push(PinyinGraphEdge {
+                    start,
+                    end,
+                    syllable: Some(variant.clone()),
+                    correction_edits,
+                    match_penalty: 0,
+                    is_partial: false,
+                });
+            }
+
+            if let Some(targets) = PINYIN_ABBREVIATIONS.get(&variant) {
+                for target in targets {
+                    abbreviation_edges.push(PinyinGraphEdge {
+                        start,
+                        end,
+                        syllable: Some(target.clone()),
+                        correction_edits,
+                        match_penalty: (target.len().saturating_sub(variant.len()) as i32)
+                            .saturating_mul(SPELLING_OMISSION_PENALTY_Q16),
+                        is_partial: false,
+                    });
+                }
+            }
+
+            if end == chars.len() {
+                if let Some(targets) = PINYIN_STRICT_PREFIXES.get(&variant) {
+                    for target in targets {
+                        edges.push(PinyinGraphEdge {
+                            start,
+                            end,
+                            syllable: Some(target.clone()),
+                            correction_edits,
+                            match_penalty: (target.len().saturating_sub(variant.len()) as i32)
+                                .saturating_mul(SPELLING_OMISSION_PENALTY_Q16)
+                                .saturating_add(PARTIAL_PREFIX_PENALTY_Q16),
+                            is_partial: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    edges.sort_by(|left, right| {
+        left.end
+            .cmp(&right.end)
+            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+            .then_with(|| left.is_partial.cmp(&right.is_partial))
+            .then_with(|| left.syllable.cmp(&right.syllable))
+    });
+    edges.dedup();
+    abbreviation_edges.sort_by(|left, right| {
+        left.end
+            .cmp(&right.end)
+            .then_with(|| left.correction_edits.cmp(&right.correction_edits))
+            .then_with(|| left.match_penalty.cmp(&right.match_penalty))
+            .then_with(|| left.syllable.cmp(&right.syllable))
+    });
+    abbreviation_edges.dedup();
+    (edges, abbreviation_edges)
 }
 
 fn schedule_reading_state(

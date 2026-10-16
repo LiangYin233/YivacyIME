@@ -34,6 +34,7 @@ const MAX_CACHED_CORRECTION_SCORES: usize = 8_192;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct OctagramScoreKey {
+    model_identity: usize,
     context_suffix: String,
     word_prefix: String,
     word_prefix_covers_word: bool,
@@ -41,8 +42,14 @@ struct OctagramScoreKey {
 }
 
 impl OctagramScoreKey {
-    fn new(context: &PreparedOctagramContext, word: &PreparedOctagramWord, is_rear: bool) -> Self {
+    fn new(
+        model: &OctagramModel,
+        context: &PreparedOctagramContext,
+        word: &PreparedOctagramWord,
+        is_rear: bool,
+    ) -> Self {
         Self {
+            model_identity: std::ptr::from_ref(model) as usize,
             context_suffix: context.context_suffix.clone(),
             word_prefix: word.prefix.clone(),
             word_prefix_covers_word: word.prefix_covers_word,
@@ -84,7 +91,7 @@ impl OctagramScoreCache {
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> f64 {
-        let key = OctagramScoreKey::new(context, word, is_rear);
+        let key = OctagramScoreKey::new(model, context, word, is_rear);
         if let Some(score) = self.scores.get(&key) {
             return *score;
         }

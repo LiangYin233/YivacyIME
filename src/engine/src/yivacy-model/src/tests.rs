@@ -4,16 +4,20 @@ macro_rules! yivacy_tests {
             abbreviation_candidates, beam_candidates, best_segments,
             beam_candidates_with_octagram_cancellable,
             beam_candidates_with_user_context_analysis,
+            beam_candidates_with_user_context_analysis_cached,
             beam_candidates_with_user_context_settings, best_segments_cancellable,
             best_segments_with_analysis_cancellable, correction_candidates_with_analysis,
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
+            correction_candidates_with_user_context_analysis,
+            correction_candidates_with_user_context_analysis_cached,
             exact_candidates, exact_candidates_with_ranking, prefix_candidates, prefix_candidates_with_analysis,
             prefix_unit_candidates, prefix_unit_candidates_with_analysis, prefix_unit_candidates_with_ranking, BeamSearchSettings,
             SegmentationAnalysis, segment_edges, segment_edges_cancellable,
-            correction_candidates_from_paths, ContextModel, PartialPath,
+            correction_candidates_from_paths, BeamScoreCache, ContextModel, PartialPath, SharedPathNode,
             CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_PREFIX_ENTRIES,
         };
         use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, OnceLock};
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{CandidateKind, ContextScoreSnapshot, SegmentKind};
 
@@ -791,6 +795,77 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn incremental_analysis_and_shared_score_cache_match_cold_paths() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::new("书", "shu", 100),
+                DictionaryEntry::new("输", "shu", 90),
+                DictionaryEntry::new("入", "ru", 80),
+                DictionaryEntry::new("法", "fa", 70),
+                DictionaryEntry::new("时", "shi", 60),
+                DictionaryEntry::new("输入", "shuru", 110),
+                DictionaryEntry::new("输入法", "shurufa", 130),
+            ]);
+            let edits = ["shurufa", "shurufashi", "shurufash", "shurufaxh"];
+            let mut previous = None;
+            for code in edits {
+                let incremental =
+                    SegmentationAnalysis::new_incremental(&dictionary, code, 1, previous.as_ref());
+                let cold = SegmentationAnalysis::new(&dictionary, code, 1);
+                assert_eq!(incremental, cold, "{code}");
+                previous = Some(incremental);
+            }
+
+            let code = "shurufa";
+            let analysis = SegmentationAnalysis::new(&dictionary, code, 1);
+            let settings = BeamSearchSettings::new(64, 16);
+            let context = PairContextScore(32_000);
+            let ordinary = beam_candidates_with_user_context_analysis(
+                &dictionary,
+                &analysis,
+                settings,
+                None,
+                &[],
+                Some(&context),
+            );
+            let mut score_cache = BeamScoreCache::default();
+            let ordinary_cached = beam_candidates_with_user_context_analysis_cached(
+                &dictionary,
+                &analysis,
+                settings,
+                None,
+                &[],
+                Some(&context),
+                &mut score_cache,
+            );
+            assert_eq!(ordinary_cached, ordinary);
+
+            let correction = correction_candidates_with_user_context_analysis(
+                &dictionary,
+                &analysis,
+                settings,
+                1,
+                None,
+                &[],
+                Some(&context),
+                None,
+            )
+            .unwrap();
+            let correction_cached = correction_candidates_with_user_context_analysis_cached(
+                &dictionary,
+                &analysis,
+                settings,
+                1,
+                None,
+                &[],
+                Some(&context),
+                None,
+                &mut score_cache,
+            )
+            .unwrap();
+            assert_eq!(correction_cached, correction);
+        }
+
+        #[test]
         fn correction_paths_obey_the_whole_input_edit_budget_and_fixed_penalty() {
             let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
 
@@ -839,31 +914,22 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn correction_candidate_limit_counts_unique_texts() {
+            let root = SharedPathNode::root();
+            let make_path = |text: &str, score_q16| PartialPath {
+                shared: SharedPathNode::extend(&root, Arc::from(text), None),
+                history_cache: Arc::new(OnceLock::new()),
+                score_q16,
+                octagram_score_q16: 0,
+                user_score_q16: 0,
+                edge_count: 1,
+                correction_edits: 1,
+                abbreviation_used: false,
+                last_word: Arc::from(text),
+                previous_word: Arc::from(""),
+            };
             let paths = (0..8)
-                .map(|index| PartialPath {
-                    text: "重复".to_owned(),
-                    score_q16: 100 - index,
-                    octagram_score_q16: 0,
-                    user_score_q16: 0,
-                    edge_count: 1,
-                    correction_edits: 1,
-                    abbreviation_used: false,
-                    last_word: "重复".to_owned(),
-                    previous_word: String::new(),
-                    token_path: Vec::new(),
-                })
-                .chain([PartialPath {
-                    text: "后续".to_owned(),
-                    score_q16: 92,
-                    octagram_score_q16: 0,
-                    user_score_q16: 0,
-                    edge_count: 1,
-                    correction_edits: 1,
-                    abbreviation_used: false,
-                    last_word: "后续".to_owned(),
-                    previous_word: String::new(),
-                    token_path: Vec::new(),
-                }])
+                .map(|index| make_path("重复", 100 - index))
+                .chain([make_path("后续", 92)])
                 .collect();
 
             let candidates =

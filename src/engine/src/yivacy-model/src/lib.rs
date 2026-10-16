@@ -2,7 +2,9 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Arc, OnceLock};
 
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::PinyinGraph;
@@ -179,6 +181,10 @@ pub struct SegmentationAnalysis {
     code: String,
     edges: Vec<SegmentEdge>,
     correction_edges: Vec<SegmentEdge>,
+    pinyin_graph: PinyinGraph,
+    correction_graph: Option<PinyinGraph>,
+    pinyin_match_cache: yivacy_dict::PinyinGraphMatchCache,
+    correction_match_cache: Option<yivacy_dict::PinyinGraphMatchCache>,
 }
 
 impl SegmentationAnalysis {
@@ -204,26 +210,86 @@ impl SegmentationAnalysis {
         max_correction_edits: u8,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Self> {
+        Self::new_incremental_inner(dictionary, code, max_correction_edits, None, cancellation)
+    }
+
+    /// Builds a refresh analysis, reusing safe graph and dictionary-match prefixes.
+    pub fn new_incremental(
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        previous: Option<&Self>,
+    ) -> Self {
+        Self::new_incremental_inner(dictionary, code, max_correction_edits, previous, None)
+            .expect("analysis without cancellation always completes")
+    }
+
+    /// Cancellable variant of [`Self::new_incremental`].
+    pub fn new_incremental_cancellable(
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        previous: Option<&Self>,
+        cancellation: &AtomicBool,
+    ) -> Option<Self> {
+        Self::new_incremental_inner(
+            dictionary,
+            code,
+            max_correction_edits,
+            previous,
+            Some(cancellation),
+        )
+    }
+
+    fn new_incremental_inner(
+        dictionary: &MemoryDictionary,
+        code: &str,
+        max_correction_edits: u8,
+        previous: Option<&Self>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Self> {
         if is_cancelled(cancellation) {
             return None;
         }
-        let graph = PinyinGraph::new(code, 0);
-        let edges = segment_edges_inner_with_graph(dictionary, code, Some(&graph), cancellation)?;
-        let correction_edges = if max_correction_edits == 0 {
-            Vec::new()
-        } else {
-            let correction_graph = PinyinGraph::new(code, max_correction_edits);
-            pinyin_code_edges_with_graph(
-                dictionary,
-                &correction_graph,
-                max_correction_edits,
-                cancellation,
-            )?
-        };
+        let graph =
+            PinyinGraph::new_incremental(code, 0, previous.map(|analysis| &analysis.pinyin_graph));
+        let (edges, pinyin_match_cache) = segment_edges_inner_with_graph(
+            dictionary,
+            code,
+            Some(&graph),
+            cancellation,
+            previous.map(|analysis| &analysis.pinyin_match_cache),
+        )?;
+        let (correction_graph, correction_edges, correction_match_cache) =
+            if max_correction_edits == 0 {
+                (None, Vec::new(), None)
+            } else {
+                let correction_graph = PinyinGraph::new_incremental(
+                    code,
+                    max_correction_edits,
+                    previous.and_then(|analysis| analysis.correction_graph.as_ref()),
+                );
+                let (correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
+                    dictionary,
+                    &correction_graph,
+                    max_correction_edits,
+                    cancellation,
+                    previous.and_then(|analysis| analysis.correction_match_cache.as_ref()),
+                )?;
+                (
+                    Some(correction_graph),
+                    correction_edges,
+                    Some(correction_match_cache),
+                )
+            };
         Some(Self {
             code: code.to_owned(),
             edges,
             correction_edges,
+            pinyin_graph: graph,
+            correction_graph,
+            pinyin_match_cache,
+            correction_match_cache,
         })
     }
 
@@ -814,7 +880,8 @@ fn segment_edges_inner(
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<SegmentEdge>> {
     let graph = Some(PinyinGraph::new(code, 0));
-    segment_edges_inner_with_graph(dictionary, code, graph.as_ref(), cancellation)
+    segment_edges_inner_with_graph(dictionary, code, graph.as_ref(), cancellation, None)
+        .map(|(edges, _)| edges)
 }
 
 fn segment_edges_inner_with_graph(
@@ -822,9 +889,10 @@ fn segment_edges_inner_with_graph(
     code: &str,
     graph: Option<&PinyinGraph>,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<SegmentEdge>> {
+    previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
+) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
     if code.is_empty() {
-        return Some(Vec::new());
+        return Some((Vec::new(), yivacy_dict::PinyinGraphMatchCache::default()));
     }
     if is_cancelled(cancellation) {
         return None;
@@ -891,14 +959,14 @@ fn segment_edges_inner_with_graph(
             correction_edits: 0,
         });
     }
-    if graph.is_some() {
-        edges.extend(pinyin_code_edges_with_graph(
-            dictionary,
-            graph.expect("apostrophe segmentation requires a pinyin graph"),
-            0,
-            cancellation,
-        )?);
-    }
+    let pinyin_match_cache = if let Some(graph) = graph {
+        let (pinyin_edges, cache) =
+            pinyin_code_edges_with_graph(dictionary, graph, 0, cancellation, previous_match_cache)?;
+        edges.extend(pinyin_edges);
+        cache
+    } else {
+        yivacy_dict::PinyinGraphMatchCache::default()
+    };
     if is_cancelled(cancellation) {
         return None;
     }
@@ -962,7 +1030,7 @@ fn segment_edges_inner_with_graph(
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
     ranked_edges.truncate(MAX_SEGMENT_EDGES);
-    Some(ranked_edges)
+    Some((ranked_edges, pinyin_match_cache))
 }
 
 fn pinyin_code_edges_with_graph(
@@ -970,29 +1038,23 @@ fn pinyin_code_edges_with_graph(
     graph: &PinyinGraph,
     max_correction_edits: u8,
     cancellation: Option<&AtomicBool>,
-) -> Option<Vec<SegmentEdge>> {
+    previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
+) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
     if is_cancelled(cancellation) {
         return None;
     }
-    let matches = match cancellation {
-        Some(token) => dictionary.codes_matching_pinyin_graph_cancellable(
-            &graph,
-            max_correction_edits,
-            MAX_PINYIN_GRAPH_STATES_PER_START,
-            MAX_PINYIN_CODE_MATCHES,
-            token,
-        )?,
-        None => dictionary.codes_matching_pinyin_graph(
-            &graph,
-            max_correction_edits,
-            MAX_PINYIN_GRAPH_STATES_PER_START,
-            MAX_PINYIN_CODE_MATCHES,
-        ),
-    };
+    let (matches, cache) = dictionary.codes_matching_pinyin_graph_incremental(
+        graph,
+        max_correction_edits,
+        MAX_PINYIN_GRAPH_STATES_PER_START,
+        MAX_PINYIN_CODE_MATCHES,
+        previous_match_cache,
+        cancellation,
+    )?;
     if is_cancelled(cancellation) {
         return None;
     }
-    Some(
+    Some((
         matches
             .into_iter()
             .map(|matched| SegmentEdge {
@@ -1011,7 +1073,8 @@ fn pinyin_code_edges_with_graph(
                 correction_edits: matched.correction_edits,
             })
             .collect(),
-    )
+        cache,
+    ))
 }
 
 /// Chooses one stable full-coverage view of the DAG for a snapshot.
@@ -1160,16 +1223,133 @@ fn best_segments_from_edges(
 
 #[derive(Clone, Debug)]
 struct PartialPath {
-    text: String,
+    shared: Arc<SharedPathNode>,
+    history_cache: Arc<OnceLock<Vec<String>>>,
     score_q16: i32,
     octagram_score_q16: i32,
     user_score_q16: i32,
     edge_count: u16,
     correction_edits: u8,
     abbreviation_used: bool,
-    last_word: String,
-    previous_word: String,
-    token_path: Vec<LearningToken>,
+    last_word: Arc<str>,
+    previous_word: Arc<str>,
+}
+
+impl PartialPath {
+    fn root(initial_context: &[LearningToken]) -> Self {
+        Self {
+            shared: SharedPathNode::root(),
+            history_cache: Arc::new(OnceLock::new()),
+            score_q16: 0,
+            octagram_score_q16: 0,
+            user_score_q16: 0,
+            edge_count: 0,
+            correction_edits: 0,
+            abbreviation_used: false,
+            last_word: initial_context
+                .last()
+                .map_or_else(|| Arc::from(""), |token| Arc::from(token.text.as_str())),
+            previous_word: initial_context
+                .iter()
+                .rev()
+                .nth(1)
+                .map_or_else(|| Arc::from(""), |token| Arc::from(token.text.as_str())),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SharedPathNode {
+    parent: Option<Arc<SharedPathNode>>,
+    word: Arc<str>,
+    token: Option<SharedLearningToken>,
+    token_count: usize,
+    full_text: OnceLock<String>,
+}
+
+#[derive(Debug)]
+struct SharedLearningToken {
+    code: Arc<str>,
+    reading: Arc<[String]>,
+}
+
+#[derive(Default)]
+struct PruneScratch {
+    context_counts: HashMap<(Arc<str>, Arc<str>), usize>,
+    context_texts: HashMap<(Arc<str>, Arc<str>, u64), usize>,
+    text_indices: Vec<(usize, Option<usize>)>,
+    selected: Vec<usize>,
+}
+
+impl SharedPathNode {
+    fn root() -> Arc<Self> {
+        Arc::new(Self {
+            parent: None,
+            word: Arc::from(""),
+            token: None,
+            token_count: 0,
+            full_text: OnceLock::new(),
+        })
+    }
+
+    fn extend(parent: &Arc<Self>, word: Arc<str>, token: Option<SharedLearningToken>) -> Arc<Self> {
+        Arc::new(Self {
+            parent: Some(Arc::clone(parent)),
+            word,
+            token_count: parent.token_count + usize::from(token.is_some()),
+            token,
+            full_text: OnceLock::new(),
+        })
+    }
+
+    fn full_text(&self) -> &str {
+        self.full_text.get_or_init(|| {
+            let mut text = self
+                .parent
+                .as_ref()
+                .map_or_else(String::new, |parent| parent.full_text().to_owned());
+            text.push_str(&self.word);
+            text
+        })
+    }
+
+    fn learning_token_texts(&self) -> Vec<String> {
+        let mut nodes = Vec::with_capacity(self.token_count);
+        let mut current = Some(self);
+        while let Some(node) = current {
+            if node.token.is_some() {
+                nodes.push(node);
+            }
+            current = node.parent.as_deref();
+        }
+        nodes
+            .into_iter()
+            .rev()
+            .map(|node| node.word.to_string())
+            .collect()
+    }
+
+    fn learning_tokens(&self) -> Vec<LearningToken> {
+        let mut nodes = Vec::with_capacity(self.token_count);
+        let mut current = Some(self);
+        while let Some(node) = current {
+            if node.token.is_some() {
+                nodes.push(node);
+            }
+            current = node.parent.as_deref();
+        }
+        nodes
+            .into_iter()
+            .rev()
+            .filter_map(|node| {
+                node.token.as_ref().map(|token| LearningToken {
+                    code: token.code.to_string(),
+                    text: node.word.to_string(),
+                    reading: token.reading.to_vec(),
+                })
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1364,6 +1544,8 @@ struct BeamModelSettings {
 struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
+    word: Arc<str>,
+    reading: Arc<[String]>,
 }
 
 impl PreparedEntryMetadata {
@@ -1379,6 +1561,12 @@ impl PreparedEntryMetadata {
                 settings.length_bonus_per_character_q16,
             ),
             octagram_word: octagram.map(|model| model.prepare_word(&entry.text)),
+            word: Arc::from(entry.text.as_str()),
+            reading: if entry.reading_is_authoritative {
+                Arc::from(entry.syllables.clone())
+            } else {
+                Arc::from([])
+            },
         }
     }
 }
@@ -1386,6 +1574,80 @@ impl PreparedEntryMetadata {
 #[derive(Default)]
 struct PreparedEntryCache {
     entries: HashMap<usize, PreparedEntryMetadata>,
+}
+
+const MAX_CACHED_BEAM_USER_SCORES: usize = 16_384;
+
+/// Scores reused between ordinary and correction beams in one candidate refresh.
+///
+/// Keep this cache scoped to one immutable user-context snapshot and scoring
+/// model. The runtime creates one for each refresh and shares it across both
+/// searches.
+#[derive(Default)]
+pub struct BeamScoreCache {
+    octagram_scores: OctagramScoreCache,
+    user_scores: HashMap<u64, Vec<CachedUserScore>>,
+    cached_user_score_count: usize,
+}
+
+struct CachedUserScore {
+    history: Vec<String>,
+    code: String,
+    text: String,
+    weight_percent: u8,
+    scorer_identity: usize,
+    score_q16: i32,
+}
+
+impl BeamScoreCache {
+    fn user_score_q16(
+        &mut self,
+        model: &dyn ContextScoreSnapshot,
+        history: &[String],
+        entry: &yivacy_dict::DictionaryEntry,
+        weight_percent: u8,
+    ) -> i32 {
+        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        history.hash(&mut hasher);
+        entry.code.hash(&mut hasher);
+        entry.text.hash(&mut hasher);
+        weight_percent.hash(&mut hasher);
+        scorer_identity.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(score) = self.user_scores.get(&key).and_then(|bucket| {
+            bucket.iter().find(|cached| {
+                cached.history == history
+                    && cached.code == entry.code
+                    && cached.text == entry.text
+                    && cached.weight_percent == weight_percent
+                    && cached.scorer_identity == scorer_identity
+            })
+        }) {
+            return score.score_q16;
+        }
+        let weighted = model
+            .score_context_q16(history, &entry.text)
+            .saturating_add(model.word_preference_q16(&entry.text))
+            .saturating_mul(i32::from(weight_percent))
+            / 100;
+        let score_q16 = weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text));
+        if self.cached_user_score_count < MAX_CACHED_BEAM_USER_SCORES {
+            self.user_scores
+                .entry(key)
+                .or_default()
+                .push(CachedUserScore {
+                    history: history.to_vec(),
+                    code: entry.code.clone(),
+                    text: entry.text.clone(),
+                    weight_percent,
+                    scorer_identity,
+                    score_q16,
+                });
+            self.cached_user_score_count += 1;
+        }
+        score_q16
+    }
 }
 
 impl PreparedEntryCache {
@@ -1447,7 +1709,7 @@ impl BeamScoringContext<'_> {
         ends_input: bool,
         settings: &BeamModelSettings,
         edge_penalty_q16: i32,
-        mut gram_cache: Option<&mut OctagramScoreCache>,
+        mut score_cache: Option<&mut BeamScoreCache>,
         prepared_context: Option<&PreparedOctagramContext>,
         prepared_entry: Option<&PreparedEntryMetadata>,
     ) -> (i32, i32, i32) {
@@ -1455,15 +1717,19 @@ impl BeamScoringContext<'_> {
             .octagram
             .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
             .map_or(0, |model| {
-                let raw_score = if let Some(cache) = gram_cache.as_deref_mut() {
+                let raw_score = if let Some(cache) = score_cache.as_deref_mut() {
                     if let Some(context) = prepared_context {
                         if let Some(word) =
                             prepared_entry.and_then(|metadata| metadata.octagram_word.as_ref())
                         {
-                            cache.score(model, context, word, ends_input)
+                            cache
+                                .octagram_scores
+                                .score(model, context, word, ends_input)
                         } else {
                             let word = model.prepare_word(&entry.text);
-                            cache.score(model, context, &word, ends_input)
+                            cache
+                                .octagram_scores
+                                .score(model, context, &word, ends_input)
                         }
                     } else {
                         let context =
@@ -1471,10 +1737,14 @@ impl BeamScoringContext<'_> {
                         if let Some(word) =
                             prepared_entry.and_then(|metadata| metadata.octagram_word.as_ref())
                         {
-                            cache.score(model, &context, word, ends_input)
+                            cache
+                                .octagram_scores
+                                .score(model, &context, word, ends_input)
                         } else {
                             let word = model.prepare_word(&entry.text);
-                            cache.score(model, &context, &word, ends_input)
+                            cache
+                                .octagram_scores
+                                .score(model, &context, &word, ends_input)
                         }
                     }
                 } else if let Some(context) = prepared_context {
@@ -1488,8 +1758,8 @@ impl BeamScoringContext<'_> {
                 } else {
                     let context = match (path.previous_word.is_empty(), path.last_word.is_empty()) {
                         (true, true) => String::new(),
-                        (true, false) => path.last_word.clone(),
-                        (false, true) => path.previous_word.clone(),
+                        (true, false) => path.last_word.to_string(),
+                        (false, true) => path.previous_word.to_string(),
                         (false, false) => format!("{}{}", path.previous_word, path.last_word),
                     };
                     model.score(&context, &entry.text, ends_input)
@@ -1497,35 +1767,40 @@ impl BeamScoringContext<'_> {
                 octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
             });
         let user_score_q16 = self.user_context.map_or(0, |model| {
-            let mut history = Vec::with_capacity(
-                self.initial_context
-                    .len()
-                    .saturating_add(path.token_path.len()),
+            let history = path.history_cache.get_or_init(|| {
+                let mut history = Vec::with_capacity(
+                    self.initial_context
+                        .len()
+                        .saturating_add(path.shared.token_count),
+                );
+                if path.shared.token_count == 0 && path.edge_count > 0 {
+                    if !path.previous_word.is_empty() {
+                        history.push(path.previous_word.to_string());
+                    }
+                    if !path.last_word.is_empty() {
+                        history.push(path.last_word.to_string());
+                    }
+                } else {
+                    history.extend(self.initial_context.iter().map(|token| token.text.clone()));
+                    history.extend(path.shared.learning_token_texts());
+                }
+                history
+            });
+            let weight_percent = settings.search.user_context_weight_percent.min(
+                yivacy_rules::ENGINE_RULES
+                    .decoder
+                    .max_user_context_weight_percent,
             );
-            if path.token_path.is_empty() && path.edge_count > 0 {
-                if !path.previous_word.is_empty() {
-                    history.push(path.previous_word.clone());
-                }
-                if !path.last_word.is_empty() {
-                    history.push(path.last_word.clone());
-                }
+            if let Some(cache) = score_cache.as_deref_mut() {
+                cache.user_score_q16(model, history, entry, weight_percent)
             } else {
-                history.extend(self.initial_context.iter().map(|token| token.text.clone()));
-                history.extend(path.token_path.iter().map(|token| token.text.clone()));
+                let weighted = model
+                    .score_context_q16(history, &entry.text)
+                    .saturating_add(model.word_preference_q16(&entry.text))
+                    .saturating_mul(i32::from(weight_percent))
+                    / 100;
+                weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text))
             }
-            let weight_percent = i32::from(
-                settings.search.user_context_weight_percent.min(
-                    yivacy_rules::ENGINE_RULES
-                        .decoder
-                        .max_user_context_weight_percent,
-                ),
-            );
-            let weighted = model
-                .score_context_q16(&history, &entry.text)
-                .saturating_add(model.word_preference_q16(&entry.text))
-                .saturating_mul(weight_percent)
-                / 100;
-            weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text))
         });
         let score = path
             .score_q16
@@ -1569,8 +1844,10 @@ fn expand_beam_entry(
     beams: &mut [Vec<PartialPath>],
     path: &PartialPath,
     edge: &SegmentEdge,
-    entry: &yivacy_dict::DictionaryEntry,
+    metadata: &PreparedEntryMetadata,
+    keep_learning_tokens: bool,
     search: BeamSearchSettings,
+    prune_scratch: &mut PruneScratch,
     cancellation: Option<&AtomicBool>,
     scores: (i32, i32, i32),
 ) -> Option<()> {
@@ -1578,22 +1855,16 @@ fn expand_beam_entry(
         return None;
     }
     let end = edge.end;
-    let mut text = path.text.clone();
-    text.push_str(&entry.text);
-    let mut token_path = path.token_path.clone();
-    token_path.push(LearningToken {
-        code: edge.code.clone(),
-        text: entry.text.clone(),
-        reading: if entry.reading_is_authoritative {
-            entry.syllables.clone()
-        } else {
-            Vec::new()
-        },
+    let token = keep_learning_tokens.then(|| SharedLearningToken {
+        code: Arc::from(edge.code.as_str()),
+        reading: Arc::clone(&metadata.reading),
     });
+    let shared = SharedPathNode::extend(&path.shared, Arc::clone(&metadata.word), token);
     let (score_q16, octagram_score_q16, user_score_q16) = scores;
     let target = beams.get_mut(end)?;
     target.push(PartialPath {
-        text,
+        shared,
+        history_cache: Arc::new(OnceLock::new()),
         score_q16,
         octagram_score_q16,
         user_score_q16,
@@ -1601,12 +1872,16 @@ fn expand_beam_entry(
         correction_edits: path.correction_edits.saturating_add(edge.correction_edits),
         abbreviation_used: path.abbreviation_used
             || (edge.kind == SegmentKind::Exact && edge.penalty_q16 > 0),
-        last_word: entry.text.clone(),
-        previous_word: path.last_word.clone(),
-        token_path,
+        last_word: Arc::clone(&metadata.word),
+        previous_word: Arc::clone(&path.last_word),
     });
     if target.len() >= search.beam_width.saturating_mul(2).max(32) {
-        prune_paths(target, search.beam_width, search.paths_per_context);
+        prune_paths(
+            target,
+            search.beam_width,
+            search.paths_per_context,
+            prune_scratch,
+        );
     }
     Some(())
 }
@@ -1657,24 +1932,7 @@ pub fn score_dictionary_entry_with_context(
         initial_context,
         user_context,
     };
-    let path = PartialPath {
-        text: String::new(),
-        score_q16: 0,
-        octagram_score_q16: 0,
-        user_score_q16: 0,
-        edge_count: 0,
-        correction_edits: 0,
-        abbreviation_used: false,
-        last_word: initial_context
-            .last()
-            .map_or_else(String::new, |token| token.text.clone()),
-        previous_word: initial_context
-            .iter()
-            .rev()
-            .nth(1)
-            .map_or_else(String::new, |token| token.text.clone()),
-        token_path: Vec::new(),
-    };
+    let path = PartialPath::root(initial_context);
     let settings = BeamModelSettings::new(search);
     let (score, octagram_score, user_score) =
         scoring.extension_score_q16(&path, entry, ends_input, &settings, 0);
@@ -1850,6 +2108,37 @@ pub fn beam_candidates_with_user_context_analysis(
     .unwrap_or_default()
 }
 
+/// Cached variant of [`beam_candidates_with_user_context_analysis`].
+///
+/// The caller may reuse `score_cache` for the correction beam in the same
+/// refresh, while passing the same scoring model and user-context snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn beam_candidates_with_user_context_analysis_cached(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    settings: BeamSearchSettings,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    score_cache: &mut BeamScoreCache,
+) -> Vec<DecodedCandidate> {
+    beam_candidates_with_model_settings_cached(
+        dictionary,
+        analysis.code(),
+        BeamScoringContext {
+            context_model: None,
+            octagram,
+            initial_context,
+            user_context,
+        },
+        BeamModelSettings::new(settings),
+        Some(analysis),
+        None,
+        score_cache,
+    )
+    .unwrap_or_default()
+}
+
 /// Cancellable variant of [`beam_candidates_with_user_context_analysis`].
 pub fn beam_candidates_with_user_context_analysis_cancellable(
     dictionary: &MemoryDictionary,
@@ -1872,6 +2161,34 @@ pub fn beam_candidates_with_user_context_analysis_cancellable(
         BeamModelSettings::new(settings),
         Some(analysis),
         Some(cancellation),
+    )
+}
+
+/// Cancellable cached variant of [`beam_candidates_with_user_context_analysis`].
+#[allow(clippy::too_many_arguments)]
+pub fn beam_candidates_with_user_context_analysis_cancellable_cached(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    settings: BeamSearchSettings,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: &AtomicBool,
+    score_cache: &mut BeamScoreCache,
+) -> Option<Vec<DecodedCandidate>> {
+    beam_candidates_with_model_settings_cached(
+        dictionary,
+        analysis.code(),
+        BeamScoringContext {
+            context_model: None,
+            octagram,
+            initial_context,
+            user_context,
+        },
+        BeamModelSettings::new(settings),
+        Some(analysis),
+        Some(cancellation),
+        score_cache,
     )
 }
 
@@ -1928,6 +2245,27 @@ fn beam_candidates_with_model_settings(
     settings: BeamModelSettings,
     analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
+) -> Option<Vec<DecodedCandidate>> {
+    let mut score_cache = BeamScoreCache::default();
+    beam_candidates_with_model_settings_cached(
+        dictionary,
+        code,
+        scoring,
+        settings,
+        analysis,
+        cancellation,
+        &mut score_cache,
+    )
+}
+
+fn beam_candidates_with_model_settings_cached(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    scoring: BeamScoringContext<'_>,
+    settings: BeamModelSettings,
+    analysis: Option<&SegmentationAnalysis>,
+    cancellation: Option<&AtomicBool>,
+    score_cache: &mut BeamScoreCache,
 ) -> Option<Vec<DecodedCandidate>> {
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
         return Some(Vec::new());
@@ -1990,24 +2328,8 @@ fn beam_candidates_with_model_settings(
     let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); chars.len() + 1];
     let mut prepared_entries = PreparedEntryCache::default();
     let mut ranked_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
-    beams[0].push(PartialPath {
-        text: String::new(),
-        score_q16: 0,
-        octagram_score_q16: 0,
-        user_score_q16: 0,
-        edge_count: 0,
-        correction_edits: 0,
-        abbreviation_used: false,
-        last_word: initial_context
-            .last()
-            .map_or_else(String::new, |token| token.text.clone()),
-        previous_word: initial_context
-            .iter()
-            .rev()
-            .nth(1)
-            .map_or_else(String::new, |token| token.text.clone()),
-        token_path: Vec::new(),
-    });
+    let mut prune_scratch = PruneScratch::default();
+    beams[0].push(PartialPath::root(initial_context));
     for position in 0..chars.len() {
         if is_cancelled(cancellation) {
             return None;
@@ -2038,7 +2360,7 @@ fn beam_candidates_with_model_settings(
                         search_edge.edge.end == chars.len(),
                         &settings,
                         search_edge.edge.penalty_q16,
-                        None,
+                        Some(&mut *score_cache),
                         prepared_context.as_ref(),
                         Some(prepared_entry),
                     );
@@ -2056,7 +2378,7 @@ fn beam_candidates_with_model_settings(
                         search_edge.edge.end == chars.len(),
                         &settings,
                         search_edge.edge.penalty_q16,
-                        None,
+                        Some(&mut *score_cache),
                         prepared_context.as_ref(),
                         Some(prepared_entry),
                     );
@@ -2064,12 +2386,16 @@ fn beam_candidates_with_model_settings(
                 }
                 let expanded = !ranked_entries.is_empty();
                 for (entry, scores) in ranked_entries.drain(..) {
+                    let metadata =
+                        prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
                     expand_beam_entry(
                         &mut beams,
                         &path,
                         &search_edge.edge,
-                        entry,
+                        metadata,
+                        true,
                         search,
+                        &mut prune_scratch,
                         cancellation,
                         scores,
                     )?;
@@ -2079,6 +2405,7 @@ fn beam_candidates_with_model_settings(
                         &mut beams[search_edge.edge.end],
                         search.beam_width,
                         search.paths_per_context,
+                        &mut prune_scratch,
                     );
                 }
             }
@@ -2097,15 +2424,17 @@ fn beam_candidates_with_model_settings(
         }
         if candidates
             .iter()
-            .any(|candidate| candidate.candidate.text == path.text)
+            .any(|candidate| candidate.candidate.text == path.shared.full_text())
         {
             continue;
         }
-        let kind = full_span_candidate_kind(&path.text);
+        let text = path.shared.full_text().to_owned();
+        let token_path = path.shared.learning_tokens();
+        let kind = full_span_candidate_kind(&text);
         candidates.push(DecodedCandidate {
             candidate: Candidate {
                 id: (candidates.len() as u32).saturating_add(1),
-                text: path.text,
+                text,
                 kind,
                 consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: code.to_owned(),
@@ -2117,7 +2446,7 @@ fn beam_candidates_with_model_settings(
                     path.abbreviation_used,
                 ),
             },
-            token_path: path.token_path,
+            token_path,
         });
     }
     Some(candidates)
@@ -2312,6 +2641,39 @@ pub fn correction_candidates_with_user_context_analysis(
     )
 }
 
+/// Cached variant of [`correction_candidates_with_user_context_analysis`].
+///
+/// A `BeamScoreCache` may be shared with the ordinary beam from the same
+/// refresh and immutable scoring snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn correction_candidates_with_user_context_analysis_cached(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    settings: BeamSearchSettings,
+    max_correction_edits: u8,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: Option<&AtomicBool>,
+    score_cache: &mut BeamScoreCache,
+) -> Option<Vec<Candidate>> {
+    correction_candidates_inner_cached(
+        dictionary,
+        analysis.code(),
+        settings,
+        max_correction_edits,
+        BeamScoringContext {
+            context_model: None,
+            octagram,
+            initial_context,
+            user_context,
+        },
+        Some(analysis),
+        cancellation,
+        score_cache,
+    )
+}
+
 fn correction_candidates_inner(
     dictionary: &MemoryDictionary,
     code: &str,
@@ -2320,6 +2682,29 @@ fn correction_candidates_inner(
     scoring: BeamScoringContext<'_>,
     analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
+) -> Option<Vec<Candidate>> {
+    let mut score_cache = BeamScoreCache::default();
+    correction_candidates_inner_cached(
+        dictionary,
+        code,
+        search,
+        max_correction_edits,
+        scoring,
+        analysis,
+        cancellation,
+        &mut score_cache,
+    )
+}
+
+fn correction_candidates_inner_cached(
+    dictionary: &MemoryDictionary,
+    code: &str,
+    search: BeamSearchSettings,
+    max_correction_edits: u8,
+    scoring: BeamScoringContext<'_>,
+    analysis: Option<&SegmentationAnalysis>,
+    cancellation: Option<&AtomicBool>,
+    score_cache: &mut BeamScoreCache,
 ) -> Option<Vec<Candidate>> {
     if code.is_empty()
         || search.beam_width == 0
@@ -2442,29 +2827,10 @@ fn correction_candidates_inner(
 
     let mut beams: Vec<Vec<Vec<PartialPath>>> =
         vec![vec![Vec::new(); edit_levels]; chars.len() + 1];
-    let mut gram_cache = OctagramScoreCache::default();
     let mut prepared_entries = PreparedEntryCache::default();
     let mut ranked_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
-    beams[0][0].push(PartialPath {
-        text: String::new(),
-        score_q16: 0,
-        octagram_score_q16: 0,
-        user_score_q16: 0,
-        edge_count: 0,
-        correction_edits: 0,
-        abbreviation_used: false,
-        last_word: scoring
-            .initial_context
-            .last()
-            .map_or_else(String::new, |token| token.text.clone()),
-        previous_word: scoring
-            .initial_context
-            .iter()
-            .rev()
-            .nth(1)
-            .map_or_else(String::new, |token| token.text.clone()),
-        token_path: Vec::new(),
-    });
+    let mut prune_scratch = PruneScratch::default();
+    beams[0][0].push(PartialPath::root(scoring.initial_context));
     for position in 0..chars.len() {
         if is_cancelled(cancellation) {
             return None;
@@ -2512,7 +2878,7 @@ fn correction_candidates_inner(
                             edge.end == chars.len(),
                             &settings,
                             edge.penalty_q16,
-                            Some(&mut gram_cache),
+                            Some(&mut *score_cache),
                             prepared_context.as_ref(),
                             Some(prepared_entry),
                         );
@@ -2528,11 +2894,14 @@ fn correction_candidates_inner(
                         if is_cancelled(cancellation) {
                             return None;
                         }
-                        let mut text = path.text.clone();
-                        text.push_str(&entry.text);
+                        let metadata =
+                            prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
+                        let shared =
+                            SharedPathNode::extend(&path.shared, Arc::clone(&metadata.word), None);
                         let target = &mut beams[edge.end][next_edit_level];
                         target.push(PartialPath {
-                            text,
+                            shared,
+                            history_cache: Arc::new(OnceLock::new()),
                             score_q16,
                             octagram_score_q16,
                             user_score_q16,
@@ -2542,18 +2911,23 @@ fn correction_candidates_inner(
                                 || (edge.kind == SegmentKind::Exact
                                     && edge.correction_edits == 0
                                     && edge.penalty_q16 > 0),
-                            last_word: entry.text.clone(),
-                            previous_word: path.last_word.clone(),
-                            token_path: Vec::new(),
+                            last_word: Arc::clone(&metadata.word),
+                            previous_word: Arc::clone(&path.last_word),
                         });
                         if target.len() >= search.beam_width.saturating_mul(2).max(32) {
-                            prune_paths(target, search.beam_width, search.paths_per_context);
+                            prune_paths(
+                                target,
+                                search.beam_width,
+                                search.paths_per_context,
+                                &mut prune_scratch,
+                            );
                         }
                     }
                     prune_paths(
                         &mut beams[edge.end][next_edit_level],
                         search.beam_width,
                         search.paths_per_context,
+                        &mut prune_scratch,
                     );
                 }
             }
@@ -2586,14 +2960,15 @@ fn correction_candidates_from_paths(
         }
         if candidates
             .iter()
-            .any(|candidate: &Candidate| candidate.text == path.text)
+            .any(|candidate: &Candidate| candidate.text == path.shared.full_text())
         {
             continue;
         }
-        let kind = full_span_candidate_kind(&path.text);
+        let text = path.shared.full_text().to_owned();
+        let kind = full_span_candidate_kind(&text);
         candidates.push(Candidate {
             id: (candidates.len() as u32).saturating_add(1),
-            text: path.text,
+            text,
             kind,
             consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
             code: code.to_owned(),
@@ -2643,36 +3018,62 @@ fn path_order(left: &PartialPath, right: &PartialPath) -> Ordering {
         .cmp(&left.score_q16)
         .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.edge_count.cmp(&left.edge_count))
-        .then_with(|| left.text.cmp(&right.text))
+        .then_with(|| left.shared.full_text().cmp(right.shared.full_text()))
         .then_with(|| left.last_word.cmp(&right.last_word))
         .then_with(|| left.previous_word.cmp(&right.previous_word))
 }
 
-fn prune_paths(paths: &mut Vec<PartialPath>, beam_width: usize, paths_per_context: usize) {
+fn prune_paths(
+    paths: &mut Vec<PartialPath>,
+    beam_width: usize,
+    paths_per_context: usize,
+    scratch: &mut PruneScratch,
+) {
     paths.sort_by(path_order);
     let paths_per_context = paths_per_context.max(1);
-    let selected = {
-        let mut context_counts = HashMap::<(&str, &str), usize>::new();
-        let mut context_texts = HashSet::<(&str, &str, &str)>::new();
-        let mut selected = Vec::with_capacity(paths.len().min(beam_width));
-        for (index, path) in paths.iter().enumerate() {
-            let context = (path.previous_word.as_str(), path.last_word.as_str());
-            if !context_texts.insert((context.0, context.1, path.text.as_str())) {
-                continue;
+    scratch.context_counts.clear();
+    scratch.context_texts.clear();
+    scratch.text_indices.clear();
+    scratch.selected.clear();
+    for (index, path) in paths.iter().enumerate() {
+        let context = (Arc::clone(&path.previous_word), Arc::clone(&path.last_word));
+        let count = scratch.context_counts.entry(context.clone()).or_default();
+        if *count >= paths_per_context {
+            continue;
+        }
+        let text = path.shared.full_text();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut hasher);
+        let key = (context.0, context.1, hasher.finish());
+        if let Some(mut node_index) = scratch.context_texts.get(&key).copied() {
+            let mut duplicate = false;
+            loop {
+                let (prior_index, previous) = scratch.text_indices[node_index - 1];
+                if paths[prior_index].shared.full_text() == text {
+                    duplicate = true;
+                    break;
+                }
+                if let Some(previous) = previous {
+                    node_index = previous;
+                } else {
+                    break;
+                }
             }
-            let count = context_counts.entry(context).or_default();
-            if *count >= paths_per_context {
+            if duplicate {
                 continue;
-            }
-            *count += 1;
-            selected.push(index);
-            if selected.len() == beam_width {
-                break;
             }
         }
-        selected
-    };
-    let mut selected = selected.into_iter().peekable();
+        let previous = scratch
+            .context_texts
+            .insert(key, scratch.text_indices.len().saturating_add(1));
+        scratch.text_indices.push((index, previous));
+        *count += 1;
+        scratch.selected.push(index);
+        if scratch.selected.len() == beam_width {
+            break;
+        }
+    }
+    let mut selected = scratch.selected.iter().copied().peekable();
     let mut index = 0;
     paths.retain(|_| {
         let keep = selected.peek().copied() == Some(index);

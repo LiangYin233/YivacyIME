@@ -51,6 +51,35 @@ fn pinyin_graph_preserves_full_and_split_syllable_paths() {
 }
 
 #[test]
+fn incremental_pinyin_graph_matches_cold_builds_and_shares_closed_starts() {
+    use std::sync::Arc;
+
+    let cases = [
+        ("nihaonihaonihao", "nihaonihaonihaoni"),
+        ("nihaonihaonihao", "nihaonihaoniha"),
+        ("nihaonihaonihao", "nihaonihaoxnihao"),
+        ("nihaonihaonihao", "nihaonihaoniha'o"),
+    ];
+
+    for max_edits in 0..=2 {
+        for (before, after) in cases {
+            let old = PinyinGraph::new(before, max_edits);
+            let incremental = PinyinGraph::new_incremental(after, max_edits, Some(&old));
+            let cold = PinyinGraph::new(after, max_edits);
+            assert_eq!(incremental, cold, "{before} -> {after}, edits={max_edits}");
+            assert!(
+                Arc::ptr_eq(&old.edges_by_start[0], &incremental.edges_by_start[0]),
+                "closed graph start should be shared for {before} -> {after}"
+            );
+            assert!(Arc::ptr_eq(
+                &old.abbreviation_edges_by_start[0],
+                &incremental.abbreviation_edges_by_start[0]
+            ));
+        }
+    }
+}
+
+#[test]
 fn apostrophes_are_hard_syllable_boundaries_and_invalid_syllables_make_no_edge() {
     let separated = PinyinGraph::new("xi'an", 0);
     assert!(separated.edges_from(0).iter().all(|edge| edge.end <= 2));

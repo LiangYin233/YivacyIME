@@ -29,6 +29,22 @@ fn type_code(session: &mut super::Session, code: &str) {
     }
 }
 
+fn assert_incremental_refresh_matches_cold(
+    incremental: &mut super::Session,
+    cold: &mut super::Session,
+) {
+    cold.analysis_cache = None;
+    let incremental_snapshot = incremental
+        .refresh_candidates()
+        .expect("incremental refresh should complete")
+        .snapshot;
+    let cold_snapshot = cold
+        .refresh_candidates()
+        .expect("cold refresh should complete")
+        .snapshot;
+    assert_eq!(incremental_snapshot, cold_snapshot);
+}
+
 fn dictionary_engine() -> Engine {
     Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::new("书", "shu", 100),
@@ -190,6 +206,7 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shu");
     let before_edit_candidates = session.snapshot().candidates.clone();
+    let cached_analysis_before_edit = session.analysis_cache.clone();
     let next_id_before_edit = session.next_candidate_id;
     let edited = session
         .edit(Action::Key(KeyStroke::text('a')))
@@ -204,7 +221,88 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     assert_eq!(session.snapshot(), &edited.snapshot);
     assert_eq!(session.snapshot().candidates, before_edit_candidates);
     assert_eq!(session.next_candidate_id, next_id_before_edit);
+    assert_eq!(session.analysis_cache, cached_analysis_before_edit);
     assert!(!session.candidates_current());
+}
+
+#[test]
+fn incremental_session_refreshes_match_cold_rebuilds_across_edits() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 100),
+        DictionaryEntry::new("好", "hao", 90),
+        DictionaryEntry::new("你好", "nihao", 120),
+        DictionaryEntry::new("你你", "nini", 80),
+        DictionaryEntry::new("你好你", "nihaoni", 110),
+        DictionaryEntry::new("你好你好", "nihaonihao", 130),
+        DictionaryEntry::new("你好是", "nihaoshi", 105),
+    ]);
+
+    for max_edits in 0..=2 {
+        let engine =
+            Engine::with_dictionary(dictionary.clone()).with_max_correction_edits(max_edits);
+        let mut incremental = engine.new_session().expect("session should create");
+        let mut cold = engine.new_session().expect("session should create");
+
+        for text in ["nihao", "ni"] {
+            incremental
+                .edit(Action::InsertText(text.to_owned()))
+                .expect("append edit should apply");
+            cold.edit(Action::InsertText(text.to_owned()))
+                .expect("append edit should apply");
+            assert_incremental_refresh_matches_cold(&mut incremental, &mut cold);
+        }
+
+        incremental
+            .edit(Action::Backspace)
+            .expect("tail backspace should apply");
+        cold.edit(Action::Backspace)
+            .expect("tail backspace should apply");
+        assert_incremental_refresh_matches_cold(&mut incremental, &mut cold);
+
+        let move_into_middle = Action::MoveCursor { delta: -3 };
+        let moved_incremental = incremental
+            .handle(move_into_middle.clone())
+            .expect("cursor move should apply");
+        let moved_cold = cold
+            .handle(move_into_middle)
+            .expect("cursor move should apply");
+        assert_eq!(moved_incremental.snapshot, moved_cold.snapshot);
+        incremental
+            .edit(Action::Backspace)
+            .expect("middle deletion should apply");
+        cold.edit(Action::Backspace)
+            .expect("middle deletion should apply");
+        incremental
+            .edit(Action::InsertText("s".to_owned()))
+            .expect("middle insertion should apply");
+        cold.edit(Action::InsertText("s".to_owned()))
+            .expect("middle insertion should apply");
+        assert_incremental_refresh_matches_cold(&mut incremental, &mut cold);
+
+        let move_to_end = Action::MoveCursor { delta: 64 };
+        let moved_incremental = incremental
+            .handle(move_to_end.clone())
+            .expect("cursor move to end should apply");
+        let moved_cold = cold
+            .handle(move_to_end)
+            .expect("cursor move to end should apply");
+        assert_eq!(moved_incremental.snapshot, moved_cold.snapshot);
+        incremental
+            .edit(Action::InsertText("'".to_owned()))
+            .expect("separator edit should apply");
+        cold.edit(Action::InsertText("'".to_owned()))
+            .expect("separator edit should apply");
+        assert_incremental_refresh_matches_cold(&mut incremental, &mut cold);
+
+        cold.analysis_cache = None;
+        let reset_incremental = incremental
+            .handle(Action::Reset)
+            .expect("reset should apply");
+        let reset_cold = cold.handle(Action::Reset).expect("reset should apply");
+        assert_eq!(reset_incremental.snapshot, reset_cold.snapshot);
+        assert!(incremental.snapshot().preedit.is_empty());
+        assert!(incremental.analysis_cache.is_none());
+    }
 }
 
 #[test]

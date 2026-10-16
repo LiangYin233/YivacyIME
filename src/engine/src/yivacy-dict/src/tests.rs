@@ -96,6 +96,77 @@ fn spelling_index_respects_query_state_budget() {
 }
 
 #[test]
+fn incremental_pinyin_matches_equal_cold_results_for_edits_and_partial_tails() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你好", "nihao", 100),
+        DictionaryEntry::new("你", "ni", 80),
+        DictionaryEntry::new("好", "hao", 70),
+        DictionaryEntry::new("你你", "nini", 60),
+        DictionaryEntry::new("西安", "xian", 50),
+    ]);
+    let cases = [
+        ("nihaonihaonihao", "nihaonihaonihaoni"),
+        ("nihaonihaonihao", "nihaonihaoniha"),
+        ("nihaonihaonihao", "nihaoxnihaonihao"),
+        ("nihaonihaonihao", "nihaonihaoniha'o"),
+    ];
+
+    for max_edits in 0..=2 {
+        for (before, after) in cases {
+            let old_graph = PinyinGraph::new(before, max_edits);
+            let (_, old_cache) = dictionary
+                .codes_matching_pinyin_graph_incremental(&old_graph, max_edits, 512, 64, None, None)
+                .unwrap();
+            let new_graph = PinyinGraph::new_incremental(after, max_edits, Some(&old_graph));
+            let (incremental, _) = dictionary
+                .codes_matching_pinyin_graph_incremental(
+                    &new_graph,
+                    max_edits,
+                    512,
+                    64,
+                    Some(&old_cache),
+                    None,
+                )
+                .unwrap();
+            let cold_graph = PinyinGraph::new(after, max_edits);
+            let cold = dictionary.codes_matching_pinyin_graph(&cold_graph, max_edits, 512, 64);
+            assert_eq!(incremental, cold, "{before} -> {after}, edits={max_edits}");
+        }
+    }
+}
+
+#[test]
+fn incremental_pinyin_reuses_a_closed_start_and_remerges_global_top_k() {
+    use std::sync::Arc;
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 10),
+        DictionaryEntry::new("好", "hao", 10_000),
+    ]);
+    let before = "ni".repeat(12);
+    let after = format!("{before}hao");
+    let old_graph = PinyinGraph::new(&before, 0);
+    let (old_matches, old_cache) = dictionary
+        .codes_matching_pinyin_graph_incremental(&old_graph, 0, 128, 1, None, None)
+        .unwrap();
+    let new_graph = PinyinGraph::new_incremental(&after, 0, Some(&old_graph));
+    let (incremental, new_cache) = dictionary
+        .codes_matching_pinyin_graph_incremental(&new_graph, 0, 128, 1, Some(&old_cache), None)
+        .unwrap();
+    let cold_graph = PinyinGraph::new(&after, 0);
+    let cold = dictionary.codes_matching_pinyin_graph(&cold_graph, 0, 128, 1);
+
+    assert_eq!(incremental, cold);
+    assert_eq!(old_matches[0].code, "ni");
+    assert_eq!(incremental[0].code, "hao");
+    assert_eq!(incremental[0].start, before.len());
+    assert!(Arc::ptr_eq(
+        &old_cache.starts[0].matches,
+        &new_cache.starts[0].matches
+    ));
+}
+
+#[test]
 fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
     let mut entries = Vec::new();
     for first in [

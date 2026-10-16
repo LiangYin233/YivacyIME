@@ -177,7 +177,11 @@ fn host_can_load_a_verified_pack_through_the_abi() {
         1u64
     ));
     let dictionary =
-        yivacy_dict::MemoryDictionary::new([yivacy_dict::DictionaryEntry::new("词", "ci", 42)]);
+        yivacy_dict::MemoryDictionary::new([yivacy_dict::DictionaryEntry::from_syllables(
+            "词",
+            ["ci"],
+            42,
+        )]);
     std::fs::write(&path, yivacy_pack::encode(&dictionary)).expect("pack should write");
     let path_text = CString::new(path.to_string_lossy().as_bytes()).expect("path is c-safe");
     let mut engine: *mut YivacyEngine = std::ptr::null_mut();

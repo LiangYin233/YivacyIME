@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{
-    canonicalize_code, contains_code_char, is_pinyin_syllable, normalize_code_char, MAX_CODE_LENGTH,
+    canonicalize_code, contains_code_char, is_pinyin_syllable, normalize_code_char,
+    split_pinyin_paths, MAX_CODE_LENGTH,
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -279,7 +280,7 @@ fn parse_rime_file(
             },
             None => 0,
         };
-        let authoritative_syllables = if literal_codes {
+        let syllables = if literal_codes {
             None
         } else if has_explicit_boundaries {
             (!raw_syllables.is_empty()
@@ -287,15 +288,22 @@ fn parse_rime_file(
                     .iter()
                     .all(|syllable| is_pinyin_syllable(syllable)))
             .then_some(raw_syllables)
+        } else if is_pinyin_syllable(&code) {
+            Some(vec![code.clone()])
         } else {
-            is_pinyin_syllable(&code).then(|| vec![code.clone()])
+            let paths = split_pinyin_paths(&code);
+            paths
+                .iter()
+                .find(|path| path.len() == text.chars().count())
+                .cloned()
+                .or_else(|| paths.into_iter().next())
         };
         let entry = if literal_codes {
             DictionaryEntry::from_literal_code(text, code, weight)
-        } else if let Some(syllables) = authoritative_syllables {
+        } else if let Some(syllables) = syllables {
             DictionaryEntry::from_syllables(text, syllables, weight)
         } else {
-            DictionaryEntry::new(text, code, weight)
+            DictionaryEntry::from_literal_code(text, code, weight)
         };
         let key = (
             entry.code.clone(),

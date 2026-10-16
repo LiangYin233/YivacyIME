@@ -3,7 +3,7 @@ use yivacy_dict::{built_in_entries, DictionaryEntry, MemoryDictionary};
 
 #[test]
 fn compile_is_deterministic_and_writes_full_pinyin_v1() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("词", "ci", 7)]);
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("词", ["ci"], 7)]);
     let first = compile(&dictionary).expect("dictionary should compile");
     let second = compile(&dictionary).expect("dictionary should compile");
     assert_eq!(first, second);

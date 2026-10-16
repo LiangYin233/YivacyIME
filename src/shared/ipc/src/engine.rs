@@ -211,7 +211,6 @@ pub struct KeyContext {
     pub input_mode: InputMode,
     #[serde(default)]
     pub viewport: Option<crate::CandidateViewport>,
-    #[serde(default)]
     pub navigation_pending: bool,
 }
 
@@ -230,9 +229,7 @@ pub enum KeyEventPhase {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KeyRouteRequest {
     pub stroke: KeyStrokeView,
-    #[serde(default)]
     pub phase: KeyEventPhase,
-    #[serde(default)]
     pub context: KeyContext,
 }
 
@@ -257,8 +254,6 @@ pub enum EngineRequest {
     Detach,
     Input(InputRequest),
     Edit(EditRequest),
-    /// Compatibility route request for clients that report only key-down.
-    RouteKey(KeyRouteRequest),
     /// A complete key-down or key-up event for engine-side routing.
     RouteKeyEvent(KeyRouteRequest),
     /// Clears pressed-key routing state while preserving the active composition.
@@ -489,7 +484,7 @@ impl EngineRequest {
                 }
                 Ok(())
             }
-            Self::RouteKey(route) | Self::RouteKeyEvent(route) => {
+            Self::RouteKeyEvent(route) => {
                 if !route.stroke.modifiers.is_valid()
                     || route.stroke.virtual_key > 0xff
                     || route.stroke.scan_code > 0xff

@@ -218,9 +218,9 @@ fn legacy_codes_matching_pinyin_graph(
 #[test]
 fn duplicate_entries_merge_by_max_and_sort_deterministically() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("词", "ci", 1),
-        DictionaryEntry::new("字", "ci", 3),
-        DictionaryEntry::new("词", "ci", 5),
+        DictionaryEntry::from_syllables("词", ["ci"], 1),
+        DictionaryEntry::from_syllables("字", ["ci"], 3),
+        DictionaryEntry::from_syllables("词", ["ci"], 5),
     ]);
     assert_eq!(dictionary.lookup("ci", 10)[0].text, "词");
     assert_eq!(dictionary.lookup("ci", 10)[0].weight, 5);
@@ -230,11 +230,11 @@ fn duplicate_entries_merge_by_max_and_sort_deterministically() {
 #[test]
 fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天吃什么", "jintianchishenme", 10),
-        DictionaryEntry::new("当年也是", "dangnianyeshi", 20),
-        DictionaryEntry::new("智慧", "zhihui", 30),
-        DictionaryEntry::new("吃饭", "chifan", 40),
-        DictionaryEntry::new("城市", "chengshi", 50),
+        DictionaryEntry::from_syllables("今天吃什么", ["jin", "tian", "chi", "shen", "me"], 10),
+        DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 20),
+        DictionaryEntry::from_syllables("智慧", ["zhi", "hui"], 30),
+        DictionaryEntry::from_syllables("吃饭", ["chi", "fan"], 40),
+        DictionaryEntry::from_syllables("城市", ["cheng", "shi"], 50),
     ]);
 
     let mixed = dictionary.codes_matching_spelling("jtchishenme", 4_096, 64);
@@ -261,7 +261,8 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
 
 #[test]
 fn ambiguous_full_pinyin_codes_are_indexed_for_each_abbreviation_split() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 10)]);
+    let dictionary =
+        MemoryDictionary::new([DictionaryEntry::from_syllables("西安", ["xi", "an"], 10)]);
 
     for spelling in ["xa", "xan"] {
         assert!(
@@ -277,13 +278,13 @@ fn ambiguous_full_pinyin_codes_are_indexed_for_each_abbreviation_split() {
 #[test]
 fn rime_erased_codes_are_omitted_and_u_v_alias_rows_are_canonicalized() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("噷", "hm", 100),
-        DictionaryEntry::new("呣", "m", 100),
-        DictionaryEntry::new("嗯", "n", 100),
-        DictionaryEntry::new("嗯", "ng", 100),
-        DictionaryEntry::new("去", "qv", 20),
-        DictionaryEntry::new("女", "nue", 10),
-        DictionaryEntry::new("剧女", "jvnue", 5),
+        DictionaryEntry::from_literal_code("噷", "hm", 100),
+        DictionaryEntry::from_literal_code("呣", "m", 100),
+        DictionaryEntry::from_literal_code("嗯", "n", 100),
+        DictionaryEntry::from_literal_code("嗯", "ng", 100),
+        DictionaryEntry::from_syllables("去", ["qu"], 20),
+        DictionaryEntry::from_syllables("女", ["nve"], 10),
+        DictionaryEntry::from_syllables("剧女", ["ju", "nve"], 5),
     ]);
 
     for code in ["hm", "m", "n", "ng"] {
@@ -297,8 +298,8 @@ fn rime_erased_codes_are_omitted_and_u_v_alias_rows_are_canonicalized() {
 #[test]
 fn spelling_index_respects_query_state_budget() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天吃什么", "jintianchishenme", 10),
-        DictionaryEntry::new("当年也是", "dangnianyeshi", 20),
+        DictionaryEntry::from_syllables("今天吃什么", ["jin", "tian", "chi", "shen", "me"], 10),
+        DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 20),
     ]);
     assert!(dictionary
         .codes_matching_spelling("jtchishenme", 0, 64)
@@ -313,8 +314,8 @@ fn incremental_pinyin_reuses_a_closed_start_and_remerges_global_top_k() {
     use std::sync::Arc;
 
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 10),
-        DictionaryEntry::new("好", "hao", 10_000),
+        DictionaryEntry::from_syllables("你", ["ni"], 10),
+        DictionaryEntry::from_syllables("好", ["hao"], 10_000),
     ]);
     let before = "ni".repeat(12);
     let after = format!("{before}hao");
@@ -347,10 +348,18 @@ fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
     ] {
         for second in ["ga", "gai", "gan", "gang", "gao", "ge", "gen", "gu"] {
             let code = format!("{first}{second}");
-            entries.push(DictionaryEntry::new(code.clone(), code, 1));
+            entries.push(DictionaryEntry::from_syllables(
+                code.clone(),
+                [first, second],
+                1,
+            ));
         }
     }
-    entries.push(DictionaryEntry::new("中国", "zhongguo", 10_000));
+    entries.push(DictionaryEntry::from_syllables(
+        "中国",
+        ["zhong", "guo"],
+        10_000,
+    ));
     let dictionary = MemoryDictionary::new(entries);
 
     let matches = dictionary.codes_matching_spelling("zg", 4_096, 64);
@@ -363,10 +372,14 @@ fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
     let mut entries = (1..=80)
         .map(|index| {
             let code = format!("niha{:02}", index);
-            DictionaryEntry::new(code.clone(), code, 1)
+            DictionaryEntry::from_literal_code(code.clone(), code, 1)
         })
         .collect::<Vec<_>>();
-    entries.push(DictionaryEntry::new("你好", "nihao", 10_000));
+    entries.push(DictionaryEntry::from_syllables(
+        "你好",
+        ["ni", "hao"],
+        10_000,
+    ));
     let dictionary = MemoryDictionary::new(entries);
 
     let codes = dictionary.ranked_codes_with_prefix("niha", 4_096, 64);
@@ -384,9 +397,9 @@ fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
 #[test]
 fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 10),
-        DictionaryEntry::new("你好", "nihao", 20),
-        DictionaryEntry::new("你好么", "nihaome", 30),
+        DictionaryEntry::from_syllables("你", ["ni"], 10),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 20),
+        DictionaryEntry::from_syllables("你好么", ["ni", "hao", "me"], 30),
     ]);
 
     let mut prefixes = dictionary.matching_code_prefixes("niha");
@@ -415,11 +428,11 @@ fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
 #[test]
 fn ranked_prefix_codes_use_code_order_for_equal_weights() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你好么", "nihaome", 10),
-        DictionaryEntry::new("你好", "nihao", 10),
-        DictionaryEntry::new("你好了", "nihaole", 10),
-        DictionaryEntry::new("你好的", "nihaode", 10),
-        DictionaryEntry::new("你好嘛", "nihaoma", 10),
+        DictionaryEntry::from_syllables("你好么", ["ni", "hao", "me"], 10),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+        DictionaryEntry::from_syllables("你好了", ["ni", "hao", "le"], 10),
+        DictionaryEntry::from_syllables("你好的", ["ni", "hao", "de"], 10),
+        DictionaryEntry::from_syllables("你好嘛", ["ni", "hao", "ma"], 10),
     ]);
 
     assert_eq!(
@@ -437,8 +450,8 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("先", ["xian"], 20),
         DictionaryEntry::from_syllables("西安", ["xi", "an"], 10),
-        DictionaryEntry::new("是", "shi", 20),
-        DictionaryEntry::new("智", "zhi", 30),
+        DictionaryEntry::from_syllables("是", ["shi"], 20),
+        DictionaryEntry::from_syllables("智", ["zhi"], 30),
     ]);
     let exact_graph = PinyinGraph::new("xian", 0);
     assert!(dictionary
@@ -607,16 +620,23 @@ fn indexed_graph_walk_matches_legacy_string_trie_across_budgets_and_limits() {
 
 #[test]
 fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("输入法\n", "shurufa", 7)]);
+    let entry = DictionaryEntry::from_syllables("输入法\n", ["shu", "ru", "fa"], 7);
+    let dictionary = MemoryDictionary::new([entry.clone()]);
     let jsonl = dictionary.to_jsonl();
     assert_eq!(
         decode_jsonl_entries(&jsonl).expect("entry decoder should be valid"),
-        vec![DictionaryEntry::new("输入法\n", "shurufa", 7)]
+        vec![entry]
     );
     let restored = MemoryDictionary::from_jsonl(&jsonl).expect("fixture should be valid");
     assert_eq!(restored, dictionary);
     assert_eq!(
         MemoryDictionary::from_jsonl("{\"code\":\"x\"}")
+            .err()
+            .map(|e| e.code()),
+        Some(ErrorCode::Parse)
+    );
+    assert_eq!(
+        MemoryDictionary::from_jsonl("{\"text\":\"输入法\",\"code\":\"shurufa\",\"weight\":7}")
             .err()
             .map(|e| e.code()),
         Some(ErrorCode::Parse)

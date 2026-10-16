@@ -40,10 +40,10 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
     store.flush().expect("training rows should reach SQLite");
     let learning = LearningSinkAdapter::new(store);
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("我", "ni", 100),
-        DictionaryEntry::new("好", "hao", 100),
-        DictionaryEntry::new("们", "hao", 100),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("我", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+        DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(learning.clone());
     let mut session = engine.new_session().expect("session should create");
@@ -185,8 +185,8 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
         },
     };
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("好吗", "haoma", 90),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好吗", ["hao", "ma"], 90),
     ]));
     let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
     for character in "nihaoma".chars() {
@@ -289,8 +289,10 @@ fn shift_without_a_configured_mapping_does_not_toggle_mode() {
 }
 
 fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "是", "shi", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "是",
+        ["shi"],
+        100,
     )]));
     EngineSession::new(engine.new_session().unwrap(), mappings)
 }

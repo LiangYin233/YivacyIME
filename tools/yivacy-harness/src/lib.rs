@@ -72,11 +72,11 @@ pub struct TsfHarnessReport {
 
 fn harness_engine() -> Engine {
     Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("输入法", "shurufa", 120),
-        DictionaryEntry::new("输入", "shuru", 100),
-        DictionaryEntry::new("树", "shu", 80),
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("数", "shu", 90),
+        DictionaryEntry::from_syllables("输入法", ["shu", "ru", "fa"], 120),
+        DictionaryEntry::from_syllables("输入", ["shu", "ru"], 100),
+        DictionaryEntry::from_syllables("树", ["shu"], 80),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+        DictionaryEntry::from_syllables("数", ["shu"], 90),
     ]))
 }
 

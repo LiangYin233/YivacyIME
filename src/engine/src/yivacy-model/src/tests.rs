@@ -102,8 +102,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn cancelled_model_search_stops_before_returning_partial_results() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("中", "zhong", 100),
-                DictionaryEntry::new("国", "guo", 90),
+                DictionaryEntry::from_syllables("中", ["zhong"], 100),
+                DictionaryEntry::from_syllables("国", ["guo"], 90),
             ]);
             let cancellation = AtomicBool::new(true);
 
@@ -136,7 +136,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn ranked_recall_discards_choices_when_cancelled_during_scoring() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::new("书", "shu", 100)]);
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
             let analysis = SegmentationAnalysis::new(&dictionary, "shufu", 0);
             let cancellation = AtomicBool::new(false);
             assert!(exact_candidates_with_ranking(
@@ -171,8 +171,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn context_weight_is_an_independent_percentage_control() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("你", "ni", 100),
-                DictionaryEntry::new("好", "hao", 100),
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_syllables("好", ["hao"], 100),
             ]);
             let context = PairContextScore(50_000);
             let score_at_zero = beam_candidates_with_user_context_settings(
@@ -201,9 +201,9 @@ macro_rules! yivacy_tests {
         #[test]
         fn boundary_penalty_controls_the_preferred_segmentation() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("甲乙", "nihao", 100),
-                DictionaryEntry::new("甲", "ni", 10_000),
-                DictionaryEntry::new("乙", "hao", 10_000),
+                DictionaryEntry::from_syllables("甲乙", ["ni", "hao"], 100),
+                DictionaryEntry::from_syllables("甲", ["ni"], 10_000),
+                DictionaryEntry::from_syllables("乙", ["hao"], 10_000),
             ]);
             let without_penalty = beam_candidates_with_user_context_settings(
                 &dictionary,
@@ -230,11 +230,11 @@ macro_rules! yivacy_tests {
         #[test]
         fn beam_keeps_multiple_text_paths_for_each_two_word_context() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("你", "ni", 100),
-                DictionaryEntry::new("泥", "ni", 100),
-                DictionaryEntry::new("好", "hao", 100),
-                DictionaryEntry::new("中", "zhong", 100),
-                DictionaryEntry::new("国", "guo", 100),
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_syllables("泥", ["ni"], 100),
+                DictionaryEntry::from_syllables("好", ["hao"], 100),
+                DictionaryEntry::from_syllables("中", ["zhong"], 100),
+                DictionaryEntry::from_syllables("国", ["guo"], 100),
             ]);
             let candidates = beam_candidates_with_user_context_settings(
                 &dictionary,
@@ -256,8 +256,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn candidate_order_and_scores_are_independent_of_insertion_order() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("书", "shu", 10),
-                DictionaryEntry::new("树", "shu", 20),
+                DictionaryEntry::from_syllables("书", ["shu"], 10),
+                DictionaryEntry::from_syllables("树", ["shu"], 20),
             ]);
             let candidates = exact_candidates(&dictionary, "shu", 9);
             assert_eq!(
@@ -273,8 +273,11 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn abbreviation_lookup_returns_complete_dictionary_text() {
-            let dictionary =
-                MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables(
+                "你好",
+                ["ni", "hao"],
+                332_885,
+            )]);
             let candidates = abbreviation_candidates(&dictionary, "nh", 16);
             assert_eq!(candidates[0].text, "你好");
             assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
@@ -284,8 +287,16 @@ macro_rules! yivacy_tests {
         #[test]
         fn abbreviation_candidates_cover_mixed_and_pure_initial_paths_with_penalties() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("今天吃什么", "jintianchishenme", 100_000),
-                DictionaryEntry::new("当年也是", "dangnianyeshi", 100_000),
+                DictionaryEntry::from_syllables(
+                    "今天吃什么",
+                    ["jin", "tian", "chi", "shen", "me"],
+                    100_000,
+                ),
+                DictionaryEntry::from_syllables(
+                    "当年也是",
+                    ["dang", "nian", "ye", "shi"],
+                    100_000,
+                ),
             ]);
 
             let mixed = abbreviation_candidates(&dictionary, "jtchishenme", 16);
@@ -308,17 +319,17 @@ macro_rules! yivacy_tests {
         #[test]
         fn unfinished_code_uses_bounded_prefix_recall_and_partial_segment() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("书", "shu", 10),
-                DictionaryEntry::new("数", "shua", 1_000),
+                DictionaryEntry::from_syllables("书", ["shu"], 10),
+                DictionaryEntry::from_syllables("数", ["shua"], 1_000),
             ]);
             let candidates = prefix_candidates(&dictionary, "sh", 16);
             assert_eq!(candidates[0].text, "数");
             assert!(segment_edges(&dictionary, "sh").iter().any(|edge| {
                 edge.kind == SegmentKind::Partial && edge.start == 0 && edge.end == 2
             }));
-            let partial_dictionary = MemoryDictionary::new([DictionaryEntry::new(
+            let partial_dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables(
                 "中国",
-                "zhongguo",
+                ["zhong", "guo"],
                 9_000,
             )]);
             assert_eq!(
@@ -330,10 +341,14 @@ macro_rules! yivacy_tests {
         #[test]
         fn recall_prefers_common_words_over_longer_untyped_text() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("中国", "zhongguo", 10_000),
-                DictionaryEntry::new("资格", "zige", 6_000),
-                DictionaryEntry::new("中高风险地区人员", "zhonggaofengxiandiqurenyuan", 2_000),
-                DictionaryEntry::new("直挂云帆济沧海", "zgyfjch", 1_000),
+                DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 10_000),
+                DictionaryEntry::from_syllables("资格", ["zi", "ge"], 6_000),
+                DictionaryEntry::from_syllables(
+                    "中高风险地区人员",
+                    ["zhong", "gao", "feng", "xian", "di", "qu", "ren", "yuan"],
+                    2_000,
+                ),
+                DictionaryEntry::from_literal_code("直挂云帆济沧海", "zgyfjch", 1_000),
             ]);
             assert_eq!(abbreviation_candidates(&dictionary, "zg", 16)[0].text, "中国");
             assert_eq!(prefix_candidates(&dictionary, "zhongg", 16)[0].text, "中国");
@@ -342,9 +357,13 @@ macro_rules! yivacy_tests {
         #[test]
         fn edge_limit_preserves_a_complete_path_at_maximum_input_length() {
             let mut entries = (1..=8).map(|length| {
-                DictionaryEntry::new("啊".repeat(length), "a".repeat(length), 100)
+                DictionaryEntry::from_literal_code(
+                    "啊".repeat(length),
+                    "a".repeat(length),
+                    100,
+                )
             }).collect::<Vec<_>>();
-            entries.push(DictionaryEntry::new("吧", "ba", 100));
+            entries.push(DictionaryEntry::from_literal_code("吧", "ba", 100));
             let dictionary = MemoryDictionary::new(entries);
             let code = format!("{}ba", "a".repeat(62));
             let edges = segment_edges(&dictionary, &code);
@@ -356,8 +375,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn exact_edges_survive_a_dead_input_tail() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("甲", "abc", 10),
-                DictionaryEntry::new("乙", "uvwxyz", 9),
+                DictionaryEntry::from_literal_code("甲", "abc", 10),
+                DictionaryEntry::from_literal_code("乙", "uvwxyz", 9),
             ]);
             let edges = segment_edges(&dictionary, "abcxyz");
             assert!(edges.iter().any(|edge| {
@@ -371,8 +390,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn leading_word_and_character_candidates_report_consumed_input_scalars() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("我们", "women", 100),
-                DictionaryEntry::new("我", "wo", 90),
+                DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+                DictionaryEntry::from_syllables("我", ["wo"], 90),
             ]);
             let words = prefix_unit_candidates(&dictionary, "womenni", CandidateKind::Word, 8);
             assert!(!words.is_empty());
@@ -391,7 +410,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn full_span_single_character_results_are_character_candidates() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::new("你", "ni", 100)]);
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 100)]);
             let candidates = exact_candidates(&dictionary, "ni", 8);
             assert_eq!(candidates.len(), 1);
             assert_eq!(candidates[0].text, "你");
@@ -403,7 +422,7 @@ macro_rules! yivacy_tests {
         fn exact_lookup_can_return_more_than_one_edge_expansion() {
             let dictionary = MemoryDictionary::new(
                 (0..40)
-                    .map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index)),
+                    .map(|index| DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)),
             );
             let candidates = exact_candidates(&dictionary, "shufu", 64);
             assert_eq!(candidates.len(), 40);
@@ -415,9 +434,9 @@ macro_rules! yivacy_tests {
         #[test]
         fn beam_composes_complete_multi_entry_paths_with_stable_ties() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("词", "ci", 10),
-                DictionaryEntry::new("界", "jie", 20),
-                DictionaryEntry::new("借", "jie", 5),
+                DictionaryEntry::from_syllables("词", ["ci"], 10),
+                DictionaryEntry::from_syllables("界", ["jie"], 20),
+                DictionaryEntry::from_syllables("借", ["jie"], 5),
             ]);
             let candidates = beam_candidates(&dictionary, "cijie", 8, 8);
             assert_eq!(candidates[0].text, "词界");
@@ -460,14 +479,14 @@ macro_rules! yivacy_tests {
         #[test]
         fn long_sentence_prefers_semantic_phrase_path_over_single_character_frequency() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("今天", "jintian", 9_000),
-                DictionaryEntry::new("今天是", "jintianshi", 9_500),
-                DictionaryEntry::new("是", "shi", 7_000),
-                DictionaryEntry::new("你", "ni", 8_000),
-                DictionaryEntry::new("你的", "nide", 9_000),
-                DictionaryEntry::new("的", "de", 7_000),
-                DictionaryEntry::new("进", "jin", 10_000),
-                DictionaryEntry::new("天", "tian", 1_000),
+                DictionaryEntry::from_syllables("今天", ["jin", "tian"], 9_000),
+                DictionaryEntry::from_syllables("今天是", ["jin", "tian", "shi"], 9_500),
+                DictionaryEntry::from_syllables("是", ["shi"], 7_000),
+                DictionaryEntry::from_syllables("你", ["ni"], 8_000),
+                DictionaryEntry::from_syllables("你的", ["ni", "de"], 9_000),
+                DictionaryEntry::from_syllables("的", ["de"], 7_000),
+                DictionaryEntry::from_syllables("进", ["jin"], 10_000),
+                DictionaryEntry::from_syllables("天", ["tian"], 1_000),
             ]);
             let candidates = beam_candidates(&dictionary, "jintianshinide", 64, 8);
             assert_eq!(candidates[0].text, "今天是你的");
@@ -492,8 +511,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn best_segments_prefers_exact_edges_and_keeps_raw_tail() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("词", "ci", 10),
-                DictionaryEntry::new("界", "jie", 10),
+                DictionaryEntry::from_syllables("词", ["ci"], 10),
+                DictionaryEntry::from_syllables("界", ["jie"], 10),
             ]);
             let segments = best_segments(&dictionary, "cijiex").unwrap();
             assert_eq!(
@@ -512,12 +531,12 @@ macro_rules! yivacy_tests {
         #[test]
         fn shared_refresh_analysis_matches_independent_model_apis() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("书", "shu", 100),
-                DictionaryEntry::new("输", "shu", 90),
-                DictionaryEntry::new("入", "ru", 80),
-                DictionaryEntry::new("法", "fa", 70),
-                DictionaryEntry::new("输入", "shuru", 110),
-                DictionaryEntry::new("输入法", "shurufa", 130),
+                DictionaryEntry::from_syllables("书", ["shu"], 100),
+                DictionaryEntry::from_syllables("输", ["shu"], 90),
+                DictionaryEntry::from_syllables("入", ["ru"], 80),
+                DictionaryEntry::from_syllables("法", ["fa"], 70),
+                DictionaryEntry::from_syllables("输入", ["shu", "ru"], 110),
+                DictionaryEntry::from_syllables("输入法", ["shu", "ru", "fa"], 130),
             ]);
             let code = "shurufa";
             let analysis = SegmentationAnalysis::new(&dictionary, code, 1);
@@ -566,13 +585,13 @@ macro_rules! yivacy_tests {
         #[test]
         fn incremental_analysis_and_shared_score_cache_match_cold_paths() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("书", "shu", 100),
-                DictionaryEntry::new("输", "shu", 90),
-                DictionaryEntry::new("入", "ru", 80),
-                DictionaryEntry::new("法", "fa", 70),
-                DictionaryEntry::new("时", "shi", 60),
-                DictionaryEntry::new("输入", "shuru", 110),
-                DictionaryEntry::new("输入法", "shurufa", 130),
+                DictionaryEntry::from_syllables("书", ["shu"], 100),
+                DictionaryEntry::from_syllables("输", ["shu"], 90),
+                DictionaryEntry::from_syllables("入", ["ru"], 80),
+                DictionaryEntry::from_syllables("法", ["fa"], 70),
+                DictionaryEntry::from_syllables("时", ["shi"], 60),
+                DictionaryEntry::from_syllables("输入", ["shu", "ru"], 110),
+                DictionaryEntry::from_syllables("输入法", ["shu", "ru", "fa"], 130),
             ]);
             let edits = ["shurufa", "shurufashi", "shurufash", "shurufaxh"];
             let mut previous = None;
@@ -636,7 +655,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn correction_paths_obey_the_whole_input_edit_budget_and_fixed_penalty() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
 
             assert!(
                 correction_candidates_with_context(&dictionary, "dji", 64, 8, 0, None).is_empty()
@@ -670,7 +689,7 @@ macro_rules! yivacy_tests {
         fn correction_candidate_limit_is_eight_and_exact_beam_order_stays_separate() {
             let dictionary = MemoryDictionary::new(
                 (0..12)
-                    .map(|index| DictionaryEntry::new(format!("候选{index}"), "shi", 100 - index)),
+                    .map(|index| DictionaryEntry::from_syllables(format!("候选{index}"), ["shi"], 100 - index)),
             );
             let exact = beam_candidates(&dictionary, "shi", 64, 64);
             let corrected = correction_candidates_with_context(&dictionary, "sji", 64, 64, 1, None);
@@ -716,10 +735,10 @@ macro_rules! yivacy_tests {
         #[test]
         fn scored_bucket_keeps_first_row_on_ties_and_replaces_it_for_a_better_score() {
             let rows = [
-                DictionaryEntry::new("相同", "shi", 1),
-                DictionaryEntry::new("相同", "sh", 1),
-                DictionaryEntry::new("更高分", "shi", 1),
-                DictionaryEntry::new("更高分", "sh", 1),
+                DictionaryEntry::from_syllables("相同", ["shi"], 1),
+                DictionaryEntry::from_literal_code("相同", "sh", 1),
+                DictionaryEntry::from_syllables("更高分", ["shi"], 1),
+                DictionaryEntry::from_literal_code("更高分", "sh", 1),
             ];
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
@@ -830,7 +849,10 @@ macro_rules! yivacy_tests {
             let scorer = Scorer(AtomicUsize::new(0));
             let scoring = BeamScoringContext { context_model: None, octagram: None, initial_context: &[], user_context: Some(&scorer) };
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let rows = [DictionaryEntry::new("甲", "ni", 100), DictionaryEntry::new("乙", "ni", 50)];
+            let rows = [
+                DictionaryEntry::from_syllables("甲", ["ni"], 100),
+                DictionaryEntry::from_syllables("乙", ["ni"], 50),
+            ];
             let metadata = rows.iter().map(|row| Arc::new(PreparedEntryMetadata::new(row, &settings, None))).collect::<Vec<_>>();
             let edge = BeamEdge {
                 edge: super::SegmentEdge { start: 0, end: 2, code: "ni".into(), reading: None, kind: SegmentKind::Exact, penalty_q16: 0, correction_edits: 0 },
@@ -865,7 +887,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn prepared_text_groups_match_row_order_deduplication_at_saturation_limits() {
             let rows = (0..96)
-                .map(|index| DictionaryEntry::new(format!("词{}", index % 39), "shi", index))
+                .map(|index| DictionaryEntry::from_syllables(format!("词{}", index % 39), ["shi"], index))
                 .collect::<Vec<_>>();
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows.iter()
@@ -1000,10 +1022,10 @@ macro_rules! yivacy_tests {
         #[test]
         fn relative_bucket_ranking_matches_exact_scores_and_guards_intermediate_saturation() {
             let rows = [
-                DictionaryEntry::new("相同", "shi", 1),
-                DictionaryEntry::new("相同", "sh", 1),
-                DictionaryEntry::new("更高分", "shi", 1),
-                DictionaryEntry::new("较低分", "shi", 1),
+                DictionaryEntry::from_syllables("相同", ["shi"], 1),
+                DictionaryEntry::from_literal_code("相同", "sh", 1),
+                DictionaryEntry::from_syllables("更高分", ["shi"], 1),
+                DictionaryEntry::from_syllables("较低分", ["shi"], 1),
             ];
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
@@ -1187,7 +1209,7 @@ macro_rules! yivacy_tests {
                 word_calls: AtomicUsize::new(0),
                 phrase_calls: AtomicUsize::new(0),
             };
-            let entry = DictionaryEntry::new("目标", "mu", 1);
+            let entry = DictionaryEntry::from_syllables("目标", ["mu"], 1);
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let prepared = PreparedEntryMetadata::new(&entry, &settings, None);
             let history = HistorySnapshot::new(vec!["前缀".to_owned(), "尾".to_owned()]);
@@ -1282,7 +1304,7 @@ macro_rules! yivacy_tests {
                 phrase_calls: AtomicUsize::new(0),
                 seen_histories: Mutex::new(Vec::new()),
             };
-            let entry = DictionaryEntry::new("目标", "mu", 1);
+            let entry = DictionaryEntry::from_syllables("目标", ["mu"], 1);
             let first_history = HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
             let same_window_history =
                 HistorySnapshot::new(vec!["不同前缀".to_owned(), "尾".to_owned()]);
@@ -1338,9 +1360,9 @@ macro_rules! yivacy_tests {
         #[test]
         fn prepared_entry_cache_interns_text_ids_across_readings_and_initial_context() {
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let first_entry = DictionaryEntry::new("同文", "tong", 100);
-            let second_entry = DictionaryEntry::new("同文", "wen", 200);
-            let other_entry = DictionaryEntry::new("异文", "yi", 150);
+            let first_entry = DictionaryEntry::from_syllables("同文", ["tong"], 100);
+            let second_entry = DictionaryEntry::from_syllables("同文", ["wen"], 200);
+            let other_entry = DictionaryEntry::from_syllables("异文", ["yi"], 150);
             let mut cache: PreparedEntryCache<'_> = PreparedEntryCache::default();
 
             let first = cache.get_or_prepare(&first_entry, &settings, None);
@@ -1413,7 +1435,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn beam_bucket_rank_cache_reuses_relative_top_rows_for_a_new_path_score() {
             let dictionary = MemoryDictionary::new((0..96).map(|index| {
-                DictionaryEntry::new(
+                DictionaryEntry::from_literal_code(
                     format!("词{index}"),
                     "a",
                     10_000 - index,
@@ -1577,7 +1599,7 @@ macro_rules! yivacy_tests {
             assert!(saturated_status.saturation_fallback);
             assert_eq!(saturated_status.scanned_rows, 96);
 
-            let learned_entry = DictionaryEntry::new("学习词", "a", 20_000);
+            let learned_entry = DictionaryEntry::from_syllables("学习词", ["a"], 20_000);
             let learned_bucket: Arc<[DictionaryEntry]> = vec![learned_entry].into();
             let learned_metadata = Arc::new(PreparedEntryMetadata::new(
                 &learned_bucket[0],
@@ -1657,7 +1679,7 @@ macro_rules! yivacy_tests {
                 assert_eq!(scored.scores.0, previous.1.0 - (456 - 123));
             }
 
-            let distinct_entry = DictionaryEntry::new("另一个学习词", "a", 0);
+            let distinct_entry = DictionaryEntry::from_syllables("另一个学习词", ["a"], 0);
             let distinct_bucket: Arc<[DictionaryEntry]> = vec![distinct_entry.clone()].into();
             let distinct_metadata = Arc::new(PreparedEntryMetadata::new(
                 &distinct_bucket[0],
@@ -1789,7 +1811,11 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn apostrophe_pinyin_paths_reach_the_canonical_dictionary_code() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
+            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables(
+                "西安",
+                ["xi", "an"],
+                100,
+            )]);
             let candidates = beam_candidates(&dictionary, "xi'an", 64, 8);
             assert_eq!(candidates[0].text, "西安");
         }
@@ -1797,7 +1823,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn full_spelling_beam_keeps_exact_route_and_terminal_partial_completions() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("泥哈", "niha", 9_000),
+                DictionaryEntry::from_syllables("泥哈", ["ni", "ha"], 9_000),
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9_000),
             ]);
             let candidates = beam_candidates(&dictionary, "niha", 64, 8);
@@ -1859,10 +1885,10 @@ macro_rules! yivacy_tests {
         #[test]
         fn corrected_paths_receive_octagram_scores() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("甲", "ni", 100),
-                DictionaryEntry::new("乙", "ni", 100),
-                DictionaryEntry::new("丙", "hao", 100),
-                DictionaryEntry::new("丁", "hao", 100),
+                DictionaryEntry::from_syllables("甲", ["ni"], 100),
+                DictionaryEntry::from_syllables("乙", ["ni"], 100),
+                DictionaryEntry::from_syllables("丙", ["hao"], 100),
+                DictionaryEntry::from_syllables("丁", ["hao"], 100),
             ]);
             let (_file, model) = fixture_model(&[("乙", "丙", 1_000_000)]);
             let analysis = super::super::SegmentationAnalysis::new(&dictionary, "mihao", 1);
@@ -2190,10 +2216,10 @@ macro_rules! yivacy_tests {
         #[test]
         fn multi_entry_paths_use_two_prior_words_and_add_fixed_q16_scores() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("甲", "a", 100),
-                DictionaryEntry::new("乙", "b", 100),
-                DictionaryEntry::new("丙", "c", 100),
-                DictionaryEntry::new("丁", "d", 100),
+                DictionaryEntry::from_syllables("甲", ["a"], 100),
+                DictionaryEntry::from_literal_code("乙", "b", 100),
+                DictionaryEntry::from_literal_code("丙", "c", 100),
+                DictionaryEntry::from_literal_code("丁", "d", 100),
             ]);
             let (_file, model) = fixture_model(&[("乙丙", "丁", 520_000)]);
             let baseline = super::super::beam_candidates(&dictionary, "abcd", 8, 8);
@@ -2240,10 +2266,10 @@ macro_rules! yivacy_tests {
             }
 
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("甲", "a", 100),
-                DictionaryEntry::new("丙", "a", 100),
-                DictionaryEntry::new("乙", "b", 100),
-                DictionaryEntry::new("丁", "b", 100),
+                DictionaryEntry::from_syllables("甲", ["a"], 100),
+                DictionaryEntry::from_syllables("丙", ["a"], 100),
+                DictionaryEntry::from_literal_code("乙", "b", 100),
+                DictionaryEntry::from_literal_code("丁", "b", 100),
             ]);
             let (_file, octagram) = fixture_model(&[("甲", "乙", 300_000)]);
             let octagram_only = beam_candidates_with_user_context(
@@ -2289,8 +2315,8 @@ macro_rules! yivacy_tests {
         #[test]
         fn negative_net_octagram_contribution_does_not_annotate_candidate() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::new("甲", "a", 100),
-                DictionaryEntry::new("乙", "b", 100),
+                DictionaryEntry::from_syllables("甲", ["a"], 100),
+                DictionaryEntry::from_literal_code("乙", "b", 100),
             ]);
             let (_file, model) = fixture_model(&[("丙", "丁", 300_000)]);
             let candidates =

@@ -459,6 +459,18 @@ macro_rules! yivacy_tests {
                 Err(ProtocolErrorCode::RequestTooLarge)
             );
             assert_eq!(
+                decode_engine_request(br#"{"kind":"route_key","payload":{}}"#),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
+            assert_eq!(
+                decode_engine_request(br#"{"kind":"route_key_event","payload":{"stroke":{"virtual_key":65,"scan_code":0,"extended":false,"repeat":false,"caps_lock":false,"unicode":null,"modifiers":0},"context":{"input_mode":"chinese","viewport":null,"navigation_pending":false}}}"#),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
+            assert_eq!(
+                decode_engine_request(br#"{"kind":"route_key_event","payload":{"stroke":{"virtual_key":65,"scan_code":0,"extended":false,"repeat":false,"caps_lock":false,"unicode":null,"modifiers":0},"phase":"down"}}"#),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
+            assert_eq!(
                 decode_engine_request(
                     br#"{"kind":"attach","payload":{"unexpected":"value"}}"#
                 ),

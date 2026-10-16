@@ -43,8 +43,8 @@ fn temp_root(label: &str) -> PathBuf {
 
 fn fixture_dictionary() -> MemoryDictionary {
     MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("树", "shu", 80),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+        DictionaryEntry::from_syllables("树", ["shu"], 80),
     ])
 }
 
@@ -69,7 +69,7 @@ fn write_pack_with_entries(
 fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("是", "shi", 100)]);
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
     std::fs::write(path, yivacy_pack::encode(&dictionary))
         .expect("correction fixture pack should write");
     path
@@ -208,7 +208,10 @@ fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
     let default_pack = root_path.join("yivacyime.yvp");
     write_pack(&default_pack);
     let custom_pack = root.dictionary_pack("custom").unwrap();
-    write_pack_with_entries(&custom_pack, [DictionaryEntry::new("额外", "e", 10)]);
+    write_pack_with_entries(
+        &custom_pack,
+        [DictionaryEntry::from_syllables("额外", ["e"], 10)],
+    );
 
     let backend = Backend::open(BackendOptions {
         default_pack: Some(default_pack),
@@ -422,8 +425,8 @@ fn default_and_installed_packs_merge_duplicate_entries() {
     write_pack_with_entries(
         &custom_pack,
         [
-            DictionaryEntry::new("书", "shu", 120),
-            DictionaryEntry::new("额外", "e", 10),
+            DictionaryEntry::from_syllables("书", ["shu"], 120),
+            DictionaryEntry::from_syllables("额外", ["e"], 10),
         ],
     );
 
@@ -446,8 +449,8 @@ fn default_and_installed_packs_merge_duplicate_entries() {
 
 fn host() -> EngineHost {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("树", "shu", 80),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+        DictionaryEntry::from_syllables("树", ["shu"], 80),
     ]);
     EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0")
 }
@@ -651,10 +654,10 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
 #[test]
 fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("我们", "women", 100),
-        DictionaryEntry::new("我", "wo", 90),
-        DictionaryEntry::new("你", "ni", 80),
-        DictionaryEntry::new("我们你", "womenni", 1_000),
+        DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+        DictionaryEntry::from_syllables("我", ["wo"], 90),
+        DictionaryEntry::from_syllables("你", ["ni"], 80),
+        DictionaryEntry::from_syllables("我们你", ["wo", "men", "ni"], 1_000),
     ]);
     let mut host = EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0");
     host.handle(1, hello());
@@ -1632,8 +1635,8 @@ fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
 
 fn test_engine() -> Engine {
     Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("树", "shu", 80),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+        DictionaryEntry::from_syllables("树", ["shu"], 80),
     ]))
 }
 
@@ -1742,10 +1745,10 @@ fn candidate_kinds_project_to_the_wire_contract_in_cascade_order() {
 #[test]
 fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("高分词", "shufu", 100_000),
-        DictionaryEntry::new("低分词", "shufu", 1),
-        DictionaryEntry::new("书", "shu", 30_000),
-        DictionaryEntry::new("服", "fu", 100),
+        DictionaryEntry::from_syllables("高分词", ["shu", "fu"], 100_000),
+        DictionaryEntry::from_syllables("低分词", ["shu", "fu"], 1),
+        DictionaryEntry::from_syllables("书", ["shu"], 30_000),
+        DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]))
     .with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");

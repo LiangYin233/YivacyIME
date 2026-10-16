@@ -100,10 +100,6 @@ impl EngineHost {
             EngineRequest::ResetKeyState => self.reset_key_state(connection),
             EngineRequest::Input(input) => self.input(connection, input),
             EngineRequest::Edit(edit) => self.edit(connection, edit),
-            EngineRequest::RouteKey(mut route) => {
-                route.phase = IpcKeyEventPhase::Down;
-                self.route_key(connection, route)
-            }
             EngineRequest::RouteKeyEvent(route) => self.route_key(connection, route),
             EngineRequest::RefreshCandidates { .. } => {
                 self.refresh_candidates(connection, cancellation.as_deref())

@@ -87,9 +87,12 @@ fn config(ids: &[&str]) -> RuntimeConfig {
 fn install_correction_pack(root: &yivacy_engine::DataRoot) {
     let path = root.dictionary_pack("typo").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let dictionary = yivacy_engine::MemoryDictionary::new([yivacy_engine::DictionaryEntry::new(
-        "是", "shi", 100,
-    )]);
+    let dictionary =
+        yivacy_engine::MemoryDictionary::new([yivacy_engine::DictionaryEntry::from_syllables(
+            "是",
+            ["shi"],
+            100,
+        )]);
     std::fs::write(path, yivacy_pack::encode(&dictionary)).unwrap();
 }
 

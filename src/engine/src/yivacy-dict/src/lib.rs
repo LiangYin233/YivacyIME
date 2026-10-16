@@ -18,32 +18,17 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
 pub struct DictionaryEntry {
     /// Candidate surface form.
     pub text: String,
-    /// Canonical flattened spelling, retained for compatibility with exact lookups.
+    /// Canonical flattened spelling used by exact lookups.
     pub code: String,
-    /// Canonical pronunciation syllables. A legacy `new` row carries one
-    /// deterministic inferred reading; it is not an exhaustive split set.
+    /// Canonical pronunciation syllables; empty for literal codes.
     pub syllables: Vec<String>,
-    /// True only when the source supplied explicit syllable boundaries.
+    /// True when the row represents a pinyin reading with known boundaries.
     pub reading_is_authoritative: bool,
     /// Non-negative, source-independent ranking weight.
     pub weight: i32,
 }
 
 impl DictionaryEntry {
-    /// Creates one candidate row.
-    pub fn new(text: impl Into<String>, code: impl Into<String>, weight: i32) -> Self {
-        let text = text.into();
-        let code = flatten_code(&code.into());
-        let syllables = infer_legacy_reading(&text, &code);
-        Self {
-            text,
-            code,
-            syllables,
-            reading_is_authoritative: false,
-            weight,
-        }
-    }
-
     /// Creates one candidate row with source-provided pronunciation boundaries.
     pub fn from_syllables<I, S>(text: impl Into<String>, syllables: I, weight: i32) -> Self
     where
@@ -117,21 +102,9 @@ fn code_matches_authoritative_reading(code: &str, syllables: &[String]) -> bool 
     }
 }
 
-fn infer_legacy_reading(text: &str, code: &str) -> Vec<String> {
-    if code.is_empty() {
-        return Vec::new();
-    }
-    let paths = yivacy_pinyin::split_pinyin_paths(code);
-    let text_syllable_count = text.chars().count();
-    paths
-        .iter()
-        .find(|path| path.len() == text_syllable_count)
-        .cloned()
-        .or_else(|| paths.into_iter().next())
-        .unwrap_or_else(|| vec![code.to_owned()])
-}
-
-/// Decodes the current JSONL dictionary row format without constructing lookup indexes.
+/// Decodes the JSONL dictionary row format without constructing lookup indexes.
+///
+/// Every row must carry a `syllables` field, which is `null` for literal codes.
 pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, YivacyError> {
     let mut entries = Vec::new();
     for line in contents.lines().filter(|line| !line.trim().is_empty()) {
@@ -181,7 +154,7 @@ pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, Yiva
                 }
                 entry
             }
-            None => DictionaryEntry::new(text, code, weight),
+            None => return Err(YivacyError::new(ErrorCode::Parse)),
         };
         entries.push(entry);
     }
@@ -1343,28 +1316,24 @@ impl MemoryDictionary {
             .map(String::as_str)
     }
 
-    /// Encodes the minimal deterministic fixture format, one JSON object per line.
+    /// Encodes the deterministic JSONL format, one JSON object per line, always
+    /// writing the `syllables` field.
     pub fn to_jsonl(&self) -> String {
         let mut output = String::new();
         for entries in self.entries.values() {
             for entry in entries {
                 let text = serde_json::to_string(&entry.text).expect("a Rust string is valid JSON");
                 let code = serde_json::to_string(&entry.code).expect("a Rust string is valid JSON");
-                if entry.reading_is_authoritative {
-                    let syllables = serde_json::to_string(&entry.syllables)
-                        .expect("a syllable sequence is valid JSON");
-                    output.push_str(&format!(
-                        "{{\"text\":{text},\"code\":{code},\"syllables\":{syllables},\"weight\":{}}}\n",
-                        entry.weight
-                    ));
-                } else if entry.syllables.is_empty() {
+                if entry.syllables.is_empty() {
                     output.push_str(&format!(
                         "{{\"text\":{text},\"code\":{code},\"syllables\":null,\"weight\":{}}}\n",
                         entry.weight
                     ));
                 } else {
+                    let syllables = serde_json::to_string(&entry.syllables)
+                        .expect("a syllable sequence is valid JSON");
                     output.push_str(&format!(
-                        "{{\"text\":{text},\"code\":{code},\"weight\":{}}}\n",
+                        "{{\"text\":{text},\"code\":{code},\"syllables\":{syllables},\"weight\":{}}}\n",
                         entry.weight
                     ));
                 }
@@ -1373,7 +1342,7 @@ impl MemoryDictionary {
         output
     }
 
-    /// Decodes the minimal JSONL fixture format without silently accepting malformed rows.
+    /// Decodes JSONL rows with required pronunciation metadata.
     pub fn from_jsonl(contents: &str) -> Result<Self, YivacyError> {
         Ok(Self::new(decode_jsonl_entries(contents)?))
     }

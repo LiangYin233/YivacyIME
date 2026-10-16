@@ -8,8 +8,8 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
     use super::evaluation::{evaluate_engine, EvaluationCase};
     use yivacy_engine::{DictionaryEntry, Engine, MemoryDictionary};
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 10_000),
-        DictionaryEntry::new("树", "shu", 8_000),
+        DictionaryEntry::from_syllables("书", ["shu"], 10_000),
+        DictionaryEntry::from_syllables("树", ["shu"], 8_000),
     ]))
     .with_max_correction_edits(0);
     let cases = [

@@ -579,7 +579,11 @@ fn benchmark(sizes: &str) -> i32 {
         };
         let build_start = std::time::Instant::now();
         let dictionary = MemoryDictionary::new((0..count).map(|index| {
-            yivacy_dict::DictionaryEntry::new(format!("词{index}"), "ci", index % 10_000)
+            yivacy_dict::DictionaryEntry::from_syllables(
+                format!("词{index}"),
+                ["ci"],
+                index % 10_000,
+            )
         }));
         let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
         let lookup_start = std::time::Instant::now();

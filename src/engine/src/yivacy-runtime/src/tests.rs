@@ -83,8 +83,8 @@ fn assert_incremental_refresh_matches_cold(
 
 fn dictionary_engine() -> Engine {
     Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("数", "shu", 90),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+        DictionaryEntry::from_syllables("数", ["shu"], 90),
     ]))
 }
 
@@ -128,20 +128,22 @@ fn parallel_beam_candidates_match_the_serial_path() {
 #[test]
 fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
     let mut entries = (0..80)
-        .map(|index| DictionaryEntry::new(format!("词语{index}"), "shufu", 80_000 - index))
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("词语{index}"), ["shu", "fu"], 80_000 - index)
+        })
         .collect::<Vec<_>>();
     entries.extend((0..40).map(|index| {
-        DictionaryEntry::new(
+        DictionaryEntry::from_syllables(
             char::from_u32(0x4e00 + index)
                 .expect("fixture codepoint is valid")
                 .to_string(),
-            "shufu",
+            ["shu", "fu"],
             70_000 - i32::try_from(index).expect("fixture index fits i32"),
         )
     }));
     entries.extend([
-        DictionaryEntry::new("书", "shu", 100),
-        DictionaryEntry::new("服", "fu", 100),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+        DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]);
     let dictionary = MemoryDictionary::new(entries);
 
@@ -185,10 +187,10 @@ fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
 #[test]
 fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("高分词", "shufu", 100_000),
-        DictionaryEntry::new("低分词", "shufu", 1),
-        DictionaryEntry::new("书", "shu", 30_000),
-        DictionaryEntry::new("服", "fu", 100),
+        DictionaryEntry::from_syllables("高分词", ["shu", "fu"], 100_000),
+        DictionaryEntry::from_syllables("低分词", ["shu", "fu"], 1),
+        DictionaryEntry::from_syllables("书", ["shu"], 30_000),
+        DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
@@ -249,13 +251,13 @@ fn long_word_filter_promotes_configured_words_at_one_based_position() {
 #[test]
 fn jie_query_inserts_two_words_after_three_top_candidates() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("接", "jie", 10_000),
-        DictionaryEntry::new("解", "jie", 9_000),
-        DictionaryEntry::new("姐", "jie", 8_000),
-        DictionaryEntry::new("结", "jie", 7_000),
-        DictionaryEntry::new("界", "jie", 6_000),
-        DictionaryEntry::new("饥饿", "jie", 1_000),
-        DictionaryEntry::new("极恶", "jie", 900),
+        DictionaryEntry::from_syllables("接", ["jie"], 10_000),
+        DictionaryEntry::from_syllables("解", ["jie"], 9_000),
+        DictionaryEntry::from_syllables("姐", ["jie"], 8_000),
+        DictionaryEntry::from_syllables("结", ["jie"], 7_000),
+        DictionaryEntry::from_syllables("界", ["jie"], 6_000),
+        DictionaryEntry::from_syllables("饥饿", ["jie"], 1_000),
+        DictionaryEntry::from_syllables("极恶", ["jie"], 900),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
@@ -385,13 +387,13 @@ fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot()
 #[test]
 fn incremental_session_refreshes_match_cold_rebuilds_across_edits() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("好", "hao", 90),
-        DictionaryEntry::new("你好", "nihao", 120),
-        DictionaryEntry::new("你你", "nini", 80),
-        DictionaryEntry::new("你好你", "nihaoni", 110),
-        DictionaryEntry::new("你好你好", "nihaonihao", 130),
-        DictionaryEntry::new("你好是", "nihaoshi", 105),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 90),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 120),
+        DictionaryEntry::from_syllables("你你", ["ni", "ni"], 80),
+        DictionaryEntry::from_syllables("你好你", ["ni", "hao", "ni"], 110),
+        DictionaryEntry::from_syllables("你好你好", ["ni", "hao", "ni", "hao"], 130),
+        DictionaryEntry::from_syllables("你好是", ["ni", "hao", "shi"], 105),
     ]);
 
     for max_edits in 0..=2 {
@@ -543,8 +545,8 @@ fn maximum_length_edit_sequence_stays_composable_through_refresh() {
 #[test]
 fn partial_selection_keeps_total_code_within_limit_and_can_be_undone() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("好吗", "haoma", 90),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好吗", ["hao", "ma"], 90),
     ]));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "nihaoma");
@@ -585,8 +587,10 @@ fn partial_selection_keeps_total_code_within_limit_and_can_be_undone() {
 #[test]
 fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let sink = Arc::new(RecordingSink::default());
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "是", "shi", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "是",
+        ["shi"],
+        100,
     )]))
     .with_learning_sink(Arc::clone(&sink));
     let mut explicit = engine.new_session().expect("session should create");
@@ -619,8 +623,10 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
 
 #[test]
 fn correction_limit_zero_disables_correction_candidates() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "是", "shi", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "是",
+        ["shi"],
+        100,
     )]))
     .with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
@@ -635,9 +641,9 @@ fn correction_limit_zero_disables_correction_candidates() {
 #[test]
 fn correction_paths_follow_the_configured_boundary_penalty() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("世间", "shijian", 9_000),
-        DictionaryEntry::new("是", "shi", 10_000),
-        DictionaryEntry::new("见", "jian", 10_000),
+        DictionaryEntry::from_syllables("世间", ["shi", "jian"], 9_000),
+        DictionaryEntry::from_syllables("是", ["shi"], 10_000),
+        DictionaryEntry::from_syllables("见", ["jian"], 10_000),
     ]);
     for (boundary, expected) in [(0, "是见"), (64, "世间")] {
         let engine = Engine::with_dictionary(dictionary.clone()).with_decode_preferences(
@@ -660,15 +666,19 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
 #[test]
 fn recall_keeps_common_words_visible_ahead_of_long_completions() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("中国", "zhongguo", 10_000),
-        DictionaryEntry::new("资格", "zige", 6_000),
-        DictionaryEntry::new("北京", "beijing", 9_161),
-        DictionaryEntry::new("不急啊", "bujia", 4_000),
-        DictionaryEntry::new("直挂云帆济沧海", "zgyfjch", 1_000),
-        DictionaryEntry::new("不拘一格降人才", "bjygjrc", 1_000),
-        DictionaryEntry::new("中高风险地区人员", "zhonggaofengxiandiqurenyuan", 2_000),
-        DictionaryEntry::new("谁的", "sheide", 3_000),
-        DictionaryEntry::new("这个", "zheige", 3_000),
+        DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 10_000),
+        DictionaryEntry::from_syllables("资格", ["zi", "ge"], 6_000),
+        DictionaryEntry::from_syllables("北京", ["bei", "jing"], 9_161),
+        DictionaryEntry::from_syllables("不急啊", ["bu", "ji", "a"], 4_000),
+        DictionaryEntry::from_literal_code("直挂云帆济沧海", "zgyfjch", 1_000),
+        DictionaryEntry::from_literal_code("不拘一格降人才", "bjygjrc", 1_000),
+        DictionaryEntry::from_syllables(
+            "中高风险地区人员",
+            ["zhong", "gao", "feng", "xian", "di", "qu", "ren", "yuan"],
+            2_000,
+        ),
+        DictionaryEntry::from_syllables("谁的", ["shei", "de"], 3_000),
+        DictionaryEntry::from_syllables("这个", ["zhei", "ge"], 3_000),
     ]))
     .with_max_correction_edits(0);
     for (code, expected) in [
@@ -687,9 +697,11 @@ fn recall_keeps_common_words_visible_ahead_of_long_completions() {
 #[test]
 fn recalled_dictionary_words_use_the_word_quota() {
     let mut entries = (0..10)
-        .map(|index| DictionaryEntry::new(format!("问候{index}"), "nihao", 200 - index))
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("问候{index}"), ["ni", "hao"], 200 - index)
+        })
         .collect::<Vec<_>>();
-    entries.push(DictionaryEntry::new("你好", "nihao", 100));
+    entries.push(DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100));
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
     for code in ["nh", "niha"] {
@@ -723,13 +735,27 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
                 } else {
                     format!("词{character}")
                 };
-                DictionaryEntry::new(text, code, 1_000)
+                let syllables = if code == "shi" {
+                    vec!["shi"]
+                } else {
+                    vec!["ni", "hao"]
+                };
+                DictionaryEntry::from_syllables(text, syllables, 1_000)
             })
             .collect::<Vec<_>>();
-        entries.push(DictionaryEntry::new(target, code, 1));
+        let syllables = if code == "shi" {
+            vec!["shi"]
+        } else {
+            vec!["ni", "hao"]
+        };
+        entries.push(DictionaryEntry::from_syllables(
+            target,
+            syllables.clone(),
+            1,
+        ));
         let dictionary = MemoryDictionary::new(entries);
         let base_score = yivacy_model::exact_candidates(
-            &MemoryDictionary::new([DictionaryEntry::new(target, code, 1)]),
+            &MemoryDictionary::new([DictionaryEntry::from_syllables(target, syllables, 1)]),
             code,
             1,
         )[0]
@@ -773,14 +799,18 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
 fn longer_prefix_choices_are_scored_before_the_word_quota() {
     let mut entries = (0..32)
         .map(|index| {
-            DictionaryEntry::new(
+            DictionaryEntry::from_syllables(
                 format!("词{}", char::from_u32(0x4e00 + index).unwrap()),
-                "shishi",
+                ["shi", "shi"],
                 10_000,
             )
         })
         .collect::<Vec<_>>();
-    entries.push(DictionaryEntry::new("事实上", "shishishang", 1));
+    entries.push(DictionaryEntry::from_syllables(
+        "事实上",
+        ["shi", "shi", "shang"],
+        1,
+    ));
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
     let mut session = engine.new_session().unwrap();
@@ -800,9 +830,9 @@ fn longer_prefix_choices_are_scored_before_the_word_quota() {
 #[test]
 fn partial_characters_fill_the_selected_preference_quota() {
     let dictionary = MemoryDictionary::new((0..40).map(|index| {
-        DictionaryEntry::new(
+        DictionaryEntry::from_syllables(
             char::from_u32(0x4e00 + index).unwrap().to_string(),
-            "ni",
+            ["ni"],
             1_000 - index as i32,
         )
     }));
@@ -833,11 +863,11 @@ fn partial_characters_fill_the_selected_preference_quota() {
 #[test]
 fn literal_completion_survives_exact_code_and_partial_word_quotas() {
     let mut entries = (0..40)
-        .map(|index| DictionaryEntry::new(format!("你词{index}"), "ni", 10_000))
+        .map(|index| DictionaryEntry::from_syllables(format!("你词{index}"), ["ni"], 10_000))
         .collect::<Vec<_>>();
     entries.extend([
-        DictionaryEntry::new("尼哈", "niha", 1_277),
-        DictionaryEntry::new("你好", "nihao", 5_508),
+        DictionaryEntry::from_syllables("尼哈", ["ni", "ha"], 1_277),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 5_508),
     ]);
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
@@ -1145,11 +1175,13 @@ fn candidate_ids_are_monotonic_across_state_updates() {
 #[test]
 fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
     let mut entries: Vec<_> = (0..40)
-        .map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index))
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
+        })
         .collect();
     entries.extend([
-        DictionaryEntry::new("书", "shu", 90),
-        DictionaryEntry::new("服", "fu", 80),
+        DictionaryEntry::from_syllables("书", ["shu"], 90),
+        DictionaryEntry::from_syllables("服", ["fu"], 80),
     ]);
     let dictionary = MemoryDictionary::new(entries);
     let engine = Engine::with_dictionary(dictionary);
@@ -1196,9 +1228,9 @@ fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
 
 #[test]
 fn exact_full_code_matches_can_fill_the_snapshot_limit() {
-    let dictionary = MemoryDictionary::new(
-        (0..80).map(|index| DictionaryEntry::new(format!("匹配项{index}"), "shufu", 100 - index)),
-    );
+    let dictionary = MemoryDictionary::new((0..80).map(|index| {
+        DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
+    }));
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shufu");
@@ -1216,11 +1248,13 @@ fn exact_full_code_matches_can_fill_the_snapshot_limit() {
 #[test]
 fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
     let mut entries = Vec::new();
+    entries.extend((0..8).map(|index| {
+        DictionaryEntry::from_syllables(format!("左词{index}"), ["shu"], 100 - index)
+    }));
     entries.extend(
-        (0..8).map(|index| DictionaryEntry::new(format!("左词{index}"), "shu", 100 - index)),
-    );
-    entries.extend(
-        (0..8).map(|index| DictionaryEntry::new(format!("右词{index}"), "fu", 100 - index)),
+        (0..8).map(|index| {
+            DictionaryEntry::from_syllables(format!("右词{index}"), ["fu"], 100 - index)
+        }),
     );
     let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
     let mut session = engine.new_session().expect("session should create");
@@ -1246,10 +1280,10 @@ fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
 #[test]
 fn single_vowel_syllables_only_show_exact_characters_by_default() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("的", "de", 100),
-        DictionaryEntry::new("得", "de", 90),
-        DictionaryEntry::new("德国", "de", 1_000_000),
-        DictionaryEntry::new("第二", "dier", 1_000_000),
+        DictionaryEntry::from_syllables("的", ["de"], 100),
+        DictionaryEntry::from_syllables("得", ["de"], 90),
+        DictionaryEntry::from_syllables("德国", ["de"], 1_000_000),
+        DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -1269,8 +1303,8 @@ fn single_vowel_syllables_only_show_exact_characters_by_default() {
 #[test]
 fn single_vowel_syllable_falls_back_to_exact_full_code_words() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("德国", "de", 100),
-        DictionaryEntry::new("第二", "dier", 1_000_000),
+        DictionaryEntry::from_syllables("德国", ["de"], 100),
+        DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -1291,8 +1325,8 @@ fn single_vowel_syllable_falls_back_to_exact_full_code_words() {
 #[test]
 fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("的", "de", 100),
-        DictionaryEntry::new("第二", "dier", 1),
+        DictionaryEntry::from_syllables("的", ["de"], 100),
+        DictionaryEntry::from_syllables("第二", ["di", "er"], 1),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(RankBonusSink {
         code: Some("de"),
@@ -1316,8 +1350,10 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
 
 #[test]
 fn explicit_apostrophe_keeps_abbreviation_segmentation_available() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "第二", "dier", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "第二",
+        ["di", "er"],
+        100,
     )]));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "d'e");
@@ -1332,9 +1368,9 @@ fn explicit_apostrophe_keeps_abbreviation_segmentation_available() {
 #[test]
 fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("略", "lve", 100),
-        DictionaryEntry::new("掠", "lve", 90),
-        DictionaryEntry::new("虐", "nve", 100),
+        DictionaryEntry::from_syllables("略", ["lve"], 100),
+        DictionaryEntry::from_syllables("掠", ["lve"], 90),
+        DictionaryEntry::from_syllables("虐", ["nve"], 100),
     ]));
     let mut lue = engine.new_session().expect("session should create");
     type_code(&mut lue, "lue");
@@ -1362,8 +1398,8 @@ fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
 #[test]
 fn uv_aliases_match_across_query_and_dictionary_spellings() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("去女", "qvnue", 100),
-        DictionaryEntry::new("剧女", "jvnue", 90),
+        DictionaryEntry::from_syllables("去女", ["qu", "nve"], 100),
+        DictionaryEntry::from_syllables("剧女", ["ju", "nve"], 90),
     ]));
 
     for (input, expected) in [
@@ -1388,12 +1424,12 @@ fn uv_aliases_match_across_query_and_dictionary_spellings() {
 #[test]
 fn erased_spellings_no_longer_take_exact_lookup_from_initials() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("噷", "hm", 100),
-        DictionaryEntry::new("呣", "m", 100),
-        DictionaryEntry::new("嗯", "n", 100),
-        DictionaryEntry::new("嗯", "ng", 100),
-        DictionaryEntry::new("马", "ma", 50),
-        DictionaryEntry::new("你", "ni", 50),
+        DictionaryEntry::from_literal_code("噷", "hm", 100),
+        DictionaryEntry::from_literal_code("呣", "m", 100),
+        DictionaryEntry::from_literal_code("嗯", "n", 100),
+        DictionaryEntry::from_literal_code("嗯", "ng", 100),
+        DictionaryEntry::from_syllables("马", ["ma"], 50),
+        DictionaryEntry::from_syllables("你", ["ni"], 50),
     ]));
 
     for (input, erased_text, expected_text) in [
@@ -1421,8 +1457,10 @@ fn erased_spellings_no_longer_take_exact_lookup_from_initials() {
 
 #[test]
 fn canonical_spellings_keep_learning_from_legacy_aliases() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "略", "lve", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "略",
+        ["lve"],
+        100,
     )]))
     .with_learning_sink(Arc::new(RankBonusSink {
         code: Some("lue"),
@@ -1446,7 +1484,8 @@ fn canonical_spellings_keep_learning_from_legacy_aliases() {
 
 #[test]
 fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("西安", "xian", 100)]);
+    let dictionary =
+        MemoryDictionary::new([DictionaryEntry::from_syllables("西安", ["xi", "an"], 100)]);
     let unadjusted = yivacy_model::exact_candidates(&dictionary, "xian", 8)[0].score_q16;
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -1464,10 +1503,10 @@ fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
 #[test]
 fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("我们", "women", 100),
-        DictionaryEntry::new("我", "wo", 90),
-        DictionaryEntry::new("去", "qu", 80),
-        DictionaryEntry::new("我们去", "womenqu", 1_000),
+        DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+        DictionaryEntry::from_syllables("我", ["wo"], 90),
+        DictionaryEntry::from_syllables("去", ["qu"], 80),
+        DictionaryEntry::from_syllables("我们去", ["wo", "men", "qu"], 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().unwrap();
@@ -1486,8 +1525,10 @@ fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
 
 #[test]
 fn full_span_single_character_candidates_are_characters_and_enter_still_commits_them() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "你", "ni", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "你",
+        ["ni"],
+        100,
     )]));
     let mut session = engine.new_session().unwrap();
     type_code(&mut session, "ni");
@@ -1511,11 +1552,11 @@ fn full_span_single_character_candidates_are_characters_and_enter_still_commits_
 fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
     let sink = Arc::new(RecordingSink::default());
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("我们", "women", 100),
-        DictionaryEntry::new("我", "wo", 90),
-        DictionaryEntry::new("去", "qu", 80),
-        DictionaryEntry::new("你", "ni", 70),
-        DictionaryEntry::new("我们去你", "womenquni", 1_000),
+        DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+        DictionaryEntry::from_syllables("我", ["wo"], 90),
+        DictionaryEntry::from_syllables("去", ["qu"], 80),
+        DictionaryEntry::from_syllables("你", ["ni"], 70),
+        DictionaryEntry::from_syllables("我们去你", ["wo", "men", "qu", "ni"], 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
     let mut session = engine.new_session().expect("session should create");
@@ -1596,9 +1637,9 @@ fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
 #[test]
 fn backspace_at_residual_start_restores_the_latest_partial_selection() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("我们", "women", 100),
-        DictionaryEntry::new("我", "wo", 90),
-        DictionaryEntry::new("你", "ni", 80),
+        DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+        DictionaryEntry::from_syllables("我", ["wo"], 90),
+        DictionaryEntry::from_syllables("你", ["ni"], 80),
     ]));
     let mut session = engine.new_session().unwrap();
     type_code(&mut session, "womenni");
@@ -1651,9 +1692,9 @@ fn learning_sink_receives_only_successful_commit_events() {
 fn learning_event_combines_partial_selection_and_final_decoded_path() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("中", "zhong", 100),
-        DictionaryEntry::new("国", "guo", 100),
-        DictionaryEntry::new("中国", "zhongguo", 100),
+        DictionaryEntry::from_syllables("中", ["zhong"], 100),
+        DictionaryEntry::from_syllables("国", ["guo"], 100),
+        DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 100),
     ]))
     .with_learning_sink(Arc::clone(&sink));
     let mut session = engine.new_session().expect("session should create");
@@ -1691,12 +1732,12 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
             LearningToken {
                 code: "zhong".to_owned(),
                 text: "中".to_owned(),
-                reading: Vec::new(),
+                reading: vec!["zhong".to_owned()],
             },
             LearningToken {
                 code: "guo".to_owned(),
                 text: "国".to_owned(),
-                reading: Vec::new(),
+                reading: vec!["guo".to_owned()],
             },
         ]
     );
@@ -1706,9 +1747,9 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
 fn reordered_sentence_candidate_keeps_its_decoded_learning_path() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("好", "hao", 100),
-        DictionaryEntry::new("泥好", "nihao", 100_000),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+        DictionaryEntry::from_syllables("泥好", ["ni", "hao"], 100_000),
     ]))
     .with_max_correction_edits(0)
     .with_learning_sink(Arc::clone(&sink));
@@ -1735,12 +1776,12 @@ fn reordered_sentence_candidate_keeps_its_decoded_learning_path() {
             LearningToken {
                 code: "ni".to_owned(),
                 text: "你".to_owned(),
-                reading: Vec::new(),
+                reading: vec!["ni".to_owned()],
             },
             LearningToken {
                 code: "hao".to_owned(),
                 text: "好".to_owned(),
-                reading: Vec::new(),
+                reading: vec!["hao".to_owned()],
             },
         ]
     );
@@ -1899,10 +1940,10 @@ fn empty_user_snapshot_skips_scoring_without_changing_selected_context_or_learni
 #[test]
 fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("我", "ni", 100),
-        DictionaryEntry::new("好", "hao", 100),
-        DictionaryEntry::new("们", "hao", 100),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("我", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+        DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     let baseline = Engine::with_dictionary(dictionary.clone());
     let mut no_history = baseline.new_session().expect("session should create");
@@ -1934,10 +1975,10 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
 #[test]
 fn corrected_sentences_follow_the_user_context_weight() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("你", "ni", 100),
-        DictionaryEntry::new("我", "ni", 100),
-        DictionaryEntry::new("好", "hao", 100),
-        DictionaryEntry::new("们", "hao", 100),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("我", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+        DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     for (weight, expected) in [(0, "你们"), (20, "你好")] {
         let engine = Engine::with_dictionary(dictionary.clone())
@@ -1963,8 +2004,8 @@ fn learning_bonus_reorders_equal_code_candidates() {
         bonus_q16: 4_096,
     });
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("树", "shu", 20),
-        DictionaryEntry::new("书", "shu", 20),
+        DictionaryEntry::from_syllables("树", ["shu"], 20),
+        DictionaryEntry::from_syllables("书", ["shu"], 20),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
     let mut session = engine.new_session().expect("session should create");
@@ -1975,8 +2016,8 @@ fn learning_bonus_reorders_equal_code_candidates() {
 #[test]
 fn sessions_share_dictionary_but_isolate_input_state() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::new("树", "shu", 80),
-        DictionaryEntry::new("字", "ci", 80),
+        DictionaryEntry::from_syllables("树", ["shu"], 80),
+        DictionaryEntry::from_syllables("字", ["ci"], 80),
     ]));
     let mut first = engine.new_session().expect("session should create");
     let mut second = engine.new_session().expect("session should create");
@@ -1992,8 +2033,8 @@ fn sessions_share_dictionary_but_isolate_input_state() {
 #[test]
 fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("词", "ci", 10),
-        DictionaryEntry::new("界", "jie", 10),
+        DictionaryEntry::from_syllables("词", ["ci"], 10),
+        DictionaryEntry::from_syllables("界", ["jie"], 10),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -2016,8 +2057,8 @@ fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
 #[test]
 fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("中", "zhong", 5_000),
-        DictionaryEntry::new("重", "zhong", 8_000),
+        DictionaryEntry::from_syllables("中", ["zhong"], 5_000),
+        DictionaryEntry::from_syllables("重", ["zhong"], 8_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -2036,7 +2077,11 @@ fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
 
 #[test]
 fn abbreviation_inputs_recall_and_commit_hello() {
-    let dictionary = MemoryDictionary::new([DictionaryEntry::new("你好", "nihao", 332_885)]);
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "你好",
+        ["ni", "hao"],
+        332_885,
+    )]);
     let engine = Engine::with_dictionary(dictionary);
     for input in ["nh", "nhao"] {
         let mut session = engine.new_session().expect("session should create");
@@ -2056,9 +2101,9 @@ fn abbreviation_inputs_recall_and_commit_hello() {
 #[test]
 fn complete_pinyin_sentence_outranks_colliding_abbreviation() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("输入", "shuru", 10_000),
-        DictionaryEntry::new("法", "fa", 10_000),
-        DictionaryEntry::new("输入方案", "shurufangan", 1_000_000),
+        DictionaryEntry::from_syllables("输入", ["shu", "ru"], 10_000),
+        DictionaryEntry::from_syllables("法", ["fa"], 10_000),
+        DictionaryEntry::from_literal_code("输入方案", "shurufangan", 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
@@ -2078,8 +2123,10 @@ fn complete_pinyin_sentence_outranks_colliding_abbreviation() {
 
 #[test]
 fn retroflex_digraph_abbreviations_recall_city() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::new(
-        "城市", "chengshi", 100,
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "城市",
+        ["cheng", "shi"],
+        100,
     )]));
     for input in ["chsh", "ch'sh"] {
         let mut session = engine.new_session().expect("session should create");
@@ -2097,11 +2144,15 @@ fn retroflex_digraph_abbreviations_recall_city() {
 #[test]
 fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天吃什么", "jintianchishenme", 500_000),
-        DictionaryEntry::new("当年也是", "dangnianyeshi", 300_000),
-        DictionaryEntry::new("电脑艺术", "diannaoyishu", 400_000),
-        DictionaryEntry::new("精确候选", "nhao", 1_000),
-        DictionaryEntry::new("你好", "nihao", 1_000),
+        DictionaryEntry::from_syllables(
+            "今天吃什么",
+            ["jin", "tian", "chi", "shen", "me"],
+            500_000,
+        ),
+        DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 300_000),
+        DictionaryEntry::from_syllables("电脑艺术", ["dian", "nao", "yi", "shu"], 400_000),
+        DictionaryEntry::from_literal_code("精确候选", "nhao", 1_000),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
 
@@ -2151,13 +2202,19 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
 #[test]
 fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("我去", "woqu", 10),
-        DictionaryEntry::new(
+        DictionaryEntry::from_syllables("我去", ["wo", "qu"], 10),
+        DictionaryEntry::from_syllables(
             "我却用它来寻找光明",
-            "woqueyongtalaixunzhaoguangming",
+            [
+                "wo", "que", "yong", "ta", "lai", "xun", "zhao", "guang", "ming",
+            ],
             1_000_000,
         ),
-        DictionaryEntry::new("我去上班了", "woqushangbanle", 1_000_000),
+        DictionaryEntry::from_syllables(
+            "我去上班了",
+            ["wo", "qu", "shang", "ban", "le"],
+            1_000_000,
+        ),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -2189,10 +2246,14 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
 #[test]
 fn one_letter_input_only_displays_single_character_candidates() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("我", "wo", 10),
-        DictionaryEntry::new("我们", "women", 100_000),
-        DictionaryEntry::new("哇", "wa", 20),
-        DictionaryEntry::new("哇的一声哭出来", "wadeyishengkuchulai", 1_000_000),
+        DictionaryEntry::from_syllables("我", ["wo"], 10),
+        DictionaryEntry::from_syllables("我们", ["wo", "men"], 100_000),
+        DictionaryEntry::from_syllables("哇", ["wa"], 20),
+        DictionaryEntry::from_syllables(
+            "哇的一声哭出来",
+            ["wa", "de", "yi", "sheng", "ku", "chu", "lai"],
+            1_000_000,
+        ),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -2208,14 +2269,14 @@ fn one_letter_input_only_displays_single_character_candidates() {
 #[test]
 fn runtime_prefers_semantic_sentence_path_with_weak_dictionary_weights() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("今天", "jintian", 6_600),
-        DictionaryEntry::new("今天是", "jintianshi", 1_306),
-        DictionaryEntry::new("是", "shi", 8_440),
-        DictionaryEntry::new("你", "ni", 6_968),
-        DictionaryEntry::new("你的", "nide", 1_400),
-        DictionaryEntry::new("的", "de", 8_888),
-        DictionaryEntry::new("进", "jin", 7_347),
-        DictionaryEntry::new("天", "tian", 7_542),
+        DictionaryEntry::from_syllables("今天", ["jin", "tian"], 6_600),
+        DictionaryEntry::from_syllables("今天是", ["jin", "tian", "shi"], 1_306),
+        DictionaryEntry::from_syllables("是", ["shi"], 8_440),
+        DictionaryEntry::from_syllables("你", ["ni"], 6_968),
+        DictionaryEntry::from_syllables("你的", ["ni", "de"], 1_400),
+        DictionaryEntry::from_syllables("的", ["de"], 8_888),
+        DictionaryEntry::from_syllables("进", ["jin"], 7_347),
+        DictionaryEntry::from_syllables("天", ["tian"], 7_542),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -2226,8 +2287,8 @@ fn runtime_prefers_semantic_sentence_path_with_weak_dictionary_weights() {
 #[test]
 fn runtime_uses_beam_for_complete_multi_entry_input() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("词", "ci", 10),
-        DictionaryEntry::new("界", "jie", 20),
+        DictionaryEntry::from_syllables("词", ["ci"], 10),
+        DictionaryEntry::from_syllables("界", ["jie"], 20),
     ]);
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
@@ -2295,9 +2356,9 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     }
 
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::new("甲", "a", 100),
-        DictionaryEntry::new("乙", "b", 100),
-        DictionaryEntry::new("丙", "b", 150),
+        DictionaryEntry::from_syllables("甲", ["a"], 100),
+        DictionaryEntry::from_literal_code("乙", "b", 100),
+        DictionaryEntry::from_literal_code("丙", "b", 150),
     ]);
     let mut baseline = Engine::with_dictionary(dictionary.clone())
         .new_session()
@@ -2508,11 +2569,13 @@ impl ContextScoreSnapshot for LateWordPreference {
 #[test]
 fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam() {
     let mut entries = (0..40)
-        .map(|index| DictionaryEntry::new(format!("候选{index}"), "ni", 10_000 - index))
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("候选{index}"), ["ni"], 10_000 - index)
+        })
         .collect::<Vec<_>>();
     entries.extend([
-        DictionaryEntry::new("目标", "ni", 1),
-        DictionaryEntry::new("词", "hao", 9_000),
+        DictionaryEntry::from_syllables("目标", ["ni"], 1),
+        DictionaryEntry::from_syllables("词", ["hao"], 9_000),
     ]);
     let dictionary = MemoryDictionary::new(entries);
     let static_rank = dictionary

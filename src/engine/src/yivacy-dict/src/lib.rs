@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_pinyin::{
     canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, is_pinyin_syllable,
-    split_pinyin_paths, PinyinGraph,
+    split_pinyin_paths, PinyinGraph, SPELLING_ABBREVIATION_PENALTY_Q16,
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -199,7 +199,10 @@ pub struct SpellingCodeMatch {
     pub code: String,
     /// Pronunciation whose syllable path matched the spelling input.
     pub syllables: Vec<String>,
+    /// Number of omitted pinyin letters, retained for callers that need it.
     pub omitted_letters: usize,
+    /// Q16 penalty for the legal abbreviation path used to reach this code.
+    pub match_penalty: i32,
 }
 
 /// One dictionary code reached through a legal input-graph path.
@@ -215,7 +218,7 @@ pub struct PinyinCodeMatch {
     pub syllables: Vec<String>,
     /// Keyboard and spelling corrections used by the input path.
     pub correction_edits: u8,
-    /// Omission and terminal-partial penalties in Q16 units.
+    /// Abbreviation and terminal-prefix completion penalties in Q16 units.
     pub match_penalty: i32,
     /// True when the final typed edge only prefixes the final reading syllable.
     pub is_partial: bool,
@@ -293,7 +296,7 @@ struct CompactPinyinMatch {
 
 #[derive(Default)]
 struct PinyinGraphSearchScratch {
-    pending: BinaryHeap<Reverse<(i32, u8, usize, usize)>>,
+    pending: BinaryHeap<Reverse<(Reverse<i32>, i32, u8, usize, usize)>>,
     best_seen: HashMap<(usize, usize), (i32, u8)>,
     matches: HashMap<(usize, usize, bool), (i32, u8)>,
     graph_edge_offsets: Vec<usize>,
@@ -707,22 +710,25 @@ impl MemoryDictionary {
         let mut pending = BinaryHeap::new();
         pending.push(Reverse((
             Reverse(self.spelling_index[0].max_weight),
+            0i32,
             0usize,
             0usize,
             0usize,
         )));
-        let mut best_seen = HashMap::from([((0usize, 0usize), 0usize)]);
-        let mut matches = HashMap::<usize, usize>::new();
+        let mut best_seen = HashMap::from([((0usize, 0usize), (0i32, 0usize))]);
+        let mut matches = HashMap::<usize, (i32, usize)>::new();
         let mut visited_states = 0usize;
         let mut scheduled_states = 1usize;
 
-        while let Some(Reverse((_, omitted_letters, node_index, input_offset))) = pending.pop() {
+        while let Some(Reverse((_, match_penalty, omitted_letters, node_index, input_offset))) =
+            pending.pop()
+        {
             if is_cancelled(cancellation) {
                 return None;
             }
             if best_seen
                 .get(&(node_index, input_offset))
-                .is_some_and(|best| *best < omitted_letters)
+                .is_some_and(|best| *best < (match_penalty, omitted_letters))
             {
                 continue;
             }
@@ -740,8 +746,10 @@ impl MemoryDictionary {
                     if let Some(reading_index) = self.spelling_index[node_index].reading {
                         matches
                             .entry(reading_index)
-                            .and_modify(|best| *best = (*best).min(omitted_letters))
-                            .or_insert(omitted_letters);
+                            .and_modify(|best| {
+                                *best = (*best).min((match_penalty, omitted_letters))
+                            })
+                            .or_insert((match_penalty, omitted_letters));
                     }
                 }
                 continue;
@@ -752,23 +760,30 @@ impl MemoryDictionary {
                     return None;
                 }
                 let syllable_bytes = child.syllable.as_bytes();
-                let mut queue_match = |consumed: usize| {
+                let mut queue_match = |consumed: usize, is_abbreviation: bool| {
                     let next_offset = syllable_offset + consumed;
                     let next_omitted = omitted_letters
                         .saturating_add(syllable_bytes.len().saturating_sub(consumed));
+                    let next_penalty = match_penalty.saturating_add(if is_abbreviation {
+                        SPELLING_ABBREVIATION_PENALTY_Q16
+                    } else {
+                        0
+                    });
+                    let next_score = (next_penalty, next_omitted);
                     let state_key = (child.node_index, next_offset);
                     if best_seen
                         .get(&state_key)
-                        .is_some_and(|best| *best <= next_omitted)
+                        .is_some_and(|best| *best <= next_score)
                     {
                         return;
                     }
                     if scheduled_states >= max_states {
                         return;
                     }
-                    best_seen.insert(state_key, next_omitted);
+                    best_seen.insert(state_key, next_score);
                     pending.push(Reverse((
                         Reverse(self.spelling_index[child.node_index].max_weight),
+                        next_penalty,
                         next_omitted,
                         child.node_index,
                         next_offset,
@@ -777,11 +792,11 @@ impl MemoryDictionary {
                 };
 
                 if bytes[syllable_offset..].starts_with(syllable_bytes) {
-                    queue_match(syllable_bytes.len());
+                    queue_match(syllable_bytes.len(), false);
                 }
                 for_each_abbreviation_prefix(&child.syllable, |consumed| {
                     if bytes[syllable_offset..].starts_with(&syllable_bytes[..consumed]) {
-                        queue_match(consumed);
+                        queue_match(consumed, true);
                     }
                 });
             }
@@ -789,13 +804,14 @@ impl MemoryDictionary {
 
         let mut ranked: Vec<_> = matches
             .into_iter()
-            .map(|(reading_index, omitted_letters)| {
+            .map(|(reading_index, (match_penalty, omitted_letters))| {
                 let reading = &self.readings[reading_index];
                 (
                     SpellingCodeMatch {
                         code: reading.code.clone(),
                         syllables: reading.syllables.clone(),
                         omitted_letters,
+                        match_penalty,
                     },
                     reading.max_weight,
                 )
@@ -805,6 +821,7 @@ impl MemoryDictionary {
                      (right, right_weight): &(SpellingCodeMatch, i32)| {
             right_weight
                 .cmp(left_weight)
+                .then_with(|| left.match_penalty.cmp(&right.match_penalty))
                 .then_with(|| left.omitted_letters.cmp(&right.omitted_letters))
                 .then_with(|| left.code.cmp(&right.code))
                 .then_with(|| left.syllables.cmp(&right.syllables))
@@ -1063,7 +1080,13 @@ impl MemoryDictionary {
         scratch: &mut PinyinGraphSearchScratch,
     ) -> Option<CachedPinyinStartMatches> {
         scratch.pending.clear();
-        scratch.pending.push(Reverse((0i32, 0u8, start, 0usize)));
+        scratch.pending.push(Reverse((
+            Reverse(self.spelling_index[0].max_weight),
+            0i32,
+            0u8,
+            start,
+            0usize,
+        )));
         scratch.best_seen.clear();
         scratch.best_seen.insert((start, 0usize), (0i32, 0u8));
         let mut scheduled_states = 1usize;
@@ -1071,7 +1094,7 @@ impl MemoryDictionary {
         let mut max_dependency_position = start;
         scratch.matches.clear();
 
-        while let Some(Reverse((penalty, edits, position, node_index))) = scratch.pending.pop() {
+        while let Some(Reverse((_, penalty, edits, position, node_index))) = scratch.pending.pop() {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -1131,6 +1154,7 @@ impl MemoryDictionary {
                             (edge.end, node_index),
                             next_penalty,
                             next_edits,
+                            self.spelling_index[node_index].max_weight,
                             max_states_per_start,
                         );
                         continue;
@@ -1165,6 +1189,7 @@ impl MemoryDictionary {
                     (edge.end, next_node),
                     next_penalty,
                     next_edits,
+                    self.spelling_index[next_node].max_weight,
                     max_states_per_start,
                 );
             }
@@ -1456,12 +1481,13 @@ fn retain_graph_match(
 }
 
 fn schedule_graph_state(
-    pending: &mut BinaryHeap<Reverse<(i32, u8, usize, usize)>>,
+    pending: &mut BinaryHeap<Reverse<(Reverse<i32>, i32, u8, usize, usize)>>,
     best_seen: &mut HashMap<(usize, usize), (i32, u8)>,
     scheduled_states: &mut usize,
     state: (usize, usize),
     match_penalty: i32,
     edits: u8,
+    max_weight: i32,
     max_states: usize,
 ) {
     let score = (match_penalty, edits);
@@ -1477,7 +1503,13 @@ fn schedule_graph_state(
         best_seen.insert(state, score);
         *scheduled_states += 1;
     }
-    pending.push(Reverse((match_penalty, edits, state.0, state.1)));
+    pending.push(Reverse((
+        Reverse(max_weight),
+        match_penalty,
+        edits,
+        state.0,
+        state.1,
+    )));
 }
 
 /// The product ships without default dictionary rows; users load verified YVP

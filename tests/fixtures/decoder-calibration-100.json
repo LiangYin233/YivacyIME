@@ -1,0 +1,602 @@
+[
+  {
+    "id": "calibration-single-character-001",
+    "tag": "calibration-single-character",
+    "code": "chu",
+    "expected": "出"
+  },
+  {
+    "id": "calibration-single-character-002",
+    "tag": "calibration-single-character",
+    "code": "hao",
+    "expected": "颢"
+  },
+  {
+    "id": "calibration-single-character-003",
+    "tag": "calibration-single-character",
+    "code": "ju",
+    "expected": "拘"
+  },
+  {
+    "id": "calibration-single-character-004",
+    "tag": "calibration-single-character",
+    "code": "mi",
+    "expected": "祢"
+  },
+  {
+    "id": "calibration-single-character-005",
+    "tag": "calibration-single-character",
+    "code": "pu",
+    "expected": "葡"
+  },
+  {
+    "id": "calibration-single-character-006",
+    "tag": "calibration-single-character",
+    "code": "luo",
+    "expected": "落"
+  },
+  {
+    "id": "calibration-single-character-007",
+    "tag": "calibration-single-character",
+    "code": "zhang",
+    "expected": "掌"
+  },
+  {
+    "id": "calibration-single-character-008",
+    "tag": "calibration-single-character",
+    "code": "zheng",
+    "expected": "正"
+  },
+  {
+    "id": "calibration-single-character-009",
+    "tag": "calibration-single-character",
+    "code": "man",
+    "expected": "瞒"
+  },
+  {
+    "id": "calibration-single-character-010",
+    "tag": "calibration-single-character",
+    "code": "juan",
+    "expected": "隽"
+  },
+  {
+    "id": "calibration-single-character-011",
+    "tag": "calibration-single-character",
+    "code": "quan",
+    "expected": "权"
+  },
+  {
+    "id": "calibration-single-character-012",
+    "tag": "calibration-single-character",
+    "code": "sai",
+    "expected": "鳃"
+  },
+  {
+    "id": "calibration-single-character-013",
+    "tag": "calibration-single-character",
+    "code": "lun",
+    "expected": "轮"
+  },
+  {
+    "id": "calibration-single-character-014",
+    "tag": "calibration-single-character",
+    "code": "wa",
+    "expected": "瓦"
+  },
+  {
+    "id": "calibration-single-character-015",
+    "tag": "calibration-single-character",
+    "code": "pian",
+    "expected": "篇"
+  },
+  {
+    "id": "calibration-single-character-016",
+    "tag": "calibration-single-character",
+    "code": "ao",
+    "expected": "傲"
+  },
+  {
+    "id": "calibration-single-character-017",
+    "tag": "calibration-single-character",
+    "code": "bin",
+    "expected": "宾"
+  },
+  {
+    "id": "calibration-single-character-018",
+    "tag": "calibration-single-character",
+    "code": "mu",
+    "expected": "募"
+  },
+  {
+    "id": "calibration-single-character-019",
+    "tag": "calibration-single-character",
+    "code": "huang",
+    "expected": "荒"
+  },
+  {
+    "id": "calibration-single-character-020",
+    "tag": "calibration-single-character",
+    "code": "ying",
+    "expected": "赢"
+  },
+  {
+    "id": "calibration-full-pinyin-101",
+    "tag": "calibration-full-pinyin",
+    "code": "jiemei",
+    "expected": "姐妹"
+  },
+  {
+    "id": "calibration-full-pinyin-102",
+    "tag": "calibration-full-pinyin",
+    "code": "dazhan",
+    "expected": "大战"
+  },
+  {
+    "id": "calibration-full-pinyin-103",
+    "tag": "calibration-full-pinyin",
+    "code": "dajiang",
+    "expected": "大奖"
+  },
+  {
+    "id": "calibration-full-pinyin-104",
+    "tag": "calibration-full-pinyin",
+    "code": "shengfen",
+    "expected": "省份"
+  },
+  {
+    "id": "calibration-full-pinyin-105",
+    "tag": "calibration-full-pinyin",
+    "code": "chufei",
+    "expected": "除非"
+  },
+  {
+    "id": "calibration-full-pinyin-106",
+    "tag": "calibration-full-pinyin",
+    "code": "dasha",
+    "expected": "大厦"
+  },
+  {
+    "id": "calibration-full-pinyin-107",
+    "tag": "calibration-full-pinyin",
+    "code": "fadong",
+    "expected": "发动"
+  },
+  {
+    "id": "calibration-full-pinyin-108",
+    "tag": "calibration-full-pinyin",
+    "code": "zhipiao",
+    "expected": "支票"
+  },
+  {
+    "id": "calibration-full-pinyin-109",
+    "tag": "calibration-full-pinyin",
+    "code": "mucai",
+    "expected": "木材"
+  },
+  {
+    "id": "calibration-full-pinyin-110",
+    "tag": "calibration-full-pinyin",
+    "code": "waixiao",
+    "expected": "外销"
+  },
+  {
+    "id": "calibration-full-pinyin-111",
+    "tag": "calibration-full-pinyin",
+    "code": "shufajia",
+    "expected": "书法家"
+  },
+  {
+    "id": "calibration-full-pinyin-112",
+    "tag": "calibration-full-pinyin",
+    "code": "quanguocheng",
+    "expected": "全过程"
+  },
+  {
+    "id": "calibration-full-pinyin-113",
+    "tag": "calibration-full-pinyin",
+    "code": "jiefangqian",
+    "expected": "解放前"
+  },
+  {
+    "id": "calibration-full-pinyin-114",
+    "tag": "calibration-full-pinyin",
+    "code": "shizhengting",
+    "expected": "市政厅"
+  },
+  {
+    "id": "calibration-full-pinyin-115",
+    "tag": "calibration-full-pinyin",
+    "code": "xiangdangran",
+    "expected": "想当然"
+  },
+  {
+    "id": "calibration-full-pinyin-116",
+    "tag": "calibration-full-pinyin",
+    "code": "zuigaoji",
+    "expected": "最高级"
+  },
+  {
+    "id": "calibration-full-pinyin-117",
+    "tag": "calibration-full-pinyin",
+    "code": "tizuiyang",
+    "expected": "替罪羊"
+  },
+  {
+    "id": "calibration-full-pinyin-118",
+    "tag": "calibration-full-pinyin",
+    "code": "sanjiaoxing",
+    "expected": "三角形"
+  },
+  {
+    "id": "calibration-full-pinyin-119",
+    "tag": "calibration-full-pinyin",
+    "code": "liqianna",
+    "expected": "李千娜"
+  },
+  {
+    "id": "calibration-full-pinyin-120",
+    "tag": "calibration-full-pinyin",
+    "code": "madanna",
+    "expected": "玛丹娜"
+  },
+  {
+    "id": "calibration-full-pinyin-121",
+    "tag": "calibration-full-pinyin",
+    "code": "shuoshidaofei",
+    "expected": "说是道非"
+  },
+  {
+    "id": "calibration-full-pinyin-122",
+    "tag": "calibration-full-pinyin",
+    "code": "daobangzhushi",
+    "expected": "道傍筑室"
+  },
+  {
+    "id": "calibration-full-pinyin-123",
+    "tag": "calibration-full-pinyin",
+    "code": "quhuoqiushen",
+    "expected": "屈蠖求伸"
+  },
+  {
+    "id": "calibration-full-pinyin-124",
+    "tag": "calibration-full-pinyin",
+    "code": "shiwuzailai",
+    "expected": "时无再来"
+  },
+  {
+    "id": "calibration-full-pinyin-125",
+    "tag": "calibration-full-pinyin",
+    "code": "pingtingena",
+    "expected": "娉婷婀娜"
+  },
+  {
+    "id": "calibration-full-pinyin-126",
+    "tag": "calibration-full-pinyin",
+    "code": "fanchunxiangji",
+    "expected": "反唇相讥"
+  },
+  {
+    "id": "calibration-full-pinyin-127",
+    "tag": "calibration-full-pinyin",
+    "code": "molongjuanqie",
+    "expected": "磨砻镌切"
+  },
+  {
+    "id": "calibration-full-pinyin-128",
+    "tag": "calibration-full-pinyin",
+    "code": "zhuyingsuibo",
+    "expected": "逐影随波"
+  },
+  {
+    "id": "calibration-full-pinyin-129",
+    "tag": "calibration-full-pinyin",
+    "code": "qiuxingxialing",
+    "expected": "秋行夏令"
+  },
+  {
+    "id": "calibration-full-pinyin-130",
+    "tag": "calibration-full-pinyin",
+    "code": "shenjihuwen",
+    "expected": "身寄虎吻"
+  },
+  {
+    "id": "calibration-pure-initials-201",
+    "tag": "calibration-pure-initials",
+    "code": "yz",
+    "expected": "一只"
+  },
+  {
+    "id": "calibration-pure-initials-202",
+    "tag": "calibration-pure-initials",
+    "code": "hj",
+    "expected": "缓解"
+  },
+  {
+    "id": "calibration-pure-initials-203",
+    "tag": "calibration-pure-initials",
+    "code": "zj",
+    "expected": "逐渐"
+  },
+  {
+    "id": "calibration-pure-initials-204",
+    "tag": "calibration-pure-initials",
+    "code": "gs",
+    "expected": "该市"
+  },
+  {
+    "id": "calibration-pure-initials-205",
+    "tag": "calibration-pure-initials",
+    "code": "wz",
+    "expected": "为止"
+  },
+  {
+    "id": "calibration-pure-initials-206",
+    "tag": "calibration-pure-initials",
+    "code": "qsy",
+    "expected": "企事业"
+  },
+  {
+    "id": "calibration-pure-initials-207",
+    "tag": "calibration-pure-initials",
+    "code": "grl",
+    "expected": "古人类"
+  },
+  {
+    "id": "calibration-pure-initials-208",
+    "tag": "calibration-pure-initials",
+    "code": "xyj",
+    "expected": "洗衣机"
+  },
+  {
+    "id": "calibration-pure-initials-209",
+    "tag": "calibration-pure-initials",
+    "code": "hhr",
+    "expected": "合伙人"
+  },
+  {
+    "id": "calibration-pure-initials-210",
+    "tag": "calibration-pure-initials",
+    "code": "czb",
+    "expected": "财政部"
+  },
+  {
+    "id": "calibration-pure-initials-211",
+    "tag": "calibration-pure-initials",
+    "code": "wrms",
+    "expected": "文人墨士"
+  },
+  {
+    "id": "calibration-pure-initials-212",
+    "tag": "calibration-pure-initials",
+    "code": "shcq",
+    "expected": "三魂出窍"
+  },
+  {
+    "id": "calibration-pure-initials-213",
+    "tag": "calibration-pure-initials",
+    "code": "wflm",
+    "expected": "五福临门"
+  },
+  {
+    "id": "calibration-pure-initials-214",
+    "tag": "calibration-pure-initials",
+    "code": "mxzd",
+    "expected": "明修栈道"
+  },
+  {
+    "id": "calibration-pure-initials-215",
+    "tag": "calibration-pure-initials",
+    "code": "xzxm",
+    "expected": "凶终隙末"
+  },
+  {
+    "id": "calibration-mixed-head-full-301",
+    "tag": "calibration-mixed-head-full",
+    "code": "xiand",
+    "expected": "现代"
+  },
+  {
+    "id": "calibration-mixed-head-full-302",
+    "tag": "calibration-mixed-head-full",
+    "code": "yid",
+    "expected": "一带"
+  },
+  {
+    "id": "calibration-mixed-head-full-303",
+    "tag": "calibration-mixed-head-full",
+    "code": "daos",
+    "expected": "导师"
+  },
+  {
+    "id": "calibration-mixed-head-full-304",
+    "tag": "calibration-mixed-head-full",
+    "code": "xiet",
+    "expected": "协调"
+  },
+  {
+    "id": "calibration-mixed-head-full-305",
+    "tag": "calibration-mixed-head-full",
+    "code": "tongx",
+    "expected": "通信"
+  },
+  {
+    "id": "calibration-mixed-head-full-306",
+    "tag": "calibration-mixed-head-full",
+    "code": "fuzy",
+    "expected": "副作用"
+  },
+  {
+    "id": "calibration-mixed-head-full-307",
+    "tag": "calibration-mixed-head-full",
+    "code": "beigr",
+    "expected": "被告人"
+  },
+  {
+    "id": "calibration-mixed-head-full-308",
+    "tag": "calibration-mixed-head-full",
+    "code": "engs",
+    "expected": "恩格斯"
+  },
+  {
+    "id": "calibration-mixed-head-full-309",
+    "tag": "calibration-mixed-head-full",
+    "code": "ducx",
+    "expected": "独创性"
+  },
+  {
+    "id": "calibration-mixed-head-full-310",
+    "tag": "calibration-mixed-head-full",
+    "code": "jumq",
+    "expected": "居民区"
+  },
+  {
+    "id": "calibration-mixed-head-full-311",
+    "tag": "calibration-mixed-head-full",
+    "code": "niuzgk",
+    "expected": "扭转干坤"
+  },
+  {
+    "id": "calibration-mixed-head-full-312",
+    "tag": "calibration-mixed-head-full",
+    "code": "yingrze",
+    "expected": "郢人斫垩"
+  },
+  {
+    "id": "calibration-mixed-head-full-313",
+    "tag": "calibration-mixed-head-full",
+    "code": "huoltt",
+    "expected": "祸乱滔天"
+  },
+  {
+    "id": "calibration-mixed-head-full-314",
+    "tag": "calibration-mixed-head-full",
+    "code": "shuanglzb",
+    "expected": "霜露之病"
+  },
+  {
+    "id": "calibration-mixed-head-full-315",
+    "tag": "calibration-mixed-head-full",
+    "code": "angzqc",
+    "expected": "昂藏七尺"
+  },
+  {
+    "id": "calibration-mixed-second-full-401",
+    "tag": "calibration-mixed-second-full",
+    "code": "jhun",
+    "expected": "结婚"
+  },
+  {
+    "id": "calibration-mixed-second-full-402",
+    "tag": "calibration-mixed-second-full",
+    "code": "ylei",
+    "expected": "鱼类"
+  },
+  {
+    "id": "calibration-mixed-second-full-403",
+    "tag": "calibration-mixed-second-full",
+    "code": "zliu",
+    "expected": "主流"
+  },
+  {
+    "id": "calibration-mixed-second-full-404",
+    "tag": "calibration-mixed-second-full",
+    "code": "zlan",
+    "expected": "展览"
+  },
+  {
+    "id": "calibration-mixed-second-full-405",
+    "tag": "calibration-mixed-second-full",
+    "code": "ycun",
+    "expected": "英寸"
+  },
+  {
+    "id": "calibration-mixed-second-full-406",
+    "tag": "calibration-mixed-second-full",
+    "code": "mcaif",
+    "expected": "迷彩服"
+  },
+  {
+    "id": "calibration-mixed-second-full-407",
+    "tag": "calibration-mixed-second-full",
+    "code": "zbangf",
+    "expected": "朱邦复"
+  },
+  {
+    "id": "calibration-mixed-second-full-408",
+    "tag": "calibration-mixed-second-full",
+    "code": "htug",
+    "expected": "黄土岗"
+  },
+  {
+    "id": "calibration-mixed-second-full-409",
+    "tag": "calibration-mixed-second-full",
+    "code": "sbann",
+    "expected": "上半年"
+  },
+  {
+    "id": "calibration-mixed-second-full-410",
+    "tag": "calibration-mixed-second-full",
+    "code": "smoh",
+    "expected": "沙漠化"
+  },
+  {
+    "id": "calibration-mixed-second-full-411",
+    "tag": "calibration-mixed-second-full",
+    "code": "gxiaosd",
+    "expected": "顾小失大"
+  },
+  {
+    "id": "calibration-mixed-second-full-412",
+    "tag": "calibration-mixed-second-full",
+    "code": "fliudd",
+    "expected": "风流跌宕"
+  },
+  {
+    "id": "calibration-mixed-second-full-413",
+    "tag": "calibration-mixed-second-full",
+    "code": "cguanglq",
+    "expected": "重光累洽"
+  },
+  {
+    "id": "calibration-mixed-second-full-414",
+    "tag": "calibration-mixed-second-full",
+    "code": "wyinsf",
+    "expected": "物殷俗阜"
+  },
+  {
+    "id": "calibration-mixed-second-full-415",
+    "tag": "calibration-mixed-second-full",
+    "code": "qcaizy",
+    "expected": "轻财重义"
+  },
+  {
+    "id": "calibration-mixed-boundaries-full-501",
+    "tag": "calibration-mixed-boundaries-full",
+    "code": "baossheng",
+    "expected": "保送生"
+  },
+  {
+    "id": "calibration-mixed-boundaries-full-502",
+    "tag": "calibration-mixed-boundaries-full",
+    "code": "wujyan",
+    "expected": "无机盐"
+  },
+  {
+    "id": "calibration-mixed-boundaries-full-503",
+    "tag": "calibration-mixed-boundaries-full",
+    "code": "qianxnian",
+    "expected": "前些年"
+  },
+  {
+    "id": "calibration-mixed-boundaries-full-504",
+    "tag": "calibration-mixed-boundaries-full",
+    "code": "ezczheng",
+    "expected": "恶直丑正"
+  },
+  {
+    "id": "calibration-mixed-boundaries-full-505",
+    "tag": "calibration-mixed-boundaries-full",
+    "code": "qiangypyu",
+    "expected": "枪烟砲雨"
+  }
+]

@@ -1898,6 +1898,7 @@ fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("高分词", ["shu", "fu"], 100_000),
         DictionaryEntry::from_syllables("低分词", ["shu", "fu"], 1),
+        DictionaryEntry::from_syllables("前导语境", ["shu"], 90_000),
         DictionaryEntry::from_syllables("书", ["shu"], 30_000),
         DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]))

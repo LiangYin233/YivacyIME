@@ -1,7 +1,7 @@
 use super::{decode_jsonl_entries, DictionaryEntry, MemoryDictionary};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
-use yivacy_pinyin::PinyinGraph;
+use yivacy_pinyin::{PinyinGraph, SPELLING_ABBREVIATION_PENALTY_Q16};
 use yivacy_types::ErrorCode;
 
 fn legacy_retain_graph_match(
@@ -257,6 +257,108 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
     assert!(retroflex_initials
         .iter()
         .any(|matched| matched.code == "chengshi"));
+}
+
+#[test]
+fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("今天吃什么", ["jin", "tian", "chi", "shen", "me"], 10),
+        DictionaryEntry::from_syllables("智", ["zhi"], 20),
+        DictionaryEntry::from_syllables("庄", ["zhuang"], 15),
+        DictionaryEntry::from_syllables("智慧", ["zhi", "hui"], 30),
+    ]);
+
+    let mixed = dictionary
+        .codes_matching_spelling("jtchishenme", 4_096, 64)
+        .into_iter()
+        .find(|matched| matched.code == "jintianchishenme")
+        .expect("mixed full and abbreviated spelling should match");
+    assert_eq!(mixed.omitted_letters, 5);
+    assert_eq!(mixed.match_penalty, 2 * SPELLING_ABBREVIATION_PENALTY_Q16);
+
+    let graph = PinyinGraph::new("jtchishenme", 0);
+    let graph_match = dictionary
+        .codes_matching_pinyin_graph(&graph, 0, 512, 64)
+        .into_iter()
+        .find(|matched| matched.code == mixed.code && matched.start == 0)
+        .expect("the graph should reach the same reading");
+    assert_eq!(graph_match.match_penalty, mixed.match_penalty);
+
+    let short = dictionary
+        .codes_matching_spelling("z", 4_096, 64)
+        .into_iter()
+        .filter(|matched| matched.code == "zhi" || matched.code == "zhuang")
+        .collect::<Vec<_>>();
+    assert_eq!(short.len(), 2);
+    assert!(short
+        .iter()
+        .all(|matched| { matched.match_penalty == SPELLING_ABBREVIATION_PENALTY_Q16 }));
+
+    let retroflex = dictionary
+        .codes_matching_spelling("zhh", 4_096, 64)
+        .into_iter()
+        .find(|matched| matched.code == "zhihui")
+        .expect("zh and h should remain valid abbreviated initials");
+    assert_eq!(retroflex.omitted_letters, 3);
+    assert_eq!(
+        retroflex.match_penalty,
+        2 * SPELLING_ABBREVIATION_PENALTY_Q16
+    );
+}
+
+#[test]
+fn high_weight_deep_spelling_survives_the_bounded_initial_search() {
+    let initials_j = [
+        "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu", "ju", "juan",
+        "jue", "jun",
+    ];
+    let initials_n = [
+        "na", "nai", "nan", "nang", "nao", "ne", "nei", "nen", "neng", "ni", "nian", "niang",
+        "niao", "nie", "nin", "ning", "niu", "nong", "nou", "nu",
+    ];
+    let initials_h = [
+        "ha", "hai", "han", "hang", "hao", "he", "hei", "hen", "heng", "hng", "hong", "hou", "hu",
+        "hua", "huai", "huan", "huang", "hui", "hun", "huo",
+    ];
+    let mut entries = Vec::with_capacity(14 * 20 * 20);
+    for (j_index, j) in initials_j.iter().enumerate() {
+        for (n_index, n) in initials_n.iter().enumerate() {
+            for (h_index, h) in initials_h.iter().enumerate() {
+                let is_target = (*j, *n, *h) == ("ji", "na", "ha");
+                let weight = if is_target { 1_000_000 } else { 100 };
+                entries.push(DictionaryEntry::from_syllables(
+                    format!("候选{j_index}-{n_index}-{h_index}"),
+                    [*j, *n, *h, "shi"],
+                    weight,
+                ));
+            }
+        }
+    }
+    let dictionary = MemoryDictionary::new(entries);
+    assert_eq!(dictionary.candidate_count(), 14 * 20 * 20);
+
+    let spelling_matches = dictionary.codes_matching_spelling("jnhs", 4_096, 10_000);
+    let target = spelling_matches
+        .iter()
+        .find(|matched| matched.code == "jinahashi")
+        .expect("the highest-weight full spelling path should survive the state budget");
+    assert_eq!(spelling_matches[0].code, target.code);
+    assert_eq!(target.syllables, ["ji", "na", "ha", "shi"]);
+    assert_eq!(target.match_penalty, 4 * SPELLING_ABBREVIATION_PENALTY_Q16);
+
+    let graph = PinyinGraph::new("jnhs", 0);
+    let graph_matches = dictionary.codes_matching_pinyin_graph(&graph, 0, 4_096, 10_000);
+    let graph_target = graph_matches
+        .iter()
+        .find(|matched| {
+            matched.start == 0
+                && matched.end == graph.input_len()
+                && matched.code == target.code
+                && !matched.is_partial
+        })
+        .expect("the complete graph path should also survive the state budget");
+    assert_eq!(graph_target.syllables, target.syllables);
+    assert_eq!(graph_target.match_penalty, target.match_penalty);
 }
 
 #[test]

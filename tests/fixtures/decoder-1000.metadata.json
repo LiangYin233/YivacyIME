@@ -1,0 +1,64 @@
+{
+  "dataset": "Yivacy decoder 1000-query evaluation",
+  "seed": "yivacy-decoder-1000-v1",
+  "source": {
+    "kind": "local packaged YVP lexicon plus the repository-authored 50 sentence fixture and five supplied user examples",
+    "pack_file": "yivacyime-baseline.yvp",
+    "pack_sha256": "90a899a52b36e2f93fd45db5a104feb9017b2441805bb05f3d2b6cd1d3b800cf",
+    "dictionary_rows": 846656,
+    "selection_frame": "per text length, keep the 5000 highest-weight unique (text, pronunciation) rows, then sort by SHA-256 of seed and stratum identity",
+    "eligibility": "1-4 Han characters, one non-empty authoritative syllable per character, and one distinct expected text and input code per generated query"
+  },
+  "selection": {
+    "lexical_strata": {
+      "single-character-full": 100,
+      "full-pinyin-word": 245,
+      "pure-initials": 200,
+      "mixed-head-full": 150,
+      "mixed-second-full": 150,
+      "mixed-boundaries-full": 100
+    },
+    "sentence_count": 50,
+    "user_example_count": 5,
+    "calibration_strata": {
+      "calibration-single-character": 20,
+      "calibration-full-pinyin": 30,
+      "calibration-pure-initials": 15,
+      "calibration-mixed-head-full": 15,
+      "calibration-mixed-second-full": 15,
+      "calibration-mixed-boundaries-full": 5
+    },
+    "weight_frame_size_per_length": 5000
+  },
+  "interpretation": "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. The authored sentence and user-example strata must be reported separately. User targets are expected values only and are never added to the dictionary or filtered from evaluation.",
+  "test": {
+    "path": "tests/fixtures/decoder-1000.json",
+    "count": 1000,
+    "sha256": "dff3a132b5b9e55e85840a0429d3aac3e40edf759585394c9560d0e200fc47a5",
+    "tag_counts": {
+      "authored-sentence": 50,
+      "full-pinyin-word": 245,
+      "mixed-boundaries-full": 100,
+      "mixed-head-full": 150,
+      "mixed-second-full": 150,
+      "pure-initials": 200,
+      "single-character-full": 100,
+      "user-example": 5
+    }
+  },
+  "calibration": {
+    "path": "tests/fixtures/decoder-calibration-100.json",
+    "count": 100,
+    "sha256": "388cab1775cb9f0086d0c543417fa8f1cff2ea775e183cfebf0c590fd7ad0f02",
+    "disjoint_expected_texts_from_test": true,
+    "disjoint_input_codes_from_test": true,
+    "tag_counts": {
+      "calibration-full-pinyin": 30,
+      "calibration-mixed-boundaries-full": 5,
+      "calibration-mixed-head-full": 15,
+      "calibration-mixed-second-full": 15,
+      "calibration-pure-initials": 15,
+      "calibration-single-character": 20
+    }
+  }
+}

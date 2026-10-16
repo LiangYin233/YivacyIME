@@ -10,6 +10,8 @@ use yivacy_rules::{
     ENGINE_RULES,
 };
 
+pub use yivacy_rules::decoder::SPELLING_ABBREVIATION_PENALTY_Q16;
+
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = ENGINE_RULES.pinyin.max_syllable_length;
 
@@ -30,7 +32,7 @@ pub struct PinyinGraphEdge {
     pub syllable: Option<String>,
     /// Number of spelling corrections used to produce this syllable.
     pub correction_edits: u8,
-    /// Omitted abbreviation letters and terminal-partial surcharge in Q16 units.
+    /// Fixed abbreviation cost or terminal-prefix completion cost in Q16 units.
     pub match_penalty: i32,
     /// True only for a strict syllable prefix at the end of the input.
     pub is_partial: bool,
@@ -45,7 +47,7 @@ pub struct PinyinGraphMatch {
     pub end: usize,
     /// Number of spelling corrections used by the match.
     pub correction_edits: u8,
-    /// Omitted abbreviation letters and terminal-partial surcharge in Q16 units.
+    /// Fixed abbreviation cost or terminal-prefix completion cost in Q16 units.
     pub match_penalty: i32,
     /// True when the final reading syllable was matched by a strict prefix.
     pub is_partial: bool,
@@ -353,8 +355,7 @@ fn build_graph_edges_for_start(
                         end,
                         syllable: Some(target.clone()),
                         correction_edits,
-                        match_penalty: (target.len().saturating_sub(variant.len()) as i32)
-                            .saturating_mul(SPELLING_OMISSION_PENALTY_Q16),
+                        match_penalty: SPELLING_ABBREVIATION_PENALTY_Q16,
                         is_partial: false,
                     });
                 }

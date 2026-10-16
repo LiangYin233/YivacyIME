@@ -160,19 +160,19 @@ fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
         type_code(&mut session, "shufu");
         let candidates = &session.snapshot().candidates;
         assert!(candidates.len() <= 64);
+        let sentence_count = candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
+            .count();
+        let word_count = candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Word)
+            .count();
+        assert!(sentence_count <= quotas.sentences);
         assert!(
-            candidates
-                .iter()
-                .filter(|candidate| candidate.kind == CandidateKind::Sentence)
-                .count()
-                <= quotas.sentences
-        );
-        assert!(
-            candidates
-                .iter()
-                .filter(|candidate| candidate.kind == CandidateKind::Word)
-                .count()
-                == quotas.words
+            (quotas.words..=quotas.words + quotas.sentences.saturating_sub(sentence_count))
+                .contains(&word_count),
+            "only short combinations may use empty sentence quota slots for {preference:?}"
         );
         assert!(
             candidates
@@ -188,7 +188,7 @@ fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
 fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("高分词", ["shu", "fu"], 100_000),
-        DictionaryEntry::from_syllables("低分词", ["shu", "fu"], 1),
+        DictionaryEntry::from_syllables("前导语境", ["shu"], 90_000),
         DictionaryEntry::from_syllables("书", ["shu"], 30_000),
         DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]);
@@ -1233,6 +1233,7 @@ fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
             candidate.kind == CandidateKind::Word
                 && candidate.code == "shufu"
                 && candidate.consumed_code_len == 5
+                && candidate.text != "书服"
         })
         .collect();
     assert_eq!(direct_matches.len(), 32);
@@ -1246,7 +1247,7 @@ fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
     );
     assert!(candidates
         .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Sentence && candidate.text == "书服"));
+        .any(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "书服"));
 
     let selected = direct_matches[31];
     let selected_id = selected.id;
@@ -1313,6 +1314,114 @@ fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
     assert!(candidates
         .iter()
         .any(|candidate| candidate.kind == CandidateKind::Word));
+}
+
+#[test]
+fn short_word_combinations_use_word_rows_and_keep_their_learning_path() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 10_000),
+        DictionaryEntry::from_syllables("尼", ["ni"], 9_000),
+        DictionaryEntry::from_syllables("好", ["hao"], 10_000),
+        DictionaryEntry::from_syllables("号", ["hao"], 9_000),
+    ]);
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(dictionary)
+        .with_max_correction_edits(0)
+        .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "nihao");
+
+    let combinations = session
+        .snapshot()
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.kind == CandidateKind::Word && candidate.consumed_code_len == 5
+        })
+        .collect::<Vec<_>>();
+    assert!(combinations.len() > yivacy_model::MAX_SENTENCE_CANDIDATES);
+    let selected = combinations[3];
+    assert_eq!(selected.text.chars().count(), 2);
+    let selected_id = selected.id;
+    let selected_text = selected.text.clone();
+    let committed = session
+        .commit_candidate(selected_id)
+        .expect("a short combination past the sentence cap should be selectable");
+    assert_eq!(
+        committed
+            .committed
+            .expect("the full-span word should commit")
+            .text,
+        selected_text
+    );
+    let events = sink.0.lock().expect("sink should lock");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].token_path.len(), 2);
+    assert_eq!(
+        events[0]
+            .token_path
+            .iter()
+            .map(|token| token.code.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ni", "hao"]
+    );
+}
+
+#[test]
+fn high_scoring_short_combinations_compete_with_partial_word_rows() {
+    let mut entries = (0..32)
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("偏低候选{index}"), ["ni"], 32 - index)
+        })
+        .collect::<Vec<_>>();
+    entries.extend(
+        ["甲", "丙", "戊", "庚", "壬", "子"]
+            .map(|text| DictionaryEntry::from_syllables(text, ["ni"], 100_000)),
+    );
+    entries.extend(
+        ["乙", "丁", "己", "辛", "癸", "丑"]
+            .map(|text| DictionaryEntry::from_syllables(text, ["hao"], 100_000)),
+    );
+    let engine =
+        Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "nihao");
+
+    let candidates = &session.snapshot().candidates;
+    let short_combinations = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.kind == CandidateKind::Word
+                && candidate.code == "nihao"
+                && candidate.consumed_code_len == 5
+                && candidate.text.chars().count() == 2
+        })
+        .collect::<Vec<_>>();
+    let partial_words = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.kind == CandidateKind::Word
+                && candidate.code == "ni"
+                && candidate.consumed_code_len < 5
+        })
+        .count();
+
+    assert!(
+        short_combinations.len() >= 6,
+        "all six high-scoring short combinations should survive"
+    );
+    assert!(
+        partial_words < 32,
+        "short combinations should displace lower-scoring partial words"
+    );
+    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.kind == CandidateKind::Word)
+            .count()
+            <= CandidatePreference::Balanced.quotas().words + yivacy_model::MAX_SENTENCE_CANDIDATES
+    );
 }
 
 #[test]
@@ -1817,7 +1926,7 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
 }
 
 #[test]
-fn reordered_sentence_candidate_keeps_its_decoded_learning_path() {
+fn reordered_short_word_candidate_keeps_its_decoded_learning_path() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 100),
@@ -1832,8 +1941,8 @@ fn reordered_sentence_candidate_keeps_its_decoded_learning_path() {
     let candidates = &session.snapshot().candidates;
     let decoded_sentence = candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Sentence && candidate.text == "你好")
-        .expect("decoded multi-word sentence should be available");
+        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "你好")
+        .expect("decoded short word combination should be available");
     assert!(decoded_sentence.id > candidates[0].id);
     let selected_id = decoded_sentence.id;
     session
@@ -2172,6 +2281,38 @@ fn abbreviation_inputs_recall_and_commit_hello() {
 }
 
 #[test]
+fn canonical_shorthand_reading_is_available_when_committing() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "你好",
+        ["ni", "hao"],
+        332_885,
+    )]))
+    .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "nh");
+    let candidate_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "你好")
+        .expect("the shorthand candidate should be available")
+        .id;
+
+    session
+        .commit_candidate(candidate_id)
+        .expect("the shorthand candidate should commit");
+    let events = sink.0.lock().expect("sink should lock");
+    assert_eq!(events.len(), 1);
+    let reading = events[0]
+        .token_path
+        .iter()
+        .flat_map(|token| token.reading.iter().map(String::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(reading, vec!["ni", "hao"]);
+}
+
+#[test]
 fn complete_pinyin_sentence_outranks_colliding_abbreviation() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("输入", ["shu", "ru"], 10_000),
@@ -2212,6 +2353,54 @@ fn retroflex_digraph_abbreviations_recall_city() {
             .expect("two-letter retroflex initials should recall the word");
         assert_eq!(candidate.annotation.as_deref(), Some("abbrev"));
     }
+}
+
+#[test]
+fn shorthand_collision_and_literal_prefix_keep_distinct_completion_scores() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_literal_code("働", "xx", 100),
+        DictionaryEntry::from_syllables("学习", ["xue", "xi"], 1_000_000),
+        DictionaryEntry::from_literal_code("精确码", "xyl", 100),
+        DictionaryEntry::from_literal_code("前缀补全", "xylophone", 1_000_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary);
+
+    let mut shorthand = engine.new_session().expect("session should create");
+    type_code(&mut shorthand, "xx");
+    let literal = shorthand
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "働")
+        .expect("the literal-code candidate should be available");
+    let abbreviated = shorthand
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "学习")
+        .expect("the complete shorthand candidate should be available");
+    assert!(has_annotation(abbreviated.annotation.as_deref(), "abbrev"));
+    assert!(
+        abbreviated.score_q16 > literal.score_q16,
+        "a complete shorthand match must keep its own score"
+    );
+
+    let mut prefix = engine.new_session().expect("second session should create");
+    type_code(&mut prefix, "xyl");
+    let exact = prefix
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "精确码")
+        .expect("the complete literal code should be available");
+    let completion = prefix
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "前缀补全")
+        .expect("the literal-code prefix completion should be available");
+    assert_eq!(completion.code, "xylophone");
+    assert!(completion.score_q16 < exact.score_q16);
 }
 
 #[test]
@@ -2313,6 +2502,41 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
                 .iter()
                 .position(|candidate| candidate.text == "我却用它来寻找光明")
                 .unwrap()
+    );
+}
+
+#[test]
+fn single_token_completion_does_not_evict_full_span_direct_words() {
+    let mut entries = (0..32)
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("完整词{index}"), ["ni", "ha"], 10_000 - index)
+        })
+        .collect::<Vec<_>>();
+    entries.push(DictionaryEntry::from_syllables(
+        "你好",
+        ["ni", "hao"],
+        1_000_000,
+    ));
+    let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "niha");
+
+    let candidates = &session.snapshot().candidates;
+    for index in 0..32 {
+        let text = format!("完整词{index}");
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate.kind == CandidateKind::Word
+                    && candidate.text == text
+                    && candidate.code == "niha"
+                    && candidate.consumed_code_len == 4
+            }),
+            "full-span direct word {text} should remain available"
+        );
+    }
+    assert!(
+        !candidates.iter().any(|candidate| candidate.text == "你好"),
+        "the completion must not consume a protected direct-word slot"
     );
 }
 
@@ -2674,7 +2898,7 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
     let mut boosted = engine.new_session().expect("session should create");
     type_code(&mut boosted, "nihao");
     assert!(boosted.snapshot().candidates.iter().any(|candidate| {
-        candidate.text == "目标词" && candidate.kind == CandidateKind::Sentence
+        candidate.text == "目标词" && candidate.kind == CandidateKind::Word
     }));
 }
 

@@ -1009,11 +1009,18 @@ impl Session {
                 if multi_syllable_query {
                     apply_multi_syllable_length_discount(&mut decoded_candidate);
                 }
-                cap_completion_score(
-                    &mut decoded_candidate,
-                    flattened_code_len,
-                    best_complete_score,
-                );
+                if analysis.candidate_match_kind(
+                    &self.dictionary,
+                    &decoded_candidate,
+                    Some(&decoded.token_path),
+                ) == yivacy_model::CandidateMatchKind::PrefixCompletion
+                {
+                    cap_completion_score(
+                        &mut decoded_candidate,
+                        flattened_code_len,
+                        best_complete_score,
+                    );
+                }
                 if let Some(target) = exact_words
                     .iter_mut()
                     .chain(exact_characters.iter_mut())
@@ -1036,7 +1043,6 @@ impl Session {
                         CandidateKind::Word => {
                             exact_words.push(candidate);
                             exact_words.sort_by(candidate_order);
-                            exact_words.truncate(quotas.words);
                         }
                         CandidateKind::Character => {
                             exact_characters.push(candidate);
@@ -1061,9 +1067,13 @@ impl Session {
                     }
                 }
             } else {
-                let key = candidate_path_key(&decoded.candidate);
+                let mut candidate = decoded.candidate;
+                if is_short_word_combination(&candidate, &decoded.token_path) {
+                    candidate.kind = CandidateKind::Word;
+                }
+                let key = candidate_path_key(&candidate);
                 decoded_paths.insert(key, decoded.token_path);
-                sentences.push(decoded.candidate);
+                sentences.push(candidate);
             }
         }
         let Some(abbreviations) = measure_stage!(&mut timings, abbreviation_ns, {
@@ -1083,6 +1093,13 @@ impl Session {
         }) else {
             return Ok(None);
         };
+        for candidate in &abbreviations {
+            let key = candidate_path_key(candidate);
+            let token_path = candidate_learning_path(candidate, &self.dictionary);
+            if !token_path.is_empty() {
+                decoded_paths.entry(key).or_insert(token_path);
+            }
+        }
         sentences.extend(abbreviations);
         let Some(mut prefixes) = measure_stage!(&mut timings, prefix_recall_ns, {
             match cancellation {
@@ -1115,7 +1132,11 @@ impl Session {
                     .score_q16
                     .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
             }
-            cap_completion_score(candidate, flattened_code_len, best_complete_score);
+            if analysis.candidate_match_kind(&self.dictionary, candidate, None)
+                == yivacy_model::CandidateMatchKind::PrefixCompletion
+            {
+                cap_completion_score(candidate, flattened_code_len, best_complete_score);
+            }
         }
         if multi_syllable_query {
             for candidate in sentences.iter_mut() {
@@ -1130,17 +1151,31 @@ impl Session {
         if let Some(best_full_pinyin_score) = sentences
             .iter()
             .filter(|candidate| {
-                candidate.kind == CandidateKind::Sentence
-                    && candidate.code == canonical_code
-                    && !has_annotation(candidate.annotation.as_deref(), "abbrev")
+                candidate.code == canonical_code
+                    && analysis.candidate_match_kind(
+                        &self.dictionary,
+                        candidate,
+                        decoded_paths
+                            .get(&candidate_path_key(candidate))
+                            .map(Vec::as_slice),
+                    ) == yivacy_model::CandidateMatchKind::FullSpelling
             })
             .map(|candidate| candidate.score_q16)
             .max()
         {
             for candidate in &mut sentences {
-                let extends_full_input = candidate.code.len() > canonical_code.len()
-                    && candidate.code.starts_with(&canonical_code);
-                if extends_full_input || has_annotation(candidate.annotation.as_deref(), "abbrev") {
+                let match_kind = analysis.candidate_match_kind(
+                    &self.dictionary,
+                    candidate,
+                    decoded_paths
+                        .get(&candidate_path_key(candidate))
+                        .map(Vec::as_slice),
+                );
+                if matches!(
+                    match_kind,
+                    yivacy_model::CandidateMatchKind::PrefixCompletion
+                        | yivacy_model::CandidateMatchKind::Abbreviation
+                ) {
                     candidate.score_q16 = candidate
                         .score_q16
                         .min(best_full_pinyin_score.saturating_sub(1));
@@ -1224,12 +1259,20 @@ impl Session {
 
         let mut full_span_characters = Vec::new();
         let mut recalled_words = Vec::new();
+        let mut short_combinations = Vec::new();
         sentences.retain(|candidate| {
             if candidate.kind == CandidateKind::Character {
                 full_span_characters.push(candidate.clone());
                 false
             } else if candidate.kind == CandidateKind::Word {
-                recalled_words.push(candidate.clone());
+                if decoded_paths
+                    .get(&candidate_path_key(candidate))
+                    .is_some_and(|path| is_short_word_combination(candidate, path))
+                {
+                    short_combinations.push(candidate.clone());
+                } else {
+                    recalled_words.push(candidate.clone());
+                }
                 false
             } else {
                 true
@@ -1272,12 +1315,54 @@ impl Session {
         };
         words.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
         characters.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
-        words.extend(recalled_words);
-        words.extend(exact_words);
-        for candidate in &mut words {
-            cap_completion_score(candidate, flattened_code_len, best_complete_score);
+        let mut competitive_words = words;
+        competitive_words.extend(recalled_words);
+        competitive_words.extend(short_combinations.iter().cloned());
+        for candidate in &mut competitive_words {
+            let token_path = decoded_paths
+                .get(&candidate_path_key(candidate))
+                .map(Vec::as_slice);
+            if analysis.candidate_match_kind(&self.dictionary, candidate, token_path)
+                == yivacy_model::CandidateMatchKind::PrefixCompletion
+            {
+                cap_completion_score(candidate, flattened_code_len, best_complete_score);
+            }
         }
-        words = merge_candidates(words, &canonical_code, quotas.words);
+        let mut protected_words = Vec::new();
+        for candidate in exact_words {
+            let token_path = decoded_paths
+                .get(&candidate_path_key(&candidate))
+                .map(Vec::as_slice);
+            match analysis.candidate_match_kind(&self.dictionary, &candidate, token_path) {
+                yivacy_model::CandidateMatchKind::FullSpelling
+                | yivacy_model::CandidateMatchKind::Abbreviation => {
+                    protected_words.push(candidate);
+                }
+                yivacy_model::CandidateMatchKind::PrefixCompletion
+                | yivacy_model::CandidateMatchKind::PartialSelection => {
+                    competitive_words.push(candidate);
+                }
+            }
+        }
+        let protected_words = merge_candidates(protected_words, &canonical_code, quotas.words);
+        let borrowed_sentence_slots = if short_combinations.is_empty() {
+            0
+        } else {
+            quotas.sentences.saturating_sub(sentences.len())
+        };
+        let supplemental_word_limit = quotas
+            .words
+            .saturating_sub(protected_words.len())
+            .saturating_add(borrowed_sentence_slots);
+        let competitive_words =
+            merge_candidates(competitive_words, &canonical_code, supplemental_word_limit);
+        let mut words = protected_words;
+        words.extend(competitive_words);
+        words = merge_candidates(
+            words,
+            &canonical_code,
+            quotas.words.saturating_add(borrowed_sentence_slots),
+        );
         characters.extend(exact_characters);
         characters.extend(full_span_characters);
         characters.sort_by(candidate_order);
@@ -1724,6 +1809,10 @@ fn cap_completion_score(
             candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
         }
     }
+}
+
+fn is_short_word_combination(candidate: &Candidate, token_path: &[LearningToken]) -> bool {
+    (2..=4).contains(&candidate.text.chars().count()) && token_path.len() > 1
 }
 
 fn make_snapshot(

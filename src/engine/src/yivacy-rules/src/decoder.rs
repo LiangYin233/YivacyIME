@@ -13,6 +13,7 @@ pub struct DecoderRules {
     pub correction_edit_penalty_q16: i32,
     pub max_abbreviation_codes: usize,
     pub max_spelling_states: usize,
+    pub spelling_abbreviation_penalty_q16: i32,
     pub spelling_omission_penalty_q16: i32,
     pub partial_prefix_penalty_q16: i32,
     pub prefix_completion_penalty_per_letter_q16: i32,
@@ -48,6 +49,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     correction_edit_penalty_q16: 32_768,
     max_abbreviation_codes: 64,
     max_spelling_states: 4_096,
+    spelling_abbreviation_penalty_q16: 1 << 12,
     spelling_omission_penalty_q16: 1 << 12,
     partial_prefix_penalty_q16: 1 << 12,
     prefix_completion_penalty_per_letter_q16: 1 << 8,
@@ -96,7 +98,9 @@ pub const CORRECTION_EDIT_PENALTY_Q16: i32 = DECODER_RULES.correction_edit_penal
 pub const MAX_ABBREVIATION_CODES: usize = DECODER_RULES.max_abbreviation_codes;
 /// Hard limit for spelling-trie states visited by one abbreviation query.
 pub const MAX_SPELLING_STATES: usize = DECODER_RULES.max_spelling_states;
-/// Ranking penalty for each omitted pinyin letter in an abbreviated path.
+/// Fixed ranking penalty for each syllable matched through a legal abbreviation.
+pub const SPELLING_ABBREVIATION_PENALTY_Q16: i32 = DECODER_RULES.spelling_abbreviation_penalty_q16;
+/// Ranking penalty for each missing letter in a strict terminal syllable prefix.
 pub const SPELLING_OMISSION_PENALTY_Q16: i32 = DECODER_RULES.spelling_omission_penalty_q16;
 /// Ranking penalty for a candidate recalled through an unfinished code prefix.
 pub const PARTIAL_PREFIX_PENALTY_Q16: i32 = DECODER_RULES.partial_prefix_penalty_q16;

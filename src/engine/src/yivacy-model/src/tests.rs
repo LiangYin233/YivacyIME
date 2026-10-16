@@ -20,7 +20,8 @@ macro_rules! yivacy_tests {
             retain_relative_scored_entry, rank_relative_scored_entries, rank_edge_entries,
             beam_rank_cache_key,
             relative_rank_is_exact,
-            correction_candidates_from_paths, BeamScoreCache, ContextModel, PartialPath, SharedPathNode,
+            correction_candidates_from_paths, prune_mixed_segment_edges, BeamScoreCache,
+            CandidateMatchKind, ContextModel, PartialPath, SharedPathNode,
             CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_EDGE_ENTRIES,
             MAX_PREFIX_ENTRIES,
         };
@@ -304,15 +305,136 @@ macro_rules! yivacy_tests {
                 .iter()
                 .find(|candidate| candidate.text == "今天吃什么")
                 .expect("mixed spelling should recall the sentence");
-            assert_eq!(mixed_candidate.code, "jtchishenme");
+            assert_eq!(mixed_candidate.code, "jintianchishenme");
             assert_eq!(mixed_candidate.annotation.as_deref(), Some("abbrev"));
+            assert_eq!(
+                mixed_candidate.score_q16,
+                super::entry_score_q16(100_000, "今天吃什么")
+                    - 2 * super::SPELLING_ABBREVIATION_PENALTY_Q16
+            );
+            let mixed_edge = segment_edges(&dictionary, "jtchishenme")
+                .into_iter()
+                .find(|edge| {
+                    edge.start == 0
+                        && edge.end == "jtchishenme".len()
+                        && edge.code == mixed_candidate.code
+                })
+                .expect("the graph should retain the same mixed spelling");
+            assert_eq!(
+                mixed_candidate.score_q16,
+                super::entry_score_q16(100_000, "今天吃什么") - mixed_edge.penalty_q16
+            );
 
             let initials = abbreviation_candidates(&dictionary, "dnys", 16);
             assert_eq!(initials[0].text, "当年也是");
+            assert_eq!(initials[0].code, "dangnianyeshi");
             assert_eq!(
                 initials[0].score_q16,
                 super::entry_score_q16(100_000, "当年也是")
-                    - 9 * super::SPELLING_OMISSION_PENALTY_Q16
+                    - 4 * super::SPELLING_ABBREVIATION_PENALTY_Q16
+            );
+        }
+
+        #[test]
+        fn candidate_match_kind_separates_full_abbreviation_completion_and_selection() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 100),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 90),
+                DictionaryEntry::from_syllables("你", ["ni"], 80),
+            ]);
+
+            let full_analysis = SegmentationAnalysis::new(&dictionary, "xi'an", 0);
+            let full_candidates = beam_candidates_with_user_context_analysis(
+                &dictionary,
+                &full_analysis,
+                BeamSearchSettings::new(32, 8),
+                None,
+                &[],
+                None,
+            );
+            let full = full_candidates
+                .iter()
+                .find(|candidate| candidate.candidate.text == "西安")
+                .expect("apostrophe-separated full spelling should be found");
+            assert_eq!(
+                full_analysis.candidate_match_kind(
+                    &dictionary,
+                    &full.candidate,
+                    Some(&full.token_path),
+                ),
+                CandidateMatchKind::FullSpelling
+            );
+
+            let abbreviation_analysis = SegmentationAnalysis::new(&dictionary, "nh", 0);
+            let direct = abbreviation_candidates(&dictionary, "nh", 8)
+                .into_iter()
+                .find(|candidate| candidate.text == "你好")
+                .expect("legal initials should recall the complete entry");
+            assert_eq!(direct.code, "nihao");
+            assert_eq!(
+                abbreviation_analysis.candidate_match_kind(&dictionary, &direct, None),
+                CandidateMatchKind::Abbreviation
+            );
+
+            let separated_abbreviation_analysis =
+                SegmentationAnalysis::new(&dictionary, "ni'h", 0);
+            let separated_candidates = beam_candidates_with_user_context_analysis(
+                &dictionary,
+                &separated_abbreviation_analysis,
+                BeamSearchSettings::new(32, 8),
+                None,
+                &[],
+                None,
+            );
+            let separated = separated_candidates
+                .iter()
+                .find(|candidate| candidate.candidate.text == "你好")
+                .expect("an apostrophe may separate a full syllable from an initial");
+            assert_eq!(
+                separated_abbreviation_analysis.candidate_match_kind(
+                    &dictionary,
+                    &separated.candidate,
+                    Some(&separated.token_path),
+                ),
+                CandidateMatchKind::Abbreviation
+            );
+
+            let completion_analysis = SegmentationAnalysis::new(&dictionary, "niha", 0);
+            let completion_candidates = beam_candidates_with_user_context_analysis(
+                &dictionary,
+                &completion_analysis,
+                BeamSearchSettings::new(32, 8),
+                None,
+                &[],
+                None,
+            );
+            let completion = completion_candidates
+                .iter()
+                .find(|candidate| candidate.candidate.text == "你好")
+                .expect("a strict prefix of the final syllable should complete the word");
+            assert_eq!(
+                completion_analysis.candidate_match_kind(
+                    &dictionary,
+                    &completion.candidate,
+                    Some(&completion.token_path),
+                ),
+                CandidateMatchKind::PrefixCompletion
+            );
+
+            let selection_analysis = SegmentationAnalysis::new(&dictionary, "nihaox", 0);
+            let selection = prefix_unit_candidates_with_analysis(
+                &dictionary,
+                &selection_analysis,
+                CandidateKind::Word,
+                8,
+            )
+            .into_iter()
+            .find(|candidate| candidate.text == "你好")
+            .expect("the leading complete word should remain selectable");
+            assert!(usize::from(selection.consumed_code_len) < "nihaox".len());
+            assert_eq!(
+                selection_analysis.candidate_match_kind(&dictionary, &selection, None),
+                CandidateMatchKind::PartialSelection
             );
         }
 
@@ -370,6 +492,129 @@ macro_rules! yivacy_tests {
             assert!(edges.len() <= super::MAX_SEGMENT_EDGES);
             assert!(edges.iter().any(|edge| edge.code == "ba" && edge.end == 64));
             assert_eq!(beam_candidates(&dictionary, &code, 64, 3)[0].text, format!("{}吧", "啊".repeat(62)));
+        }
+
+        #[test]
+        fn mixed_tail_word_survives_budget_pressure_from_high_scoring_dead_edges() {
+            let input = "xianhjt";
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("西", ["xi"], 100),
+                DictionaryEntry::from_syllables("安", ["an"], 100),
+                DictionaryEntry::from_syllables("好今天", ["hao", "jin", "tian"], 10),
+                DictionaryEntry::from_syllables("虾", ["xia"], 1_000_000),
+            ]);
+            let mut edges = vec![
+                super::SegmentEdge {
+                    start: 0,
+                    end: 2,
+                    code: "xi".to_owned(),
+                    reading: Some(vec!["xi".to_owned()]),
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 0,
+                    correction_edits: 0,
+                },
+                super::SegmentEdge {
+                    start: 2,
+                    end: 4,
+                    code: "an".to_owned(),
+                    reading: Some(vec!["an".to_owned()]),
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 0,
+                    correction_edits: 0,
+                },
+                super::SegmentEdge {
+                    start: 4,
+                    end: 7,
+                    code: "haojintian".to_owned(),
+                    reading: Some(vec!["hao".to_owned(), "jin".to_owned(), "tian".to_owned()]),
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 3 * super::SPELLING_ABBREVIATION_PENALTY_Q16,
+                    correction_edits: 0,
+                },
+            ];
+            for index in 0..20 {
+                let (end, code, reading, penalty) = if index % 2 == 0 {
+                    (
+                        1,
+                        "xi",
+                        vec!["xi".to_owned()],
+                        super::SPELLING_ABBREVIATION_PENALTY_Q16,
+                    )
+                } else {
+                    (3, "xia", vec!["xia".to_owned()], 0)
+                };
+                edges.push(super::SegmentEdge {
+                    start: 0,
+                    end,
+                    code: code.to_owned(),
+                    reading: Some(reading),
+                    kind: SegmentKind::Exact,
+                    penalty_q16: penalty,
+                    correction_edits: 0,
+                });
+            }
+
+            assert_eq!(input.len(), 7);
+            let retained = prune_mixed_segment_edges(&dictionary, edges, input.len(), 3, None)
+                .expect("a live mixed path should be pruned deterministically");
+            assert_eq!(retained.len(), 3);
+            assert!(retained.iter().any(|edge| {
+                edge.start == 4
+                    && edge.end == 7
+                    && edge.code == "haojintian"
+                    && edge.penalty_q16 == 3 * super::SPELLING_ABBREVIATION_PENALTY_Q16
+            }));
+            assert!(retained
+                .iter()
+                .any(|edge| edge.code == "xi" && edge.start == 0));
+            assert!(retained
+                .iter()
+                .any(|edge| edge.code == "an" && edge.start == 2));
+            assert!(beam_candidates(&dictionary, input, 64, 8)
+                .iter()
+                .any(|candidate| candidate.text == "西安好今天"));
+
+            let cancelled = AtomicBool::new(true);
+            assert!(prune_mixed_segment_edges(
+                &dictionary,
+                retained,
+                input.len(),
+                3,
+                Some(&cancelled),
+            )
+            .is_none());
+        }
+
+        #[test]
+        fn full_spelling_path_is_protected_with_many_competing_edges() {
+            let dictionary = MemoryDictionary::new((1..=64).map(|length| {
+                DictionaryEntry::from_syllables(
+                    "啊".repeat(length),
+                    vec!["a"; length],
+                    100 + length as i32,
+                )
+            }));
+            let code = "a".repeat(64);
+            let edges = segment_edges(&dictionary, &code);
+
+            assert_eq!(edges.len(), super::MAX_SEGMENT_EDGES);
+            let mut reachable = vec![false; code.len() + 1];
+            reachable[0] = true;
+            for start in 0..code.len() {
+                if reachable[start] {
+                    for edge in edges.iter().filter(|edge| {
+                        edge.kind == SegmentKind::Exact
+                            && edge.penalty_q16 == 0
+                            && edge.start == start
+                    }) {
+                        reachable[edge.end] = true;
+                    }
+                }
+            }
+            assert!(reachable[code.len()], "a complete zero-cost spelling path was pruned");
+            assert!(beam_candidates(&dictionary, &code, 64, 8)
+                .iter()
+                .any(|candidate| candidate.text == "啊".repeat(64)));
         }
 
         #[test]

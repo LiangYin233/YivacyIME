@@ -1,4 +1,20 @@
-use super::{Action, ErrorCode, KeyStroke, Modifiers};
+use super::{Action, ContextScoreSnapshot, ErrorCode, KeyStroke, Modifiers};
+
+struct CustomContextScorer;
+
+impl ContextScoreSnapshot for CustomContextScorer {
+    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+        0
+    }
+}
+
+#[test]
+fn custom_context_scorers_keep_the_full_history_cache_contract_by_default() {
+    let scorer = CustomContextScorer;
+    assert_eq!(scorer.context_history_window(&[]), None);
+    assert_eq!(scorer.context_history_window(&["词".to_owned()]), None);
+    assert!(scorer.has_ranking_data());
+}
 
 #[test]
 fn error_codes_remain_stable() {

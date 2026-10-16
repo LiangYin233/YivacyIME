@@ -371,6 +371,27 @@ impl LearningEvent {
 
 /// Immutable user-context scorer acquired once before a beam search.
 pub trait ContextScoreSnapshot: Send + Sync {
+    /// Whether this snapshot contains data that can affect ranking or recall.
+    ///
+    /// Custom scorers default to active so their existing scoring semantics are
+    /// preserved. Snapshots backed by empty storage may return `false` to skip
+    /// the user-scoring path for a refresh.
+    fn has_ranking_data(&self) -> bool {
+        true
+    }
+
+    /// Number of trailing history words that determine this history's scores.
+    ///
+    /// When this and another history both return `Some(n)`, the two histories
+    /// with the same last `n` words must produce the same `score_context_q16`
+    /// result for every next word. Callers may key scores by this window and
+    /// its history suffix; retain the window value in the key. `None` means
+    /// scores may depend on the complete history. Custom scorers keep that
+    /// conservative behavior unless they explicitly opt into a shorter window.
+    fn context_history_window(&self, _history: &[String]) -> Option<usize> {
+        None
+    }
+
     /// Returns an unweighted, fixed-point log probability-ratio score.
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32;
 

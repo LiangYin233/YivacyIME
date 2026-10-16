@@ -1,9 +1,10 @@
 use super::{
     append_correction_candidates, apply_long_word_filter, candidate_order, has_annotation,
-    merge_candidates, Engine, ENGINE_RULES,
+    merge_candidates, should_run_beams_in_parallel, with_serial_beams_for_test, Engine,
+    ENGINE_RULES,
 };
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
@@ -50,6 +51,43 @@ fn dictionary_engine() -> Engine {
         DictionaryEntry::new("书", "shu", 100),
         DictionaryEntry::new("数", "shu", 90),
     ]))
+}
+
+#[test]
+fn parallel_beam_gate_requires_a_long_non_final_query_and_multiple_cpus() {
+    assert!(!should_run_beams_in_parallel(4, false));
+    assert!(!should_run_beams_in_parallel(32, true));
+
+    let expected =
+        std::thread::available_parallelism().is_ok_and(|parallelism| parallelism.get() > 1);
+    assert_eq!(should_run_beams_in_parallel(5, false), expected);
+}
+
+#[test]
+fn parallel_beam_candidates_match_the_serial_path() {
+    fn candidates(max_correction_edits: u8) -> Vec<Candidate> {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::from_syllables("长", ["chang"], 10_000),
+            DictionaryEntry::from_syllables("场", ["chang"], 9_000),
+            DictionaryEntry::from_syllables("城", ["cheng"], 10_000),
+            DictionaryEntry::from_syllables("成", ["cheng"], 9_000),
+            DictionaryEntry::from_syllables("长城", ["chang", "cheng"], 10_000),
+        ]);
+        let engine =
+            Engine::with_dictionary(dictionary).with_max_correction_edits(max_correction_edits);
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, "changcheng");
+        session.snapshot().candidates.clone()
+    }
+
+    if !should_run_beams_in_parallel(10, false) {
+        return;
+    }
+    for max_correction_edits in [1, 2] {
+        let serial_candidates = with_serial_beams_for_test(|| candidates(max_correction_edits));
+        let parallel_candidates = candidates(max_correction_edits);
+        assert_eq!(parallel_candidates, serial_candidates);
+    }
 }
 
 #[test]
@@ -223,6 +261,101 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     assert_eq!(session.next_candidate_id, next_id_before_edit);
     assert_eq!(session.analysis_cache, cached_analysis_before_edit);
     assert!(!session.candidates_current());
+}
+
+struct ActiveContextScoreCall<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveContextScoreCall<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct CancellingContextSnapshot {
+    cancellation: Arc<AtomicBool>,
+    cancel_on_next_nonempty_history: AtomicBool,
+    active_calls: AtomicUsize,
+    nonempty_history_calls: AtomicUsize,
+}
+
+impl ContextScoreSnapshot for CancellingContextSnapshot {
+    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+        0
+    }
+
+    fn score_context_q16(&self, history: &[String], _next_word: &str) -> i32 {
+        self.active_calls.fetch_add(1, Ordering::AcqRel);
+        let _active = ActiveContextScoreCall(&self.active_calls);
+        if !history.is_empty() {
+            self.nonempty_history_calls.fetch_add(1, Ordering::AcqRel);
+            if self
+                .cancel_on_next_nonempty_history
+                .swap(false, Ordering::AcqRel)
+            {
+                self.cancellation.store(true, Ordering::Release);
+            }
+        }
+        0
+    }
+}
+
+struct CancellingContextSink(Arc<CancellingContextSnapshot>);
+
+impl LearningSink for CancellingContextSink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        true
+    }
+
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(self.0.clone())
+    }
+}
+
+#[test]
+fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot() {
+    if !should_run_beams_in_parallel(10, false) {
+        return;
+    }
+
+    let cancellation = Arc::new(AtomicBool::new(false));
+    let context = Arc::new(CancellingContextSnapshot {
+        cancellation: cancellation.clone(),
+        cancel_on_next_nonempty_history: AtomicBool::new(false),
+        active_calls: AtomicUsize::new(0),
+        nonempty_history_calls: AtomicUsize::new(0),
+    });
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("长", ["chang"], 10_000),
+        DictionaryEntry::from_syllables("场", ["chang"], 9_000),
+        DictionaryEntry::from_syllables("城", ["cheng"], 10_000),
+        DictionaryEntry::from_syllables("成", ["cheng"], 9_000),
+        DictionaryEntry::from_syllables("长城", ["chang", "cheng"], 10_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary)
+        .with_max_correction_edits(1)
+        .with_learning_sink(Arc::new(CancellingContextSink(context.clone())));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "chang");
+    session
+        .edit(Action::InsertText("cheng".to_owned()))
+        .expect("long query edit should be accepted");
+    let before = session.snapshot().clone();
+    let current_before = session.candidates_current();
+    cancellation.store(false, Ordering::Release);
+    context
+        .cancel_on_next_nonempty_history
+        .store(true, Ordering::Release);
+
+    let result = session
+        .refresh_candidates_cancellable(&cancellation)
+        .expect("cancellation is not an engine error");
+
+    assert!(result.is_none());
+    assert!(cancellation.load(Ordering::Acquire));
+    assert!(context.nonempty_history_calls.load(Ordering::Acquire) > 0);
+    assert_eq!(context.active_calls.load(Ordering::Acquire), 0);
+    assert_eq!(session.snapshot(), &before);
+    assert_eq!(session.candidates_current(), current_before);
 }
 
 #[test]
@@ -1646,6 +1779,144 @@ impl LearningSink for ContextRankingSink {
     }
 }
 
+#[derive(Default)]
+struct EmptyRankingSnapshot {
+    calls: AtomicUsize,
+}
+
+impl EmptyRankingSnapshot {
+    fn record_call(&self) {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl ContextScoreSnapshot for EmptyRankingSnapshot {
+    fn has_ranking_data(&self) -> bool {
+        false
+    }
+
+    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+        self.record_call();
+        0
+    }
+
+    fn score_context_q16(&self, _history: &[String], _next_word: &str) -> i32 {
+        self.record_call();
+        0
+    }
+
+    fn word_preference_q16(&self, _word: &str) -> i32 {
+        self.record_call();
+        0
+    }
+
+    fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
+        self.record_call();
+        0
+    }
+
+    fn learned_words(&self) -> &[yivacy_types::LearnedWord] {
+        self.record_call();
+        &[]
+    }
+}
+
+#[derive(Default)]
+struct EmptyRankingSink {
+    snapshot: Arc<EmptyRankingSnapshot>,
+    rank_bonus_calls: AtomicUsize,
+    events: Mutex<Vec<LearningEvent>>,
+}
+
+impl LearningSink for EmptyRankingSink {
+    fn record(&self, event: LearningEvent) -> bool {
+        self.events
+            .lock()
+            .expect("sink lock should work")
+            .push(event);
+        true
+    }
+
+    fn rank_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
+        self.rank_bonus_calls.fetch_add(1, Ordering::Relaxed);
+        100_000
+    }
+
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(self.snapshot.clone())
+    }
+}
+
+#[test]
+fn empty_user_snapshot_skips_scoring_without_changing_selected_context_or_learning_paths() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("甲", ["ni"], 100),
+        DictionaryEntry::from_syllables("乙", ["hao"], 100),
+        DictionaryEntry::from_syllables("丙", ["hao"], 150),
+    ]);
+    let baseline_engine = Engine::with_dictionary(dictionary.clone()).with_max_correction_edits(0);
+    let sink = Arc::new(EmptyRankingSink::default());
+    let optimized_engine = Engine::with_dictionary(dictionary)
+        .with_max_correction_edits(0)
+        .with_learning_sink(Arc::clone(&sink));
+    let mut baseline = baseline_engine
+        .new_session()
+        .expect("session should create");
+    let mut optimized = optimized_engine
+        .new_session()
+        .expect("session should create");
+    type_code(&mut baseline, "nihao");
+    type_code(&mut optimized, "nihao");
+    assert_eq!(optimized.snapshot(), baseline.snapshot());
+
+    let prefix_id = |session: &super::Session| {
+        session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == "甲" && candidate.consumed_code_len == 2)
+            .expect("the leading word should be selectable")
+            .id
+    };
+    baseline
+        .commit_candidate(prefix_id(&baseline))
+        .expect("baseline prefix should commit");
+    optimized
+        .commit_candidate(prefix_id(&optimized))
+        .expect("optimized prefix should commit");
+    assert_eq!(optimized.snapshot(), baseline.snapshot());
+
+    let final_id = |session: &super::Session| {
+        session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == "乙")
+            .expect("the suffix word should be available")
+            .id
+    };
+    optimized
+        .commit_candidate(final_id(&optimized))
+        .expect("final word should commit");
+    assert_eq!(sink.snapshot.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(sink.rank_bonus_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        sink.events.lock().expect("sink lock should work")[0].token_path,
+        vec![
+            LearningToken {
+                code: "ni".to_owned(),
+                text: "甲".to_owned(),
+                reading: vec!["ni".to_owned()],
+            },
+            LearningToken {
+                code: "hao".to_owned(),
+                text: "乙".to_owned(),
+                reading: vec!["hao".to_owned()],
+            },
+        ]
+    );
+}
+
 #[test]
 fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     let dictionary = MemoryDictionary::new([
@@ -2076,8 +2347,8 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     let model = Arc::new(
         yivacy_model::OctagramModel::open(&path).expect("grammar fixture should validate"),
     );
-    let mut ranked = Engine::with_dictionary(dictionary)
-        .with_octagram_model(model)
+    let mut ranked = Engine::with_dictionary(dictionary.clone())
+        .with_octagram_model(Arc::clone(&model))
         .new_session()
         .expect("session should create");
     type_code(&mut ranked, "ab");
@@ -2087,6 +2358,17 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
         ranked.snapshot().candidates[0].annotation.as_deref(),
         Some("gram")
     );
+
+    let empty_sink = Arc::new(EmptyRankingSink::default());
+    let mut ranked_with_empty_snapshot = Engine::with_dictionary(dictionary)
+        .with_octagram_model(model)
+        .with_learning_sink(Arc::clone(&empty_sink))
+        .new_session()
+        .expect("session should create");
+    type_code(&mut ranked_with_empty_snapshot, "ab");
+    assert_eq!(ranked_with_empty_snapshot.snapshot(), ranked.snapshot());
+    assert_eq!(empty_sink.snapshot.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(empty_sink.rank_bonus_calls.load(Ordering::Relaxed), 0);
 }
 
 #[derive(Default)]

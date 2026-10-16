@@ -1,6 +1,219 @@
 use super::{decode_jsonl_entries, DictionaryEntry, MemoryDictionary};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use yivacy_pinyin::PinyinGraph;
 use yivacy_types::ErrorCode;
+
+fn legacy_retain_graph_match(
+    dictionary: &MemoryDictionary,
+    matches: &mut BTreeMap<(usize, String, Vec<String>, bool), (i32, u8)>,
+    end: usize,
+    reading_index: usize,
+    is_partial: bool,
+    penalty: i32,
+    edits: u8,
+) {
+    let reading = &dictionary.readings[reading_index];
+    matches
+        .entry((
+            end,
+            reading.code.clone(),
+            reading.syllables.clone(),
+            is_partial,
+        ))
+        .and_modify(|best| *best = (*best).min((penalty, edits)))
+        .or_insert((penalty, edits));
+}
+
+fn legacy_schedule_graph_state(
+    pending: &mut BinaryHeap<Reverse<(i32, u8, usize, usize)>>,
+    best_seen: &mut BTreeMap<(usize, usize), (i32, u8)>,
+    scheduled_states: &mut usize,
+    state: (usize, usize),
+    penalty: i32,
+    edits: u8,
+    max_states: usize,
+) {
+    let score = (penalty, edits);
+    if let Some(best) = best_seen.get_mut(&state) {
+        if *best <= score {
+            return;
+        }
+        *best = score;
+    } else {
+        if *scheduled_states >= max_states {
+            return;
+        }
+        best_seen.insert(state, score);
+        *scheduled_states += 1;
+    }
+    pending.push(Reverse((penalty, edits, state.0, state.1)));
+}
+
+fn legacy_graph_matches_for_start(
+    dictionary: &MemoryDictionary,
+    graph: &PinyinGraph,
+    string_children: &[BTreeMap<String, usize>],
+    start: usize,
+    max_edits: u8,
+    max_states: usize,
+    limit: usize,
+) -> Vec<(super::PinyinCodeMatch, i32)> {
+    let mut pending = BinaryHeap::from([Reverse((0i32, 0u8, start, 0usize))]);
+    let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
+    let mut matches = BTreeMap::new();
+    let mut scheduled_states = 1usize;
+    let mut visited = 0usize;
+
+    while let Some(Reverse((penalty, edits, position, node_index))) = pending.pop() {
+        if best_seen
+            .get(&(position, node_index))
+            .is_some_and(|best| *best < (penalty, edits))
+        {
+            continue;
+        }
+        if visited >= max_states {
+            break;
+        }
+        visited += 1;
+        if let Some(reading_index) = dictionary.spelling_index[node_index].reading {
+            legacy_retain_graph_match(
+                dictionary,
+                &mut matches,
+                position,
+                reading_index,
+                false,
+                penalty,
+                edits,
+            );
+        }
+
+        for edge in graph.matching_edges_from(position) {
+            let next_edits = edits.saturating_add(edge.correction_edits);
+            if next_edits > max_edits {
+                continue;
+            }
+            let next_penalty = penalty.saturating_add(edge.match_penalty);
+            let Some(syllable) = edge.syllable.as_deref() else {
+                if let Some(reading_index) = dictionary.spelling_index[node_index].reading {
+                    legacy_retain_graph_match(
+                        dictionary,
+                        &mut matches,
+                        edge.end,
+                        reading_index,
+                        false,
+                        next_penalty,
+                        next_edits,
+                    );
+                }
+                legacy_schedule_graph_state(
+                    &mut pending,
+                    &mut best_seen,
+                    &mut scheduled_states,
+                    (edge.end, node_index),
+                    next_penalty,
+                    next_edits,
+                    max_states,
+                );
+                continue;
+            };
+            let Some(next_node) = string_children[node_index].get(syllable).copied() else {
+                continue;
+            };
+            if edge.is_partial {
+                if let Some(reading_index) = dictionary.spelling_index[next_node].reading {
+                    legacy_retain_graph_match(
+                        dictionary,
+                        &mut matches,
+                        edge.end,
+                        reading_index,
+                        true,
+                        next_penalty,
+                        next_edits,
+                    );
+                }
+                continue;
+            }
+            legacy_schedule_graph_state(
+                &mut pending,
+                &mut best_seen,
+                &mut scheduled_states,
+                (edge.end, next_node),
+                next_penalty,
+                next_edits,
+                max_states,
+            );
+        }
+    }
+
+    let mut ranked = matches
+        .into_iter()
+        .map(
+            |((end, code, syllables, is_partial), (match_penalty, correction_edits))| {
+                let weight = dictionary
+                    .lookup_reading(&code, &syllables, 1)
+                    .next()
+                    .map_or(0, |entry| entry.weight);
+                (
+                    super::PinyinCodeMatch {
+                        start,
+                        end,
+                        code,
+                        syllables,
+                        correction_edits,
+                        match_penalty,
+                        is_partial,
+                    },
+                    weight,
+                )
+            },
+        )
+        .collect::<Vec<_>>();
+    let order = super::pinyin_code_match_order;
+    if ranked.len() > limit {
+        ranked.select_nth_unstable_by(limit, order);
+        ranked.truncate(limit);
+    }
+    ranked.sort_unstable_by(order);
+    ranked
+}
+
+fn legacy_codes_matching_pinyin_graph(
+    dictionary: &MemoryDictionary,
+    graph: &PinyinGraph,
+    max_edits: u8,
+    max_states_per_start: usize,
+    limit: usize,
+) -> Vec<super::PinyinCodeMatch> {
+    let string_children = dictionary
+        .spelling_index
+        .iter()
+        .map(|node| {
+            node.children
+                .iter()
+                .map(|child| (child.syllable.clone(), child.node_index))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .collect::<Vec<_>>();
+    let mut ranked = Vec::new();
+    for start in 0..graph.input_len() {
+        ranked.extend(legacy_graph_matches_for_start(
+            dictionary,
+            graph,
+            &string_children,
+            start,
+            max_edits,
+            max_states_per_start,
+            limit,
+        ));
+    }
+    if ranked.len() > limit {
+        ranked.select_nth_unstable_by(limit, super::pinyin_code_match_order);
+        ranked.truncate(limit);
+    }
+    ranked.sort_unstable_by(super::pinyin_code_match_order);
+    ranked.into_iter().map(|(matched, _)| matched).collect()
+}
 
 #[test]
 fn duplicate_entries_merge_by_max_and_sort_deterministically() {
@@ -209,6 +422,37 @@ fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
 }
 
 #[test]
+fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::new("你", "ni", 10),
+        DictionaryEntry::new("你好", "nihao", 20),
+        DictionaryEntry::new("你好么", "nihaome", 30),
+    ]);
+
+    let mut prefixes = dictionary.matching_code_prefixes("niha");
+    let matches = prefixes.by_ref().collect::<Vec<_>>();
+    assert_eq!(
+        matches,
+        vec![super::CodePrefixMatch {
+            code: "ni",
+            byte_len: 2,
+        }]
+    );
+    assert!(prefixes.is_input_prefix());
+
+    let mut diverged = dictionary.matching_code_prefixes("nihaox");
+    let matches = diverged.by_ref().collect::<Vec<_>>();
+    assert_eq!(
+        matches
+            .iter()
+            .map(|matched| matched.code)
+            .collect::<Vec<_>>(),
+        vec!["ni", "nihao"]
+    );
+    assert!(!diverged.is_input_prefix());
+}
+
+#[test]
 fn ranked_prefix_codes_use_code_order_for_equal_weights() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::new("你好么", "nihaome", 10),
@@ -291,6 +535,114 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
         .codes_matching_pinyin_graph(&derived_graph, 1, 128, 32)
         .iter()
         .any(|matched| matched.code == "zhi" && matched.correction_edits == 1));
+}
+
+#[test]
+fn pinyin_graph_match_uses_the_maximum_weight_for_each_reading() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("先", ["xian"], 10),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 900),
+    ]);
+    let graph = PinyinGraph::new("xian", 0);
+
+    let matches = dictionary.codes_matching_pinyin_graph(&graph, 0, 128, 16);
+    assert_eq!(matches[0].syllables, ["xi", "an"]);
+    assert_eq!(matches[0].code, "xian");
+    assert_eq!(matches[0].end, graph.input_len());
+}
+
+#[test]
+fn global_pinyin_top_k_matches_a_materialized_full_sort() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 80),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 500),
+        DictionaryEntry::from_syllables("先", ["xian"], 60),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 400),
+        DictionaryEntry::from_syllables("好你", ["hao", "ni"], 120),
+    ]);
+    let graph = PinyinGraph::new("nihaoxian", 1);
+    let limit = 5;
+    let mut materialized = Vec::new();
+    let mut scratch = super::PinyinGraphSearchScratch::default();
+    scratch
+        .decode_graph_edges(&graph, &dictionary.syllable_id_by_text, None)
+        .expect("uncancelled graph decoding");
+    for start in 0..graph.input_len() {
+        let cached = dictionary
+            .search_pinyin_graph_start(start, 1, 512, limit, None, &mut scratch)
+            .expect("uncancelled dictionary search");
+        materialized.extend(cached.matches.iter().map(|matched| {
+            let reading = &dictionary.readings[matched.reading_index];
+            (
+                super::PinyinCodeMatch {
+                    start,
+                    end: matched.end,
+                    code: reading.code.clone(),
+                    syllables: reading.syllables.clone(),
+                    correction_edits: matched.correction_edits,
+                    match_penalty: matched.match_penalty,
+                    is_partial: matched.is_partial,
+                },
+                reading.max_weight,
+            )
+        }));
+    }
+    if materialized.len() > limit {
+        materialized.select_nth_unstable_by(limit, super::pinyin_code_match_order);
+        materialized.truncate(limit);
+    }
+    materialized.sort_unstable_by(super::pinyin_code_match_order);
+    let expected = materialized
+        .into_iter()
+        .map(|(matched, _)| matched)
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        dictionary.codes_matching_pinyin_graph(&graph, 1, 512, limit),
+        expected
+    );
+}
+
+#[test]
+fn indexed_graph_walk_matches_legacy_string_trie_across_budgets_and_limits() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("尼", ["ni"], 70),
+        DictionaryEntry::from_syllables("好", ["hao"], 80),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 500),
+        DictionaryEntry::from_syllables("先", ["xian"], 60),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 400),
+        DictionaryEntry::from_syllables("中", ["zhong"], 90),
+        DictionaryEntry::from_syllables("国", ["guo"], 85),
+        DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 600),
+    ]);
+
+    for (input, graph_edits) in [("nihaoxian", 0), ("nihaoxian", 1), ("zhongguo", 2)] {
+        let graph = PinyinGraph::new(input, graph_edits);
+        for max_edits in 0..=graph_edits {
+            for max_states in [1, 3, 17, 512] {
+                for limit in [1, 3, 16] {
+                    assert_eq!(
+                        dictionary.codes_matching_pinyin_graph(
+                            &graph,
+                            max_edits,
+                            max_states,
+                            limit
+                        ),
+                        legacy_codes_matching_pinyin_graph(
+                            &dictionary,
+                            &graph,
+                            max_edits,
+                            max_states,
+                            limit
+                        ),
+                        "input={input}, graph_edits={graph_edits}, max_edits={max_edits}, states={max_states}, limit={limit}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

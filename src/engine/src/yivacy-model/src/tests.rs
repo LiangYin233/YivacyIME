@@ -12,12 +12,21 @@ macro_rules! yivacy_tests {
             correction_candidates_with_user_context_analysis_cached,
             exact_candidates, exact_candidates_with_ranking, prefix_candidates, prefix_candidates_with_analysis,
             prefix_unit_candidates, prefix_unit_candidates_with_analysis, prefix_unit_candidates_with_ranking, BeamSearchSettings,
-            SegmentationAnalysis, segment_edges, segment_edges_cancellable,
+            BeamEdge, BeamModelSettings, BeamRankCache, BeamScoringContext, EntryScoreParts,
+            cached_bucket_prefix_bounds,
+            HistorySnapshot, PreparedEntryCache, PreparedEntryMetadata,
+            RelativeScoredBeamEntry, SegmentationAnalysis, segment_edges,
+            segment_edges_cancellable, retain_scored_entry, rank_scored_entries,
+            retain_relative_scored_entry, rank_relative_scored_entries, rank_edge_entries,
+            beam_rank_cache_key,
+            relative_rank_is_exact,
             correction_candidates_from_paths, BeamScoreCache, ContextModel, PartialPath, SharedPathNode,
-            CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_PREFIX_ENTRIES,
+            CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_EDGE_ENTRIES,
+            MAX_PREFIX_ENTRIES,
         };
+        use std::collections::HashMap;
         use std::sync::atomic::AtomicBool;
-        use std::sync::{Arc, OnceLock};
+        use std::sync::Arc;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{CandidateKind, ContextScoreSnapshot, SegmentKind};
 
@@ -917,7 +926,6 @@ macro_rules! yivacy_tests {
             let root = SharedPathNode::root();
             let make_path = |text: &str, score_q16| PartialPath {
                 shared: SharedPathNode::extend(&root, Arc::from(text), None),
-                history_cache: Arc::new(OnceLock::new()),
                 score_q16,
                 octagram_score_q16: 0,
                 user_score_q16: 0,
@@ -926,6 +934,8 @@ macro_rules! yivacy_tests {
                 abbreviation_used: false,
                 last_word: Arc::from(text),
                 previous_word: Arc::from(""),
+                last_word_id: 1,
+                previous_word_id: 0,
             };
             let paths = (0..8)
                 .map(|index| make_path("重复", 100 - index))
@@ -941,6 +951,1080 @@ macro_rules! yivacy_tests {
                     .collect::<Vec<_>>(),
                 ["重复", "后续"]
             );
+        }
+
+        #[test]
+        fn scored_bucket_keeps_first_row_on_ties_and_replaces_it_for_a_better_score() {
+            let rows = [
+                DictionaryEntry::new("相同", "shi", 1),
+                DictionaryEntry::new("相同", "sh", 1),
+                DictionaryEntry::new("更高分", "shi", 1),
+                DictionaryEntry::new("更高分", "sh", 1),
+            ];
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let metadata = rows
+                .iter()
+                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .collect::<Vec<_>>();
+            let mut entries = Vec::new();
+            let mut text_indices = HashMap::new();
+            retain_scored_entry(
+                &mut entries,
+                &mut text_indices,
+                &rows[0],
+                &metadata[0],
+                (10, 1, 2),
+            );
+            retain_scored_entry(
+                &mut entries,
+                &mut text_indices,
+                &rows[1],
+                &metadata[1],
+                (10, 99, 99),
+            );
+            retain_scored_entry(
+                &mut entries,
+                &mut text_indices,
+                &rows[2],
+                &metadata[2],
+                (10, 0, 0),
+            );
+            retain_scored_entry(
+                &mut entries,
+                &mut text_indices,
+                &rows[3],
+                &metadata[3],
+                (11, 3, 4),
+            );
+
+            rank_scored_entries(&mut entries);
+
+            assert_eq!(entries.len(), 2);
+            assert_eq!(entries[0].entry.text, "更高分");
+            assert_eq!(entries[0].entry.code, "sh");
+            assert_eq!(entries[0].scores, (11, 3, 4));
+            assert_eq!(entries[1].entry.text, "相同");
+            assert_eq!(entries[1].entry.code, "shi");
+            assert_eq!(entries[1].scores, (10, 1, 2));
+        }
+
+        #[test]
+        fn prune_context_chains_match_full_text_reference_even_with_hash_collisions() {
+            let mut intern = PreparedEntryCache::default();
+            let paths = (0..120).map(|index| {
+                let previous = format!("前{}", index % 3);
+                let last = format!("尾{}", index % 5);
+                let mut path = super::PartialPath::root(&[]);
+                path.shared = super::SharedPathNode::extend(&path.shared, Arc::from(format!("段{}", index % 19)), None);
+                Arc::get_mut(&mut path.shared).unwrap().text_hash = 0;
+                path.previous_word = Arc::from(previous.as_str());
+                path.last_word = Arc::from(last.as_str());
+                path.previous_word_id = intern.intern_text_id(&previous);
+                path.last_word_id = intern.intern_text_id(&last);
+                path.score_q16 = index * 37 % 41;
+                path.edge_count = index as u16 % 4;
+                path.correction_edits = index as u8 % 3;
+                path
+            }).collect::<Vec<_>>();
+            for width in [1, 8, 16, 64] {
+                for quota in [0, 1, 3, 8] {
+                    let mut expected = paths.clone();
+                    expected.sort_by(super::path_order);
+                    let mut counts = std::collections::BTreeMap::new();
+                    let mut texts = std::collections::BTreeSet::new();
+                    let mut kept = 0;
+                    expected.retain(|path| {
+                        let context = (path.previous_word.to_string(), path.last_word.to_string());
+                        let count = counts.entry(context.clone()).or_insert(0);
+                        if kept >= width || *count >= quota.max(1) || !texts.insert((context, path.shared.full_text().to_owned())) {
+                            return false;
+                        }
+                        *count += 1;
+                        kept += 1;
+                        true
+                    });
+                    let mut actual = paths.clone();
+                    super::prune_paths(&mut actual, width, quota, &mut super::PruneScratch::default());
+                    let view = |rows: &[super::PartialPath]| rows.iter().map(|path| (
+                        path.score_q16, path.edge_count, path.correction_edits,
+                        path.previous_word.to_string(), path.last_word.to_string(), path.shared.full_text().to_owned(),
+                    )).collect::<Vec<_>>();
+                    assert_eq!(view(&actual), view(&expected));
+                }
+            }
+        }
+
+        #[test]
+        fn user_bucket_scores_reuse_declared_history_and_obey_the_position_bound() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            struct Scorer(AtomicUsize);
+            impl ContextScoreSnapshot for Scorer {
+                fn score_q16(&self, previous: &str, _next: &str) -> i32 {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    previous.chars().count() as i32 * 1_000
+                }
+                fn context_history_window(&self, _history: &[String]) -> Option<usize> {
+                    Some(1)
+                }
+            }
+            let scorer = Scorer(AtomicUsize::new(0));
+            let scoring = BeamScoringContext { context_model: None, octagram: None, initial_context: &[], user_context: Some(&scorer) };
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let rows = [DictionaryEntry::new("甲", "ni", 100), DictionaryEntry::new("乙", "ni", 50)];
+            let metadata = rows.iter().map(|row| Arc::new(PreparedEntryMetadata::new(row, &settings, None))).collect::<Vec<_>>();
+            let edge = BeamEdge {
+                edge: super::SegmentEdge { start: 0, end: 2, code: "ni".into(), reading: None, kind: SegmentKind::Exact, penalty_q16: 0, correction_edits: 0 },
+                learned_entries: Vec::new(), learned_bucket: Arc::from([]), learned_metadata: Vec::new(),
+                dictionary_entries: rows.iter().zip(&metadata).map(|(entry, metadata)| super::PreparedBeamEntry { entry, metadata: Arc::clone(metadata) }).collect::<Vec<_>>().into(),
+                shared_code: Arc::from("ni"),
+            };
+            let path = |prefix: &str, last: &str| {
+                let path = super::PartialPath::root(&[]);
+                path.shared.history_cache.set(HistorySnapshot::new(vec![prefix.into(), last.into()])).expect("new history");
+                path
+            };
+            let first_path = path("第一段", "尾");
+            let same_path = path("另一段", "尾");
+            let different_path = path("另一段", "尾词");
+            let mut cache = BeamScoreCache::default();
+            let mut buckets = BeamRankCache::default();
+            let first = buckets.user_bucket_scores(&scoring, &first_path, &edge, &settings, &mut cache, None).unwrap().unwrap();
+            let same = buckets.user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None).unwrap().unwrap();
+            assert!(Arc::ptr_eq(&first, &same));
+            assert_eq!(scorer.0.load(Ordering::Relaxed), rows.len());
+            buckets.user_bucket_rows = super::MAX_CACHED_USER_BUCKET_ROWS;
+            assert!(buckets.user_bucket_scores(&scoring, &different_path, &edge, &settings, &mut cache, None).unwrap().is_none());
+            assert!(Arc::ptr_eq(&first, &buckets.user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None).unwrap().unwrap()));
+            buckets.begin_position();
+            assert_eq!(buckets.user_bucket_rows, 0);
+            let different = buckets.user_bucket_scores(&scoring, &different_path, &edge, &settings, &mut cache, None).unwrap().unwrap();
+            assert!(different.iter().zip(first.iter()).all(|(different, first)| different > first));
+            assert_eq!(scorer.0.load(Ordering::Relaxed), rows.len() * 2);
+        }
+
+        #[test]
+        fn prepared_text_groups_match_row_order_deduplication_at_saturation_limits() {
+            let rows = (0..96)
+                .map(|index| DictionaryEntry::new(format!("词{}", index % 39), "shi", index))
+                .collect::<Vec<_>>();
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let metadata = rows.iter()
+                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .collect::<Vec<_>>();
+            let parts = rows.iter().zip(&metadata).enumerate()
+                .map(|(index, (entry, metadata))| super::RelativeScoredBeamEntry {
+                    entry,
+                    metadata,
+                    parts: EntryScoreParts {
+                        base: (index as i32 % 23) * 100 - 1_100,
+                        context: if index % 3 == 0 { -1_800 } else { 1_700 },
+                        user: index as i32 % 7 * 90,
+                        octagram: -(index as i32 % 5 * 60),
+                        boundary_penalty: 40,
+                        edge_penalty: 60,
+                    },
+                }).collect::<Vec<_>>();
+            let mut indices = HashMap::new();
+            let groups = super::PreparedTextGroups::new(&parts, &mut indices);
+            assert_eq!(groups.unique_rows.len(), 39);
+            assert_eq!(groups.duplicates.len(), 57);
+            for path_score in [0, i32::MIN + 2, i32::MAX - 1] {
+                let mut path = super::PartialPath::root(&[]);
+                path.score_q16 = path_score;
+                let mut expected = Vec::new();
+                indices.clear();
+                for row in &parts {
+                    retain_scored_entry(&mut expected, &mut indices, row.entry, row.metadata, row.parts.scores(&path));
+                }
+                rank_scored_entries(&mut expected);
+                let mut actual = Vec::new();
+                groups.select_scored(&parts, &path, &mut actual);
+                rank_scored_entries(&mut actual);
+                let as_rows = |rows: &[super::ScoredBeamEntry<'_>]| rows.iter()
+                    .map(|row| (row.entry.text.clone(), row.scores)).collect::<Vec<_>>();
+                assert_eq!(as_rows(&actual), as_rows(&expected));
+            }
+            let mut expected = Vec::new();
+            indices.clear();
+            for row in &parts {
+                retain_relative_scored_entry(&mut expected, &mut indices, row.entry, row.metadata, row.parts);
+            }
+            rank_relative_scored_entries(&mut expected);
+            let mut actual = Vec::new();
+            groups.select_relative(&parts, &mut actual);
+            rank_relative_scored_entries(&mut actual);
+            let as_rows = |rows: &[super::RelativeScoredBeamEntry<'_>]| rows.iter()
+                .map(|row| (row.entry.text.clone(), row.parts.relative_delta())).collect::<Vec<_>>();
+            assert_eq!(as_rows(&actual), as_rows(&expected));
+        }
+
+        #[test]
+        fn batched_bucket_ranking_matches_incremental_reference_at_q16_extremes() {
+            let rows = (0..96)
+                .map(|index| {
+                    let text = format!("词{}", index % 39);
+                    if index % 2 == 0 {
+                        DictionaryEntry::from_syllables(text, ["shi"], 100 - index)
+                    } else {
+                        DictionaryEntry::from_syllables(text, ["si"], 100 - index)
+                    }
+                })
+                .collect::<Vec<_>>();
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let metadata = rows
+                .iter()
+                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .collect::<Vec<_>>();
+            let scores = (0..rows.len())
+                .map(|index| match index % 13 {
+                    0 => (i32::MAX, i32::MIN, i32::MAX),
+                    1 => (i32::MIN, i32::MAX, i32::MIN),
+                    2 => (i32::MAX - 1, -1, i32::MAX),
+                    3 => (i32::MIN + 1, i32::MAX, 1),
+                    _ => ((index as i32 * 7_919) % 101 - 50, index as i32, -(index as i32)),
+                })
+                .collect::<Vec<_>>();
+
+            let mut expected: Vec<(&DictionaryEntry, (i32, i32, i32))> = Vec::new();
+            for (entry, scores) in rows.iter().zip(&scores) {
+                if let Some(existing_index) = expected
+                    .iter()
+                    .position(|(existing, _)| existing.text == entry.text)
+                {
+                    if scores.0 <= expected[existing_index].1 .0 {
+                        continue;
+                    }
+                    expected.remove(existing_index);
+                }
+                let insertion = expected
+                    .binary_search_by(|(existing, existing_scores)| {
+                        existing_scores
+                            .0
+                            .cmp(&scores.0)
+                            .reverse()
+                            .then_with(|| existing.text.cmp(&entry.text))
+                            .then_with(|| existing.code.cmp(&entry.code))
+                    })
+                    .unwrap_or_else(|index| index);
+                if insertion < MAX_EDGE_ENTRIES {
+                    expected.insert(insertion, (entry, *scores));
+                    expected.truncate(MAX_EDGE_ENTRIES);
+                }
+            }
+
+            let mut actual = Vec::new();
+            let mut text_indices = HashMap::new();
+            for ((entry, metadata), scores) in rows.iter().zip(&metadata).zip(scores) {
+                retain_scored_entry(
+                    &mut actual,
+                    &mut text_indices,
+                    entry,
+                    metadata,
+                    scores,
+                );
+            }
+            rank_scored_entries(&mut actual);
+
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|scored| (scored.entry.text.as_str(), scored.entry.code.as_str(), scored.scores))
+                    .collect::<Vec<_>>(),
+                expected
+                    .iter()
+                    .map(|(entry, scores)| (entry.text.as_str(), entry.code.as_str(), *scores))
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        #[test]
+        fn relative_bucket_ranking_matches_exact_scores_and_guards_intermediate_saturation() {
+            let rows = [
+                DictionaryEntry::new("相同", "shi", 1),
+                DictionaryEntry::new("相同", "sh", 1),
+                DictionaryEntry::new("更高分", "shi", 1),
+                DictionaryEntry::new("较低分", "shi", 1),
+            ];
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let metadata = rows
+                .iter()
+                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .collect::<Vec<_>>();
+            let parts = [
+                EntryScoreParts {
+                    base: 1_000,
+                    context: -100,
+                    user: 20,
+                    octagram: 0,
+                    boundary_penalty: 10,
+                    edge_penalty: 2,
+                },
+                EntryScoreParts {
+                    base: 900,
+                    context: 0,
+                    user: 20,
+                    octagram: 0,
+                    boundary_penalty: 10,
+                    edge_penalty: 2,
+                },
+                EntryScoreParts {
+                    base: 1_100,
+                    context: -100,
+                    user: 20,
+                    octagram: 0,
+                    boundary_penalty: 10,
+                    edge_penalty: 2,
+                },
+                EntryScoreParts {
+                    base: 700,
+                    context: 0,
+                    user: 20,
+                    octagram: 0,
+                    boundary_penalty: 10,
+                    edge_penalty: 2,
+                },
+            ];
+            let mut path = super::PartialPath::root(&[]);
+            path.score_q16 = 10_000;
+            let mut minimum_prefix = 0_i64;
+            let mut maximum_prefix = 0_i64;
+            let mut minimum_total = 0_i64;
+            let mut maximum_total = 0_i64;
+            for part in parts {
+                let (minimum, maximum, total) = part.relative_prefix_bounds();
+                minimum_prefix = minimum_prefix.min(minimum);
+                maximum_prefix = maximum_prefix.max(maximum);
+                minimum_total = minimum_total.min(total);
+                maximum_total = maximum_total.max(total);
+            }
+            let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
+                minimum_prefix,
+                maximum_prefix,
+                minimum_total,
+                maximum_total,
+                parts[0].boundary_penalty,
+                parts[0].edge_penalty,
+            );
+            assert!(relative_rank_is_exact(
+                path.score_q16,
+                minimum_prefix,
+                maximum_prefix
+            ));
+
+            let mut exact = Vec::new();
+            let mut exact_text_indices = HashMap::new();
+            let mut relative = Vec::<RelativeScoredBeamEntry<'_>>::new();
+            let mut relative_text_indices = HashMap::new();
+            for index in 0..rows.len() {
+                let scores = parts[index].scores(&path);
+                retain_scored_entry(
+                    &mut exact,
+                    &mut exact_text_indices,
+                    &rows[index],
+                    &metadata[index],
+                    scores,
+                );
+                retain_relative_scored_entry(
+                    &mut relative,
+                    &mut relative_text_indices,
+                    &rows[index],
+                    &metadata[index],
+                    parts[index],
+                );
+            }
+            rank_scored_entries(&mut exact);
+            rank_relative_scored_entries(&mut relative);
+            assert_eq!(
+                relative
+                    .iter()
+                    .map(|entry| (
+                        entry.entry.text.as_str(),
+                        entry.entry.code.as_str(),
+                        entry.parts.scores(&path)
+                    ))
+                    .collect::<Vec<_>>(),
+                exact
+                    .iter()
+                    .map(|entry| (
+                        entry.entry.text.as_str(),
+                        entry.entry.code.as_str(),
+                        entry.scores
+                    ))
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(relative[0].entry.text, "更高分");
+            assert_eq!(relative[1].entry.code, "shi");
+
+            let saturating_parts = EntryScoreParts {
+                base: 100,
+                context: -100,
+                user: 0,
+                octagram: 0,
+                boundary_penalty: 0,
+                edge_penalty: 0,
+            };
+            let edge_path_score = i32::MAX - 10;
+            let (minimum, maximum, total) = saturating_parts.relative_prefix_bounds();
+            let (minimum, maximum) = cached_bucket_prefix_bounds(
+                minimum,
+                maximum,
+                total,
+                total,
+                saturating_parts.boundary_penalty,
+                saturating_parts.edge_penalty,
+            );
+            assert!(!relative_rank_is_exact(edge_path_score, minimum, maximum));
+            let mut edge_path = super::PartialPath::root(&[]);
+            edge_path.score_q16 = edge_path_score;
+            assert_eq!(saturating_parts.scores(&edge_path).0, i32::MAX - 100);
+            assert_ne!(
+                saturating_parts.scores(&edge_path).0,
+                edge_path_score.saturating_add(saturating_parts.relative_delta() as i32)
+            );
+        }
+
+        #[test]
+        fn saturated_user_score_cache_retains_hits_and_reuses_static_scores_on_misses() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            struct Scorer {
+                context_calls: AtomicUsize,
+                word_calls: AtomicUsize,
+                phrase_calls: AtomicUsize,
+            }
+
+            impl ContextScoreSnapshot for Scorer {
+                fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                    0
+                }
+
+                fn context_history_window(&self, _history: &[String]) -> Option<usize> {
+                    Some(1)
+                }
+
+                fn score_context_q16(&self, history: &[String], _next_word: &str) -> i32 {
+                    self.context_calls.fetch_add(1, Ordering::Relaxed);
+                    if history.last().is_some_and(|word| word == "尾") {
+                        1_000
+                    } else {
+                        500
+                    }
+                }
+
+                fn word_preference_q16(&self, _word: &str) -> i32 {
+                    self.word_calls.fetch_add(1, Ordering::Relaxed);
+                    200
+                }
+
+                fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
+                    self.phrase_calls.fetch_add(1, Ordering::Relaxed);
+                    300
+                }
+            }
+
+            let scorer = Scorer {
+                context_calls: AtomicUsize::new(0),
+                word_calls: AtomicUsize::new(0),
+                phrase_calls: AtomicUsize::new(0),
+            };
+            let entry = DictionaryEntry::new("目标", "mu", 1);
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let prepared = PreparedEntryMetadata::new(&entry, &settings, None);
+            let history = HistorySnapshot::new(vec!["前缀".to_owned(), "尾".to_owned()]);
+            let mut cache = BeamScoreCache::default();
+
+            let first = cache.user_score_q16_prepared(
+                &scorer,
+                &history,
+                &entry,
+                50,
+                Some(&prepared),
+            );
+            cache.cached_user_score_count = super::MAX_CACHED_BEAM_USER_SCORES;
+            let saturated = cache.user_score_q16_prepared(
+                &scorer,
+                &history,
+                &entry,
+                50,
+                Some(&prepared),
+            );
+
+            assert_eq!(first, 900);
+            assert_eq!(saturated, first);
+            assert_eq!(scorer.context_calls.load(Ordering::Relaxed), 1);
+            let other_history = HistorySnapshot::new(vec!["另一段".to_owned()]);
+            let missed = cache.user_score_q16_prepared(
+                &scorer,
+                &other_history,
+                &entry,
+                50,
+                Some(&prepared),
+            );
+            assert_eq!(missed, 650);
+            assert_eq!(
+                cache.user_scores.values().map(Vec::len).sum::<usize>(),
+                1,
+                "a saturated cache must preserve its existing entries"
+            );
+            assert_eq!(scorer.context_calls.load(Ordering::Relaxed), 2);
+            assert_eq!(scorer.word_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(scorer.phrase_calls.load(Ordering::Relaxed), 1);
+        }
+
+        #[test]
+        fn user_score_cache_respects_declared_history_windows_and_caches_static_parts() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::Mutex;
+
+            struct WindowScorer {
+                context_calls: AtomicUsize,
+                word_calls: AtomicUsize,
+                phrase_calls: AtomicUsize,
+                seen_histories: Mutex<Vec<Vec<String>>>,
+            }
+
+            impl ContextScoreSnapshot for WindowScorer {
+                fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                    0
+                }
+
+                fn context_history_window(&self, _history: &[String]) -> Option<usize> {
+                    Some(1)
+                }
+
+                fn score_context_q16(&self, history: &[String], _next_word: &str) -> i32 {
+                    self.context_calls.fetch_add(1, Ordering::Relaxed);
+                    self.seen_histories
+                        .lock()
+                        .expect("history lock")
+                        .push(history.to_vec());
+                    if history.last().is_some_and(|word| word == "尾") {
+                        1_000
+                    } else {
+                        500
+                    }
+                }
+
+                fn word_preference_q16(&self, _word: &str) -> i32 {
+                    self.word_calls.fetch_add(1, Ordering::Relaxed);
+                    200
+                }
+
+                fn phrase_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
+                    self.phrase_calls.fetch_add(1, Ordering::Relaxed);
+                    300
+                }
+            }
+
+            let scorer = WindowScorer {
+                context_calls: AtomicUsize::new(0),
+                word_calls: AtomicUsize::new(0),
+                phrase_calls: AtomicUsize::new(0),
+                seen_histories: Mutex::new(Vec::new()),
+            };
+            let entry = DictionaryEntry::new("目标", "mu", 1);
+            let first_history = HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
+            let same_window_history =
+                HistorySnapshot::new(vec!["不同前缀".to_owned(), "尾".to_owned()]);
+            let different_window_history =
+                HistorySnapshot::new(vec!["不同前缀".to_owned(), "末".to_owned()]);
+            let mut cache = BeamScoreCache::default();
+            let first = cache.user_score_q16(&scorer, &first_history, &entry, 50);
+            let repeated =
+                cache.user_score_q16(&scorer, &same_window_history, &entry, 50);
+            let different =
+                cache.user_score_q16(&scorer, &different_window_history, &entry, 50);
+
+            assert_eq!(first, 900);
+            assert_eq!(repeated, first);
+            assert_eq!(different, 650);
+            assert_eq!(scorer.context_calls.load(Ordering::Relaxed), 2);
+            assert_eq!(scorer.word_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(scorer.phrase_calls.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                *scorer.seen_histories.lock().expect("history lock"),
+                vec![
+                    vec!["前一段".to_owned(), "尾".to_owned()],
+                    vec!["不同前缀".to_owned(), "末".to_owned()],
+                ],
+                "cache misses must pass full history to the scorer"
+            );
+
+            struct FullHistoryScorer(AtomicUsize);
+            impl ContextScoreSnapshot for FullHistoryScorer {
+                fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                    0
+                }
+
+                fn score_context_q16(&self, history: &[String], _next_word: &str) -> i32 {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    i32::try_from(history.len()).unwrap_or(i32::MAX)
+                }
+            }
+
+            let full_history_scorer = FullHistoryScorer(AtomicUsize::new(0));
+            let mut full_history_cache = BeamScoreCache::default();
+            let short_history = HistorySnapshot::new(vec!["尾".to_owned()]);
+            let long_history =
+                HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
+            let short_score =
+                full_history_cache.user_score_q16(&full_history_scorer, &short_history, &entry, 100);
+            let long_score =
+                full_history_cache.user_score_q16(&full_history_scorer, &long_history, &entry, 100);
+            assert_ne!(short_score, long_score);
+            assert_eq!(full_history_scorer.0.load(Ordering::Relaxed), 2);
+        }
+
+        #[test]
+        fn prepared_entry_cache_interns_text_ids_across_readings_and_initial_context() {
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let first_entry = DictionaryEntry::new("同文", "tong", 100);
+            let second_entry = DictionaryEntry::new("同文", "wen", 200);
+            let other_entry = DictionaryEntry::new("异文", "yi", 150);
+            let mut cache: PreparedEntryCache<'_> = PreparedEntryCache::default();
+
+            let first = cache.get_or_prepare(&first_entry, &settings, None);
+            let second = cache.get_or_prepare(&second_entry, &settings, None);
+            let other = cache.get_or_prepare(&other_entry, &settings, None);
+            assert_eq!(first.text_id, second.text_id);
+            assert_ne!(first.text_id, other.text_id);
+            assert_eq!(first.text_id, cache.intern_text_id("同文"));
+            assert_eq!(cache.intern_text_id(""), 0);
+
+            let context = [yivacy_types::LearningToken {
+                code: "tong".to_owned(),
+                text: "同文".to_owned(),
+                reading: vec!["tong".to_owned()],
+            }];
+            let root = cache.root_path(&context);
+            assert_eq!(root.last_word_id, first.text_id);
+            assert_eq!(root.previous_word_id, 0);
+        }
+
+        #[test]
+        fn learned_buckets_share_only_identical_rows_for_the_full_pronunciation() {
+            let make_edge = |start: usize, reading: Vec<String>, text: &str| BeamEdge {
+                edge: super::SegmentEdge {
+                    start,
+                    end: start + 1,
+                    code: "ab".to_owned(),
+                    reading: Some(reading.clone()),
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 0,
+                    correction_edits: 0,
+                },
+                learned_entries: vec![DictionaryEntry {
+                    text: text.to_owned(),
+                    code: "ab".to_owned(),
+                    syllables: reading,
+                    reading_is_authoritative: true,
+                    weight: 0,
+                }],
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::from([]),
+                shared_code: Arc::from("ab"),
+            };
+            let full_reading = vec!["a".to_owned(), "b".to_owned()];
+            let mut edges_by_start = vec![
+                vec![make_edge(0, full_reading.clone(), "同词")],
+                vec![
+                    make_edge(1, full_reading.clone(), "同词"),
+                    make_edge(2, full_reading, "异词"),
+                    make_edge(3, vec!["ab".to_owned()], "同词"),
+                ],
+            ];
+
+            super::share_learned_buckets(&mut edges_by_start);
+
+            let first = &edges_by_start[0][0].learned_bucket;
+            let repeated = &edges_by_start[1][0].learned_bucket;
+            let different_rows = &edges_by_start[1][1].learned_bucket;
+            let different_reading = &edges_by_start[1][2].learned_bucket;
+            assert!(Arc::ptr_eq(first, repeated));
+            assert!(!Arc::ptr_eq(first, different_rows));
+            assert!(!Arc::ptr_eq(first, different_reading));
+            assert!(edges_by_start
+                .iter()
+                .flatten()
+                .all(|edge| edge.learned_entries.is_empty()));
+        }
+
+        #[test]
+        fn beam_bucket_rank_cache_reuses_relative_top_rows_for_a_new_path_score() {
+            let dictionary = MemoryDictionary::new((0..96).map(|index| {
+                DictionaryEntry::new(
+                    format!("词{index}"),
+                    "a",
+                    10_000 - index,
+                )
+            }));
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(64, 32));
+            let edge = super::SegmentEdge {
+                start: 0,
+                end: 1,
+                code: "a".to_owned(),
+                reading: None,
+                kind: SegmentKind::Exact,
+                penalty_q16: 0,
+                correction_edits: 0,
+            };
+            let mut prepared = PreparedEntryCache::default();
+            let dictionary_entries = prepared.get_or_prepare_bucket(&dictionary, &edge, &settings, None);
+            let shared_dictionary_entries = Arc::clone(&dictionary_entries);
+            let beam_edge = BeamEdge {
+                edge,
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries,
+                shared_code: Arc::from("a"),
+            };
+            let scoring = BeamScoringContext {
+                context_model: None,
+                octagram: None,
+                initial_context: &[],
+                user_context: None,
+            };
+            let mut score_cache = BeamScoreCache::default();
+            let mut rank_cache = BeamRankCache::default();
+            let mut ranked = Vec::new();
+            let mut all_parts = Vec::new();
+            let mut relative = Vec::new();
+            let mut text_indices = HashMap::new();
+            let mut first_path = super::PartialPath::root(&[]);
+            first_path.score_q16 = 2_000;
+            let first_status = rank_edge_entries(
+                &scoring,
+                &first_path,
+                &beam_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("first bucket ranking succeeds");
+            assert!(first_status.cache_eligible);
+            assert!(!first_status.cache_hit);
+            assert_eq!(first_status.scanned_rows, 96);
+            let first_order = ranked
+                .iter()
+                .map(|entry| (entry.entry.text.clone(), entry.scores))
+                .collect::<Vec<_>>();
+
+            let mut second_path = super::PartialPath::root(&[]);
+            second_path.score_q16 = 3_000;
+            let second_status = rank_edge_entries(
+                &scoring,
+                &second_path,
+                &beam_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("cached bucket ranking succeeds");
+            assert!(second_status.cache_hit);
+            assert_eq!(second_status.scanned_rows, 0);
+            assert_eq!(ranked.len(), first_order.len());
+            for (scored, (text, first_scores)) in ranked.iter().zip(&first_order) {
+                assert_eq!(&scored.entry.text, text);
+                assert_eq!(scored.scores.0, first_scores.0 + 1_000);
+                assert_eq!(scored.scores.1, first_scores.1);
+                assert_eq!(scored.scores.2, first_scores.2);
+            }
+
+            let alternate_edge = BeamEdge {
+                edge: super::SegmentEdge {
+                    start: 1,
+                    end: 2,
+                    code: "a".to_owned(),
+                    reading: None,
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 123,
+                    correction_edits: 0,
+                },
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::clone(&shared_dictionary_entries),
+                shared_code: Arc::from("a"),
+            };
+            let mut cross_edge_path = super::PartialPath::root(&[]);
+            cross_edge_path.score_q16 = 4_000;
+            cross_edge_path.edge_count = 1;
+            let cross_edge_status = rank_edge_entries(
+                &scoring,
+                &cross_edge_path,
+                &alternate_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("shared dictionary bucket ranking succeeds");
+            assert!(cross_edge_status.cache_hit);
+            assert_eq!(cross_edge_status.scanned_rows, 0);
+            let common_penalty = super::segment_boundary_penalty_q16(1, &settings) + 123;
+            let prior_top_scores = first_order
+                .iter()
+                .find(|(text, _)| text == &ranked[0].entry.text)
+                .expect("cached top row exists in the first ranking")
+                .1;
+            assert_eq!(
+                ranked[0].scores.0,
+                prior_top_scores.0 + 2_000 - common_penalty
+            );
+
+            let mut saturated_path = super::PartialPath::root(&[]);
+            saturated_path.score_q16 = i32::MAX - 1;
+            saturated_path.edge_count = 1;
+            let saturated_status = rank_edge_entries(
+                &scoring,
+                &saturated_path,
+                &alternate_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("saturated bucket ranking succeeds");
+            assert!(saturated_status.cache_hit);
+            assert!(saturated_status.saturation_fallback);
+            assert_eq!(saturated_status.scanned_rows, 96);
+
+            let learned_entry = DictionaryEntry::new("学习词", "a", 20_000);
+            let learned_bucket: Arc<[DictionaryEntry]> = vec![learned_entry].into();
+            let learned_metadata = Arc::new(PreparedEntryMetadata::new(
+                &learned_bucket[0],
+                &settings,
+                None,
+            ));
+            let learned_edge = BeamEdge {
+                edge: alternate_edge.edge.clone(),
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::clone(&learned_bucket),
+                learned_metadata: vec![Arc::clone(&learned_metadata)],
+                dictionary_entries: Arc::clone(&shared_dictionary_entries),
+                shared_code: Arc::from("a"),
+            };
+            let learned_status = rank_edge_entries(
+                &scoring,
+                &cross_edge_path,
+                &learned_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("learned bucket ranking succeeds");
+            assert!(!learned_status.cache_hit);
+            assert_eq!(learned_status.scanned_rows, 97);
+            let learned_order = ranked
+                .iter()
+                .map(|entry| (entry.entry.text.clone(), entry.scores))
+                .collect::<Vec<_>>();
+
+            let shared_learned_edge = BeamEdge {
+                edge: super::SegmentEdge {
+                    start: 2,
+                    end: 3,
+                    code: "a".to_owned(),
+                    reading: None,
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 456,
+                    correction_edits: 0,
+                },
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::clone(&learned_bucket),
+                learned_metadata: vec![Arc::clone(&learned_metadata)],
+                dictionary_entries: Arc::clone(&shared_dictionary_entries),
+                shared_code: Arc::from("a"),
+            };
+            let shared_learned_status = rank_edge_entries(
+                &scoring,
+                &cross_edge_path,
+                &shared_learned_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("identical learned bucket ranking succeeds");
+            assert!(shared_learned_status.cache_hit);
+            assert_eq!(shared_learned_status.scanned_rows, 0);
+            for scored in &ranked {
+                let previous = learned_order
+                    .iter()
+                    .find(|(text, _)| text == &scored.entry.text)
+                    .expect("shared row was ranked before");
+                assert_eq!(scored.scores.0, previous.1.0 - (456 - 123));
+            }
+
+            let distinct_entry = DictionaryEntry::new("另一个学习词", "a", 0);
+            let distinct_bucket: Arc<[DictionaryEntry]> = vec![distinct_entry.clone()].into();
+            let distinct_metadata = Arc::new(PreparedEntryMetadata::new(
+                &distinct_bucket[0],
+                &settings,
+                None,
+            ));
+            let distinct_learned_edge = BeamEdge {
+                edge: shared_learned_edge.edge.clone(),
+                learned_entries: Vec::new(),
+                learned_bucket: distinct_bucket,
+                learned_metadata: vec![distinct_metadata],
+                dictionary_entries: Arc::clone(&shared_dictionary_entries),
+                shared_code: Arc::from("a"),
+            };
+            let distinct_status = rank_edge_entries(
+                &scoring,
+                &cross_edge_path,
+                &distinct_learned_edge,
+                true,
+                &settings,
+                &mut score_cache,
+                &mut rank_cache,
+                None,
+                &mut ranked,
+                &mut all_parts,
+                &mut relative,
+                &mut text_indices,
+                None,
+            )
+            .expect("different learned bucket ranking succeeds");
+            assert!(!distinct_status.cache_hit);
+            assert_eq!(distinct_status.scanned_rows, 97);
+        }
+
+        #[test]
+        fn rank_cache_distinguishes_history_dependent_window_lengths() {
+            struct DynamicWindowScorer;
+
+            impl ContextScoreSnapshot for DynamicWindowScorer {
+                fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+                    0
+                }
+
+                fn context_history_window(&self, history: &[String]) -> Option<usize> {
+                    Some(if history.len() == 1 { 2 } else { 1 })
+                }
+
+                fn score_context_q16(&self, history: &[String], _next_word: &str) -> i32 {
+                    i32::try_from(history.len()).unwrap_or(i32::MAX) * 1_000
+                }
+            }
+
+            let scorer = DynamicWindowScorer;
+            let scoring = BeamScoringContext {
+                context_model: None,
+                octagram: None,
+                initial_context: &[],
+                user_context: Some(&scorer),
+            };
+            let empty_edge = BeamEdge {
+                edge: super::SegmentEdge {
+                    start: 0,
+                    end: 1,
+                    code: "a".to_owned(),
+                    reading: None,
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 0,
+                    correction_edits: 0,
+                },
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::from([]),
+                shared_code: Arc::from("a"),
+            };
+            let mut short_path = super::PartialPath::root(&[]);
+            short_path.shared = SharedPathNode::extend(
+                &SharedPathNode::root(),
+                Arc::from("尾"),
+                Some(super::SharedLearningToken {
+                    code: Arc::from("a"),
+                    reading: Arc::from([]),
+                }),
+            );
+            let root = SharedPathNode::root();
+            let first = SharedPathNode::extend(
+                &root,
+                Arc::from("前"),
+                Some(super::SharedLearningToken {
+                    code: Arc::from("a"),
+                    reading: Arc::from([]),
+                }),
+            );
+            let mut long_path = super::PartialPath::root(&[]);
+            long_path.shared = SharedPathNode::extend(
+                &first,
+                Arc::from("尾"),
+                Some(super::SharedLearningToken {
+                    code: Arc::from("a"),
+                    reading: Arc::from([]),
+                }),
+            );
+
+            let short_key = beam_rank_cache_key(&scoring, &short_path, &empty_edge, true, None)
+                .expect("windowed scorer makes rank cache eligible");
+            let long_key = beam_rank_cache_key(&scoring, &long_path, &empty_edge, true, None)
+                .expect("windowed scorer makes rank cache eligible");
+            assert_eq!(short_key.user_history, vec!["尾"]);
+            assert_eq!(long_key.user_history, vec!["尾"]);
+            assert_eq!(short_key.user_history_window, Some(2));
+            assert_eq!(long_key.user_history_window, Some(1));
+            assert!(short_key != long_key);
+        }
+
+        #[test]
+        fn path_text_hash_is_stable_across_word_boundaries() {
+            let root = SharedPathNode::root();
+            let one_word = SharedPathNode::extend(&root, Arc::from("你好世界"), None);
+            let split_words = SharedPathNode::extend(
+                &SharedPathNode::extend(&root, Arc::from("你好"), None),
+                Arc::from("世界"),
+                None,
+            );
+
+            assert_eq!(one_word.full_text(), split_words.full_text());
+            assert_eq!(one_word.text_hash, split_words.text_hash);
+            assert_eq!(one_word.text_len, split_words.text_len);
         }
 
         #[test]
@@ -1050,6 +2134,71 @@ macro_rules! yivacy_tests {
                     model.score(&context, word, is_rear),
                 );
             }
+        }
+
+        #[test]
+        fn octagram_score_parts_cache_preserves_nul_unicode_and_rear_keys() {
+            let (_file, model) = fixture_model(&[
+                ("\0", "乙", 300_000),
+                ("😀\0中", "丁😀", 300_000),
+            ]);
+            let mut cache = OctagramScoreCache::default();
+            let nul_word = model.prepare_word("乙");
+            assert_eq!(cache.score_parts(&model, "", "\0", &nul_word, false), 18.0);
+            assert_eq!(cache.score_parts(&model, "", "", &nul_word, false), -12.0);
+
+            let unicode_word = model.prepare_word("丁😀尾");
+            assert_eq!(
+                cache.score_parts(&model, "前😀", "\0中", &unicode_word, false),
+                18.0,
+            );
+
+            let (_rear_file, rear_model) = fixture_model(&[("甲乙丙", "$", 300_000)]);
+            let mut rear_cache = OctagramScoreCache::default();
+            let rear_word = rear_model.prepare_word("甲乙丙");
+            assert_eq!(rear_model.score("x", "甲乙丙", true), 12.0);
+            assert_eq!(rear_model.score("x", "甲乙丙丁", true), -12.0);
+            assert_eq!(
+                rear_cache.score_parts(&rear_model, "x", "甲乙丙", &rear_word, true),
+                12.0,
+            );
+        }
+
+        #[test]
+        fn prepared_rear_lookup_respects_empty_context_and_model_identity() {
+            let (_rear_file, rear_model) = fixture_model(&[("甲乙丙", "$", 300_000)]);
+            let (_other_file, other_model) = fixture_model(&[("甲乙丙", "$", 100_000)]);
+            let prepared_word = rear_model.prepare_word("甲乙丙");
+            let rear_context = rear_model.prepare_context("x");
+            assert!(prepared_word.rear_value.get().is_none());
+            assert_eq!(rear_model.score_prepared_word(&rear_model.prepare_context(""), &prepared_word, true), -12.0);
+            assert_eq!(rear_model.score_prepared_word(&rear_context, &prepared_word, false), -12.0);
+            assert!(prepared_word.rear_value.get().is_none());
+            assert_eq!(
+                rear_model.score_prepared_word(&rear_context, &prepared_word, true),
+                12.0,
+            );
+            assert_eq!(
+                rear_model.score_prepared_word(&rear_context, &prepared_word, false),
+                -12.0,
+            );
+            assert_eq!(
+                rear_model.score_prepared_word(
+                    &rear_model.prepare_context(""),
+                    &prepared_word,
+                    true,
+                ),
+                -12.0,
+            );
+
+            assert_eq!(
+                other_model.score_prepared_word(
+                    &other_model.prepare_context("x"),
+                    &prepared_word,
+                    true,
+                ),
+                -8.0,
+            );
         }
 
         #[test]
@@ -1213,6 +2362,35 @@ macro_rules! yivacy_tests {
             assert_eq!(super::encode_unicode("一"), [0xe1, 0x8e]);
             assert_eq!(super::encode_unicode("Ā"), [0xe2, 0x90, 0x80]);
             assert_eq!(super::encode_unicode("😀"), [0xe3, 0xbe, 0xe0, 0x80]);
+        }
+
+        #[test]
+        fn octagram_encoded_prefix_boundaries_match_legacy_unicode_decoder() {
+            use super::super::octagram::{encoded_unicode_length, CompactUnicodeKey};
+
+            for text in [
+                "",
+                "ascii",
+                "\0",
+                "\u{4000}",
+                "中",
+                "\u{a000}",
+                "😀",
+                "𐀀\u{10ffff}",
+                "甲\0😀丁",
+            ] {
+                let (key, _) = CompactUnicodeKey::from_prefix(text);
+                let encoded = key.encode();
+                let bytes = encoded.as_slice();
+                for byte_length in 0..=bytes.len() {
+                    assert_eq!(
+                        encoded.unicode_length_at(byte_length),
+                        encoded_unicode_length(&bytes[..byte_length]),
+                        "text={text:?}, byte_length={byte_length}",
+                    );
+                }
+                assert_eq!(encoded.unicode_length_at(bytes.len() + 1), None);
+            }
         }
 
         #[test]

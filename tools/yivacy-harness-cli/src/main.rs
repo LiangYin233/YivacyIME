@@ -83,13 +83,14 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
         std::fs::write(path, &json)
             .map_err(|error| (10, format!("could not write report: {error}")))?;
         println!(
-            "cases={} top1={} top3={} top5={} recalled={} refresh_p95_ms={:.3}",
+            "cases={} top1={} top3={} top5={} recalled={} refresh_p95_ms={:.3} refresh_max_ms={:.3}",
             report.total,
             report.top1,
             report.top3,
             report.top5,
             report.recalled,
             report.refresh_p95_ms,
+            report.refresh_max_ms,
         );
         if let Some(stages) = &report.stage_timings {
             println!(

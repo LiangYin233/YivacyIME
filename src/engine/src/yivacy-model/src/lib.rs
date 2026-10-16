@@ -17,7 +17,9 @@ pub use yivacy_rules::decoder::*;
 
 mod octagram;
 pub use octagram::{validate_octagram_file, OctagramModel};
-use octagram::{OctagramScoreCache, PreparedOctagramContext, PreparedOctagramWord};
+use octagram::{
+    OctagramScoreCache, OctagramScoringContextKey, PreparedOctagramContext, PreparedOctagramWord,
+};
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
@@ -145,7 +147,7 @@ fn suppress_redundant_abbreviation_edges(edges_by_start: &mut [Vec<SegmentEdge>]
     }
 }
 
-fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge>]) {
+fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
     for edges in edges_by_start {
         let has_full_spelling = edges.iter().any(|edge| {
             edge.edge.kind == SegmentKind::Exact
@@ -1224,7 +1226,6 @@ fn best_segments_from_edges(
 #[derive(Clone, Debug)]
 struct PartialPath {
     shared: Arc<SharedPathNode>,
-    history_cache: Arc<OnceLock<Vec<String>>>,
     score_q16: i32,
     octagram_score_q16: i32,
     user_score_q16: i32,
@@ -1233,13 +1234,14 @@ struct PartialPath {
     abbreviation_used: bool,
     last_word: Arc<str>,
     previous_word: Arc<str>,
+    last_word_id: usize,
+    previous_word_id: usize,
 }
 
 impl PartialPath {
     fn root(initial_context: &[LearningToken]) -> Self {
         Self {
             shared: SharedPathNode::root(),
-            history_cache: Arc::new(OnceLock::new()),
             score_q16: 0,
             octagram_score_q16: 0,
             user_score_q16: 0,
@@ -1254,6 +1256,8 @@ impl PartialPath {
                 .rev()
                 .nth(1)
                 .map_or_else(|| Arc::from(""), |token| Arc::from(token.text.as_str())),
+            last_word_id: 0,
+            previous_word_id: 0,
         }
     }
 }
@@ -1265,6 +1269,9 @@ struct SharedPathNode {
     token: Option<SharedLearningToken>,
     token_count: usize,
     full_text: OnceLock<String>,
+    history_cache: OnceLock<HistorySnapshot>,
+    text_hash: u64,
+    text_len: usize,
 }
 
 #[derive(Debug)]
@@ -1273,12 +1280,69 @@ struct SharedLearningToken {
     reading: Arc<[String]>,
 }
 
+#[derive(Debug)]
+struct HistorySnapshot {
+    tokens: Vec<String>,
+    full_hash: u64,
+    window_cache: OnceLock<(usize, Option<usize>, u64)>,
+}
+
+impl HistorySnapshot {
+    fn new(tokens: Vec<String>) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        tokens.hash(&mut hasher);
+        Self {
+            tokens,
+            full_hash: hasher.finish(),
+            window_cache: OnceLock::new(),
+        }
+    }
+
+    fn window_and_hash(&self, model: &dyn ContextScoreSnapshot) -> (Option<usize>, u64) {
+        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        let compute = || {
+            let window = model.context_history_window(&self.tokens);
+            let history_hash = if let Some(window) = window {
+                let history = &self.tokens[self.tokens.len().saturating_sub(window)..];
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                history.hash(&mut hasher);
+                hasher.finish()
+            } else {
+                self.full_hash
+            };
+            (scorer_identity, window, history_hash)
+        };
+        let (cached_identity, cached_window, cached_hash) = self.window_cache.get_or_init(compute);
+        if *cached_identity == scorer_identity {
+            (*cached_window, *cached_hash)
+        } else {
+            let (_, window, hash) = compute();
+            (window, hash)
+        }
+    }
+
+    fn cache_key(&self, model: &dyn ContextScoreSnapshot) -> (&[String], u64, Option<usize>) {
+        let (window, history_hash) = self.window_and_hash(model);
+        if let Some(window) = window {
+            let history = &self.tokens[self.tokens.len().saturating_sub(window)..];
+            (history, history_hash, Some(window))
+        } else {
+            (&self.tokens, history_hash, None)
+        }
+    }
+}
+
 #[derive(Default)]
 struct PruneScratch {
-    context_counts: HashMap<(Arc<str>, Arc<str>), usize>,
-    context_texts: HashMap<(Arc<str>, Arc<str>, u64), usize>,
+    context_counts: HashMap<(usize, usize), PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
+}
+
+#[derive(Default)]
+struct PruneContext {
+    count: usize,
+    text_index: Option<usize>,
 }
 
 impl SharedPathNode {
@@ -1289,16 +1353,24 @@ impl SharedPathNode {
             token: None,
             token_count: 0,
             full_text: OnceLock::new(),
+            history_cache: OnceLock::new(),
+            text_hash: 0xcbf29ce484222325,
+            text_len: 0,
         })
     }
 
     fn extend(parent: &Arc<Self>, word: Arc<str>, token: Option<SharedLearningToken>) -> Arc<Self> {
+        let text_hash = extend_text_hash(parent.text_hash, &word);
+        let text_len = parent.text_len.saturating_add(word.len());
         Arc::new(Self {
             parent: Some(Arc::clone(parent)),
             word,
             token_count: parent.token_count + usize::from(token.is_some()),
             token,
             full_text: OnceLock::new(),
+            history_cache: OnceLock::new(),
+            text_hash,
+            text_len,
         })
     }
 
@@ -1352,10 +1424,28 @@ impl SharedPathNode {
     }
 }
 
-#[derive(Clone, Debug)]
-struct BeamEdge {
+fn extend_text_hash(mut hash: u64, text: &str) -> u64 {
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+struct BeamEdge<'a> {
     edge: SegmentEdge,
+    // Staging rows collected by `add_learned_edges`; moved into a shared
+    // immutable bucket before scoring begins.
     learned_entries: Vec<yivacy_dict::DictionaryEntry>,
+    learned_bucket: Arc<[yivacy_dict::DictionaryEntry]>,
+    learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
+    dictionary_entries: Arc<[PreparedBeamEntry<'a>]>,
+    shared_code: Arc<str>,
+}
+
+struct PreparedBeamEntry<'a> {
+    entry: &'a yivacy_dict::DictionaryEntry,
+    metadata: Arc<PreparedEntryMetadata>,
 }
 
 fn learned_entry_reading(
@@ -1378,7 +1468,7 @@ fn add_learned_edges(
     dictionary: &MemoryDictionary,
     code: &str,
     learned_words: &[yivacy_types::LearnedWord],
-    edges_by_start: &mut [Vec<BeamEdge>],
+    edges_by_start: &mut [Vec<BeamEdge<'_>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
     if code.is_empty() || learned_words.is_empty() {
@@ -1466,9 +1556,14 @@ fn add_learned_edges(
                     existing.learned_entries.push(learned_entry);
                 }
             } else {
+                let shared_code = Arc::from(edge.code.as_str());
                 edges.push(BeamEdge {
                     edge,
                     learned_entries: vec![learned_entry],
+                    learned_bucket: Arc::from([]),
+                    learned_metadata: Vec::new(),
+                    dictionary_entries: Arc::from([]),
+                    shared_code,
                 });
             }
         }
@@ -1477,6 +1572,33 @@ fn add_learned_edges(
         edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
     }
     Some(())
+}
+
+fn share_learned_buckets(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
+    let mut buckets =
+        HashMap::<(String, Option<Vec<String>>), Arc<[yivacy_dict::DictionaryEntry]>>::new();
+    for edge in edges_by_start.iter_mut().flat_map(|edges| edges.iter_mut()) {
+        if edge.learned_entries.is_empty() {
+            edge.learned_bucket = Arc::from([]);
+            continue;
+        }
+        let key = (edge.edge.code.clone(), edge.edge.reading.clone());
+        let bucket = if let Some(existing) = buckets.get(&key) {
+            if existing.as_ref() == edge.learned_entries.as_slice() {
+                edge.learned_entries.clear();
+                Arc::clone(existing)
+            } else {
+                // Distinct row sets require distinct scoring-cache identities.
+                std::mem::take(&mut edge.learned_entries).into()
+            }
+        } else {
+            let bucket: Arc<[yivacy_dict::DictionaryEntry]> =
+                std::mem::take(&mut edge.learned_entries).into();
+            buckets.insert(key, Arc::clone(&bucket));
+            bucket
+        };
+        edge.learned_bucket = bucket;
+    }
 }
 
 /// A decoded candidate paired with its internal word-level path.
@@ -1535,6 +1657,21 @@ struct BeamScoringContext<'a> {
     user_context: Option<&'a dyn ContextScoreSnapshot>,
 }
 
+fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModelSettings) -> i32 {
+    if edge_count == 0 {
+        0
+    } else {
+        i32::from(
+            settings.search.boundary_penalty_units.min(
+                yivacy_rules::ENGINE_RULES
+                    .decoder
+                    .max_segment_boundary_penalty_units,
+            ),
+        )
+        .saturating_mul(SEGMENT_BOUNDARY_Q16_PER_UNIT)
+    }
+}
+
 struct BeamModelSettings {
     search: BeamSearchSettings,
     length_bonus_per_character_q16: i32,
@@ -1545,7 +1682,23 @@ struct PreparedEntryMetadata {
     score_q16: i32,
     octagram_word: Option<PreparedOctagramWord>,
     word: Arc<str>,
+    code_text_hash: u64,
+    text_id: usize,
     reading: Arc<[String]>,
+    user_static_scores: OnceLock<PreparedUserStaticScores>,
+}
+
+struct PreparedUserStaticScores {
+    scorer_identity: usize,
+    word_preference_q16: i32,
+    phrase_bonus_q16: i32,
+}
+
+fn hash_entry_code_text(code: &str, text: &str) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    code.hash(&mut hasher);
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl PreparedEntryMetadata {
@@ -1553,6 +1706,15 @@ impl PreparedEntryMetadata {
         entry: &yivacy_dict::DictionaryEntry,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
+    ) -> Self {
+        Self::new_with_text_id(entry, settings, octagram, 0)
+    }
+
+    fn new_with_text_id(
+        entry: &yivacy_dict::DictionaryEntry,
+        settings: &BeamModelSettings,
+        octagram: Option<&OctagramModel>,
+        text_id: usize,
     ) -> Self {
         Self {
             score_q16: entry_score_q16_with_length_bonus(
@@ -1562,18 +1724,53 @@ impl PreparedEntryMetadata {
             ),
             octagram_word: octagram.map(|model| model.prepare_word(&entry.text)),
             word: Arc::from(entry.text.as_str()),
+            code_text_hash: hash_entry_code_text(&entry.code, &entry.text),
+            text_id,
             reading: if entry.reading_is_authoritative {
                 Arc::from(entry.syllables.clone())
             } else {
                 Arc::from([])
             },
+            user_static_scores: OnceLock::new(),
         }
+    }
+
+    fn cached_user_static_scores(&self, model: &dyn ContextScoreSnapshot) -> Option<(i32, i32)> {
+        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        if let Some(scores) = self.user_static_scores.get() {
+            if scores.scorer_identity == scorer_identity {
+                return Some((scores.word_preference_q16, scores.phrase_bonus_q16));
+            }
+        }
+        None
+    }
+
+    fn store_user_static_scores(&self, model: &dyn ContextScoreSnapshot, scores: (i32, i32)) {
+        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        let _ = self.user_static_scores.set(PreparedUserStaticScores {
+            scorer_identity,
+            word_preference_q16: scores.0,
+            phrase_bonus_q16: scores.1,
+        });
     }
 }
 
-#[derive(Default)]
-struct PreparedEntryCache {
-    entries: HashMap<usize, PreparedEntryMetadata>,
+struct PreparedEntryCache<'a> {
+    entries: HashMap<usize, Arc<PreparedEntryMetadata>>,
+    buckets: HashMap<(String, Option<Vec<String>>), Arc<[PreparedBeamEntry<'a>]>>,
+    text_ids: HashMap<String, usize>,
+    next_text_id: usize,
+}
+
+impl Default for PreparedEntryCache<'_> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            buckets: HashMap::new(),
+            text_ids: HashMap::new(),
+            next_text_id: 1,
+        }
+    }
 }
 
 const MAX_CACHED_BEAM_USER_SCORES: usize = 16_384;
@@ -1581,17 +1778,20 @@ const MAX_CACHED_BEAM_USER_SCORES: usize = 16_384;
 /// Scores reused between ordinary and correction beams in one candidate refresh.
 ///
 /// Keep this cache scoped to one immutable user-context snapshot and scoring
-/// model. The runtime creates one for each refresh and shares it across both
-/// searches.
+/// model. Serial searches share it within a refresh; parallel searches each
+/// own a cache.
 #[derive(Default)]
 pub struct BeamScoreCache {
     octagram_scores: OctagramScoreCache,
     user_scores: HashMap<u64, Vec<CachedUserScore>>,
+    user_static_scores: HashMap<u64, Vec<CachedUserStaticScore>>,
     cached_user_score_count: usize,
+    cached_user_static_score_count: usize,
 }
 
 struct CachedUserScore {
     history: Vec<String>,
+    history_window: Option<usize>,
     code: String,
     text: String,
     weight_percent: u8,
@@ -1599,25 +1799,91 @@ struct CachedUserScore {
     score_q16: i32,
 }
 
+struct CachedUserStaticScore {
+    code: String,
+    text: String,
+    scorer_identity: usize,
+    word_preference_q16: i32,
+    phrase_bonus_q16: i32,
+}
+
 impl BeamScoreCache {
+    fn user_static_scores_q16(
+        &mut self,
+        model: &dyn ContextScoreSnapshot,
+        entry: &yivacy_dict::DictionaryEntry,
+    ) -> (i32, i32) {
+        let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        entry.code.hash(&mut hasher);
+        entry.text.hash(&mut hasher);
+        scorer_identity.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(scores) = self.user_static_scores.get(&key).and_then(|bucket| {
+            bucket.iter().find(|cached| {
+                cached.code == entry.code
+                    && cached.text == entry.text
+                    && cached.scorer_identity == scorer_identity
+            })
+        }) {
+            return (scores.word_preference_q16, scores.phrase_bonus_q16);
+        }
+        let scores = (
+            model.word_preference_q16(&entry.text),
+            model.phrase_bonus_q16(&entry.code, &entry.text),
+        );
+        if self.cached_user_static_score_count < MAX_CACHED_BEAM_USER_SCORES {
+            self.user_static_scores
+                .entry(key)
+                .or_default()
+                .push(CachedUserStaticScore {
+                    code: entry.code.clone(),
+                    text: entry.text.clone(),
+                    scorer_identity,
+                    word_preference_q16: scores.0,
+                    phrase_bonus_q16: scores.1,
+                });
+            self.cached_user_static_score_count += 1;
+        }
+        scores
+    }
+
+    #[cfg(test)]
     fn user_score_q16(
         &mut self,
         model: &dyn ContextScoreSnapshot,
-        history: &[String],
+        history: &HistorySnapshot,
         entry: &yivacy_dict::DictionaryEntry,
         weight_percent: u8,
     ) -> i32 {
+        self.user_score_q16_prepared(model, history, entry, weight_percent, None)
+    }
+
+    fn user_score_q16_prepared(
+        &mut self,
+        model: &dyn ContextScoreSnapshot,
+        history: &HistorySnapshot,
+        entry: &yivacy_dict::DictionaryEntry,
+        weight_percent: u8,
+        prepared_entry: Option<&PreparedEntryMetadata>,
+    ) -> i32 {
         let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
+        let (cache_history, history_hash, history_window) = history.cache_key(model);
+        let code_text_hash = prepared_entry.map_or_else(
+            || hash_entry_code_text(&entry.code, &entry.text),
+            |metadata| metadata.code_text_hash,
+        );
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        history.hash(&mut hasher);
-        entry.code.hash(&mut hasher);
-        entry.text.hash(&mut hasher);
+        history_hash.hash(&mut hasher);
+        history_window.hash(&mut hasher);
+        code_text_hash.hash(&mut hasher);
         weight_percent.hash(&mut hasher);
         scorer_identity.hash(&mut hasher);
         let key = hasher.finish();
         if let Some(score) = self.user_scores.get(&key).and_then(|bucket| {
             bucket.iter().find(|cached| {
-                cached.history == history
+                cached.history.as_slice() == cache_history
+                    && cached.history_window == history_window
                     && cached.code == entry.code
                     && cached.text == entry.text
                     && cached.weight_percent == weight_percent
@@ -1626,18 +1892,35 @@ impl BeamScoreCache {
         }) {
             return score.score_q16;
         }
-        let weighted = model
-            .score_context_q16(history, &entry.text)
-            .saturating_add(model.word_preference_q16(&entry.text))
+        let cache_slot = if self.cached_user_score_count < MAX_CACHED_BEAM_USER_SCORES {
+            Some((cache_history, history_window, key))
+        } else {
+            None
+        };
+        let context_score = model.score_context_q16(&history.tokens, &entry.text);
+        let (word_preference, phrase_bonus) = if let Some(metadata) = prepared_entry {
+            if let Some(scores) = metadata.cached_user_static_scores(model) {
+                scores
+            } else {
+                let scores = self.user_static_scores_q16(model, entry);
+                metadata.store_user_static_scores(model, scores);
+                scores
+            }
+        } else {
+            self.user_static_scores_q16(model, entry)
+        };
+        let weighted = context_score
+            .saturating_add(word_preference)
             .saturating_mul(i32::from(weight_percent))
             / 100;
-        let score_q16 = weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text));
-        if self.cached_user_score_count < MAX_CACHED_BEAM_USER_SCORES {
+        let score_q16 = weighted.saturating_add(phrase_bonus);
+        if let Some((cache_history, history_window, key)) = cache_slot {
             self.user_scores
                 .entry(key)
                 .or_default()
                 .push(CachedUserScore {
-                    history: history.to_vec(),
+                    history: cache_history.to_vec(),
+                    history_window,
                     code: entry.code.clone(),
                     text: entry.text.clone(),
                     weight_percent,
@@ -1650,16 +1933,75 @@ impl BeamScoreCache {
     }
 }
 
-impl PreparedEntryCache {
-    fn get_or_prepare<'a>(
-        &'a mut self,
+impl<'a> PreparedEntryCache<'a> {
+    fn intern_text_id(&mut self, text: &str) -> usize {
+        if text.is_empty() {
+            return 0;
+        }
+        if let Some(text_id) = self.text_ids.get(text) {
+            return *text_id;
+        }
+        let text_id = self.next_text_id;
+        self.next_text_id = self.next_text_id.saturating_add(1);
+        self.text_ids.insert(text.to_owned(), text_id);
+        text_id
+    }
+
+    fn root_path(&mut self, initial_context: &[LearningToken]) -> PartialPath {
+        let mut path = PartialPath::root(initial_context);
+        path.last_word_id = self.intern_text_id(&path.last_word);
+        path.previous_word_id = self.intern_text_id(&path.previous_word);
+        path
+    }
+
+    fn get_or_prepare(
+        &mut self,
         entry: &yivacy_dict::DictionaryEntry,
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
-    ) -> &'a PreparedEntryMetadata {
-        self.entries
-            .entry(entry as *const yivacy_dict::DictionaryEntry as usize)
-            .or_insert_with(|| PreparedEntryMetadata::new(entry, settings, octagram))
+    ) -> Arc<PreparedEntryMetadata> {
+        let key = entry as *const yivacy_dict::DictionaryEntry as usize;
+        if let Some(metadata) = self.entries.get(&key) {
+            return Arc::clone(metadata);
+        }
+        let text_id = self.intern_text_id(&entry.text);
+        let metadata = Arc::new(PreparedEntryMetadata::new_with_text_id(
+            entry, settings, octagram, text_id,
+        ));
+        self.entries.insert(key, Arc::clone(&metadata));
+        metadata
+    }
+
+    fn get_or_prepare_bucket(
+        &mut self,
+        dictionary: &'a MemoryDictionary,
+        edge: &SegmentEdge,
+        settings: &BeamModelSettings,
+        octagram: Option<&OctagramModel>,
+    ) -> Arc<[PreparedBeamEntry<'a>]> {
+        let key = (edge.code.clone(), edge.reading.clone());
+        if let Some(bucket) = self.buckets.get(&key) {
+            return Arc::clone(bucket);
+        }
+
+        let entries = dictionary
+            .lookup(&edge.code, usize::MAX)
+            .iter()
+            .filter(|entry| {
+                edge.reading
+                    .as_deref()
+                    .map_or(!entry.reading_is_authoritative, |reading| {
+                        entry.syllables == reading
+                    })
+            })
+            .map(|entry| PreparedBeamEntry {
+                entry,
+                metadata: self.get_or_prepare(entry, settings, octagram),
+            })
+            .collect::<Vec<_>>();
+        let bucket: Arc<[PreparedBeamEntry<'a>]> = entries.into();
+        self.buckets.insert(key, Arc::clone(&bucket));
+        bucket
     }
 }
 
@@ -1684,7 +2026,7 @@ impl BeamScoringContext<'_> {
     ) -> (i32, i32, i32) {
         let prepared_context = self.prepared_octagram_context(path);
         let prepared_entry = PreparedEntryMetadata::new(entry, settings, self.octagram);
-        self.extension_score_q16_cached(
+        self.extension_score_parts_q16_cached(
             path,
             entry,
             ends_input,
@@ -1693,7 +2035,9 @@ impl BeamScoringContext<'_> {
             None,
             prepared_context.as_ref(),
             Some(&prepared_entry),
+            None,
         )
+        .scores(path)
     }
 
     fn prepared_octagram_context(&self, path: &PartialPath) -> Option<PreparedOctagramContext> {
@@ -1702,7 +2046,47 @@ impl BeamScoringContext<'_> {
             .map(|model| model.prepare_context_parts(&path.previous_word, &path.last_word))
     }
 
-    fn extension_score_q16_cached(
+    fn prepare_octagram_context_cached(
+        &self,
+        path: &PartialPath,
+        score_cache: &mut BeamScoreCache,
+    ) -> Option<PreparedOctagramContext> {
+        self.octagram
+            .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
+            .map(|model| {
+                score_cache.octagram_scores.prepare_parts_cached(
+                    model,
+                    &path.previous_word,
+                    &path.last_word,
+                )
+            })
+    }
+
+    fn history_snapshot<'a>(&self, path: &'a PartialPath) -> Option<&'a HistorySnapshot> {
+        self.user_context.map(|_| {
+            path.shared.history_cache.get_or_init(|| {
+                let mut history = Vec::with_capacity(
+                    self.initial_context
+                        .len()
+                        .saturating_add(path.shared.token_count),
+                );
+                if path.shared.token_count == 0 && path.edge_count > 0 {
+                    if !path.previous_word.is_empty() {
+                        history.push(path.previous_word.to_string());
+                    }
+                    if !path.last_word.is_empty() {
+                        history.push(path.last_word.to_string());
+                    }
+                } else {
+                    history.extend(self.initial_context.iter().map(|token| token.text.clone()));
+                    history.extend(path.shared.learning_token_texts());
+                }
+                HistorySnapshot::new(history)
+            })
+        })
+    }
+
+    fn extension_score_parts_q16_cached(
         &self,
         path: &PartialPath,
         entry: &yivacy_dict::DictionaryEntry,
@@ -1712,7 +2096,8 @@ impl BeamScoringContext<'_> {
         mut score_cache: Option<&mut BeamScoreCache>,
         prepared_context: Option<&PreparedOctagramContext>,
         prepared_entry: Option<&PreparedEntryMetadata>,
-    ) -> (i32, i32, i32) {
+        prepared_user_score: Option<i32>,
+    ) -> EntryScoreParts {
         let octagram_score = self
             .octagram
             .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
@@ -1724,27 +2109,33 @@ impl BeamScoringContext<'_> {
                         {
                             cache
                                 .octagram_scores
-                                .score(model, context, word, ends_input)
+                                .score_prepared_cached(model, context, word, ends_input)
                         } else {
                             let word = model.prepare_word(&entry.text);
                             cache
                                 .octagram_scores
-                                .score(model, context, &word, ends_input)
+                                .score_prepared_cached(model, context, &word, ends_input)
                         }
                     } else {
-                        let context =
-                            model.prepare_context_parts(&path.previous_word, &path.last_word);
                         if let Some(word) =
                             prepared_entry.and_then(|metadata| metadata.octagram_word.as_ref())
                         {
-                            cache
-                                .octagram_scores
-                                .score(model, &context, word, ends_input)
+                            cache.octagram_scores.score_parts(
+                                model,
+                                &path.previous_word,
+                                &path.last_word,
+                                word,
+                                ends_input,
+                            )
                         } else {
                             let word = model.prepare_word(&entry.text);
-                            cache
-                                .octagram_scores
-                                .score(model, &context, &word, ends_input)
+                            cache.octagram_scores.score_parts(
+                                model,
+                                &path.previous_word,
+                                &path.last_word,
+                                &word,
+                                ends_input,
+                            )
                         }
                     }
                 } else if let Some(context) = prepared_context {
@@ -1766,45 +2157,36 @@ impl BeamScoringContext<'_> {
                 };
                 octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
             });
-        let user_score_q16 = self.user_context.map_or(0, |model| {
-            let history = path.history_cache.get_or_init(|| {
-                let mut history = Vec::with_capacity(
-                    self.initial_context
-                        .len()
-                        .saturating_add(path.shared.token_count),
+        let user_score_q16 = prepared_user_score.unwrap_or_else(|| {
+            self.user_context.map_or(0, |model| {
+                let history = self
+                    .history_snapshot(path)
+                    .expect("user context creates a history snapshot");
+                let weight_percent = settings.search.user_context_weight_percent.min(
+                    yivacy_rules::ENGINE_RULES
+                        .decoder
+                        .max_user_context_weight_percent,
                 );
-                if path.shared.token_count == 0 && path.edge_count > 0 {
-                    if !path.previous_word.is_empty() {
-                        history.push(path.previous_word.to_string());
-                    }
-                    if !path.last_word.is_empty() {
-                        history.push(path.last_word.to_string());
-                    }
+                if let Some(cache) = score_cache.as_deref_mut() {
+                    cache.user_score_q16_prepared(
+                        model,
+                        history,
+                        entry,
+                        weight_percent,
+                        prepared_entry,
+                    )
                 } else {
-                    history.extend(self.initial_context.iter().map(|token| token.text.clone()));
-                    history.extend(path.shared.learning_token_texts());
+                    let weighted = model
+                        .score_context_q16(&history.tokens, &entry.text)
+                        .saturating_add(model.word_preference_q16(&entry.text))
+                        .saturating_mul(i32::from(weight_percent))
+                        / 100;
+                    weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text))
                 }
-                history
-            });
-            let weight_percent = settings.search.user_context_weight_percent.min(
-                yivacy_rules::ENGINE_RULES
-                    .decoder
-                    .max_user_context_weight_percent,
-            );
-            if let Some(cache) = score_cache.as_deref_mut() {
-                cache.user_score_q16(model, history, entry, weight_percent)
-            } else {
-                let weighted = model
-                    .score_context_q16(history, &entry.text)
-                    .saturating_add(model.word_preference_q16(&entry.text))
-                    .saturating_mul(i32::from(weight_percent))
-                    / 100;
-                weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text))
-            }
+            })
         });
-        let score = path
-            .score_q16
-            .saturating_add(prepared_entry.map_or_else(
+        EntryScoreParts {
+            base: prepared_entry.map_or_else(
                 || {
                     entry_score_q16_with_length_bonus(
                         entry.weight,
@@ -1813,30 +2195,15 @@ impl BeamScoringContext<'_> {
                     )
                 },
                 |metadata| metadata.score_q16,
-            ))
-            .saturating_add(self.context_model.map_or(0, |model| {
+            ),
+            context: self.context_model.map_or(0, |model| {
                 model.score_q16(&path.previous_word, &path.last_word, &entry.text)
-            }))
-            .saturating_add(user_score_q16)
-            .saturating_add(octagram_score)
-            .saturating_sub(if path.edge_count == 0 {
-                0
-            } else {
-                i32::from(
-                    settings.search.boundary_penalty_units.min(
-                        yivacy_rules::ENGINE_RULES
-                            .decoder
-                            .max_segment_boundary_penalty_units,
-                    ),
-                )
-                .saturating_mul(SEGMENT_BOUNDARY_Q16_PER_UNIT)
-            })
-            .saturating_sub(edge_penalty_q16);
-        (
-            score,
-            path.octagram_score_q16.saturating_add(octagram_score),
-            path.user_score_q16.saturating_add(user_score_q16),
-        )
+            }),
+            user: user_score_q16,
+            octagram: octagram_score,
+            boundary_penalty: segment_boundary_penalty_q16(path.edge_count, settings),
+            edge_penalty: edge_penalty_q16,
+        }
     }
 }
 
@@ -1844,19 +2211,20 @@ fn expand_beam_entry(
     beams: &mut [Vec<PartialPath>],
     path: &PartialPath,
     edge: &SegmentEdge,
+    shared_code: &Arc<str>,
     metadata: &PreparedEntryMetadata,
     keep_learning_tokens: bool,
     search: BeamSearchSettings,
     prune_scratch: &mut PruneScratch,
     cancellation: Option<&AtomicBool>,
     scores: (i32, i32, i32),
-) -> Option<()> {
+) -> Option<bool> {
     if is_cancelled(cancellation) {
         return None;
     }
     let end = edge.end;
     let token = keep_learning_tokens.then(|| SharedLearningToken {
-        code: Arc::from(edge.code.as_str()),
+        code: Arc::clone(shared_code),
         reading: Arc::clone(&metadata.reading),
     });
     let shared = SharedPathNode::extend(&path.shared, Arc::clone(&metadata.word), token);
@@ -1864,7 +2232,6 @@ fn expand_beam_entry(
     let target = beams.get_mut(end)?;
     target.push(PartialPath {
         shared,
-        history_cache: Arc::new(OnceLock::new()),
         score_q16,
         octagram_score_q16,
         user_score_q16,
@@ -1874,46 +2241,607 @@ fn expand_beam_entry(
             || (edge.kind == SegmentKind::Exact && edge.penalty_q16 > 0),
         last_word: Arc::clone(&metadata.word),
         previous_word: Arc::clone(&path.last_word),
+        last_word_id: metadata.text_id,
+        previous_word_id: path.last_word_id,
     });
-    if target.len() >= search.beam_width.saturating_mul(2).max(32) {
+    let pruned = if target.len() >= search.beam_width.saturating_mul(2).max(32) {
         prune_paths(
             target,
             search.beam_width,
             search.paths_per_context,
             prune_scratch,
         );
-    }
-    Some(())
+        true
+    } else {
+        false
+    };
+    Some(pruned)
 }
 
-fn retain_scored_entry<'a>(
-    entries: &mut Vec<(&'a yivacy_dict::DictionaryEntry, (i32, i32, i32))>,
-    entry: &'a yivacy_dict::DictionaryEntry,
-    scores: (i32, i32, i32),
-) {
-    if let Some(existing_index) = entries
-        .iter()
-        .position(|(existing, _)| existing.text == entry.text)
-    {
-        if scores.0 <= entries[existing_index].1 .0 {
-            return;
-        }
-        entries.remove(existing_index);
+#[derive(Clone, Copy)]
+struct EntryScoreParts {
+    base: i32,
+    context: i32,
+    user: i32,
+    octagram: i32,
+    boundary_penalty: i32,
+    edge_penalty: i32,
+}
+
+impl EntryScoreParts {
+    fn scores(self, path: &PartialPath) -> (i32, i32, i32) {
+        let score = path
+            .score_q16
+            .saturating_add(self.base)
+            .saturating_add(self.context)
+            .saturating_add(self.user)
+            .saturating_add(self.octagram)
+            .saturating_sub(self.boundary_penalty)
+            .saturating_sub(self.edge_penalty);
+        (
+            score,
+            path.octagram_score_q16.saturating_add(self.octagram),
+            path.user_score_q16.saturating_add(self.user),
+        )
     }
-    let index = entries
-        .binary_search_by(|(existing, existing_scores)| {
-            existing_scores
-                .0
-                .cmp(&scores.0)
-                .reverse()
-                .then_with(|| existing.text.cmp(&entry.text))
-                .then_with(|| existing.code.cmp(&entry.code))
-        })
-        .unwrap_or_else(|index| index);
-    if index < MAX_EDGE_ENTRIES {
-        entries.insert(index, (entry, scores));
+
+    fn relative_delta(self) -> i64 {
+        i64::from(self.base)
+            + i64::from(self.context)
+            + i64::from(self.user)
+            + i64::from(self.octagram)
+    }
+
+    fn relative_prefix_bounds(self) -> (i64, i64, i64) {
+        let increments = [
+            i64::from(self.base),
+            i64::from(self.context),
+            i64::from(self.user),
+            i64::from(self.octagram),
+        ];
+        let mut total = 0_i64;
+        let mut minimum = 0_i64;
+        let mut maximum = 0_i64;
+        for increment in increments {
+            total += increment;
+            minimum = minimum.min(total);
+            maximum = maximum.max(total);
+        }
+        (minimum, maximum, total)
+    }
+
+    fn with_penalties(self, boundary_penalty: i32, edge_penalty: i32) -> Self {
+        Self {
+            boundary_penalty,
+            edge_penalty,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RelativeScoredBeamEntry<'a> {
+    entry: &'a yivacy_dict::DictionaryEntry,
+    metadata: &'a PreparedEntryMetadata,
+    parts: EntryScoreParts,
+}
+
+#[derive(Hash, Eq, PartialEq)]
+struct BeamRankCacheKey {
+    dictionary_bucket_identity: usize,
+    learned_bucket_identity: Option<usize>,
+    ends_input: bool,
+    context_previous: Option<Arc<str>>,
+    context_last: Option<Arc<str>>,
+    octagram_suffix: Option<OctagramScoringContextKey>,
+    user_history_window: Option<usize>,
+    user_history: Vec<String>,
+}
+
+struct CachedBucketRank<'a> {
+    entries: Vec<RelativeScoredBeamEntry<'a>>,
+    minimum_relative_prefix: i64,
+    maximum_relative_prefix: i64,
+    minimum_relative_total: i64,
+    maximum_relative_total: i64,
+}
+
+const MAX_CACHED_BEAM_RANKS: usize = 1_024;
+const MAX_CACHED_USER_BUCKET_ROWS: usize = 65_536;
+
+#[derive(Hash, Eq, PartialEq)]
+struct UserBucketCacheKey {
+    dictionary_bucket_identity: usize,
+    learned_bucket_identity: Option<usize>,
+    history_window: Option<usize>,
+    history: Vec<String>,
+    scorer_identity: usize,
+    weight_percent: u8,
+}
+
+#[derive(Default)]
+struct BeamRankCache<'a> {
+    buckets: HashMap<BeamRankCacheKey, CachedBucketRank<'a>>,
+    text_groups: HashMap<(usize, Option<usize>), PreparedTextGroups>,
+    user_buckets: HashMap<UserBucketCacheKey, Arc<[i32]>>,
+    user_bucket_rows: usize,
+}
+
+impl BeamRankCache<'_> {
+    fn begin_position(&mut self) {
+        self.buckets.clear();
+        self.user_buckets.clear();
+        self.user_bucket_rows = 0;
+    }
+
+    fn user_bucket_scores(
+        &mut self,
+        scoring: &BeamScoringContext<'_>,
+        path: &PartialPath,
+        edge: &BeamEdge<'_>,
+        settings: &BeamModelSettings,
+        score_cache: &mut BeamScoreCache,
+        cancellation: Option<&AtomicBool>,
+    ) -> Option<Option<Arc<[i32]>>> {
+        let Some(model) = scoring.user_context else {
+            return Some(None);
+        };
+        let history = scoring.history_snapshot(path)?;
+        let (tokens, _, history_window) = history.cache_key(model);
+        let weight_percent = settings.search.user_context_weight_percent.min(
+            yivacy_rules::ENGINE_RULES
+                .decoder
+                .max_user_context_weight_percent,
+        );
+        let key = UserBucketCacheKey {
+            dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
+            learned_bucket_identity: (!edge.learned_bucket.is_empty())
+                .then(|| Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+            history_window,
+            history: tokens.to_vec(),
+            scorer_identity: std::ptr::from_ref(model) as *const () as usize,
+            weight_percent,
+        };
+        if let Some(scores) = self.user_buckets.get(&key) {
+            return Some(Some(Arc::clone(scores)));
+        }
+        let row_count = edge.dictionary_entries.len() + edge.learned_bucket.len();
+        if row_count > MAX_CACHED_USER_BUCKET_ROWS.saturating_sub(self.user_bucket_rows) {
+            return Some(None);
+        }
+        let mut scores = Vec::with_capacity(row_count);
+        for (entry, metadata) in edge
+            .dictionary_entries
+            .iter()
+            .map(|row| (row.entry, row.metadata.as_ref()))
+            .chain(
+                edge.learned_bucket
+                    .iter()
+                    .zip(&edge.learned_metadata)
+                    .map(|(entry, metadata)| (entry, metadata.as_ref())),
+            )
+        {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            scores.push(score_cache.user_score_q16_prepared(
+                model,
+                history,
+                entry,
+                weight_percent,
+                Some(metadata),
+            ));
+        }
+        let scores: Arc<[i32]> = scores.into();
+        self.user_bucket_rows += row_count;
+        self.user_buckets.insert(key, Arc::clone(&scores));
+        Some(Some(scores))
+    }
+}
+
+struct PreparedTextGroups {
+    unique_rows: Vec<usize>,
+    duplicates: Vec<(usize, usize)>,
+}
+
+impl PreparedTextGroups {
+    fn new<'a>(
+        rows: &[RelativeScoredBeamEntry<'a>],
+        text_indices: &mut HashMap<&'a str, usize>,
+    ) -> Self {
+        text_indices.clear();
+        let mut groups = Self {
+            unique_rows: Vec::with_capacity(rows.len()),
+            duplicates: Vec::new(),
+        };
+        for (row_index, row) in rows.iter().enumerate() {
+            if let Some(&group_index) = text_indices.get(row.entry.text.as_str()) {
+                groups.duplicates.push((row_index, group_index));
+            } else {
+                text_indices.insert(row.entry.text.as_str(), groups.unique_rows.len());
+                groups.unique_rows.push(row_index);
+            }
+        }
+        groups
+    }
+
+    fn select_relative<'a>(
+        &self,
+        rows: &[RelativeScoredBeamEntry<'a>],
+        selected: &mut Vec<RelativeScoredBeamEntry<'a>>,
+    ) {
+        selected.clear();
+        selected.extend(self.unique_rows.iter().map(|&index| rows[index]));
+        for &(row_index, group_index) in &self.duplicates {
+            if rows[row_index].parts.relative_delta() > selected[group_index].parts.relative_delta()
+            {
+                selected[group_index] = rows[row_index];
+            }
+        }
+    }
+
+    fn select_scored<'a>(
+        &self,
+        rows: &[RelativeScoredBeamEntry<'a>],
+        path: &PartialPath,
+        selected: &mut Vec<ScoredBeamEntry<'a>>,
+    ) {
+        selected.clear();
+        selected.extend(self.unique_rows.iter().map(|&index| ScoredBeamEntry {
+            entry: rows[index].entry,
+            metadata: rows[index].metadata,
+            scores: rows[index].parts.scores(path),
+        }));
+        for &(row_index, group_index) in &self.duplicates {
+            let row = rows[row_index];
+            let scores = row.parts.scores(path);
+            if scores.0 > selected[group_index].scores.0 {
+                selected[group_index] = ScoredBeamEntry {
+                    entry: row.entry,
+                    metadata: row.metadata,
+                    scores,
+                };
+            }
+        }
+    }
+}
+
+struct ScoredBeamEntry<'a> {
+    entry: &'a yivacy_dict::DictionaryEntry,
+    metadata: &'a PreparedEntryMetadata,
+    scores: (i32, i32, i32),
+}
+
+fn beam_rank_cache_key(
+    scoring: &BeamScoringContext<'_>,
+    path: &PartialPath,
+    edge: &BeamEdge<'_>,
+    ends_input: bool,
+    prepared_context: Option<&PreparedOctagramContext>,
+) -> Option<BeamRankCacheKey> {
+    let (user_history_window, user_history) = if let Some(model) = scoring.user_context {
+        let history = scoring.history_snapshot(path)?;
+        let (tokens, _, window) = history.cache_key(model);
+        let window = window?;
+        (Some(window), tokens.to_vec())
+    } else {
+        (None, Vec::new())
+    };
+    Some(BeamRankCacheKey {
+        dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
+        learned_bucket_identity: (!edge.learned_bucket.is_empty())
+            .then(|| Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+        ends_input,
+        context_previous: scoring
+            .context_model
+            .map(|_| Arc::clone(&path.previous_word)),
+        context_last: scoring.context_model.map(|_| Arc::clone(&path.last_word)),
+        octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
+        user_history_window,
+        user_history,
+    })
+}
+
+fn relative_scored_entry_order(
+    left: &RelativeScoredBeamEntry<'_>,
+    right: &RelativeScoredBeamEntry<'_>,
+) -> Ordering {
+    right
+        .parts
+        .relative_delta()
+        .cmp(&left.parts.relative_delta())
+        .then_with(|| left.entry.text.cmp(&right.entry.text))
+        .then_with(|| left.entry.code.cmp(&right.entry.code))
+}
+
+#[cfg(test)]
+fn retain_relative_scored_entry<'a>(
+    entries: &mut Vec<RelativeScoredBeamEntry<'a>>,
+    text_indices: &mut HashMap<&'a str, usize>,
+    entry: &'a yivacy_dict::DictionaryEntry,
+    metadata: &'a PreparedEntryMetadata,
+    parts: EntryScoreParts,
+) {
+    if let Some(existing_index) = text_indices.get(entry.text.as_str()).copied() {
+        if parts.relative_delta() > entries[existing_index].parts.relative_delta() {
+            entries[existing_index] = RelativeScoredBeamEntry {
+                entry,
+                metadata,
+                parts,
+            };
+        }
+        return;
+    }
+    text_indices.insert(entry.text.as_str(), entries.len());
+    entries.push(RelativeScoredBeamEntry {
+        entry,
+        metadata,
+        parts,
+    });
+}
+
+fn rank_relative_scored_entries(entries: &mut Vec<RelativeScoredBeamEntry<'_>>) {
+    if entries.len() > MAX_EDGE_ENTRIES {
+        entries.select_nth_unstable_by(MAX_EDGE_ENTRIES - 1, relative_scored_entry_order);
         entries.truncate(MAX_EDGE_ENTRIES);
     }
+    entries.sort_unstable_by(relative_scored_entry_order);
+}
+
+fn relative_rank_is_exact(path_score: i32, minimum_prefix: i64, maximum_prefix: i64) -> bool {
+    let lowest = i64::from(path_score) + minimum_prefix;
+    let highest = i64::from(path_score) + maximum_prefix;
+    lowest >= i64::from(i32::MIN) && highest <= i64::from(i32::MAX)
+}
+
+fn cached_bucket_prefix_bounds(
+    minimum_relative_prefix: i64,
+    maximum_relative_prefix: i64,
+    minimum_relative_total: i64,
+    maximum_relative_total: i64,
+    boundary_penalty: i32,
+    edge_penalty: i32,
+) -> (i64, i64) {
+    let after_boundary_minimum = minimum_relative_total - i64::from(boundary_penalty);
+    let after_boundary_maximum = maximum_relative_total - i64::from(boundary_penalty);
+    let after_edge_minimum = after_boundary_minimum - i64::from(edge_penalty);
+    let after_edge_maximum = after_boundary_maximum - i64::from(edge_penalty);
+    (
+        minimum_relative_prefix
+            .min(after_boundary_minimum)
+            .min(after_edge_minimum),
+        maximum_relative_prefix
+            .max(after_boundary_maximum)
+            .max(after_edge_maximum),
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct BucketRankStatus {
+    #[cfg(test)]
+    cache_eligible: bool,
+    cache_hit: bool,
+    cache_capacity_miss: bool,
+    saturation_fallback: bool,
+    scanned_rows: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rank_edge_entries<'edge, 'dictionary>(
+    scoring: &BeamScoringContext<'_>,
+    path: &PartialPath,
+    edge: &'edge BeamEdge<'dictionary>,
+    ends_input: bool,
+    settings: &BeamModelSettings,
+    score_cache: &mut BeamScoreCache,
+    rank_cache: &mut BeamRankCache<'edge>,
+    prepared_context: Option<&PreparedOctagramContext>,
+    ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
+    all_parts: &mut Vec<RelativeScoredBeamEntry<'edge>>,
+    relative_entries: &mut Vec<RelativeScoredBeamEntry<'edge>>,
+    text_indices: &mut HashMap<&'edge str, usize>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<BucketRankStatus>
+where
+    'dictionary: 'edge,
+{
+    ranked_entries.clear();
+    let key = beam_rank_cache_key(scoring, path, edge, ends_input, prepared_context);
+    let mut status = BucketRankStatus {
+        #[cfg(test)]
+        cache_eligible: key.is_some(),
+        ..BucketRankStatus::default()
+    };
+    if let Some(key) = key.as_ref() {
+        if let Some(cached) = rank_cache.buckets.get(key) {
+            status.cache_hit = true;
+            let boundary_penalty = segment_boundary_penalty_q16(path.edge_count, settings);
+            let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
+                cached.minimum_relative_prefix,
+                cached.maximum_relative_prefix,
+                cached.minimum_relative_total,
+                cached.maximum_relative_total,
+                boundary_penalty,
+                edge.edge.penalty_q16,
+            );
+            if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
+                ranked_entries.extend(cached.entries.iter().map(|entry| {
+                    ScoredBeamEntry {
+                        entry: entry.entry,
+                        metadata: entry.metadata,
+                        scores: entry
+                            .parts
+                            .with_penalties(boundary_penalty, edge.edge.penalty_q16)
+                            .scores(path),
+                    }
+                }));
+                return Some(status);
+            }
+            status.saturation_fallback = true;
+        }
+    }
+    let user_bucket_scores =
+        rank_cache.user_bucket_scores(scoring, path, edge, settings, score_cache, cancellation)?;
+    let mut user_scores = user_bucket_scores
+        .as_deref()
+        .map(|scores| scores.iter().copied());
+    all_parts.clear();
+    let total_rows = edge.dictionary_entries.len() + edge.learned_bucket.len();
+    all_parts.reserve(total_rows.saturating_sub(all_parts.len()));
+    let mut minimum_relative_prefix = 0_i64;
+    let mut maximum_relative_prefix = 0_i64;
+    let mut minimum_relative_total = 0_i64;
+    let mut maximum_relative_total = 0_i64;
+    for prepared_entry in edge.dictionary_entries.iter() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let parts = scoring.extension_score_parts_q16_cached(
+            path,
+            prepared_entry.entry,
+            ends_input,
+            settings,
+            edge.edge.penalty_q16,
+            Some(&mut *score_cache),
+            prepared_context,
+            Some(prepared_entry.metadata.as_ref()),
+            user_scores.as_mut().and_then(Iterator::next),
+        );
+        let (minimum, maximum, total) = parts.relative_prefix_bounds();
+        minimum_relative_prefix = minimum_relative_prefix.min(minimum);
+        maximum_relative_prefix = maximum_relative_prefix.max(maximum);
+        minimum_relative_total = minimum_relative_total.min(total);
+        maximum_relative_total = maximum_relative_total.max(total);
+        all_parts.push(RelativeScoredBeamEntry {
+            entry: prepared_entry.entry,
+            metadata: prepared_entry.metadata.as_ref(),
+            parts,
+        });
+    }
+    for (entry, metadata) in edge.learned_bucket.iter().zip(&edge.learned_metadata) {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let parts = scoring.extension_score_parts_q16_cached(
+            path,
+            entry,
+            ends_input,
+            settings,
+            edge.edge.penalty_q16,
+            Some(&mut *score_cache),
+            prepared_context,
+            Some(metadata.as_ref()),
+            user_scores.as_mut().and_then(Iterator::next),
+        );
+        let (minimum, maximum, total) = parts.relative_prefix_bounds();
+        minimum_relative_prefix = minimum_relative_prefix.min(minimum);
+        maximum_relative_prefix = maximum_relative_prefix.max(maximum);
+        minimum_relative_total = minimum_relative_total.min(total);
+        maximum_relative_total = maximum_relative_total.max(total);
+        all_parts.push(RelativeScoredBeamEntry {
+            entry,
+            metadata: metadata.as_ref(),
+            parts,
+        });
+    }
+    status.scanned_rows = all_parts.len();
+
+    let group_key = (
+        Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
+        (!edge.learned_bucket.is_empty())
+            .then(|| Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+    );
+    let text_groups = rank_cache
+        .text_groups
+        .entry(group_key)
+        .or_insert_with(|| PreparedTextGroups::new(all_parts, text_indices));
+    let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
+        minimum_relative_prefix,
+        maximum_relative_prefix,
+        minimum_relative_total,
+        maximum_relative_total,
+        segment_boundary_penalty_q16(path.edge_count, settings),
+        edge.edge.penalty_q16,
+    );
+    if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
+        text_groups.select_relative(all_parts, relative_entries);
+        rank_relative_scored_entries(relative_entries);
+        if let Some(key) = key {
+            if rank_cache.buckets.len() < MAX_CACHED_BEAM_RANKS {
+                rank_cache.buckets.insert(
+                    key,
+                    CachedBucketRank {
+                        entries: relative_entries
+                            .iter()
+                            .map(|entry| RelativeScoredBeamEntry {
+                                parts: entry.parts.with_penalties(0, 0),
+                                ..*entry
+                            })
+                            .collect(),
+                        minimum_relative_prefix,
+                        maximum_relative_prefix,
+                        minimum_relative_total,
+                        maximum_relative_total,
+                    },
+                );
+            } else {
+                status.cache_capacity_miss = true;
+            }
+        }
+        ranked_entries.extend(relative_entries.iter().map(|entry| ScoredBeamEntry {
+            entry: entry.entry,
+            metadata: entry.metadata,
+            scores: entry.parts.scores(path),
+        }));
+    } else {
+        status.saturation_fallback = true;
+        text_groups.select_scored(all_parts, path, ranked_entries);
+        rank_scored_entries(ranked_entries);
+    }
+    Some(status)
+}
+
+fn scored_entry_order(left: &ScoredBeamEntry<'_>, right: &ScoredBeamEntry<'_>) -> Ordering {
+    right
+        .scores
+        .0
+        .cmp(&left.scores.0)
+        .then_with(|| left.entry.text.cmp(&right.entry.text))
+        .then_with(|| left.entry.code.cmp(&right.entry.code))
+}
+
+#[cfg(test)]
+fn retain_scored_entry<'a>(
+    entries: &mut Vec<ScoredBeamEntry<'a>>,
+    text_indices: &mut HashMap<&'a str, usize>,
+    entry: &'a yivacy_dict::DictionaryEntry,
+    metadata: &'a PreparedEntryMetadata,
+    scores: (i32, i32, i32),
+) {
+    if let Some(existing_index) = text_indices.get(entry.text.as_str()).copied() {
+        if scores.0 > entries[existing_index].scores.0 {
+            entries[existing_index] = ScoredBeamEntry {
+                entry,
+                metadata,
+                scores,
+            };
+        }
+        return;
+    }
+    text_indices.insert(entry.text.as_str(), entries.len());
+    entries.push(ScoredBeamEntry {
+        entry,
+        metadata,
+        scores,
+    });
+}
+
+fn rank_scored_entries(entries: &mut Vec<ScoredBeamEntry<'_>>) {
+    if entries.len() > MAX_EDGE_ENTRIES {
+        entries.select_nth_unstable_by(MAX_EDGE_ENTRIES - 1, scored_entry_order);
+        entries.truncate(MAX_EDGE_ENTRIES);
+    }
+    entries.sort_unstable_by(scored_entry_order);
 }
 
 /// Scores one dictionary row with the same context path used by beam edges.
@@ -2288,7 +3216,7 @@ fn beam_candidates_with_model_settings_cached(
     let analysis = analysis.or(owned_analysis.as_ref())?;
     let chars: Vec<char> = code.chars().collect();
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &analysis.edges);
-    let mut edges_by_start: Vec<Vec<BeamEdge>> = vec![Vec::new(); chars.len()];
+    let mut edges_by_start: Vec<Vec<BeamEdge<'_>>> = (0..chars.len()).map(|_| Vec::new()).collect();
     for edge in analysis.edges.iter().cloned() {
         if is_cancelled(cancellation) {
             return None;
@@ -2305,9 +3233,14 @@ fn beam_candidates_with_model_settings_cached(
                 && edge.end == chars.len()))
             && edge.start < chars.len()
         {
+            let shared_code = Arc::from(edge.code.as_str());
             edges_by_start[edge.start].push(BeamEdge {
                 edge,
                 learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::from([]),
+                shared_code,
             });
         }
     }
@@ -2320,20 +3253,42 @@ fn beam_candidates_with_model_settings_cached(
         &mut edges_by_start,
         cancellation,
     )?;
+    share_learned_buckets(&mut edges_by_start);
     suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {
         edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
     }
 
-    let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); chars.len() + 1];
     let mut prepared_entries = PreparedEntryCache::default();
+    for edges in &mut edges_by_start {
+        for search_edge in edges {
+            search_edge.dictionary_entries = prepared_entries.get_or_prepare_bucket(
+                dictionary,
+                &search_edge.edge,
+                &settings,
+                scoring.octagram,
+            );
+            search_edge.learned_metadata = search_edge
+                .learned_bucket
+                .iter()
+                .map(|entry| prepared_entries.get_or_prepare(entry, &settings, scoring.octagram))
+                .collect();
+        }
+    }
+
+    let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); chars.len() + 1];
     let mut ranked_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
+    let mut all_parts = Vec::new();
+    let mut relative_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
+    let mut text_indices = HashMap::with_capacity(MAX_EDGE_ENTRIES * 2);
+    let mut rank_cache = BeamRankCache::default();
     let mut prune_scratch = PruneScratch::default();
-    beams[0].push(PartialPath::root(initial_context));
+    beams[0].push(prepared_entries.root_path(initial_context));
     for position in 0..chars.len() {
         if is_cancelled(cancellation) {
             return None;
         }
+        rank_cache.begin_position();
         let current = std::mem::take(&mut beams[position]);
         if current.is_empty() {
             continue;
@@ -2342,65 +3297,44 @@ fn beam_candidates_with_model_settings_cached(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let prepared_context = scoring.prepared_octagram_context(&path);
+            let prepared_context =
+                scoring.prepare_octagram_context_cached(&path, &mut *score_cache);
             for search_edge in &edges_by_start[position] {
                 if is_cancelled(cancellation) {
                     return None;
                 }
-                ranked_entries.clear();
-                for entry in lookup_edge_entries(dictionary, &search_edge.edge, usize::MAX) {
-                    if is_cancelled(cancellation) {
-                        return None;
-                    }
-                    let prepared_entry =
-                        prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
-                    let scores = scoring.extension_score_q16_cached(
-                        &path,
-                        entry,
-                        search_edge.edge.end == chars.len(),
-                        &settings,
-                        search_edge.edge.penalty_q16,
-                        Some(&mut *score_cache),
-                        prepared_context.as_ref(),
-                        Some(prepared_entry),
-                    );
-                    retain_scored_entry(&mut ranked_entries, entry, scores);
-                }
-                for entry in &search_edge.learned_entries {
-                    if is_cancelled(cancellation) {
-                        return None;
-                    }
-                    let prepared_entry =
-                        prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
-                    let scores = scoring.extension_score_q16_cached(
-                        &path,
-                        entry,
-                        search_edge.edge.end == chars.len(),
-                        &settings,
-                        search_edge.edge.penalty_q16,
-                        Some(&mut *score_cache),
-                        prepared_context.as_ref(),
-                        Some(prepared_entry),
-                    );
-                    retain_scored_entry(&mut ranked_entries, entry, scores);
-                }
+                rank_edge_entries(
+                    &scoring,
+                    &path,
+                    search_edge,
+                    search_edge.edge.end == chars.len(),
+                    &settings,
+                    &mut *score_cache,
+                    &mut rank_cache,
+                    prepared_context.as_ref(),
+                    &mut ranked_entries,
+                    &mut all_parts,
+                    &mut relative_entries,
+                    &mut text_indices,
+                    cancellation,
+                )?;
                 let expanded = !ranked_entries.is_empty();
-                for (entry, scores) in ranked_entries.drain(..) {
-                    let metadata =
-                        prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
-                    expand_beam_entry(
+                let mut last_push_pruned = false;
+                for scored in ranked_entries.drain(..) {
+                    last_push_pruned = expand_beam_entry(
                         &mut beams,
                         &path,
                         &search_edge.edge,
-                        metadata,
+                        &search_edge.shared_code,
+                        scored.metadata,
                         true,
                         search,
                         &mut prune_scratch,
                         cancellation,
-                        scores,
+                        scored.scores,
                     )?;
                 }
-                if expanded {
+                if expanded && !last_push_pruned {
                     prune_paths(
                         &mut beams[search_edge.edge.end],
                         search.beam_width,
@@ -2825,16 +3759,45 @@ fn correction_candidates_inner_cached(
     }
     suppress_redundant_abbreviation_edges(&mut edges_by_start);
 
+    let mut prepared_entries = PreparedEntryCache::default();
+    let mut prepared_edges_by_start: Vec<Vec<BeamEdge<'_>>> =
+        Vec::with_capacity(edges_by_start.len());
+    for edges in edges_by_start {
+        let mut prepared_edges = Vec::with_capacity(edges.len());
+        for edge in edges {
+            let dictionary_entries = prepared_entries.get_or_prepare_bucket(
+                dictionary,
+                &edge,
+                &settings,
+                scoring.octagram,
+            );
+            let shared_code = Arc::from(edge.code.as_str());
+            prepared_edges.push(BeamEdge {
+                edge,
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries,
+                shared_code,
+            });
+        }
+        prepared_edges_by_start.push(prepared_edges);
+    }
+
     let mut beams: Vec<Vec<Vec<PartialPath>>> =
         vec![vec![Vec::new(); edit_levels]; chars.len() + 1];
-    let mut prepared_entries = PreparedEntryCache::default();
     let mut ranked_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
+    let mut all_parts = Vec::new();
+    let mut relative_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
+    let mut text_indices = HashMap::with_capacity(MAX_EDGE_ENTRIES * 2);
+    let mut rank_cache = BeamRankCache::default();
     let mut prune_scratch = PruneScratch::default();
-    beams[0][0].push(PartialPath::root(scoring.initial_context));
+    beams[0][0].push(prepared_entries.root_path(scoring.initial_context));
     for position in 0..chars.len() {
         if is_cancelled(cancellation) {
             return None;
         }
+        rank_cache.begin_position();
         for edits_used in 0..edit_levels {
             if is_cancelled(cancellation) {
                 return None;
@@ -2843,19 +3806,17 @@ fn correction_candidates_inner_cached(
             if current.is_empty() {
                 continue;
             }
-            let prepared_contexts: Vec<_> = current
-                .iter()
-                .map(|path| scoring.prepared_octagram_context(path))
-                .collect();
-            for edge in &edges_by_start[position] {
+            for edge in &prepared_edges_by_start[position] {
                 if is_cancelled(cancellation) {
                     return None;
                 }
-                for (path, prepared_context) in current.iter().zip(&prepared_contexts) {
+                for path in &current {
                     if is_cancelled(cancellation) {
                         return None;
                     }
-                    let next_edits = path.correction_edits.saturating_add(edge.correction_edits);
+                    let next_edits = path
+                        .correction_edits
+                        .saturating_add(edge.edge.correction_edits);
                     let next_edit_level = usize::from(next_edits);
                     if next_edit_level >= edit_levels {
                         continue;
@@ -2865,70 +3826,75 @@ fn correction_candidates_inner_cached(
                     // retaining its context-best entries. This bounds text
                     // construction and path expansion without restoring a
                     // static source-order cap.
-                    ranked_entries.clear();
-                    for entry in lookup_edge_entries(dictionary, edge, usize::MAX) {
-                        if is_cancelled(cancellation) {
-                            return None;
-                        }
-                        let prepared_entry =
-                            prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
-                        let scores = scoring.extension_score_q16_cached(
-                            path,
-                            entry,
-                            edge.end == chars.len(),
-                            &settings,
-                            edge.penalty_q16,
-                            Some(&mut *score_cache),
-                            prepared_context.as_ref(),
-                            Some(prepared_entry),
-                        );
-                        retain_scored_entry(&mut ranked_entries, entry, scores);
-                    }
+                    let prepared_context =
+                        scoring.prepare_octagram_context_cached(path, &mut *score_cache);
+                    rank_edge_entries(
+                        &scoring,
+                        path,
+                        edge,
+                        edge.edge.end == chars.len(),
+                        &settings,
+                        &mut *score_cache,
+                        &mut rank_cache,
+                        prepared_context.as_ref(),
+                        &mut ranked_entries,
+                        &mut all_parts,
+                        &mut relative_entries,
+                        &mut text_indices,
+                        cancellation,
+                    )?;
                     if ranked_entries.is_empty() {
                         continue;
                     }
 
-                    for (entry, (score_q16, octagram_score_q16, user_score_q16)) in
-                        ranked_entries.drain(..)
-                    {
+                    let mut last_push_pruned = false;
+                    for scored in ranked_entries.drain(..) {
                         if is_cancelled(cancellation) {
                             return None;
                         }
-                        let metadata =
-                            prepared_entries.get_or_prepare(entry, &settings, scoring.octagram);
-                        let shared =
-                            SharedPathNode::extend(&path.shared, Arc::clone(&metadata.word), None);
-                        let target = &mut beams[edge.end][next_edit_level];
+                        let shared = SharedPathNode::extend(
+                            &path.shared,
+                            Arc::clone(&scored.metadata.word),
+                            None,
+                        );
+                        let target = &mut beams[edge.edge.end][next_edit_level];
                         target.push(PartialPath {
                             shared,
-                            history_cache: Arc::new(OnceLock::new()),
-                            score_q16,
-                            octagram_score_q16,
-                            user_score_q16,
+                            score_q16: scored.scores.0,
+                            octagram_score_q16: scored.scores.1,
+                            user_score_q16: scored.scores.2,
                             edge_count: path.edge_count.saturating_add(1),
                             correction_edits: next_edits,
                             abbreviation_used: path.abbreviation_used
-                                || (edge.kind == SegmentKind::Exact
-                                    && edge.correction_edits == 0
-                                    && edge.penalty_q16 > 0),
-                            last_word: Arc::clone(&metadata.word),
+                                || (edge.edge.kind == SegmentKind::Exact
+                                    && edge.edge.correction_edits == 0
+                                    && edge.edge.penalty_q16 > 0),
+                            last_word: Arc::clone(&scored.metadata.word),
                             previous_word: Arc::clone(&path.last_word),
+                            last_word_id: scored.metadata.text_id,
+                            previous_word_id: path.last_word_id,
                         });
-                        if target.len() >= search.beam_width.saturating_mul(2).max(32) {
-                            prune_paths(
-                                target,
-                                search.beam_width,
-                                search.paths_per_context,
-                                &mut prune_scratch,
-                            );
-                        }
+                        last_push_pruned =
+                            if target.len() >= search.beam_width.saturating_mul(2).max(32) {
+                                prune_paths(
+                                    target,
+                                    search.beam_width,
+                                    search.paths_per_context,
+                                    &mut prune_scratch,
+                                );
+                                true
+                            } else {
+                                false
+                            };
                     }
-                    prune_paths(
-                        &mut beams[edge.end][next_edit_level],
-                        search.beam_width,
-                        search.paths_per_context,
-                        &mut prune_scratch,
-                    );
+                    if !last_push_pruned {
+                        prune_paths(
+                            &mut beams[edge.edge.end][next_edit_level],
+                            search.beam_width,
+                            search.paths_per_context,
+                            &mut prune_scratch,
+                        );
+                    }
                 }
             }
         }
@@ -2939,7 +3905,8 @@ fn correction_candidates_inner_cached(
         .skip(1)
         .flat_map(|paths| paths.iter().cloned())
         .collect();
-    correction_candidates_from_paths(complete, code, search.limit, cancellation)
+    let candidates = correction_candidates_from_paths(complete, code, search.limit, cancellation);
+    candidates
 }
 
 fn correction_candidates_from_paths(
@@ -3032,42 +3999,34 @@ fn prune_paths(
     paths.sort_by(path_order);
     let paths_per_context = paths_per_context.max(1);
     scratch.context_counts.clear();
-    scratch.context_texts.clear();
     scratch.text_indices.clear();
     scratch.selected.clear();
     for (index, path) in paths.iter().enumerate() {
-        let context = (Arc::clone(&path.previous_word), Arc::clone(&path.last_word));
-        let count = scratch.context_counts.entry(context.clone()).or_default();
-        if *count >= paths_per_context {
+        let context = (path.previous_word_id, path.last_word_id);
+        let group = scratch.context_counts.entry(context).or_default();
+        if group.count >= paths_per_context {
             continue;
         }
-        let text = path.shared.full_text();
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut hasher);
-        let key = (context.0, context.1, hasher.finish());
-        if let Some(mut node_index) = scratch.context_texts.get(&key).copied() {
-            let mut duplicate = false;
-            loop {
-                let (prior_index, previous) = scratch.text_indices[node_index - 1];
-                if paths[prior_index].shared.full_text() == text {
-                    duplicate = true;
-                    break;
-                }
-                if let Some(previous) = previous {
-                    node_index = previous;
-                } else {
-                    break;
-                }
+        let mut previous = group.text_index;
+        let mut duplicate = false;
+        while let Some(node_index) = previous {
+            let (prior_index, prior_previous) = scratch.text_indices[node_index];
+            let prior = &paths[prior_index];
+            if prior.shared.text_hash == path.shared.text_hash
+                && prior.shared.text_len == path.shared.text_len
+                && prior.shared.full_text() == path.shared.full_text()
+            {
+                duplicate = true;
+                break;
             }
-            if duplicate {
-                continue;
-            }
+            previous = prior_previous;
         }
-        let previous = scratch
-            .context_texts
-            .insert(key, scratch.text_indices.len().saturating_add(1));
-        scratch.text_indices.push((index, previous));
-        *count += 1;
+        if duplicate {
+            continue;
+        }
+        scratch.text_indices.push((index, group.text_index));
+        group.text_index = Some(scratch.text_indices.len() - 1);
+        group.count += 1;
         scratch.selected.push(index);
         if scratch.selected.len() == beam_width {
             break;

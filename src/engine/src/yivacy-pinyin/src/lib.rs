@@ -1,6 +1,6 @@
 //! Full-Pinyin parsing, segmentation, and correction primitives.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -182,10 +182,27 @@ impl PinyinGraph {
         }
 
         let mut matches = BTreeMap::<(usize, usize, bool), (i32, u8)>::new();
+        let mut pending = std::collections::BinaryHeap::new();
+        let mut best_seen = HashMap::new();
         for start in 0..self.input_len {
-            let mut pending = std::collections::BinaryHeap::new();
+            let has_viable_first_edge = self.matching_edges_from(start).any(|edge| {
+                if edge.correction_edits > max_edits {
+                    return false;
+                }
+                let Some(syllable) = edge.syllable.as_deref() else {
+                    return true;
+                };
+                syllable == reading[0]
+                    && (!edge.is_partial || (reading.len() == 1 && edge.end == self.input_len))
+            });
+            if !has_viable_first_edge {
+                continue;
+            }
+
+            pending.clear();
             pending.push(std::cmp::Reverse((0i32, 0u8, start, 0usize)));
-            let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
+            best_seen.clear();
+            best_seen.insert((start, 0usize), (0i32, 0u8));
             let mut scheduled = 1usize;
             let mut visited = 0usize;
 
@@ -383,7 +400,7 @@ fn build_graph_edges_for_start(
 
 fn schedule_reading_state(
     pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, usize, usize)>>,
-    best_seen: &mut BTreeMap<(usize, usize), (i32, u8)>,
+    best_seen: &mut HashMap<(usize, usize), (i32, u8)>,
     scheduled: &mut usize,
     state: (usize, usize),
     penalty: i32,

@@ -1,6 +1,6 @@
 use super::{
-    LearningEvent, LearningSinkAdapter, LearningStore, UserDataExport, UserOverlay,
-    USER_DATA_FORMAT_VERSION,
+    ContextCount, LearningEvent, LearningSinkAdapter, LearningStore, UserContextSnapshot,
+    UserDataExport, UserOverlay, USER_DATA_FORMAT_VERSION,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -393,6 +393,120 @@ fn contextual_counts_use_add_one_smoothing() {
     assert_eq!(snapshot.score_q16("", "乙"), 0);
 }
 
+fn original_context_score_q16(
+    snapshot: &UserContextSnapshot,
+    previous_word: &str,
+    next_word: &str,
+) -> i32 {
+    if previous_word.is_empty() || snapshot.bigram.is_empty() {
+        return 0;
+    }
+    let Some(outgoing) = snapshot
+        .outgoing
+        .get(previous_word)
+        .map(|outgoing| outgoing.count)
+    else {
+        return 0;
+    };
+    let vocabulary = snapshot.unigram.len().max(1) as f64;
+    let transition = snapshot
+        .bigram
+        .get(previous_word)
+        .and_then(|next_counts| next_counts.get(next_word))
+        .copied()
+        .unwrap_or(0.0);
+    let unigram = snapshot.unigram.get(next_word).copied().unwrap_or(0.0);
+    let conditional_probability = (transition + 1.0) / (outgoing + vocabulary);
+    let unigram_probability = (unigram + 1.0) / (snapshot.total_unigrams + vocabulary);
+    let score = (conditional_probability / unigram_probability).log2() * 4_096.0;
+    if !score.is_finite() {
+        return 0;
+    }
+    score.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
+}
+
+#[test]
+fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
+    let mut overlay = UserOverlay::default();
+    overlay.event_sequence = 10;
+    overlay.context_bigrams.extend([
+        (
+            ("甲".to_owned(), "乙".to_owned()),
+            ContextCount {
+                frequency: 7,
+                last_sequence: 10,
+            },
+        ),
+        (
+            ("甲".to_owned(), "丙".to_owned()),
+            ContextCount {
+                frequency: 3,
+                last_sequence: 5,
+            },
+        ),
+        (
+            ("甲".to_owned(), "零".to_owned()),
+            ContextCount {
+                frequency: 0,
+                last_sequence: 10,
+            },
+        ),
+        (
+            ("乙".to_owned(), "甲".to_owned()),
+            ContextCount {
+                frequency: 4,
+                last_sequence: 8,
+            },
+        ),
+    ]);
+    overlay.context_unigrams.extend([
+        (
+            "甲".to_owned(),
+            ContextCount {
+                frequency: 6,
+                last_sequence: 10,
+            },
+        ),
+        (
+            "已知".to_owned(),
+            ContextCount {
+                frequency: 3,
+                last_sequence: 7,
+            },
+        ),
+        (
+            "零".to_owned(),
+            ContextCount {
+                frequency: 0,
+                last_sequence: 10,
+            },
+        ),
+    ]);
+    let snapshot = overlay.context_snapshot();
+
+    for (previous, next) in [
+        ("甲", "乙"),
+        ("甲", "丙"),
+        ("甲", "已知"),
+        ("甲", "完全未见"),
+        ("甲", "零"),
+        ("乙", "甲"),
+        ("乙", "完全未见"),
+        ("陌生", "甲"),
+        ("", "已知"),
+    ] {
+        assert_eq!(
+            snapshot.score_q16(previous, next),
+            original_context_score_q16(&snapshot, previous, next),
+            "score mismatch for ({previous:?}, {next:?})"
+        );
+    }
+    assert_eq!(
+        snapshot.score_q16("甲", "完全未见"),
+        snapshot.outgoing["甲"].missing_transition_and_unigram_score_q16
+    );
+}
+
 #[test]
 fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
     let path = path("context-cache");
@@ -400,6 +514,9 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
     let first = adapter
         .context_score_snapshot()
         .expect("empty context snapshot should be available");
+    assert!(!first.has_ranking_data());
+    assert_eq!(first.context_history_window(&[]), Some(0));
+    assert_eq!(first.context_history_window(&["甲".to_owned()]), Some(0));
     let repeated = adapter
         .context_score_snapshot()
         .expect("cached context snapshot should be available");
@@ -410,8 +527,25 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
     let learned = adapter
         .context_score_snapshot()
         .expect("updated context snapshot should be available");
+    assert!(learned.has_ranking_data());
     assert!(!Arc::ptr_eq(&first, &learned));
     assert!(learned.score_q16("甲", "乙") > 0);
+    let one_word_history = ["甲".to_owned()];
+    let longer_history = ["乙".to_owned(), "甲".to_owned()];
+    let no_outgoing_history = ["乙".to_owned()];
+    assert_eq!(learned.context_history_window(&one_word_history), Some(1));
+    assert_eq!(learned.context_history_window(&longer_history), Some(1));
+    assert_eq!(
+        learned.context_history_window(&no_outgoing_history),
+        Some(0)
+    );
+    assert_eq!(
+        learned.score_context_q16(&one_word_history, "乙"),
+        learned.score_context_q16(&longer_history, "乙")
+    );
+    assert_eq!(learned.score_context_q16(&no_outgoing_history, "甲"), 0);
+    assert_eq!(learned.score_context_q16(&no_outgoing_history, "乙"), 0);
+    assert_eq!(learned.score_context_q16(&[], "乙"), 0);
 
     let empty_export = UserDataExport {
         format_version: USER_DATA_FORMAT_VERSION,
@@ -427,6 +561,8 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
     let cleared = adapter
         .context_score_snapshot()
         .expect("cleared context snapshot should be available");
+    assert!(!cleared.has_ranking_data());
+    assert_eq!(cleared.context_history_window(&[]), Some(0));
     assert!(!Arc::ptr_eq(&learned, &cleared));
     assert_eq!(cleared.score_q16("甲", "乙"), 0);
 

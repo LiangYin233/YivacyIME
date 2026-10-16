@@ -155,6 +155,12 @@ struct ContextCount {
     last_sequence: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct OutgoingContext {
+    count: f64,
+    missing_transition_and_unigram_score_q16: i32,
+}
+
 impl Default for OverlayEntry {
     fn default() -> Self {
         Self {
@@ -281,11 +287,23 @@ impl UserOverlay {
                 event_weighted_count(count.frequency, count.last_sequence, self.event_sequence),
             );
         }
-        let mut outgoing = BTreeMap::<String, f64>::new();
+        let mut outgoing = BTreeMap::<String, OutgoingContext>::new();
         for (previous, next_counts) in &bigram {
-            *outgoing.entry(previous.clone()).or_default() += next_counts.values().sum::<f64>();
+            outgoing.entry(previous.clone()).or_default().count +=
+                next_counts.values().sum::<f64>();
         }
         let total_unigrams = unigram.values().sum();
+        let vocabulary = unigram.len().max(1) as f64;
+        for outgoing_context in outgoing.values_mut() {
+            outgoing_context.missing_transition_and_unigram_score_q16 =
+                context_score_q16_from_counts(
+                    0.0,
+                    outgoing_context.count,
+                    0.0,
+                    vocabulary,
+                    total_unigrams,
+                );
+        }
         let word_preference = self
             .context_unigrams
             .iter()
@@ -403,7 +421,7 @@ fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
 struct UserContextSnapshot {
     unigram: BTreeMap<String, f64>,
     bigram: BTreeMap<String, BTreeMap<String, f64>>,
-    outgoing: BTreeMap<String, f64>,
+    outgoing: BTreeMap<String, OutgoingContext>,
     total_unigrams: f64,
     word_preference: BTreeMap<String, i32>,
     phrase_preference: BTreeMap<String, BTreeMap<String, i32>>,
@@ -411,11 +429,35 @@ struct UserContextSnapshot {
 }
 
 impl ContextScoreSnapshot for UserContextSnapshot {
+    fn has_ranking_data(&self) -> bool {
+        !self.unigram.is_empty()
+            || !self.bigram.is_empty()
+            || !self.outgoing.is_empty()
+            || self.total_unigrams != 0.0
+            || !self.word_preference.is_empty()
+            || !self.phrase_preference.is_empty()
+            || !self.learned_words.is_empty()
+    }
+
+    fn context_history_window(&self, history: &[String]) -> Option<usize> {
+        let Some(previous_word) = history.last() else {
+            return Some(0);
+        };
+        if previous_word.is_empty()
+            || self.bigram.is_empty()
+            || !self.outgoing.contains_key(previous_word)
+        {
+            Some(0)
+        } else {
+            Some(1)
+        }
+    }
+
     fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
         if previous_word.is_empty() || self.bigram.is_empty() {
             return 0;
         }
-        let Some(outgoing) = self.outgoing.get(previous_word).copied() else {
+        let Some(outgoing) = self.outgoing.get(previous_word) else {
             return 0;
         };
         let vocabulary = self.unigram.len().max(1) as f64;
@@ -423,17 +465,18 @@ impl ContextScoreSnapshot for UserContextSnapshot {
             .bigram
             .get(previous_word)
             .and_then(|next_counts| next_counts.get(next_word))
-            .copied()
-            .unwrap_or(0.0);
-        let unigram = self.unigram.get(next_word).copied().unwrap_or(0.0);
-        let conditional_probability = (transition + 1.0) / (outgoing + vocabulary);
-        let unigram_probability = (unigram + 1.0) / (self.total_unigrams + vocabulary);
-        let score =
-            (conditional_probability / unigram_probability).log2() * CONTEXT_Q16_PER_LOG2_POINT;
-        if !score.is_finite() {
-            return 0;
+            .copied();
+        let unigram = self.unigram.get(next_word).copied();
+        match (transition, unigram) {
+            (None, None) => outgoing.missing_transition_and_unigram_score_q16,
+            (transition, unigram) => context_score_q16_from_counts(
+                transition.unwrap_or(0.0),
+                outgoing.count,
+                unigram.unwrap_or(0.0),
+                vocabulary,
+                self.total_unigrams,
+            ),
         }
-        score.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
     }
 
     fn word_preference_q16(&self, word: &str) -> i32 {
@@ -451,6 +494,22 @@ impl ContextScoreSnapshot for UserContextSnapshot {
     fn learned_words(&self) -> &[LearnedWord] {
         &self.learned_words
     }
+}
+
+fn context_score_q16_from_counts(
+    transition: f64,
+    outgoing: f64,
+    unigram: f64,
+    vocabulary: f64,
+    total_unigrams: f64,
+) -> i32 {
+    let conditional_probability = (transition + 1.0) / (outgoing + vocabulary);
+    let unigram_probability = (unigram + 1.0) / (total_unigrams + vocabulary);
+    let score = (conditional_probability / unigram_probability).log2() * CONTEXT_Q16_PER_LOG2_POINT;
+    if !score.is_finite() {
+        return 0;
+    }
+    score.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
 }
 
 type ContextSnapshotCache = Arc<Mutex<Option<Arc<UserContextSnapshot>>>>;

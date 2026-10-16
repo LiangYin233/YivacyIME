@@ -1,5 +1,7 @@
 //! Portable engine/session composition loop.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -17,6 +19,11 @@ use yivacy_types::{
 };
 
 use yivacy_rules::{runtime::LongWordFilter, ENGINE_RULES};
+
+#[cfg(test)]
+thread_local! {
+    static FORCE_SERIAL_BEAMS_FOR_TESTS: Cell<bool> = const { Cell::new(false) };
+}
 
 const RESERVED_CORRECTION_CANDIDATE_SLOTS: usize = yivacy_model::MAX_CORRECTION_CANDIDATES;
 type CandidatePathKey = (CandidateKind, u16, String);
@@ -41,6 +48,8 @@ pub struct CandidateStageTimings {
     pub prefix_recall_ns: u64,
     #[cfg(feature = "benchmark-timings")]
     pub correction_beam_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub beam_overlap_ns: u64,
     #[cfg(feature = "benchmark-timings")]
     pub correction_beam_invocations: u32,
     #[cfg(feature = "benchmark-timings")]
@@ -68,6 +77,41 @@ macro_rules! measure_stage {
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
+}
+
+#[cfg(feature = "benchmark-timings")]
+fn elapsed_ns(started: std::time::Instant) -> u64 {
+    started.elapsed().as_nanos().min(u64::MAX as u128) as u64
+}
+
+const MIN_PARALLEL_BEAM_CODE_LEN: usize = 5;
+
+fn should_run_beams_in_parallel(code_len: usize, single_final_query: bool) -> bool {
+    if single_final_query || code_len < MIN_PARALLEL_BEAM_CODE_LEN {
+        return false;
+    }
+
+    #[cfg(test)]
+    if FORCE_SERIAL_BEAMS_FOR_TESTS.with(Cell::get) {
+        return false;
+    }
+
+    thread::available_parallelism().is_ok_and(|parallelism| parallelism.get() > 1)
+}
+
+#[cfg(test)]
+fn with_serial_beams_for_test<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCE_SERIAL_BEAMS_FOR_TESTS.with(|force_serial| force_serial.set(self.0));
+        }
+    }
+
+    let previous = FORCE_SERIAL_BEAMS_FOR_TESTS.with(|force_serial| force_serial.replace(true));
+    let _restore = Restore(previous);
+    run()
 }
 
 /// Process-shared immutable dictionary and full-Pinyin engine settings.
@@ -727,6 +771,9 @@ impl Session {
             .learning_sink
             .as_ref()
             .and_then(|sink| sink.context_score_snapshot());
+        let user_context_for_ranking = user_context_snapshot
+            .as_deref()
+            .filter(|snapshot| snapshot.has_ranking_data());
         let quotas = self.candidate_preference.quotas();
         let initial_context = selected_token_context(prior_selections);
         let legacy_code = yivacy_pinyin::legacy_alias_code(&canonical_code);
@@ -751,7 +798,7 @@ impl Session {
                 beam_settings,
                 self.octagram_model.as_deref(),
                 &initial_context,
-                user_context_snapshot.as_deref(),
+                user_context_for_ranking,
                 input_code_len,
                 cancellation,
             );
@@ -803,33 +850,137 @@ impl Session {
             .map(|candidate| candidate.score_q16)
             .max();
         let mut beam_score_cache = yivacy_model::BeamScoreCache::default();
-        let Some(decoded_sentences) = measure_stage!(&mut timings, normal_beam_ns, {
-            match cancellation {
-                Some(token) => {
-                    yivacy_model::beam_candidates_with_user_context_analysis_cancellable_cached(
-                        &self.dictionary,
-                        analysis,
-                        beam_settings,
-                        self.octagram_model.as_deref(),
-                        &initial_context,
-                        user_context_snapshot.as_deref(),
-                        token,
-                        &mut beam_score_cache,
-                    )
-                }
-                None => Some(
-                    yivacy_model::beam_candidates_with_user_context_analysis_cached(
-                        &self.dictionary,
-                        analysis,
-                        beam_settings,
-                        self.octagram_model.as_deref(),
-                        &initial_context,
-                        user_context_snapshot.as_deref(),
-                        &mut beam_score_cache,
-                    ),
-                ),
+        let mut parallel_corrections = None;
+        let decoded_sentences = if should_run_beams_in_parallel(
+            flattened_code_len,
+            single_final_query,
+        ) {
+            #[cfg(feature = "benchmark-timings")]
+            {
+                timings.correction_beam_invocations =
+                    timings.correction_beam_invocations.saturating_add(1);
             }
-        }) else {
+            #[cfg(feature = "benchmark-timings")]
+            let scope_started = std::time::Instant::now();
+            let (normal_result, normal_ns, correction_result, correction_ns) = thread::scope(
+                |scope| {
+                    let correction = scope.spawn(|| {
+                        #[cfg(feature = "benchmark-timings")]
+                        let started = std::time::Instant::now();
+                        let mut score_cache = yivacy_model::BeamScoreCache::default();
+                        let result =
+                            yivacy_model::correction_candidates_with_user_context_analysis_cached(
+                                &self.dictionary,
+                                analysis,
+                                yivacy_model::BeamSearchSettings {
+                                    limit: RESERVED_CORRECTION_CANDIDATE_SLOTS,
+                                    ..beam_settings
+                                },
+                                self.max_correction_edits,
+                                self.octagram_model.as_deref(),
+                                &initial_context,
+                                user_context_for_ranking,
+                                cancellation,
+                                &mut score_cache,
+                            );
+                        #[cfg(feature = "benchmark-timings")]
+                        let elapsed = elapsed_ns(started);
+                        #[cfg(not(feature = "benchmark-timings"))]
+                        let elapsed = 0;
+                        (result, elapsed)
+                    });
+                    #[cfg(feature = "benchmark-timings")]
+                    let normal_started = std::time::Instant::now();
+                    let mut score_cache = yivacy_model::BeamScoreCache::default();
+                    let normal_result = match cancellation {
+                        Some(token) => {
+                            yivacy_model::beam_candidates_with_user_context_analysis_cancellable_cached(
+                                &self.dictionary,
+                                analysis,
+                                beam_settings,
+                                self.octagram_model.as_deref(),
+                                &initial_context,
+                                user_context_for_ranking,
+                                token,
+                                &mut score_cache,
+                            )
+                        }
+                        None => Some(
+                            yivacy_model::beam_candidates_with_user_context_analysis_cached(
+                                &self.dictionary,
+                                analysis,
+                                beam_settings,
+                                self.octagram_model.as_deref(),
+                                &initial_context,
+                                user_context_for_ranking,
+                                &mut score_cache,
+                            ),
+                        ),
+                    };
+                    #[cfg(feature = "benchmark-timings")]
+                    let normal_elapsed = elapsed_ns(normal_started);
+                    #[cfg(not(feature = "benchmark-timings"))]
+                    let normal_elapsed = 0;
+                    let (correction_result, correction_elapsed) = correction
+                        .join()
+                        .expect("correction beam worker should not panic");
+                    (
+                        normal_result,
+                        normal_elapsed,
+                        correction_result,
+                        correction_elapsed,
+                    )
+                },
+            );
+            #[cfg(feature = "benchmark-timings")]
+            {
+                let scope_ns = elapsed_ns(scope_started);
+                timings.normal_beam_ns = timings.normal_beam_ns.saturating_add(normal_ns);
+                timings.correction_beam_ns =
+                    timings.correction_beam_ns.saturating_add(correction_ns);
+                timings.beam_overlap_ns = timings.beam_overlap_ns.saturating_add(
+                    normal_ns
+                        .saturating_add(correction_ns)
+                        .saturating_sub(scope_ns),
+                );
+            }
+            #[cfg(not(feature = "benchmark-timings"))]
+            let _ = (normal_ns, correction_ns);
+            let Some(candidates) = correction_result else {
+                return Ok(None);
+            };
+            parallel_corrections = Some(candidates);
+            normal_result
+        } else {
+            measure_stage!(&mut timings, normal_beam_ns, {
+                match cancellation {
+                    Some(token) => {
+                        yivacy_model::beam_candidates_with_user_context_analysis_cancellable_cached(
+                            &self.dictionary,
+                            analysis,
+                            beam_settings,
+                            self.octagram_model.as_deref(),
+                            &initial_context,
+                            user_context_for_ranking,
+                            token,
+                            &mut beam_score_cache,
+                        )
+                    }
+                    None => Some(
+                        yivacy_model::beam_candidates_with_user_context_analysis_cached(
+                            &self.dictionary,
+                            analysis,
+                            beam_settings,
+                            self.octagram_model.as_deref(),
+                            &initial_context,
+                            user_context_for_ranking,
+                            &mut beam_score_cache,
+                        ),
+                    ),
+                }
+            })
+        };
+        let Some(decoded_sentences) = decoded_sentences else {
             return Ok(None);
         };
         let mut decoded_paths = BTreeMap::<CandidatePathKey, Vec<LearningToken>>::new();
@@ -1001,6 +1152,8 @@ impl Session {
         }
         let mut corrections = if single_final_query {
             Vec::new()
+        } else if let Some(candidates) = parallel_corrections {
+            candidates
         } else {
             #[cfg(feature = "benchmark-timings")]
             {
@@ -1018,7 +1171,7 @@ impl Session {
                     self.max_correction_edits,
                     self.octagram_model.as_deref(),
                     &initial_context,
-                    user_context_snapshot.as_deref(),
+                    user_context_for_ranking,
                     cancellation,
                     &mut beam_score_cache,
                 )

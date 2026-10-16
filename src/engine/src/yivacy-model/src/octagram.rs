@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use memmap2::{Mmap, MmapOptions};
 use yivacy_types::{ErrorCode, YivacyError};
@@ -32,11 +33,125 @@ const REAR_PENALTY: f64 = -18.0;
 const STORED_VALUE_SCALE: f64 = 10_000.0;
 const MAX_CACHED_CORRECTION_SCORES: usize = 8_192;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+/// A canonical, allocation-free representation of up to three Unicode scalars.
+///
+/// Octagram only considers the last three context scalars and the first three
+/// word scalars. Keep their full `char` values so cache equality follows the
+/// same Unicode boundaries as the scorer.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct CompactUnicodeKey {
+    characters: [char; MAX_CONTEXT_CHARS],
+    length: u8,
+}
+
+impl CompactUnicodeKey {
+    fn from_prefix(text: &str) -> (Self, bool) {
+        let mut characters = ['\0'; MAX_CONTEXT_CHARS];
+        let mut source = text.chars();
+        let mut length = 0;
+        for character in source.by_ref().take(MAX_CONTEXT_CHARS) {
+            characters[length] = character;
+            length += 1;
+        }
+        (
+            Self {
+                characters,
+                length: length as u8,
+            },
+            source.next().is_none(),
+        )
+    }
+
+    fn suffix(text: &str) -> Self {
+        Self::from_reversed_suffix(text.chars().rev())
+    }
+
+    fn suffix_parts(previous_word: &str, last_word: &str) -> Self {
+        Self::from_reversed_suffix(last_word.chars().rev().chain(previous_word.chars().rev()))
+    }
+
+    fn from_reversed_suffix(characters: impl Iterator<Item = char>) -> Self {
+        let mut suffix = ['\0'; MAX_CONTEXT_CHARS];
+        let mut length = 0;
+        for character in characters.take(MAX_CONTEXT_CHARS) {
+            suffix[length] = character;
+            length += 1;
+        }
+        suffix[..length].reverse();
+        Self {
+            characters: suffix,
+            length: length as u8,
+        }
+    }
+
+    fn len(self) -> usize {
+        usize::from(self.length)
+    }
+
+    fn is_empty(self) -> bool {
+        self.length == 0
+    }
+
+    fn encode(self) -> EncodedUnicodePrefix {
+        let mut encoded = EncodedUnicodePrefix::default();
+        let mut length = 0;
+        for (character_index, &character) in self.characters[..self.len()].iter().enumerate() {
+            let (bytes, byte_count) = encode_unicode_character(character);
+            let end = length + byte_count;
+            encoded.bytes[length..end].copy_from_slice(&bytes[..byte_count]);
+            length = end;
+            encoded.character_ends[character_index] = length as u8;
+        }
+        encoded.length = length as u8;
+        encoded.character_count = self.length;
+        encoded
+    }
+}
+
+/// Stack-backed encoded form for the bounded Octagram context and word keys.
+#[derive(Clone, Copy)]
+struct EncodedUnicodePrefix {
+    bytes: [u8; MAX_CONTEXT_CHARS * MAX_ENCODED_UNICODE],
+    length: u8,
+    character_ends: [u8; MAX_CONTEXT_CHARS],
+    character_count: u8,
+}
+
+impl Default for EncodedUnicodePrefix {
+    fn default() -> Self {
+        Self {
+            bytes: [0; MAX_CONTEXT_CHARS * MAX_ENCODED_UNICODE],
+            length: 0,
+            character_ends: [0; MAX_CONTEXT_CHARS],
+            character_count: 0,
+        }
+    }
+}
+
+impl EncodedUnicodePrefix {
+    fn as_slice(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.length)]
+    }
+
+    fn unicode_length_at(&self, byte_length: usize) -> Option<usize> {
+        if byte_length > usize::from(self.length) {
+            return None;
+        }
+        if byte_length == 0 {
+            return Some(0);
+        }
+        self.character_ends[..usize::from(self.character_count)]
+            .iter()
+            .position(|end| usize::from(*end) == byte_length)
+            .map(|character_index| character_index + 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 struct OctagramScoreKey {
     model_identity: usize,
-    context_suffix: String,
-    word_prefix: String,
+    context_suffix: CompactUnicodeKey,
+    word_prefix: CompactUnicodeKey,
     word_prefix_covers_word: bool,
     is_rear: bool,
 }
@@ -44,18 +159,41 @@ struct OctagramScoreKey {
 impl OctagramScoreKey {
     fn new(
         model: &OctagramModel,
-        context: &PreparedOctagramContext,
+        context_suffix: CompactUnicodeKey,
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> Self {
         Self {
             model_identity: std::ptr::from_ref(model) as usize,
-            context_suffix: context.context_suffix.clone(),
-            word_prefix: word.prefix.clone(),
+            context_suffix,
+            word_prefix: word.prefix,
             word_prefix_covers_word: word.prefix_covers_word,
             is_rear,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct PreparedContextKey {
+    model_identity: usize,
+    context_suffix: CompactUnicodeKey,
+}
+
+impl PreparedContextKey {
+    fn new(model: &OctagramModel, context_suffix: CompactUnicodeKey) -> Self {
+        Self {
+            model_identity: std::ptr::from_ref(model) as usize,
+            context_suffix,
+        }
+    }
+}
+
+/// Stable identity key for beam-local caches that depend only on Octagram's
+/// bounded scoring context suffix.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct OctagramScoringContextKey {
+    model_identity: usize,
+    context_suffix: CompactUnicodeKey,
 }
 
 #[derive(Clone, Copy)]
@@ -65,25 +203,57 @@ struct PreparedContextSuffix {
     is_full_context: bool,
 }
 
+impl PreparedContextSuffix {
+    const EMPTY: Self = Self {
+        query_node: None,
+        suffix_length: 0,
+        is_full_context: false,
+    };
+}
+
 /// Context-side work shared while scoring every entry reached by one beam path.
+#[derive(Clone, Copy)]
 pub(crate) struct PreparedOctagramContext {
-    context_suffix: String,
-    suffixes: Vec<PreparedContextSuffix>,
+    model_identity: usize,
+    context_suffix: CompactUnicodeKey,
+    suffixes: [PreparedContextSuffix; MAX_CONTEXT_CHARS],
+    suffix_count: u8,
+}
+
+impl PreparedOctagramContext {
+    pub(crate) fn scoring_suffix_key(&self) -> OctagramScoringContextKey {
+        OctagramScoringContextKey {
+            model_identity: self.model_identity,
+            context_suffix: self.context_suffix,
+        }
+    }
 }
 
 pub(crate) struct PreparedOctagramWord {
-    prefix: String,
-    encoded_prefix: Vec<u8>,
+    prefix: CompactUnicodeKey,
+    encoded_prefix: EncodedUnicodePrefix,
     prefix_covers_word: bool,
+    model_identity: usize,
+    rear_value: OnceLock<Option<u32>>,
 }
 
 /// Bounded memoization for the repeated Octagram lookups within one correction search.
-#[derive(Default)]
 pub(crate) struct OctagramScoreCache {
     scores: HashMap<OctagramScoreKey, f64>,
+    contexts: HashMap<PreparedContextKey, PreparedOctagramContext>,
+}
+
+impl Default for OctagramScoreCache {
+    fn default() -> Self {
+        Self {
+            scores: HashMap::default(),
+            contexts: HashMap::default(),
+        }
+    }
 }
 
 impl OctagramScoreCache {
+    #[cfg(test)]
     pub(crate) fn score(
         &mut self,
         model: &OctagramModel,
@@ -91,12 +261,85 @@ impl OctagramScoreCache {
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> f64 {
-        let key = OctagramScoreKey::new(model, context, word, is_rear);
-        if let Some(score) = self.scores.get(&key) {
-            return *score;
+        self.score_prepared_cached(model, context, word, is_rear)
+    }
+
+    /// Prepares one context suffix through the bounded cache and returns a copy
+    /// that callers can reuse across all candidate words for the same path.
+    pub(crate) fn prepare_parts_cached(
+        &mut self,
+        model: &OctagramModel,
+        previous_word: &str,
+        last_word: &str,
+    ) -> PreparedOctagramContext {
+        let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
+        let context_key = PreparedContextKey::new(model, context_suffix);
+        if let Some(context) = self.contexts.get(&context_key) {
+            return *context;
         }
-        let score = model.score_prepared_word(context, word, key.is_rear);
-        if self.scores.len() < MAX_CACHED_CORRECTION_SCORES {
+
+        let context_capacity_reached = self.contexts.len() >= MAX_CACHED_CORRECTION_SCORES;
+        let context = model.prepare_context_suffix(context_suffix);
+        if !context_capacity_reached {
+            self.contexts.insert(context_key, context);
+        }
+        context
+    }
+
+    /// Scores a prepared word, bypassing score-cache probes after the bounded
+    /// score cache fills. Recomputing a score preserves its exact value.
+    pub(crate) fn score_prepared_cached(
+        &mut self,
+        model: &OctagramModel,
+        context: &PreparedOctagramContext,
+        word: &PreparedOctagramWord,
+        is_rear: bool,
+    ) -> f64 {
+        let score_key = (self.scores.len() < MAX_CACHED_CORRECTION_SCORES)
+            .then(|| OctagramScoreKey::new(model, context.context_suffix, word, is_rear));
+        if let Some(key) = score_key {
+            if let Some(score) = self.scores.get(&key) {
+                return *score;
+            }
+        }
+        let score = model.score_prepared_word(context, word, is_rear);
+        if let Some(key) = score_key {
+            self.scores.insert(key, score);
+        }
+        score
+    }
+
+    /// Scores a word using a context prepared once per model and Unicode suffix.
+    pub(crate) fn score_parts(
+        &mut self,
+        model: &OctagramModel,
+        previous_word: &str,
+        last_word: &str,
+        word: &PreparedOctagramWord,
+        is_rear: bool,
+    ) -> f64 {
+        let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
+        let context_key = PreparedContextKey::new(model, context_suffix);
+        let score_key = (self.scores.len() < MAX_CACHED_CORRECTION_SCORES)
+            .then(|| OctagramScoreKey::new(model, context_suffix, word, is_rear));
+        if let Some(key) = score_key {
+            if let Some(score) = self.scores.get(&key) {
+                return *score;
+            }
+        }
+
+        let score = if let Some(context) = self.contexts.get(&context_key) {
+            model.score_prepared_word(context, word, is_rear)
+        } else {
+            let context_capacity_reached = self.contexts.len() >= MAX_CACHED_CORRECTION_SCORES;
+            let context = model.prepare_context_suffix(context_suffix);
+            let score = model.score_prepared_word(&context, word, is_rear);
+            if !context_capacity_reached {
+                self.contexts.insert(context_key, context);
+            }
+            score
+        };
+        if let Some(key) = score_key {
             self.scores.insert(key, score);
         }
         score
@@ -142,27 +385,14 @@ impl OctagramModel {
     /// then the collocation, weak-collocation, non-collocation, or rear penalty
     /// is added. The highest applicable score is returned.
     pub fn score(&self, context: &str, word: &str, is_rear: bool) -> f64 {
-        let context_suffix: String = context
-            .chars()
-            .rev()
-            .take(MAX_CONTEXT_CHARS)
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
-        let mut word_chars = word.chars();
-        let word_prefix: String = word_chars.by_ref().take(MAX_CONTEXT_CHARS).collect();
-        self.score_effective(
-            &context_suffix,
-            &word_prefix,
-            word_chars.next().is_none(),
-            is_rear,
-        )
+        let prepared_context = self.prepare_context_suffix(CompactUnicodeKey::suffix(context));
+        let prepared_word = self.prepare_word(word);
+        self.score_prepared_word(&prepared_context, &prepared_word, is_rear)
     }
 
     #[cfg(test)]
     pub(crate) fn prepare_context(&self, context: &str) -> PreparedOctagramContext {
-        self.prepare_context_suffix(context_suffix(context))
+        self.prepare_context_suffix(CompactUnicodeKey::suffix(context))
     }
 
     pub(crate) fn prepare_context_parts(
@@ -170,27 +400,34 @@ impl OctagramModel {
         previous_word: &str,
         last_word: &str,
     ) -> PreparedOctagramContext {
-        let context_suffix = context_suffix_parts(previous_word, last_word);
+        let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
         self.prepare_context_suffix(context_suffix)
     }
 
-    fn prepare_context_suffix(&self, context_suffix: String) -> PreparedOctagramContext {
-        let context_query = encode_unicode(&context_suffix);
-        let context_boundaries = encoded_boundaries(&context_query).unwrap_or_default();
-        let context_length = context_boundaries.len().saturating_sub(1);
-        let suffixes = context_boundaries
+    fn prepare_context_suffix(&self, context_suffix: CompactUnicodeKey) -> PreparedOctagramContext {
+        let context_query = context_suffix.encode();
+        let context_query_bytes = context_query.as_slice();
+        let context_length = context_suffix.len();
+        let mut suffixes = [PreparedContextSuffix::EMPTY; MAX_CONTEXT_CHARS];
+        let mut context_start = 0;
+        for (start_index, &context_end) in context_query
+            .character_ends
             .iter()
             .take(context_length)
             .enumerate()
-            .map(|(start_index, &context_start)| PreparedContextSuffix {
-                query_node: self.query_node_after_prefix(&context_query[context_start..]),
+        {
+            suffixes[start_index] = PreparedContextSuffix {
+                query_node: self.query_node_after_prefix(&context_query_bytes[context_start..]),
                 suffix_length: context_length - start_index,
                 is_full_context: start_index == 0,
-            })
-            .collect();
+            };
+            context_start = usize::from(context_end);
+        }
         PreparedOctagramContext {
+            model_identity: std::ptr::from_ref(self) as usize,
             context_suffix,
             suffixes,
+            suffix_count: context_length as u8,
         }
     }
 
@@ -205,14 +442,15 @@ impl OctagramModel {
     }
 
     pub(crate) fn prepare_word(&self, word: &str) -> PreparedOctagramWord {
-        let mut word_chars = word.chars();
-        let prefix: String = word_chars.by_ref().take(MAX_CONTEXT_CHARS).collect();
-        let prefix_covers_word = word_chars.next().is_none();
-        let encoded_prefix = encode_unicode(&prefix);
+        let (prefix, prefix_covers_word) = CompactUnicodeKey::from_prefix(word);
+        let encoded_prefix = prefix.encode();
+        let model_identity = std::ptr::from_ref(self) as usize;
         PreparedOctagramWord {
             prefix,
             encoded_prefix,
             prefix_covers_word,
+            model_identity,
+            rear_value: OnceLock::new(),
         }
     }
 
@@ -225,77 +463,28 @@ impl OctagramModel {
         if context.context_suffix.is_empty() {
             return NON_COLLOCATION_PENALTY;
         }
-        let word_query = &word.encoded_prefix;
+        let word_query = word.encoded_prefix.as_slice();
         let mut result = NON_COLLOCATION_PENALTY;
-        for suffix in &context.suffixes {
+        for suffix in context
+            .suffixes
+            .iter()
+            .take(usize::from(context.suffix_count))
+        {
             let Some(query_node) = suffix.query_node else {
                 continue;
             };
-            for (value, matched_bytes) in
-                self.common_prefix_search_from_node(query_node, word_query, DARTS_MAX_RESULTS)
-            {
-                let Some(matched_length) = encoded_unicode_length(&word_query[..matched_bytes])
-                else {
-                    continue;
-                };
-                let matches_whole_query =
-                    suffix.is_full_context && matched_bytes == word_query.len();
-                let penalty = if suffix.suffix_length.saturating_add(matched_length)
-                    >= COLLOCATION_MIN_LENGTH
-                    || matches_whole_query
-                {
-                    COLLOCATION_PENALTY
-                } else {
-                    WEAK_COLLOCATION_PENALTY
-                };
-                result = result.max(value as f64 / STORED_VALUE_SCALE + penalty);
-            }
-        }
-
-        if is_rear && word.prefix_covers_word {
-            if let Some((value, _)) = self
-                .common_prefix_search(&word_query, b"$", 1)
-                .first()
-                .copied()
-            {
-                result = result.max(value as f64 / STORED_VALUE_SCALE + REAR_PENALTY);
-            }
-        }
-        result
-    }
-
-    fn score_effective(
-        &self,
-        context_suffix: &str,
-        word_prefix: &str,
-        word_prefix_covers_word: bool,
-        is_rear: bool,
-    ) -> f64 {
-        if context_suffix.is_empty() {
-            return NON_COLLOCATION_PENALTY;
-        }
-        let context_query = encode_unicode(context_suffix);
-        let context_boundaries = encoded_boundaries(&context_query).unwrap_or_default();
-        let context_length = context_boundaries.len().saturating_sub(1);
-
-        let word_query = encode_unicode(word_prefix);
-
-        let mut result = NON_COLLOCATION_PENALTY;
-        if context_length > 0 {
-            for (start_index, &context_start) in
-                context_boundaries.iter().take(context_length).enumerate()
-            {
-                let suffix_length = context_length - start_index;
-                let context_bytes = &context_query[context_start..];
-                let matches =
-                    self.common_prefix_search(context_bytes, &word_query, DARTS_MAX_RESULTS);
-                for (value, matched_bytes) in matches {
-                    let Some(matched_length) = encoded_unicode_length(&word_query[..matched_bytes])
+            self.for_each_common_prefix_search_from_node(
+                query_node,
+                word_query,
+                DARTS_MAX_RESULTS,
+                |value, matched_bytes| {
+                    let Some(matched_length) = word.encoded_prefix.unicode_length_at(matched_bytes)
                     else {
-                        continue;
+                        return;
                     };
-                    let matches_whole_query = start_index == 0 && matched_bytes == word_query.len();
-                    let penalty = if suffix_length.saturating_add(matched_length)
+                    let matches_whole_query =
+                        suffix.is_full_context && matched_bytes == word_query.len();
+                    let penalty = if suffix.suffix_length.saturating_add(matched_length)
                         >= COLLOCATION_MIN_LENGTH
                         || matches_whole_query
                     {
@@ -304,23 +493,29 @@ impl OctagramModel {
                         WEAK_COLLOCATION_PENALTY
                     };
                     result = result.max(value as f64 / STORED_VALUE_SCALE + penalty);
-                }
-            }
+                },
+            );
         }
 
-        if is_rear && word_prefix_covers_word {
-            if let Some((value, _)) = self
-                .common_prefix_search(&word_query, b"$", 1)
-                .first()
-                .copied()
-            {
-                // Darts common-prefix results are ordered from shortest to longest.
-                // The rear query is one encoded character (`$`), so its first
-                // result is the exact word-plus-sentence-marker entry.
+        if is_rear && word.prefix_covers_word {
+            let rear_value = if word.model_identity == std::ptr::from_ref(self) as usize {
+                *word.rear_value.get_or_init(|| self.rear_value(word_query))
+            } else {
+                self.rear_value(word_query)
+            };
+            if let Some(value) = rear_value {
                 result = result.max(value as f64 / STORED_VALUE_SCALE + REAR_PENALTY);
             }
         }
         result
+    }
+
+    fn rear_value(&self, word_query: &[u8]) -> Option<u32> {
+        let mut rear_value = None;
+        self.for_each_common_prefix_search(word_query, b"$", 1, |value, _| {
+            rear_value = Some(value);
+        });
+        rear_value
     }
 
     fn unit(&self, index: u32) -> Option<u32> {
@@ -328,58 +523,73 @@ impl OctagramModel {
         if index >= self.array_units {
             return None;
         }
-        let start = self
-            .array_offset
-            .checked_add(index.checked_mul(DARTS_UNIT_SIZE)?)?;
-        let end = start.checked_add(DARTS_UNIT_SIZE)?;
+        // `parse_metadata` validates that `array_offset + array_units * size`
+        // fits the mapping. The bounds check above therefore makes these
+        // index calculations safe for every model opened by this type.
+        let start = self.array_offset + index * DARTS_UNIT_SIZE;
+        let end = start + DARTS_UNIT_SIZE;
         let raw: [u8; DARTS_UNIT_SIZE] = self.mapping.get(start..end)?.try_into().ok()?;
         Some(u32::from_le_bytes(raw))
     }
 
-    fn common_prefix_search(
+    fn for_each_common_prefix_search(
         &self,
         prefix: &[u8],
         query: &[u8],
         max_results: usize,
-    ) -> Vec<(u32, usize)> {
+        visit: impl FnMut(u32, usize),
+    ) {
         let mut node = 0u32;
         for &byte in prefix {
             let Some(unit) = self.unit(node) else {
-                return Vec::new();
+                return;
             };
             let next = node ^ darts_offset(unit) ^ u32::from(byte);
             let Some(next_unit) = self.unit(next) else {
-                return Vec::new();
+                return;
             };
             if darts_label(next_unit) != u32::from(byte) {
-                return Vec::new();
+                return;
             }
             node = next;
         }
 
         let Some(unit) = self.unit(node) else {
-            return Vec::new();
+            return;
         };
-        let mut node = node ^ darts_offset(unit);
-        let mut results = Vec::new();
+        node ^= darts_offset(unit);
+        self.for_each_common_prefix_search_from_node(node, query, max_results, visit);
+    }
+
+    fn for_each_common_prefix_search_from_node(
+        &self,
+        mut node: u32,
+        query: &[u8],
+        max_results: usize,
+        mut visit: impl FnMut(u32, usize),
+    ) {
+        let mut result_count = 0;
         for (index, &byte) in query.iter().enumerate() {
             let target = node ^ u32::from(byte);
             let Some(unit) = self.unit(target) else {
-                break;
+                return;
             };
             if darts_label(unit) != u32::from(byte) {
-                break;
+                return;
             }
             node = target ^ darts_offset(unit);
             if darts_has_leaf(unit) {
                 if let Some(leaf) = self.unit(node) {
-                    if results.len() < max_results {
-                        results.push((darts_value(leaf), index + 1));
+                    if result_count < max_results {
+                        visit(darts_value(leaf), index + 1);
+                        result_count += 1;
+                        if result_count == max_results {
+                            return;
+                        }
                     }
                 }
             }
         }
-        results
     }
 
     fn query_node_after_prefix(&self, prefix: &[u8]) -> Option<u32> {
@@ -403,57 +613,6 @@ impl OctagramModel {
         };
         Some(node ^ darts_offset(unit))
     }
-
-    fn common_prefix_search_from_node(
-        &self,
-        mut node: u32,
-        query: &[u8],
-        max_results: usize,
-    ) -> Vec<(u32, usize)> {
-        let mut results = Vec::new();
-        for (index, &byte) in query.iter().enumerate() {
-            let target = node ^ u32::from(byte);
-            let Some(unit) = self.unit(target) else {
-                break;
-            };
-            if darts_label(unit) != u32::from(byte) {
-                break;
-            }
-            node = target ^ darts_offset(unit);
-            if darts_has_leaf(unit) {
-                if let Some(leaf) = self.unit(node) {
-                    if results.len() < max_results {
-                        results.push((darts_value(leaf), index + 1));
-                    }
-                }
-            }
-        }
-        results
-    }
-}
-
-#[cfg(test)]
-fn context_suffix(context: &str) -> String {
-    context
-        .chars()
-        .rev()
-        .take(MAX_CONTEXT_CHARS)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect()
-}
-
-fn context_suffix_parts(previous_word: &str, last_word: &str) -> String {
-    last_word
-        .chars()
-        .rev()
-        .chain(previous_word.chars().rev())
-        .take(MAX_CONTEXT_CHARS)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect()
 }
 
 /// Validates an Octagram grammar file without retaining its mapping.
@@ -596,27 +755,22 @@ fn darts_value(unit: u32) -> u32 {
     unit & ((1 << 31) - 1)
 }
 
-fn encoded_boundaries(encoded: &[u8]) -> Option<Vec<usize>> {
-    let mut boundaries = Vec::with_capacity(encoded.len().saturating_add(1));
+#[cfg(test)]
+fn encoded_unicode_length(encoded: &[u8]) -> Option<usize> {
     let mut position = 0;
+    let mut length = 0;
     while position < encoded.len() {
-        boundaries.push(position);
-        let length = encoded_character_bytes(encoded[position]);
-        let next = position.checked_add(length)?;
-        if next > encoded.len() {
+        let character_bytes = encoded_character_bytes(*encoded.get(position)?);
+        position = position.checked_add(character_bytes)?;
+        if position > encoded.len() {
             return None;
         }
-        position = next;
+        length += 1;
     }
-    boundaries.push(encoded.len());
-    Some(boundaries)
+    Some(length)
 }
 
-fn encoded_unicode_length(encoded: &[u8]) -> Option<usize> {
-    let boundaries = encoded_boundaries(encoded)?;
-    Some(boundaries.len().saturating_sub(1))
-}
-
+#[cfg(test)]
 fn encoded_character_bytes(first: u8) -> usize {
     if first & 0x80 == 0 {
         1
@@ -627,23 +781,38 @@ fn encoded_character_bytes(first: u8) -> usize {
     }
 }
 
+#[cfg(test)]
 pub(super) fn encode_unicode(text: &str) -> Vec<u8> {
     let mut encoded = Vec::with_capacity(text.len().saturating_mul(2));
     for character in text.chars() {
+        let (bytes, byte_count) = encode_unicode_character(character);
+        encoded.extend_from_slice(&bytes[..byte_count]);
+    }
+    encoded
+}
+
+fn encode_unicode_character(character: char) -> ([u8; MAX_ENCODED_UNICODE], usize) {
+    let mut bytes = [0; MAX_ENCODED_UNICODE];
+    let mut length = 0;
+    {
+        let mut push = |byte| {
+            bytes[length] = byte;
+            length += 1;
+        };
         let mut codepoint = character as u32;
         if codepoint < 0x80 {
-            encoded.push(if codepoint == 0 {
+            push(if codepoint == 0 {
                 0xe0
             } else {
                 codepoint as u8
             });
         } else if (0x4000..0xa000).contains(&codepoint) {
             if codepoint & 0xff == 0 {
-                encoded.push(0xe1);
-                encoded.push(((codepoint >> 8) + 0x40) as u8);
+                push(0xe1);
+                push(((codepoint >> 8) + 0x40) as u8);
             } else {
-                encoded.push(((codepoint >> 8) + 0x40) as u8);
-                encoded.push((codepoint & 0xff) as u8);
+                push(((codepoint >> 8) + 0x40) as u8);
+                push((codepoint & 0xff) as u8);
             }
         } else {
             let mut bits = 32i32;
@@ -652,14 +821,14 @@ pub(super) fn encode_unicode(text: &str) -> Vec<u8> {
                 codepoint <<= 7;
             }
             let bytes_to_encode = ((bits + 6) / 7) as usize;
-            encoded.push(0xe0 | bytes_to_encode as u8);
+            push(0xe0 | bytes_to_encode as u8);
             for _ in 0..bytes_to_encode {
-                encoded.push(((codepoint >> 25) as u8 & 0x7f) | 0x80);
+                push(((codepoint >> 25) as u8 & 0x7f) | 0x80);
                 codepoint <<= 7;
             }
         }
     }
-    encoded
+    (bytes, length)
 }
 
 #[cfg(test)]

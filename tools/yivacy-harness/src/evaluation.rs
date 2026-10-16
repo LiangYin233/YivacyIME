@@ -29,6 +29,7 @@ pub struct CaseResult {
     pub candidates: Vec<Candidate>,
     pub refreshes: usize,
     pub elapsed_ms: f64,
+    pub refresh_max_ms: f64,
     pub committed: Option<String>,
 }
 
@@ -50,6 +51,7 @@ pub struct EvaluationReport {
     pub refresh_p50_ms: f64,
     pub refresh_p95_ms: f64,
     pub refresh_p99_ms: f64,
+    pub refresh_max_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage_timings: Option<StageTimingReport>,
     pub results: Vec<CaseResult>,
@@ -62,6 +64,7 @@ pub struct StageTimingSummary {
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub p99_ms: f64,
+    pub max_ms: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -107,7 +110,11 @@ impl StageTimingSamples {
             timings.correction_beam_ns,
             timings.prefix_unit_candidates_ns,
         ];
-        let stage_ns: u128 = values.into_iter().map(u128::from).sum();
+        let stage_ns = values
+            .into_iter()
+            .map(u128::from)
+            .sum::<u128>()
+            .saturating_sub(u128::from(timings.beam_overlap_ns));
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
         self.analysis.push(to_ms(u128::from(timings.analysis_ns)));
         self.segments.push(to_ms(u128::from(timings.segments_ns)));
@@ -191,12 +198,14 @@ pub fn evaluate_engine(
         }
         let mut session = engine.new_session()?;
         let case_start = Instant::now();
+        let mut refresh_max_ms = 0.0_f64;
         if incremental {
             for letter in case.code.chars() {
                 session.edit(Action::InsertText(letter.to_string()))?;
                 let start = Instant::now();
                 session.refresh_candidates()?;
                 let elapsed = start.elapsed();
+                refresh_max_ms = refresh_max_ms.max(elapsed.as_secs_f64() * 1000.0);
                 refresh_times.push(elapsed.as_secs_f64() * 1000.0);
                 #[cfg(feature = "benchmark-timings")]
                 stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
@@ -206,6 +215,7 @@ pub fn evaluate_engine(
             let start = Instant::now();
             session.refresh_candidates()?;
             let elapsed = start.elapsed();
+            refresh_max_ms = refresh_max_ms.max(elapsed.as_secs_f64() * 1000.0);
             refresh_times.push(elapsed.as_secs_f64() * 1000.0);
             #[cfg(feature = "benchmark-timings")]
             stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
@@ -233,6 +243,7 @@ pub fn evaluate_engine(
             candidates,
             refreshes: if incremental { input_length } else { 1 },
             elapsed_ms,
+            refresh_max_ms,
             committed,
         });
     }
@@ -267,6 +278,7 @@ pub fn evaluate_engine(
         refresh_p50_ms: percentile(&refresh_times, 0.50),
         refresh_p95_ms: percentile(&refresh_times, 0.95),
         refresh_p99_ms: percentile(&refresh_times, 0.99),
+        refresh_max_ms: *refresh_times.last().unwrap_or(&0.0),
         stage_timings,
         results,
     })
@@ -286,6 +298,7 @@ fn summarize_times(mut values: Vec<f64>) -> StageTimingSummary {
             p50_ms: 0.0,
             p95_ms: 0.0,
             p99_ms: 0.0,
+            max_ms: 0.0,
         };
     }
     StageTimingSummary {
@@ -294,5 +307,6 @@ fn summarize_times(mut values: Vec<f64>) -> StageTimingSummary {
         p50_ms: percentile(&values, 0.50),
         p95_ms: percentile(&values, 0.95),
         p99_ms: percentile(&values, 0.99),
+        max_ms: *values.last().unwrap_or(&0.0),
     }
 }

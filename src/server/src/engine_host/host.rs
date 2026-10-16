@@ -114,6 +114,9 @@ impl EngineHost {
             EngineRequest::Shutdown => error(error_code::INVALID_INPUT),
             // Configuration assembly is owned by Backend.
             EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
+            EngineRequest::UserDictionaryPage(_)
+            | EngineRequest::UserDictionaryDelete(_)
+            | EngineRequest::UserDictionaryClear(_) => error(error_code::INVALID_INPUT),
         }
     }
 

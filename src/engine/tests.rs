@@ -27,6 +27,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
             .collect::<String>(),
         source: CandidateSource::Dictionary,
         token_path,
+        permanent: false,
     };
     let token = |code: &str, text: &str| LearningToken {
         code: code.to_owned(),
@@ -54,6 +55,57 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
     }
 
     assert_eq!(session.snapshot().candidates[0].text, "我们");
+
+    drop(session);
+    drop(engine);
+    drop(learning);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+}
+
+#[test]
+fn permanent_dictionary_rows_are_recalled_by_the_engine() {
+    let db_path = std::env::temp_dir().join(format!(
+        "yivacy-engine-permanent-{}-{}.db",
+        std::process::id(),
+        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store = LearningStore::open(&db_path).expect("user dictionary should open");
+    let event = LearningEvent {
+        code: "nihao".to_owned(),
+        text: "你好".to_owned(),
+        source: CandidateSource::Dictionary,
+        token_path: vec![
+            LearningToken {
+                code: "ni".to_owned(),
+                text: "你".to_owned(),
+                reading: vec!["ni".to_owned()],
+            },
+            LearningToken {
+                code: "hao".to_owned(),
+                text: "好".to_owned(),
+                reading: vec!["hao".to_owned()],
+            },
+        ],
+        permanent: true,
+    };
+    assert!(store.record(event));
+    store.flush().expect("permanent entry should persist");
+    let learning = LearningSinkAdapter::new(store);
+    let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
+        .with_learning_sink(learning.clone());
+    let mut session = engine.new_session().expect("session should create");
+    for key in "nihao".chars() {
+        session
+            .handle(Action::Key(KeyStroke::text(key)))
+            .expect("input should be accepted");
+    }
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "你好"));
 
     drop(session);
     drop(engine);

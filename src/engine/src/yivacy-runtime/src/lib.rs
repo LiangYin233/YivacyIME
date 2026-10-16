@@ -436,6 +436,7 @@ impl Session {
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let mut committed_is_correction = false;
+        let mut permanent_learning = false;
         let mut learning_token_path = Vec::new();
 
         match action {
@@ -475,6 +476,7 @@ impl Session {
                 if draft_input.is_empty() && selected_text.is_empty() {
                     return Err(YivacyError::new(ErrorCode::NoComposition));
                 }
+                permanent_learning = !selection_history.is_empty();
                 let input_code = draft_input.as_string();
                 // Candidate ordering puts sentence rows before partial word and
                 // character rows. Enter picks the first non-correction result
@@ -657,11 +659,13 @@ impl Session {
         if let (Some(sink), Some(commit), Some(code_before_action)) =
             (&self.learning_sink, &committed, code_before_action)
         {
-            let _ = sink.record(LearningEvent::from_commit_with_tokens(
+            let mut event = LearningEvent::from_commit_with_tokens(
                 code_before_action,
                 commit,
                 learning_token_path,
-            ));
+            );
+            event.permanent = permanent_learning && !committed_is_correction;
+            let _ = sink.record(event);
         }
 
         Ok(HandleResult {
@@ -1376,6 +1380,9 @@ impl Session {
             .any(|selection| selection.is_correction);
         let remaining_len = self.input.len();
         let consumed_len = usize::from(candidate.consumed_code_len);
+        let permanent_learning = consumed_len == remaining_len
+            && !self.selection_history.is_empty()
+            && !committed_is_correction;
         if consumed_len == 0
             || consumed_len > remaining_len
             || (candidate.kind == CandidateKind::Sentence && consumed_len != remaining_len)
@@ -1490,11 +1497,13 @@ impl Session {
         if let Some(commit) = &commit {
             if !committed_is_correction {
                 if let Some(sink) = &self.learning_sink {
-                    let _ = sink.record(LearningEvent::from_commit_with_tokens(
+                    let mut event = LearningEvent::from_commit_with_tokens(
                         original_code,
                         commit,
                         learning_token_path,
-                    ));
+                    );
+                    event.permanent = permanent_learning;
+                    let _ = sink.record(event);
                 }
             }
         }

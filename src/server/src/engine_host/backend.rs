@@ -18,11 +18,12 @@ use std::sync::Arc;
 use yivacy_engine::{
     built_in_entries, load_dictionary_pack, CandidatePreference, ConfigKeyMapping, DataRoot,
     Engine, ErrorCode, LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
-    RuntimeConfig as StoredConfig, YivacyError, RUNTIME_CONFIG_VERSION,
+    RuntimeConfig as StoredConfig, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
+    RUNTIME_CONFIG_VERSION,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
-    StatusResponse,
+    StatusResponse, UserDictionaryEntry, UserDictionaryPageResponse,
 };
 
 use super::host::{ConnectionId, EngineHost};
@@ -127,10 +128,7 @@ impl Backend {
         let dictionary = load_dictionary(&options, &root)?;
         let octagram_model = load_octagram_model(&options, &root)?;
         // The state keeps its own handle on the sink, so teardown can drain it.
-        let learning = options
-            .learning_enabled
-            .then(|| open_learning(&root))
-            .flatten();
+        let learning = open_learning(&root);
         let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref());
         let pack_id = loaded_pack_id(&options);
         let host = EngineHost::new(engine, pack_id, &options.engine_commit)
@@ -167,9 +165,94 @@ impl Backend {
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
+            EngineRequest::UserDictionaryPage(page) => {
+                self.user_dictionary_page(page.layer, page.offset, page.page_size)
+            }
+            EngineRequest::UserDictionaryDelete(delete) => {
+                let layer = match delete.layer {
+                    yivacy_ipc::engine::UserDictionaryLayer::Frequency => {
+                        UserDictionaryLayer::Frequency
+                    }
+                    yivacy_ipc::engine::UserDictionaryLayer::Permanent => {
+                        UserDictionaryLayer::Permanent
+                    }
+                };
+                match self
+                    .learning
+                    .as_ref()
+                    .map(|store| store.delete_dictionary_entry(layer, delete.code, delete.text))
+                {
+                    Some(Ok(())) => EngineResponse::Ack,
+                    Some(Err(error)) => failure(error.code().as_u32()),
+                    None => failure(error_code::INTERNAL),
+                }
+            }
+            EngineRequest::UserDictionaryClear(clear) => {
+                let scope = match clear.scope {
+                    yivacy_ipc::engine::UserDictionaryClearScope::Frequency => {
+                        UserDictionaryClearScope::Frequency
+                    }
+                    yivacy_ipc::engine::UserDictionaryClearScope::Permanent => {
+                        UserDictionaryClearScope::Permanent
+                    }
+                    yivacy_ipc::engine::UserDictionaryClearScope::All => {
+                        UserDictionaryClearScope::All
+                    }
+                };
+                match self
+                    .learning
+                    .as_ref()
+                    .map(|store| store.clear_dictionary(scope))
+                {
+                    Some(Ok(())) => EngineResponse::Ack,
+                    Some(Err(error)) => failure(error.code().as_u32()),
+                    None => failure(error_code::INTERNAL),
+                }
+            }
             other => self
                 .host
                 .handle_with_refresh_cancellation(connection, other, cancellation),
+        }
+    }
+
+    fn user_dictionary_page(
+        &self,
+        layer: yivacy_ipc::engine::UserDictionaryLayer,
+        offset: u64,
+        page_size: u8,
+    ) -> EngineResponse {
+        let layer = match layer {
+            yivacy_ipc::engine::UserDictionaryLayer::Frequency => UserDictionaryLayer::Frequency,
+            yivacy_ipc::engine::UserDictionaryLayer::Permanent => UserDictionaryLayer::Permanent,
+        };
+        match self
+            .learning
+            .as_ref()
+            .map(|store| store.dictionary_page(layer, offset, page_size))
+        {
+            Some(Ok(page)) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
+                layer: match layer {
+                    UserDictionaryLayer::Frequency => {
+                        yivacy_ipc::engine::UserDictionaryLayer::Frequency
+                    }
+                    UserDictionaryLayer::Permanent => {
+                        yivacy_ipc::engine::UserDictionaryLayer::Permanent
+                    }
+                },
+                offset,
+                total_count: page.total_count,
+                entries: page
+                    .entries
+                    .into_iter()
+                    .map(|entry| UserDictionaryEntry {
+                        code: entry.code,
+                        text: entry.text,
+                        frequency: entry.frequency,
+                    })
+                    .collect(),
+            }),
+            Some(Err(error)) => failure(error.code().as_u32()),
+            None => failure(error_code::INTERNAL),
         }
     }
 

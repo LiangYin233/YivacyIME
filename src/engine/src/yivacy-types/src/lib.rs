@@ -323,6 +323,9 @@ pub struct LearningEvent {
     pub source: CandidateSource,
     /// Word-level decode selected for this commit, in composition order.
     pub token_path: Vec<LearningToken>,
+    /// True when this is the final result of a composition that included a
+    /// partial segment selection.
+    pub permanent: bool,
 }
 
 /// One dictionary word retained from an internal decoded path.
@@ -354,6 +357,7 @@ impl LearningEvent {
             text: commit.text.clone(),
             source: commit.source,
             token_path: Vec::new(),
+            permanent: false,
         }
     }
 

@@ -132,7 +132,9 @@ use yivacy_data::{
 };
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
-    HelloRequest, RuntimeConfig, ENGINE_PIPE_NAME,
+    HelloRequest, RuntimeConfig, UserDictionaryClearRequest, UserDictionaryClearScope,
+    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+    UserDictionaryPageResponse, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
@@ -165,11 +167,9 @@ struct OctagramMetadata {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct UserEntry {
-    id: String,
-    text: String,
-    code: String,
-    frequency: u64,
+struct UserDictionaryCounts {
+    frequency_count: u64,
+    permanent_count: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -188,7 +188,7 @@ struct SettingsState {
     log_level: String,
     dictionaries: Vec<DictionaryItem>,
     octagram_models: Vec<OctagramModelItem>,
-    user_entries: Vec<UserEntry>,
+    user_dictionary_counts: Option<UserDictionaryCounts>,
     /// Effective key mappings parsed from the expert-edited config.json.
     key_mapping_json: String,
 }
@@ -328,7 +328,7 @@ fn default_settings() -> SettingsState {
         log_level: config.log_level,
         dictionaries,
         octagram_models,
-        user_entries: Vec::new(),
+        user_dictionary_counts: None,
         key_mapping_json,
     }
 }
@@ -543,6 +543,48 @@ fn query_engine_status() -> Result<EngineStatus, UiError> {
         EngineResponse::Status(response) => Ok(response.status),
         EngineResponse::Error(error) => Err(UiError::new(format!("engine_status_{}", error.code))),
         _ => Err(UiError::new("engine_status_invalid_response")),
+    }
+}
+
+fn exchange_user_dictionary_page(
+    stream: &mut PipeStream,
+    layer: UserDictionaryLayer,
+) -> Result<UserDictionaryPageResponse, UiError> {
+    let request = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+        layer,
+        offset: 0,
+        page_size: 1,
+    });
+    match engine_exchange(stream, &request, Duration::from_secs(2))? {
+        EngineResponse::UserDictionaryPage(page) => Ok(page),
+        EngineResponse::Error(error) => {
+            Err(UiError::new(format!("user_dictionary_{}", error.code)))
+        }
+        _ => Err(UiError::new("user_dictionary_invalid_response")),
+    }
+}
+
+fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiError> {
+    let mut stream = connect_engine("settings-ui-user-dictionary-counts")?;
+    let frequency = exchange_user_dictionary_page(&mut stream, UserDictionaryLayer::Frequency)?;
+    let permanent = exchange_user_dictionary_page(&mut stream, UserDictionaryLayer::Permanent)?;
+    Ok(UserDictionaryCounts {
+        frequency_count: frequency.total_count,
+        permanent_count: permanent.total_count,
+    })
+}
+
+fn exchange_user_dictionary_request(
+    request: &EngineRequest,
+    client_id: &str,
+) -> Result<(), UiError> {
+    let mut stream = connect_engine(client_id)?;
+    match engine_exchange(&mut stream, request, Duration::from_secs(2))? {
+        EngineResponse::Ack => Ok(()),
+        EngineResponse::Error(error) => {
+            Err(UiError::new(format!("user_dictionary_{}", error.code)))
+        }
+        _ => Err(UiError::new("user_dictionary_invalid_response")),
     }
 }
 
@@ -1107,8 +1149,42 @@ fn apply_candidate_window_geometry(
 }
 
 #[tauri::command]
-fn settings_get_state(settings: State<'_, SettingsStateStore>) -> Result<SettingsState, UiError> {
-    settings.get_with_key_mapping_json(&default_data_root())
+async fn settings_get_state(
+    settings: State<'_, SettingsStateStore>,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let user_dictionary_counts = query_user_dictionary_counts().ok();
+        settings.update(|state| state.user_dictionary_counts = user_dictionary_counts)?;
+        settings.get_with_key_mapping_json(&default_data_root())
+    })
+    .await
+    .map_err(|_| UiError::new("settings_state_task_failed"))?
+}
+
+#[tauri::command]
+async fn settings_get_user_dictionary_page(
+    layer: UserDictionaryLayer,
+    offset: u64,
+    page_size: u8,
+) -> Result<UserDictionaryPageResponse, UiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut stream = connect_engine("settings-ui-user-dictionary-page")?;
+        let request = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
+            layer,
+            offset,
+            page_size,
+        });
+        match engine_exchange(&mut stream, &request, Duration::from_secs(2))? {
+            EngineResponse::UserDictionaryPage(page) => Ok(page),
+            EngineResponse::Error(error) => {
+                Err(UiError::new(format!("user_dictionary_{}", error.code)))
+            }
+            _ => Err(UiError::new("user_dictionary_invalid_response")),
+        }
+    })
+    .await
+    .map_err(|_| UiError::new("user_dictionary_page_task_failed"))?
 }
 
 #[tauri::command]
@@ -1213,22 +1289,6 @@ fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     serde_json::to_string_pretty(&config.key_mappings)
         .map_err(|_| UiError::new("runtime_config_read_failed"))
-}
-
-fn remove_user_database_files(root: &DataRoot) -> Result<(), UiError> {
-    let database = root.user_db();
-    for path in [
-        database.clone(),
-        database.with_extension("db-wal"),
-        database.with_extension("db-shm"),
-    ] {
-        match std::fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(UiError::new("learning_data_reset_failed")),
-        }
-    }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1807,29 +1867,31 @@ fn with_engine_paused<T>(
 }
 
 #[tauri::command]
-fn settings_delete_user_entry(
-    settings: State<'_, SettingsStateStore>,
-    id: String,
-) -> Result<SettingsState, UiError> {
-    settings.update(|state| state.user_entries.retain(|entry| entry.id != id))
+async fn settings_delete_user_entry(
+    layer: UserDictionaryLayer,
+    code: String,
+    text: String,
+) -> Result<(), UiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        exchange_user_dictionary_request(
+            &EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
+            "settings-ui-user-dictionary-delete",
+        )
+    })
+    .await
+    .map_err(|_| UiError::new("user_dictionary_delete_task_failed"))?
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn settings_reset_user_data(
-    settings: State<'_, SettingsStateStore>,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
+async fn settings_reset_user_data(scope: UserDictionaryClearScope) -> Result<(), UiError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let state = settings.get()?;
-        let _ = state;
-        let root = default_data_root();
-        root.ensure_layout()
-            .map_err(|_| UiError::new("data_dir_unavailable"))?;
-        with_engine_paused(&root, remove_user_database_files)?;
-        settings.update(|current| current.user_entries.clear())
+        exchange_user_dictionary_request(
+            &EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
+            "settings-ui-user-dictionary-clear",
+        )
     })
     .await
-    .map_err(|_| UiError::new("learning_data_reset_task_failed"))?
+    .map_err(|_| UiError::new("user_dictionary_clear_task_failed"))?
 }
 
 fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
@@ -2206,6 +2268,7 @@ fn main() {
             settings_import_octagram_model,
             settings_remove_dictionary,
             settings_remove_octagram_model,
+            settings_get_user_dictionary_page,
             settings_delete_user_entry,
             settings_reset_user_data,
             open_settings

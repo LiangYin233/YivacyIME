@@ -16,6 +16,59 @@ Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷�
 
 Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello 并 Attach。Status 也用于存活探测。Detach 返回 Ack，Shutdown 的确认在进程退出前发送。
 
+设置 UI 使用同一引擎通道管理用户词典。分页查询返回当前层的数据库总数和一页词条；每页最多 8 条，以适配 64 KiB 帧。永久层词条的 `frequency` 为 `null`，调频层返回实际频次。单条删除按层、编码和文本定位，清空请求可指定一层或两层；删除和清空成功返回 Ack。管理请求不需要 Attach。
+
+### user-dictionary-page — UI -> server
+
+```json
+{
+  "kind": "user_dictionary_page",
+  "payload": {
+    "layer": "permanent",
+    "offset": 0,
+    "page_size": 8
+  }
+}
+```
+
+### user-dictionary-page — server -> UI
+
+```json
+{
+  "kind": "user_dictionary_page",
+  "payload": {
+    "layer": "permanent",
+    "offset": 0,
+    "total_count": 1,
+    "entries": [
+      { "code": "nihao", "text": "你好", "frequency": null }
+    ]
+  }
+}
+```
+
+### user-dictionary-delete — UI -> server
+
+```json
+{
+  "kind": "user_dictionary_delete",
+  "payload": {
+    "layer": "permanent",
+    "code": "nihao",
+    "text": "你好"
+  }
+}
+```
+
+### user-dictionary-clear — UI -> server
+
+```json
+{
+  "kind": "user_dictionary_clear",
+  "payload": { "scope": "all" }
+}
+```
+
 RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode 和修饰键。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
 
 用户映射保存在数据目录的 `config.json`（`protocol_version: 1`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、`alternate_text_after_composition`、`move_cursor`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。首次创建配置时，运行时会把 `RuntimeConfig::default()` 生成的默认值序列化到用户数据目录；默认映射为中文模式设置左/右方向键移动预编辑光标、上/下方向键切换候选，以及常用标点转换，包括不带 Shift 的引号键按次序交替输出中文弯单引号（先 `‘`，再 `’`），Shift+引号键按次序交替输出中文弯双引号（先 `“`，再 `”`），以及中文弯括号、书名号、方括号引号和逗号、句号、顿号、问号、感叹号、分号、冒号。字母输入和英文模式保持原样。设置页提供重置默认映射的按钮。文本映射会先提交当前候选，再输出映射文本；候选刷新或导航尚未完成时则保留原拼音再输出，避免丢失输入。设置页显示引擎当前加载的映射 JSON；修改文件或重置默认映射后重启引擎生效。
@@ -796,7 +849,7 @@ Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持�
 这一层使用 Tauri 的 `invoke(command, arguments)` 和命名事件。下面是应用命令的参数/返回值或事件 payload；Tauri 负责自己的传输封装。候选快照、导航、操作和 viewport 按接收顺序处理，并沿当前候选窗口连接路由至其来源 TSF。
 ### settings_get_state — WebView invoke -> Rust
 
-参数为空，成功返回完整 `SettingsState`。Octagram 模型在 `octagram_models` 中单独列出；`enabled` 至多有一个为 true。
+参数为空，成功返回完整 `SettingsState`。Octagram 模型在 `octagram_models` 中单独列出；`enabled` 至多有一个为 true。`user_dictionary_counts` 来自引擎数据库；引擎服务不可用时该字段为 `null`，设置页据此显示不可用状态且不启动服务。
 
 ```json
 {
@@ -818,8 +871,54 @@ Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持�
       "enabled": true
     }
   ],
-  "user_entries": [],
+  "user_dictionary_counts": {
+    "frequency_count": 7,
+    "permanent_count": 1
+  },
   "key_mapping_json": "[\\n  {\\n    \\\"key\\\": {\\n      \\\"virtual_key\\\": 124,\\n      \\\"scan_code\\\": null,\\n      \\\"extended\\\": null,\\n      \\\"unicode\\\": null,\\n      \\\"modifiers\\\": 0,\\n      \\\"input_mode\\\": \\\"chinese\\\"\\n    },\\n    \\\"output\\\": {\\n      \\\"type\\\": \\\"insert_code\\\",\\n      \\\"text\\\": \\\"shu\\\"\\n    }\\n  }\\n]"
+}
+```
+
+### settings_get_user_dictionary_page — WebView invoke -> Rust
+
+设置页按层和偏移读取数据库分页；每页最多 8 条。返回结构与引擎分页响应相同。
+
+```json
+{
+  "layer": "permanent",
+  "offset": 0,
+  "pageSize": 8
+}
+```
+
+```json
+{
+  "layer": "permanent",
+  "offset": 0,
+  "total_count": 1,
+  "entries": [
+    { "code": "nihao", "text": "你好", "frequency": null }
+  ]
+}
+```
+
+### settings_delete_user_entry — WebView invoke -> Rust
+
+```json
+{
+  "layer": "permanent",
+  "code": "nihao",
+  "text": "你好"
+}
+```
+
+### settings_reset_user_data — WebView invoke -> Rust
+
+`scope` 可以是 `frequency`、`permanent` 或 `all`。
+
+```json
+{
+  "scope": "all"
 }
 ```
 

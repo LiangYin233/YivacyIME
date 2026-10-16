@@ -460,7 +460,7 @@ impl DataRoot {
     }
 
     pub fn user_db(&self) -> PathBuf {
-        self.path.join("user.db")
+        self.path.join("user-v4.db")
     }
 
     pub fn dictionary_pack(&self, dictionary_id: &str) -> Result<PathBuf, DataError> {

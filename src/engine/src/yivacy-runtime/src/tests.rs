@@ -1728,6 +1728,39 @@ fn learning_sink_receives_only_successful_commit_events() {
 }
 
 #[test]
+fn literal_text_commits_do_not_learn_but_fallback_candidates_still_do() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().expect("session should create");
+
+    let symbol = session
+        .handle(Action::CommitText("，".to_owned()))
+        .expect("literal symbol should commit");
+    assert_eq!(symbol.committed.unwrap().text, "，");
+    assert!(sink.0.lock().expect("sink lock should work").is_empty());
+
+    type_code(&mut session, "shu");
+    let literal_composition = session
+        .handle(Action::CommitText("shu，".to_owned()))
+        .expect("literal composition should commit");
+    assert_eq!(literal_composition.committed.unwrap().text, "shu，");
+    assert!(sink.0.lock().expect("sink lock should work").is_empty());
+
+    type_code(&mut session, "xyz");
+    let fallback = session
+        .handle(Action::Commit)
+        .expect("fallback candidate should commit");
+    assert_eq!(
+        fallback.committed.unwrap().source,
+        CandidateSource::Fallback
+    );
+    let events = sink.0.lock().expect("sink lock should work");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].code, "xyz");
+    assert_eq!(events[0].text, "xyz");
+}
+
+#[test]
 fn learning_event_combines_partial_selection_and_final_decoded_path() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([

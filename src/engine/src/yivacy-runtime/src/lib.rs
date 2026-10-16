@@ -428,6 +428,7 @@ impl Session {
         if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
+        let should_learn_commit = !matches!(&action, Action::CommitText(_));
 
         let mut draft_input = self.input.clone();
         let mut selected_text = self.selected_text.clone();
@@ -631,12 +632,15 @@ impl Session {
             status,
             committed.clone(),
         );
-        let code_before_action =
-            if !committed_is_correction && committed.is_some() && self.learning_sink.is_some() {
-                Some(format!("{}{}", self.selected_code, self.input.as_string()))
-            } else {
-                None
-            };
+        let code_before_action = if should_learn_commit
+            && !committed_is_correction
+            && committed.is_some()
+            && self.learning_sink.is_some()
+        {
+            Some(format!("{}{}", self.selected_code, self.input.as_string()))
+        } else {
+            None
+        };
 
         self.input = draft_input;
         self.selected_text = selected_text;

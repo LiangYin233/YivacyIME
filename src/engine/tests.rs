@@ -6,7 +6,7 @@ use super::{
     ConfigKeyMappingTrigger, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine,
     EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
     KeyRoutingContext, KeyStroke, LearningEvent, LearningSinkAdapter, LearningStore, LearningToken,
-    PhysicalKeyStroke,
+    PhysicalKeyStroke, UserDictionaryLayer,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -218,6 +218,74 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
         .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
         .unwrap();
     assert_eq!(shift_up.effect, None);
+}
+
+#[test]
+fn standalone_symbol_does_not_enter_frequency_learning() {
+    let db_path = std::env::temp_dir().join(format!(
+        "yivacy-engine-symbol-{}-{}.db",
+        std::process::id(),
+        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let learning = LearningSinkAdapter::new(
+        LearningStore::open(&db_path).expect("learning store should open"),
+    );
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: 0xbc,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        trigger: ConfigKeyMappingTrigger::Down,
+        output: ConfigKeyOutput::CommitTextAfterComposition {
+            text: "，".to_owned(),
+        },
+    };
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        "是",
+        ["shi"],
+        100,
+    )]))
+    .with_learning_sink(learning.clone());
+    let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
+    let context = routing_context();
+
+    let symbol = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .expect("standalone symbol should route");
+    assert_eq!(symbol.snapshot.unwrap().committed.unwrap().text, "，");
+    assert_eq!(learning.stats().unwrap().accepted, 0);
+
+    for character in "shi".chars() {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .expect("composition key should be accepted");
+    }
+    let committed = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .expect("punctuation after composition should route");
+    assert_eq!(committed.snapshot.unwrap().committed.unwrap().text, "是，");
+    learning.flush().expect("learning queue should flush");
+    let frequency = learning
+        .dictionary_page(UserDictionaryLayer::Frequency, 0, 8)
+        .expect("frequency layer should be queryable");
+    assert_eq!(frequency.total_count, 1);
+    assert_eq!(frequency.entries[0].code, "shi");
+    assert_eq!(frequency.entries[0].text, "是");
+
+    drop(session);
+    drop(engine);
+    drop(learning);
+    for file in [
+        db_path.clone(),
+        db_path.with_extension("db-wal"),
+        db_path.with_extension("db-shm"),
+    ] {
+        let _ = std::fs::remove_file(file);
+    }
 }
 
 #[test]

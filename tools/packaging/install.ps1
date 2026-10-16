@@ -1,7 +1,13 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = "Install")]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute("PSUseShouldProcessForStateChangingFunctions", "", Justification = "These private helpers execute the install operation selected by the script caller.")]
 param(
+    [Parameter(ParameterSetName = "Unregister")]
     [switch]$Unregister,
-    [string]$TaskName
+    [Parameter(ParameterSetName = "Activate")]
+    [switch]$ActivateOnly,
+    [Parameter(ParameterSetName = "Register")]
+    [switch]$RegisterOnly,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,26 +31,38 @@ function Test-Elevated {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Relaunch-Elevated {
+function Start-ElevatedSetup {
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath))
-    if ($Unregister) { $arguments += "-Unregister" }
+    $arguments += if ($Unregister) { "-Unregister" } else { "-RegisterOnly" }
+    $arguments += "-NoPause"
     try {
-        Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
-        return $true
+        $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments `
+            -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -Wait
+        return $process.ExitCode
     } catch [System.ComponentModel.Win32Exception] {
         if ($_.Exception.NativeErrorCode -eq 1223) {
-            Write-Output "administrator permission was declined; installation was cancelled"
-            return $false
+            return 1223
         }
         throw
     }
 }
 
-if (-not $TaskName -and -not (Test-Elevated)) {
+if ($ActivateOnly -and (Test-Elevated)) {
+    Write-Output "TSF activation must run from a non-elevated process"
+    exit 4
+}
+
+if (-not $ActivateOnly -and -not (Test-Elevated)) {
     Write-Output "requesting administrator permission..."
-    if (-not (Relaunch-Elevated)) { exit 0 }
-    exit 0
+    $setupExitCode = Start-ElevatedSetup
+    if ($null -eq $setupExitCode) { throw "elevated setup did not report an exit code" }
+    if ($setupExitCode -ne 0) {
+        Write-Output "elevated TSF setup failed or was cancelled (exit $setupExitCode)"
+        exit $setupExitCode
+    }
+    if ($Unregister -or $RegisterOnly) { exit 0 }
+    $ActivateOnly = [switch]::new($true)
 }
 
 function Get-RegisteredDll {
@@ -64,7 +82,7 @@ function Test-NamedPipe {
     return Test-Path ("\\.\pipe\{0}" -f $Name)
 }
 
-function Write-RuntimeDiagnostics {
+function Write-RuntimeDiagnostic {
     $serverReady = Test-NamedPipe "YivacyIme.Engine"
     $candidateReady = Test-NamedPipe "YivacyIme.Ui"
     $server = Get-Process -Name "yivacy-server" -ErrorAction SilentlyContinue
@@ -86,33 +104,16 @@ function Restart-TsfHost {
     Start-Sleep -Milliseconds 700
 }
 
-function Remove-SetupTask {
-    if ($TaskName) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-    }
-}
-
-function Start-InteractiveSetup {
-    $taskName = "YivacyIME-Setup-$PID"
-    $taskScript = $PSCommandPath
+function Start-InteractiveActivation {
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -TaskName `"$taskName`""
-    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $source
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    $task = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
-    Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
-    Start-ScheduledTask -TaskName $taskName
-    for ($attempt = 0; $attempt -lt 40; $attempt++) {
-        Start-Sleep -Milliseconds 250
-        $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
-        if ($info -and $info.LastRunTime -gt [datetime]::Now.AddSeconds(-15) -and $info.State -eq "Ready") {
-            Write-Output ("interactive setup task completed (exit {0})" -f $info.LastTaskResult)
-            return $info.LastTaskResult -eq 0
-        }
-    }
-    Write-Output "interactive setup task did not report completion; inspect Task Scheduler"
-    return $false
+    $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -ActivateOnly"
+    if ($NoPause) { $arguments += " -NoPause" }
+    $shell = New-Object -ComObject Shell.Application
+    $desktopHwnd = 0
+    # Use the desktop's Shell object so Explorer launches with the interactive user's token.
+    $desktop = $shell.Windows().FindWindowSW(0, $null, 8, [ref]$desktopHwnd, 1)
+    if (-not $desktop) { throw "Windows Explorer desktop is unavailable for TSF activation" }
+    $desktop.Document.Application.ShellExecute($powershell, $arguments, $source, "open", 1)
 }
 
 $registered = Get-RegisteredDll
@@ -122,11 +123,14 @@ if ($Unregister) {
     $cli = Join-Path $unregisterRoot $cliName
     if (-not (Test-Path $cli)) { $cli = Join-Path $source $cliName }
     if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
-        Write-Output "$cliName was not found; removing the owned COM registration directly"
-        Remove-Item -LiteralPath $clsidKey -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Output "$cliName was not found; TSF unregistration requires the packaged CLI"
+        exit 2
     } else {
         & $cli tsf unregister
-        if ($LASTEXITCODE -ne 0) { Write-Output "yivacy tsf unregister reported a failure (exit $LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-Output "yivacy tsf unregister failed (exit $LASTEXITCODE)"
+            exit $LASTEXITCODE
+        }
     }
     Write-Output "Yivacy profile and product-owned registry keys removed; user data was not touched"
     exit 0
@@ -139,53 +143,47 @@ $dll = Join-Path $runtimeRoot $dllName
 foreach ($name in $packageFiles) {
     if (-not (Test-Path (Join-Path $runtimeRoot $name))) {
         Write-Output "$name is missing from $runtimeRoot"
-        Remove-SetupTask
         exit 2
     }
 }
 if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
     Write-Output "$cliName is missing from $runtimeRoot"
-    Remove-SetupTask
     exit 2
 }
 
-$registered = Get-RegisteredDll
-if ($registered -and ($registered -ne $dll)) {
-    Write-Output "the profile currently points at: $registered"
+if (-not $ActivateOnly) {
+    $registered = Get-RegisteredDll
+    if ($registered -and ($registered -ne $dll)) {
+        Write-Output "the profile currently points at: $registered"
+    }
+
+    Stop-ProductRuntime
+    & $cli tsf unregister
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "yivacy tsf unregister failed (exit $LASTEXITCODE)"
+        exit $LASTEXITCODE
+    }
+    & $cli tsf register $dll
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"
+        exit $LASTEXITCODE
+    }
+    Write-Output "registered $dll (profile and TSF categories refreshed)"
 }
 
-Stop-ProductRuntime
-$unregisterOutput = & $cli tsf unregister 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Output ($unregisterOutput -join [Environment]::NewLine)
-    Write-Output "yivacy tsf unregister reported a failure (exit $LASTEXITCODE)"
-}
-$registerOutput = & $cli tsf register $dll 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Output ($registerOutput -join [Environment]::NewLine)
-    Remove-SetupTask
-    Write-Output "yivacy tsf register failed (exit $LASTEXITCODE)"
-    exit 4
-}
 $registeredAfter = Get-RegisteredDll
 if (-not [string]::Equals($registeredAfter, $dll, [StringComparison]::OrdinalIgnoreCase)) {
-    Write-Output "TSF registration did not point at the runtime DLL"
+    Write-Output "TSF registration did not point at the runtime DLL for this user"
     Write-Output "expected: $dll"
     Write-Output "actual:   $registeredAfter"
-    Remove-SetupTask
     exit 4
 }
-Write-Output ($registerOutput -join [Environment]::NewLine)
-Write-Output "registered $dll (profile and TSF categories refreshed)"
+if ($RegisterOnly) { exit 0 }
 
-if ((Test-Elevated) -and -not $TaskName) {
+if (Test-Elevated) {
     Stop-ProductRuntime
-    if (-not (Start-InteractiveSetup)) {
-        Remove-SetupTask
-        exit 4
-    }
-    Write-Output "press any key to exit"
-    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+    Start-InteractiveActivation
+    Write-Output "started TSF activation in the interactive desktop"
     exit 0
 }
 
@@ -193,15 +191,13 @@ Stop-ProductRuntime
 Restart-TsfHost
 & $cli tsf activate
 if ($LASTEXITCODE -ne 0) {
-    Remove-SetupTask
     Write-Output "yivacy tsf activate failed (exit $LASTEXITCODE)"
-    exit 4
+    exit $LASTEXITCODE
 }
-Write-RuntimeDiagnostics
+Write-RuntimeDiagnostic
 Write-Output "activated Yivacy Pinyin from $runtimeRoot"
 Write-Output "the TSF bridge will start the server and candidate window from this directory"
-Remove-SetupTask
-if (-not $TaskName) {
+if (-not $NoPause -and -not [Console]::IsInputRedirected) {
     Write-Output "press any key to exit"
     $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
 }

@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$PurgeData,
-    [switch]$TaskName
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,15 +14,31 @@ function Test-Elevated {
         [Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-if (-not (Test-Elevated) -and -not $TaskName) {
+if (-not (Test-Elevated)) {
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath), "-TaskName")
+    $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath), "-NoPause")
     if ($PurgeData) { $arguments += "-PurgeData" }
-    $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot -PassThru -Wait
+    try {
+        $process = Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments `
+            -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -Wait
+    } catch [System.ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -eq 1223) {
+            Write-Output "administrator permission was declined; uninstallation was cancelled"
+            exit 1223
+        }
+        throw
+    }
     $exitCode = $process.ExitCode
-    if ($null -ne $exitCode -and $exitCode -ne 0) { exit $exitCode }
-    Write-Output "press any key to exit"
-    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+    if ($null -eq $exitCode) { throw "elevated uninstallation did not report an exit code" }
+    if ($exitCode -ne 0) {
+        Write-Output "elevated TSF uninstallation failed (exit $exitCode)"
+        exit $exitCode
+    }
+    Write-Output "Yivacy IME uninstalled"
+    if (-not $NoPause -and -not [Console]::IsInputRedirected) {
+        Write-Output "press any key to exit"
+        $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+    }
     exit 0
 }
 
@@ -46,11 +62,14 @@ foreach ($root in $roots) {
     if (Test-Path $candidate) { $cli = $candidate; break }
 }
 if ($cli) {
-    & $cli tsf unregister | Out-Host
-    if ($LASTEXITCODE -ne 0) { Write-Warning "TSF unregister returned exit code $LASTEXITCODE" }
+    & $cli tsf unregister
+    if ($LASTEXITCODE -ne 0) {
+        Write-Output "TSF unregister failed (exit $LASTEXITCODE)"
+        exit $LASTEXITCODE
+    }
 } else {
-    Write-Warning "yivacy.exe was not found; removing the owned COM registration directly"
-    Remove-Item -LiteralPath $clsidKey -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Output "yivacy.exe was not found; TSF unregistration requires the packaged CLI"
+    exit 2
 }
 
 Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -64,7 +83,8 @@ if ($PurgeData -and (Test-Path $dataRoot)) {
     Write-Output "user data preserved: $dataRoot"
 }
 Write-Output "Yivacy IME uninstalled; restart any host applications that were using the input method."
-if (-not $TaskName) {
+if (-not $NoPause -and -not [Console]::IsInputRedirected) {
     Write-Output "press any key to exit"
     $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
 }
+exit 0

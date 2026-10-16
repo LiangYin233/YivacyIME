@@ -247,7 +247,9 @@ impl EngineRequestHandle {
         let bytes = encode_engine_request(&request)
             .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
         let deadline = Instant::now() + INTERRUPT_TIMEOUT;
-        let mut guard = lock_until(&self.shared.interrupt_connection, deadline)?;
+        let mut guard = lock_until(&self.shared.interrupt_connection, deadline, |_| {
+            Err(EngineClientError::NotConnected)
+        })?;
         if guard.is_none() {
             let stream = PipeStream::connect(&self.shared.pipe_name, remaining(deadline)?)
                 .map_err(map_pipe_error)?;
@@ -285,7 +287,7 @@ fn request_shared(
     let deadline = Instant::now() + timeout;
     let bytes = encode_engine_request(request)
         .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
-    let mut guard = lock_until(&shared.connection, deadline)?;
+    let mut guard = lock_connection_until(shared, deadline)?;
     let Some(connection) = guard.as_mut() else {
         return Err(EngineClientError::NotConnected);
     };
@@ -330,17 +332,30 @@ impl Connection {
 fn lock_until<'a, T>(
     mutex: &'a Mutex<T>,
     deadline: Instant,
+    on_poison: impl FnOnce(MutexGuard<'a, T>) -> Result<MutexGuard<'a, T>, EngineClientError>,
 ) -> Result<MutexGuard<'a, T>, EngineClientError> {
     loop {
         match mutex.try_lock() {
             Ok(guard) => return Ok(guard),
-            Err(TryLockError::Poisoned(_)) => return Err(EngineClientError::NotConnected),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                return on_poison(poisoned.into_inner());
+            }
             Err(TryLockError::WouldBlock) => {
                 let duration = remaining(deadline)?;
                 thread::sleep(duration.min(POLL_STEP));
             }
         }
     }
+}
+
+fn lock_connection_until<'a>(
+    shared: &'a Shared,
+    deadline: Instant,
+) -> Result<MutexGuard<'a, Option<Connection>>, EngineClientError> {
+    lock_until(&shared.connection, deadline, |guard| {
+        drop(recover_poisoned_connection(shared, guard));
+        Err(EngineClientError::NotConnected)
+    })
 }
 
 fn remaining(deadline: Instant) -> Result<Duration, EngineClientError> {
@@ -415,6 +430,22 @@ fn disconnect(shared: &Shared, slot: &mut Option<Connection>) {
     set_active_stream(shared, None);
 }
 
+fn recover_poisoned_connection<'a>(
+    shared: &'a Shared,
+    mut slot: MutexGuard<'a, Option<Connection>>,
+) -> MutexGuard<'a, Option<Connection>> {
+    disconnect(shared, &mut slot);
+    shared.connection.clear_poison();
+    slot
+}
+
+fn lock_connection(shared: &Shared) -> MutexGuard<'_, Option<Connection>> {
+    match shared.connection.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => recover_poisoned_connection(shared, poisoned.into_inner()),
+    }
+}
+
 impl Drop for EngineClient {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
@@ -466,8 +497,8 @@ fn probe(shared: &Shared) {
     let mut guard = match shared.connection.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::WouldBlock) => return,
-        Err(TryLockError::Poisoned(_)) => {
-            shared.connected.store(false, Ordering::Release);
+        Err(TryLockError::Poisoned(poisoned)) => {
+            drop(recover_poisoned_connection(shared, poisoned.into_inner()));
             return;
         }
     };
@@ -511,12 +542,10 @@ fn greet(shared: &Shared) {
     if shared.stop.load(Ordering::Acquire) {
         return;
     }
-    if shared
-        .connection
-        .lock()
-        .map(|connection| connection.is_some())
-        .unwrap_or(true)
-    {
+    let slot = lock_connection(shared);
+    let already_connected = slot.is_some();
+    drop(slot);
+    if already_connected {
         return;
     }
     let mut connection = match Connection::open(shared, CONNECT_RETRY) {
@@ -552,16 +581,13 @@ fn greet(shared: &Shared) {
                 set_active_stream(shared, None);
                 return;
             }
-            let Ok(mut slot) = shared.connection.lock() else {
-                connection.stream.shutdown();
-                set_active_stream(shared, None);
-                return;
-            };
+            let mut slot = lock_connection(shared);
             if slot.is_some() || shared.stop.load(Ordering::Acquire) {
                 connection.stream.shutdown();
                 set_active_stream(shared, None);
                 return;
             }
+            set_active_stream(shared, Some(connection.stream.clone()));
             let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
             *slot = Some(connection);
             shared.connected.store(true, Ordering::Release);

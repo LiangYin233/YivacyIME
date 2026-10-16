@@ -303,7 +303,8 @@ impl SegmentationAnalysis {
 
 /// Converts one code query to immutable, deterministically sorted candidates.
 pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize) -> Vec<Candidate> {
-    exact_candidates_inner(dictionary, code, None, limit, &mut |_| {}, None).unwrap_or_default()
+    exact_candidates_inner(dictionary, code, None, limit, &mut |_| {}, None)
+        .expect("non-cancellable model path must complete")
 }
 
 /// Scores all exact entries of one category before retaining its best choices.
@@ -441,7 +442,8 @@ pub fn abbreviation_candidates(
     abbreviation: &str,
     limit: usize,
 ) -> Vec<Candidate> {
-    abbreviation_candidates_inner(dictionary, abbreviation, limit, None).unwrap_or_default()
+    abbreviation_candidates_inner(dictionary, abbreviation, limit, None)
+        .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`abbreviation_candidates`].
@@ -564,7 +566,8 @@ pub fn prefix_candidates(
     code: &str,
     limit: usize,
 ) -> Vec<Candidate> {
-    prefix_candidates_inner(dictionary, code, limit, None).unwrap_or_default()
+    prefix_candidates_inner(dictionary, code, limit, None)
+        .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`prefix_candidates`].
@@ -583,7 +586,8 @@ pub fn prefix_candidates_with_analysis(
     analysis: &SegmentationAnalysis,
     limit: usize,
 ) -> Vec<Candidate> {
-    prefix_candidates_inner(dictionary, analysis.code(), limit, None).unwrap_or_default()
+    prefix_candidates_inner(dictionary, analysis.code(), limit, None)
+        .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`prefix_candidates_with_analysis`].
@@ -684,7 +688,7 @@ pub fn prefix_unit_candidates(
     limit: usize,
 ) -> Vec<Candidate> {
     prefix_unit_candidates_inner(dictionary, code, kind, limit, None, &mut |_| {}, None)
-        .unwrap_or_default()
+        .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`prefix_unit_candidates`].
@@ -722,7 +726,7 @@ pub fn prefix_unit_candidates_with_analysis(
         &mut |_| {},
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`prefix_unit_candidates_with_analysis`].
@@ -864,7 +868,7 @@ fn retain_ranked_candidate(candidates: &mut Vec<Candidate>, candidate: Candidate
 /// Dictionary keys are used as a compact pinyin syllable trie for now; the
 /// scan remains bounded in retained memory and never guesses polyphone readings.
 pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEdge> {
-    segment_edges_inner(dictionary, code, None).unwrap_or_default()
+    segment_edges_inner(dictionary, code, None).expect("non-cancellable model path must complete")
 }
 
 /// Returns segmentation edges unless cancellation is requested while scanning.
@@ -2907,7 +2911,7 @@ pub fn beam_candidates_with_context(
         },
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
     .into_iter()
     .map(|decoded| decoded.candidate)
     .collect()
@@ -2934,7 +2938,7 @@ pub fn beam_candidates_with_octagram(
         },
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
     .into_iter()
     .map(|decoded| decoded.candidate)
     .collect()
@@ -2983,7 +2987,7 @@ pub fn beam_candidates_with_user_context_settings(
         None,
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`beam_candidates_with_user_context`].
@@ -3033,7 +3037,7 @@ pub fn beam_candidates_with_user_context_analysis(
         Some(analysis),
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
 }
 
 /// Cached variant of [`beam_candidates_with_user_context_analysis`].
@@ -3064,7 +3068,7 @@ pub fn beam_candidates_with_user_context_analysis_cached(
         None,
         score_cache,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`beam_candidates_with_user_context_analysis`].
@@ -3472,7 +3476,7 @@ pub fn correction_candidates_with_context(
         None,
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`correction_candidates_with_context`].
@@ -3520,7 +3524,7 @@ pub fn correction_candidates_with_analysis(
         Some(analysis),
         None,
     )
-    .unwrap_or_default()
+    .expect("non-cancellable model path must complete")
 }
 
 /// Cancellable variant of [`correction_candidates_with_analysis`].

@@ -318,6 +318,52 @@ macro_rules! yivacy_tests {
             assert_eq!(KEY_ROUTE_TIMEOUT, Duration::from_secs(5));
         }
 
+        #[test]
+        fn poisoned_connection_is_recovered_before_the_next_greeting() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let server = thread::spawn(move || {
+                let mut first = accept(&server_name, true);
+                greet(&mut first);
+                drop(first);
+
+                let mut second = accept(&server_name, false);
+                greet(&mut second);
+            });
+
+            let shared = Arc::new(Shared {
+                pipe_name: name,
+                client_id: "poison-recovery-test".to_owned(),
+                connection: Mutex::new(None),
+                interrupt_connection: Mutex::new(None),
+                connected: std::sync::atomic::AtomicBool::new(false),
+                generation: AtomicU64::new(0),
+                stop: std::sync::atomic::AtomicBool::new(false),
+                active_stream: Mutex::new(None),
+            });
+
+            super::greet(&shared);
+            assert!(shared.connected.load(Ordering::Acquire));
+            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+
+            let poison_shared = Arc::clone(&shared);
+            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _guard = poison_shared.connection.lock().unwrap();
+                panic!("poison connection mutex for recovery test");
+            }));
+            assert!(panic.is_err());
+            assert!(shared.connection.is_poisoned());
+
+            super::probe(&shared);
+            assert!(!shared.connection.is_poisoned());
+            assert!(!shared.connected.load(Ordering::Acquire));
+
+            super::greet(&shared);
+            assert!(shared.connected.load(Ordering::Acquire));
+            assert_eq!(shared.generation.load(Ordering::Acquire), 2);
+            server.join().unwrap();
+        }
+
         static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);
 
         fn pipe_name() -> String {

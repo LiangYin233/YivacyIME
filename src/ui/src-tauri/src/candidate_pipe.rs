@@ -241,9 +241,14 @@ pub fn start_listener(
                         let connection = next_connection.fetch_add(1, Ordering::Relaxed);
                         let handler = Arc::clone(&callback);
                         let registry = Arc::clone(&peers);
-                        let _ = thread::Builder::new()
+                        if let Err(error) = thread::Builder::new()
                             .name(format!("yivacy-ui-peer-{connection}"))
-                            .spawn(move || serve_peer(connection, stream, registry, handler));
+                            .spawn(move || serve_peer(connection, stream, registry, handler))
+                        {
+                            super::ui_debug(&format!(
+                                "could not start candidate peer {connection}: {error}"
+                            ));
+                        }
                     }
                     Err(_) => thread::sleep(LISTENER_RETRY),
                 }

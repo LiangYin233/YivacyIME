@@ -588,6 +588,23 @@ fn exchange_user_dictionary_request(
     }
 }
 
+fn is_engine_offline(error: &UiError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "engine_unavailable" | "engine_disconnected"
+    )
+}
+
+fn engine_status_result(
+    result: Result<EngineStatus, UiError>,
+) -> Result<Option<EngineStatus>, UiError> {
+    match result {
+        Ok(status) => Ok(Some(status)),
+        Err(error) if is_engine_offline(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn request_engine_shutdown() -> Result<(), UiError> {
     let mut stream = connect_engine("settings-ui-restart")?;
     match engine_exchange(
@@ -652,12 +669,7 @@ fn wait_for_engine_stop(timeout: Duration) -> bool {
     while Instant::now() < deadline {
         match query_engine_status() {
             Ok(_) => std::thread::sleep(Duration::from_millis(80)),
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "engine_unavailable" | "engine_disconnected"
-                ) =>
-            {
+            Err(error) if is_engine_offline(&error) => {
                 std::thread::sleep(Duration::from_millis(150));
                 return true;
             }
@@ -1210,9 +1222,9 @@ fn settings_open_data_directory() -> Result<String, UiError> {
 
 #[tauri::command]
 async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
-    tauri::async_runtime::spawn_blocking(|| query_engine_status().ok())
+    tauri::async_runtime::spawn_blocking(|| engine_status_result(query_engine_status()))
         .await
-        .map_err(|_| UiError::new("engine_status_task_failed"))
+        .map_err(|_| UiError::new("engine_status_task_failed"))?
 }
 
 #[tauri::command]
@@ -1833,12 +1845,7 @@ fn with_engine_paused<T>(
         .map_err(|_| UiError::new("state_lock"))?;
     let was_running = match query_engine_status() {
         Ok(_) => true,
-        Err(error)
-            if matches!(
-                error.code.as_str(),
-                "engine_unavailable" | "engine_disconnected"
-            ) =>
-        {
+        Err(error) if is_engine_offline(&error) => {
             false
         }
         Err(error) => return Err(error),

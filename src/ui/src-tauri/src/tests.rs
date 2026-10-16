@@ -786,7 +786,7 @@ macro_rules! yivacy_tests {
         }
 
         fn valid_dictionary_pack() -> Vec<u8> {
-            const PACK_HEX: &str = "5956503101004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000003000200680000000000000039000000000000000100000000000000E085679A01000000000000007B2274657874223A22E8AF8D222C22636F6465223A226369222C2273796C6C61626C6573223A5B226369225D2C22776569676874223A317D0A";
+            const PACK_HEX: &str = "5956503101004000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000003000300680000000000000039000000000000000100000000000000E085679A01000000000000007B2274657874223A22E8AF8D222C22636F6465223A226369222C2273796C6C61626C6573223A5B226369225D2C22776569676874223A317D0A";
             PACK_HEX
                 .as_bytes()
                 .chunks_exact(2)
@@ -1088,6 +1088,27 @@ macro_rules! yivacy_tests {
     };
     (system_settings) => {
         #[test]
+        fn engine_status_poll_only_maps_known_offline_errors_to_none() {
+            for code in ["engine_unavailable", "engine_disconnected"] {
+                assert!(matches!(
+                    super::engine_status_result(Err(super::UiError::new(code))),
+                    Ok(None)
+                ));
+            }
+
+            for code in [
+                "engine_handshake_failed",
+                "engine_invalid_response",
+                "engine_status_invalid_response",
+                "engine_status_1",
+            ] {
+                let error = super::engine_status_result(Err(super::UiError::new(code)))
+                    .expect_err("unexpected status errors should be surfaced");
+                assert_eq!(error.code, code);
+            }
+        }
+
+        #[test]
         fn system_settings_persist_learning_log_correction_and_dictionary_config() {
             let temporary = TemporaryDataRoot::new();
             let state = SettingsState {
@@ -1307,26 +1328,5 @@ macro_rules! yivacy_tests {
             assert!(temporary.root.desired_config_path().is_dir());
         }
 
-        #[test]
-        fn reset_removes_the_user_database_and_sqlite_sidecars() {
-            let temporary = TemporaryDataRoot::new();
-            let database = temporary.root.user_db();
-            std::fs::create_dir_all(database.parent().expect("database parent should exist"))
-                .expect("data directory should be created");
-            let mut wal = database.clone();
-            wal.set_extension("db-wal");
-            let mut shared_memory = database.clone();
-            shared_memory.set_extension("db-shm");
-            for path in [&database, &wal, &shared_memory] {
-                std::fs::write(path, b"test").expect("user data file should be created");
-            }
-
-            remove_user_database_files(&temporary.root)
-                .expect("user learning data should be removed");
-
-            assert!(!database.exists());
-            assert!(!wal.exists());
-            assert!(!shared_memory.exists());
-        }
     };
 }

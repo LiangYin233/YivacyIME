@@ -1,13 +1,11 @@
 [CmdletBinding()]
 param(
-    [switch]$Install,
     [switch]$Unregister,
     [string]$TaskName
 )
 
 $ErrorActionPreference = "Stop"
 $source = $PSScriptRoot
-$installedRoot = Join-Path $env:LOCALAPPDATA "YivacyIME\bin"
 $cliName = "yivacy.exe"
 $serverName = "yivacy-server.exe"
 $dllName = "yivacy_tsf.dll"
@@ -20,7 +18,6 @@ $enIconName = "assets\yivacy-en.ico"
 $uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
 $packageFiles = @($serverName, $dllName, $windowName, $cliName, $dictionaryName, $dictionaryLicensesName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
-$installScriptName = "install.ps1"
 
 function Test-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -31,7 +28,6 @@ function Test-Elevated {
 function Relaunch-Elevated {
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
     $arguments = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath))
-    if ($Install) { $arguments += "-Install" }
     if ($Unregister) { $arguments += "-Unregister" }
     try {
         Start-Process -FilePath $powershell -Verb RunAs -ArgumentList $arguments -WorkingDirectory $PSScriptRoot | Out-Null
@@ -96,39 +92,13 @@ function Remove-SetupTask {
     }
 }
 
-function Install-PackageFiles {
-    param([string]$Destination, [string]$ScriptPath)
-    New-Item -ItemType Directory -Force $Destination | Out-Null
-    foreach ($name in $packageFiles) {
-        $target = Join-Path $Destination $name
-        $targetParent = Split-Path $target -Parent
-        New-Item -ItemType Directory -Force $targetParent | Out-Null
-        if (Test-Path -LiteralPath $target) {
-            $retired = "$target.retired"
-            Remove-Item -LiteralPath $retired -Force -ErrorAction SilentlyContinue
-            Rename-Item -LiteralPath $target -NewName (Split-Path $retired -Leaf) -ErrorAction SilentlyContinue
-        }
-        Copy-Item -LiteralPath (Join-Path $source $name) -Destination $target -Force
-    }
-    $installedScript = Join-Path $Destination $installScriptName
-    if (-not ($ScriptPath -eq $installedScript)) {
-        Copy-Item -LiteralPath $ScriptPath -Destination $installedScript -Force
-    }
-}
-
-function Remove-RetiredFiles {
-    Get-ChildItem -LiteralPath $installedRoot -Filter "*.retired" -File -Recurse -ErrorAction SilentlyContinue |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-}
-
 function Start-InteractiveSetup {
     $taskName = "YivacyIME-Setup-$PID"
-    $taskScript = Join-Path $installedRoot $installScriptName
-    if (-not (Test-Path $taskScript)) { $taskScript = $PSCommandPath }
+    $taskScript = $PSCommandPath
     $powershell = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
     $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$taskScript`" -TaskName `"$taskName`""
     $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $installedRoot
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory $source
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $task = New-ScheduledTask -Action $action -Principal $principal -Settings $settings
     Register-ScheduledTask -TaskName $taskName -InputObject $task -Force | Out-Null
@@ -162,26 +132,7 @@ if ($Unregister) {
     exit 0
 }
 
-if ($Install) {
-    foreach ($name in $packageFiles) {
-        if (-not (Test-Path (Join-Path $source $name))) {
-            Write-Output "$name is missing from $source; run cargo xtask package to build the product"
-            Remove-SetupTask
-            exit 2
-        }
-    }
-    $sourcePath = [IO.Path]::GetFullPath($source).TrimEnd('\\')
-    $destinationPath = [IO.Path]::GetFullPath($installedRoot).TrimEnd('\\')
-    if (-not [string]::Equals($sourcePath, $destinationPath, [StringComparison]::OrdinalIgnoreCase)) {
-        Install-PackageFiles -Destination $installedRoot -ScriptPath $PSCommandPath
-    } else {
-        Write-Output "source is already the installed runtime; skipping package copy"
-    }
-    $runtimeRoot = $installedRoot
-    Write-Output "installed the package into $runtimeRoot"
-} else {
-    $runtimeRoot = $source
-}
+$runtimeRoot = $source
 
 $cli = Join-Path $runtimeRoot $cliName
 $dll = Join-Path $runtimeRoot $dllName
@@ -218,7 +169,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 $registeredAfter = Get-RegisteredDll
 if (-not [string]::Equals($registeredAfter, $dll, [StringComparison]::OrdinalIgnoreCase)) {
-    Write-Output "TSF registration did not point at the installed DLL"
+    Write-Output "TSF registration did not point at the runtime DLL"
     Write-Output "expected: $dll"
     Write-Output "actual:   $registeredAfter"
     Remove-SetupTask
@@ -247,9 +198,6 @@ if ($LASTEXITCODE -ne 0) {
     exit 4
 }
 Write-RuntimeDiagnostics
-if ($runtimeRoot -eq $installedRoot) {
-    Remove-RetiredFiles
-}
 Write-Output "activated Yivacy Pinyin from $runtimeRoot"
 Write-Output "the TSF bridge will start the server and candidate window from this directory"
 Remove-SetupTask

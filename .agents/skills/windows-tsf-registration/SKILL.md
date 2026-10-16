@@ -23,9 +23,9 @@ The current registration code uses `ITfInputProcessorProfileMgr` for the simplif
 `cargo xtask package` stages the complete runtime in `artifacts/`, including `install.ps1` and `uninstall.ps1`.
 
 - Running `artifacts/install.ps1` requests elevation, registers the DLL from `artifacts/`, and activates the profile.
-- `artifacts/install.ps1 -Install` copies the runtime to `%LOCALAPPDATA%\YivacyIME\bin` and registers that installed DLL. Its registration path is therefore different from the development `artifacts/` path.
-- `artifacts/install.ps1 -Unregister` removes the TSF registration and exits; it does not remove the installed runtime.
-- Use `artifacts/uninstall.ps1` to remove the `%LOCALAPPDATA%\YivacyIME\bin` runtime. User data is preserved by default; `-PurgeData` also deletes it.
+- The elevated and interactive setup stages both run the script from the same runtime directory.
+- `artifacts/install.ps1 -Unregister` removes the TSF registration and exits.
+- Use `artifacts/uninstall.ps1` to unregister the profile and restart the TSF host. User data is preserved by default; `-PurgeData` also deletes it.
 
 ## Runtime and smoke checks
 

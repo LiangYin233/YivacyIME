@@ -5,7 +5,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$installedRoot = Join-Path $env:LOCALAPPDATA "YivacyIME\bin"
 $dataRoot = Join-Path $env:LOCALAPPDATA "YivacyIME"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
 
@@ -39,7 +38,6 @@ if (Test-Path $clsidKey) {
 $roots = @()
 if ($registered -and (Test-Path $registered)) { $roots += Split-Path $registered -Parent }
 $roots += $PSScriptRoot
-$roots += $installedRoot
 $roots = $roots | Where-Object { $_ } | Select-Object -Unique
 
 $cli = $null
@@ -59,14 +57,6 @@ Get-Process -Name ctfmon -ErrorAction SilentlyContinue | Stop-Process -Force -Er
 Start-Sleep -Milliseconds 300
 Start-Process (Join-Path $env:WINDIR "System32\ctfmon.exe") -WindowStyle Hidden
 
-if (Test-Path $installedRoot) {
-    Remove-Item -LiteralPath $installedRoot -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $installedRoot) {
-        Write-Warning "installed runtime could not be removed completely: $installedRoot"
-    } else {
-        Write-Output "removed installed runtime: $installedRoot"
-    }
-}
 if ($PurgeData -and (Test-Path $dataRoot)) {
     Remove-Item -LiteralPath $dataRoot -Recurse -Force
     Write-Output "removed user data: $dataRoot"

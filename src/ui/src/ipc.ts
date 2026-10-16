@@ -23,6 +23,21 @@ export function uiDebug(message: string) {
  * Returns `null` outside Tauri or when the command fails, so callers keep the
  * local preview state instead.
  */
+function formatInvokeError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    if ("code" in error && typeof error.code === "string") return error.code;
+    if ("message" in error && typeof error.message === "string") return error.message;
+    try {
+      return JSON.stringify(error) ?? String(error);
+    } catch {
+      return String(error);
+    }
+  }
+  return String(error);
+}
+
 export async function invokeSettings<T>(
   command: string,
   args?: Record<string, unknown>,
@@ -32,7 +47,7 @@ export async function invokeSettings<T>(
   try {
     return await invoke<T>(command, args);
   } catch (error) {
-    onError?.(`操作失败：${String(error)}`);
+    onError?.(`操作失败：${formatInvokeError(error)}`);
     return null;
   }
 }

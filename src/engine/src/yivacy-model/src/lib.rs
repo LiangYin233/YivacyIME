@@ -2728,6 +2728,56 @@ struct ScoredBeamEntry<'a> {
     scores: (i32, i32, i32),
 }
 
+struct RankEdgeScratch<'edge> {
+    ranked_entries: Vec<ScoredBeamEntry<'edge>>,
+    all_parts: Vec<RelativeScoredBeamEntry<'edge>>,
+    relative_entries: Vec<RelativeScoredBeamEntry<'edge>>,
+    text_indices: HashMap<&'edge str, usize>,
+}
+
+fn extend_ranked_entries_from_cache<'edge>(
+    cached: &CachedBucketRank<'edge>,
+    path: &PartialPath,
+    edge: &BeamEdge<'_>,
+    settings: &BeamModelSettings,
+    ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
+) -> bool {
+    let boundary_penalty = segment_boundary_penalty_q16(path.edge_count, settings);
+    let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
+        cached.minimum_relative_prefix,
+        cached.maximum_relative_prefix,
+        cached.minimum_relative_total,
+        cached.maximum_relative_total,
+        boundary_penalty,
+        edge.edge.penalty_q16,
+    );
+    if !relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
+        return false;
+    }
+    ranked_entries.extend(cached.entries.iter().map(|entry| {
+        ScoredBeamEntry {
+            entry: entry.entry,
+            metadata: entry.metadata,
+            scores: entry
+                .parts
+                .with_penalties(boundary_penalty, edge.edge.penalty_q16)
+                .scores(path),
+        }
+    }));
+    true
+}
+
+impl<'edge> RankEdgeScratch<'edge> {
+    fn new() -> Self {
+        Self {
+            ranked_entries: Vec::with_capacity(MAX_EDGE_ENTRIES),
+            all_parts: Vec::new(),
+            relative_entries: Vec::with_capacity(MAX_EDGE_ENTRIES),
+            text_indices: HashMap::with_capacity(MAX_EDGE_ENTRIES * 2),
+        }
+    }
+}
+
 fn beam_rank_cache_key(
     scoring: &BeamScoringContext<'_>,
     path: &PartialPath,
@@ -2852,15 +2902,18 @@ fn rank_edge_entries<'edge, 'dictionary>(
     score_cache: &mut BeamScoreCache,
     rank_cache: &mut BeamRankCache<'edge>,
     prepared_context: Option<&PreparedOctagramContext>,
-    ranked_entries: &mut Vec<ScoredBeamEntry<'edge>>,
-    all_parts: &mut Vec<RelativeScoredBeamEntry<'edge>>,
-    relative_entries: &mut Vec<RelativeScoredBeamEntry<'edge>>,
-    text_indices: &mut HashMap<&'edge str, usize>,
+    scratch: &mut RankEdgeScratch<'edge>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<BucketRankStatus>
 where
     'dictionary: 'edge,
 {
+    let RankEdgeScratch {
+        ranked_entries,
+        all_parts,
+        relative_entries,
+        text_indices,
+    } = scratch;
     ranked_entries.clear();
     let key = beam_rank_cache_key(scoring, path, edge, ends_input, prepared_context);
     let mut status = BucketRankStatus {
@@ -2871,26 +2924,7 @@ where
     if let Some(key) = key.as_ref() {
         if let Some(cached) = rank_cache.buckets.get(key) {
             status.cache_hit = true;
-            let boundary_penalty = segment_boundary_penalty_q16(path.edge_count, settings);
-            let (minimum_prefix, maximum_prefix) = cached_bucket_prefix_bounds(
-                cached.minimum_relative_prefix,
-                cached.maximum_relative_prefix,
-                cached.minimum_relative_total,
-                cached.maximum_relative_total,
-                boundary_penalty,
-                edge.edge.penalty_q16,
-            );
-            if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
-                ranked_entries.extend(cached.entries.iter().map(|entry| {
-                    ScoredBeamEntry {
-                        entry: entry.entry,
-                        metadata: entry.metadata,
-                        scores: entry
-                            .parts
-                            .with_penalties(boundary_penalty, edge.edge.penalty_q16)
-                            .scores(path),
-                    }
-                }));
+            if extend_ranked_entries_from_cache(cached, path, edge, settings, ranked_entries) {
                 return Some(status);
             }
             status.saturation_fallback = true;
@@ -3493,10 +3527,7 @@ fn beam_candidates_with_model_settings_cached(
     }
 
     let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); chars.len() + 1];
-    let mut ranked_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
-    let mut all_parts = Vec::new();
-    let mut relative_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
-    let mut text_indices = HashMap::with_capacity(MAX_EDGE_ENTRIES * 2);
+    let mut rank_scratch = RankEdgeScratch::new();
     let mut rank_cache = BeamRankCache::default();
     let mut prune_scratch = PruneScratch::default();
     beams[0].push(prepared_entries.root_path(initial_context));
@@ -3528,15 +3559,12 @@ fn beam_candidates_with_model_settings_cached(
                     &mut *score_cache,
                     &mut rank_cache,
                     prepared_context.as_ref(),
-                    &mut ranked_entries,
-                    &mut all_parts,
-                    &mut relative_entries,
-                    &mut text_indices,
+                    &mut rank_scratch,
                     cancellation,
                 )?;
-                let expanded = !ranked_entries.is_empty();
+                let expanded = !rank_scratch.ranked_entries.is_empty();
                 let mut last_push_pruned = false;
-                for scored in ranked_entries.drain(..) {
+                for scored in rank_scratch.ranked_entries.drain(..) {
                     last_push_pruned = expand_beam_entry(
                         &mut beams,
                         &path,
@@ -4002,10 +4030,7 @@ fn correction_candidates_inner_cached(
 
     let mut beams: Vec<Vec<Vec<PartialPath>>> =
         vec![vec![Vec::new(); edit_levels]; chars.len() + 1];
-    let mut ranked_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
-    let mut all_parts = Vec::new();
-    let mut relative_entries = Vec::with_capacity(MAX_EDGE_ENTRIES);
-    let mut text_indices = HashMap::with_capacity(MAX_EDGE_ENTRIES * 2);
+    let mut rank_scratch = RankEdgeScratch::new();
     let mut rank_cache = BeamRankCache::default();
     let mut prune_scratch = PruneScratch::default();
     beams[0][0].push(prepared_entries.root_path(scoring.initial_context));
@@ -4053,18 +4078,15 @@ fn correction_candidates_inner_cached(
                         &mut *score_cache,
                         &mut rank_cache,
                         prepared_context.as_ref(),
-                        &mut ranked_entries,
-                        &mut all_parts,
-                        &mut relative_entries,
-                        &mut text_indices,
+                        &mut rank_scratch,
                         cancellation,
                     )?;
-                    if ranked_entries.is_empty() {
+                    if rank_scratch.ranked_entries.is_empty() {
                         continue;
                     }
 
                     let mut last_push_pruned = false;
-                    for scored in ranked_entries.drain(..) {
+                    for scored in rank_scratch.ranked_entries.drain(..) {
                         if is_cancelled(cancellation) {
                             return None;
                         }

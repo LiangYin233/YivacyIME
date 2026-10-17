@@ -63,22 +63,24 @@ def main() -> None:
     limits = {"test": args.test_count, "calibration": args.calibration_count}
     seen: set[str] = set()
     pages = 0
-    for event, page in ET.iterparse(args.xml, events=("end",)):
-        if page.tag.rsplit("}", 1)[-1] != "page":
+    stream = ET.iterparse(args.xml, events=("start", "end"))
+    _, root = next(stream)
+    for event, page in stream:
+        if event != "end" or page.tag.rsplit("}", 1)[-1] != "page":
             continue
         fields = {node.tag.rsplit("}", 1)[-1]: node.text or "" for node in page}
         pages += 1
         if fields.get("ns") != "0" or "redirect" in fields:
-            page.clear()
+            root.clear()
             continue
         page_id = fields.get("id", "0")
         split = "calibration" if int(page_id) % 5 == 0 else "test"
         if len(cases[split]) >= limits[split]:
-            page.clear()
+            root.clear()
             continue
         text = next((node.text or "" for node in page.iter() if node.tag.rsplit("}", 1)[-1] == "text"), "")
         if len(text) > 300_000:
-            page.clear()
+            root.clear()
             continue
         plain = converter.convert(clean_wikitext(text))
         accepted = 0
@@ -99,7 +101,7 @@ def main() -> None:
             accepted += 1
             if accepted >= 2 or len(cases[split]) >= limits[split]:
                 break
-        page.clear()
+        root.clear()
         if all(len(cases[key]) >= limits[key] for key in cases):
             break
     if any(len(cases[key]) < limits[key] for key in cases):

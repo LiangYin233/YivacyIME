@@ -1,22 +1,30 @@
 //! Local user learning storage.
 //!
-//! The input hot path enqueues learning events without waiting for SQLite. A
-//! single writer thread owns SQLite and enables WAL;
-//! uncommitted preedit text never enters this crate.
+//! The input hot path admits events into a bounded in-memory queue without
+//! waiting for SQLite. A single writer thread owns SQLite and enables WAL;
+//! uncommitted preedit text never enters this crate. During a write failure,
+//! accepted events retry in FIFO order while the store runs; controls that need
+//! a flush return an I/O error while events remain pending, and shutdown may
+//! leave those events unpersisted.
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yivacy_types::{
     CandidateSource, ContextScoreSnapshot, ErrorCode, LearnedWord, LearningSink, YivacyError,
 };
 pub use yivacy_types::{LearningEvent, LearningToken};
+
+mod storage;
+use storage::{
+    clear_user_rows, delete_dictionary_entry, load_overlay, open_connection, overlay_from_export,
+    parse_user_export, read_dictionary_page, replace_data, write_event,
+};
 
 const SCHEMA_VERSION: i32 = 1;
 const LEGACY_SCHEMA_VERSION: i32 = 4;
@@ -24,6 +32,7 @@ pub const USER_DATA_FORMAT_VERSION: u16 = 1;
 const LEGACY_USER_DATA_FORMAT_VERSION: u16 = 4;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
+const MAX_PENDING_EVENTS: u64 = 8_192;
 const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
 const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
 
@@ -648,7 +657,7 @@ pub struct QueueStats {
 pub struct LearningStore {
     overlay: Arc<RwLock<UserOverlay>>,
     context_cache: ContextSnapshotCache,
-    sender: Sender<WriterMessage>,
+    sender: SyncSender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
@@ -657,7 +666,7 @@ pub struct LearningStore {
 /// Adapts a mutable SQLite-backed store to the runtime's thread-safe sink trait.
 pub struct LearningSinkAdapter {
     store: Mutex<LearningStore>,
-    sender: Sender<WriterMessage>,
+    sender: SyncSender<WriterMessage>,
     overlay: Arc<RwLock<UserOverlay>>,
     context_cache: ContextSnapshotCache,
     stats: Arc<QueueCounters>,
@@ -681,6 +690,8 @@ impl LearningSinkAdapter {
         })
     }
 
+    /// Waits for queued events; returns an I/O error if persistence has failed
+    /// while events remain pending.
     pub fn flush(&self) -> Result<(), YivacyError> {
         self.store
             .lock()
@@ -782,7 +793,7 @@ impl LearningStore {
         let context_cache = Arc::new(Mutex::new(None));
         let stats = Arc::new(QueueCounters::default());
         let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::sync_channel(MAX_PENDING_EVENTS as usize);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path.clone();
         let writer_overlay = Arc::clone(&overlay);
@@ -831,6 +842,9 @@ impl LearningStore {
             .unwrap_or_default()
     }
 
+    /// Tries to admit an event to the in-memory queue without waiting for SQLite.
+    /// Returns false at the 8,192-event limit or if the writer channel is full or closed.
+    /// Success confirms admission, not persistence.
     pub fn record(&self, event: LearningEvent) -> bool {
         enqueue_learning_event(&self.sender, &self.stats, event)
     }
@@ -876,8 +890,9 @@ impl LearningStore {
         Ok(())
     }
 
-    /// Waits for the writer to flush all queued events. Intended for shutdown
-    /// and tests; input callbacks should only call `record`.
+    /// Waits for queued events; returns an I/O error if persistence has failed
+    /// while events remain pending.
+    /// Intended for shutdown and tests; input callbacks should only call `record`.
     pub fn flush(&self) -> Result<(), YivacyError> {
         let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
         self.sender
@@ -1006,42 +1021,70 @@ fn writer_loop(
             return;
         }
     };
-    while let Ok(message) = receiver.recv() {
+    let mut pending = VecDeque::<(LearningEvent, i64)>::new();
+    let mut retry_delay = Duration::from_millis(20);
+    let mut retry_at = Instant::now();
+    loop {
+        if let Some((event, sequence)) = pending.front() {
+            if Instant::now() >= retry_at {
+                match write_event(&mut connection, event, *sequence) {
+                    Ok(()) => {
+                        pending.pop_front();
+                        available.store(true, Ordering::Release);
+                        stats.persisted.fetch_add(1, Ordering::Relaxed);
+                        stats.pending.fetch_sub(1, Ordering::AcqRel);
+                        retry_delay = Duration::from_millis(20);
+                        retry_at = Instant::now();
+                        continue;
+                    }
+                    Err(_) => {
+                        available.store(false, Ordering::Release);
+                        retry_at = Instant::now() + retry_delay;
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(1));
+                        if let Ok(reopened) = open_connection(&path) {
+                            connection = reopened;
+                        }
+                    }
+                }
+            }
+        }
+
+        let message = if pending.is_empty() {
+            match receiver.recv() {
+                Ok(message) => message,
+                Err(_) => break,
+            }
+        } else {
+            let timeout = retry_at.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(timeout) {
+                Ok(message) => message,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+
         match message {
             WriterMessage::Event(event) => {
-                let event_sequence = {
-                    let mut context_cache = context_cache
+                let sequence = {
+                    let mut cache = context_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut current = overlay
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     current.increment(&event);
-                    *context_cache = None;
+                    *cache = None;
                     current.event_sequence
                 };
-                let mut retry_delay = Duration::from_millis(20);
-                loop {
-                    match write_event(&mut connection, &event, event_sequence) {
-                        Ok(()) => {
-                            available.store(true, Ordering::Release);
-                            stats.persisted.fetch_add(1, Ordering::Relaxed);
-                            stats.pending.fetch_sub(1, Ordering::Relaxed);
-                            break;
-                        }
-                        Err(_) => {
-                            available.store(false, Ordering::Release);
-                            thread::sleep(retry_delay);
-                            retry_delay = (retry_delay * 2).min(Duration::from_secs(1));
-                            if let Ok(reopened) = open_connection(&path) {
-                                connection = reopened;
-                            }
-                        }
-                    }
-                }
+                pending.push_back((event, sequence));
             }
             WriterMessage::Flush(ack) => {
-                let _ = ack.send(Ok(()));
+                let result = if pending.is_empty() {
+                    Ok(())
+                } else {
+                    Err(YivacyError::new(ErrorCode::Io))
+                };
+                let _ = ack.send(result);
             }
             WriterMessage::Page {
                 layer,
@@ -1049,7 +1092,12 @@ fn writer_loop(
                 page_size,
                 ack,
             } => {
-                let _ = ack.send(read_dictionary_page(&connection, layer, offset, page_size));
+                let result = if pending.is_empty() {
+                    read_dictionary_page(&connection, layer, offset, page_size)
+                } else {
+                    Err(YivacyError::new(ErrorCode::Io))
+                };
+                let _ = ack.send(result);
             }
             WriterMessage::Delete {
                 layer,
@@ -1057,23 +1105,31 @@ fn writer_loop(
                 text,
                 ack,
             } => {
-                let result = delete_dictionary_entry(&mut connection, layer, &code, &text);
+                let result = if pending.is_empty() {
+                    delete_dictionary_entry(&mut connection, layer, &code, &text)
+                } else {
+                    Err(YivacyError::new(ErrorCode::Io))
+                };
                 if result.is_ok() {
-                    let mut context_cache = context_cache
+                    let mut cache = context_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut current = overlay
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     current.remove_entry(layer, &code, &text);
-                    *context_cache = None;
+                    *cache = None;
                 }
                 let _ = ack.send(result);
             }
             WriterMessage::Clear { scope, ack } => {
-                let result = clear_user_rows(&mut connection, scope);
+                let result = if pending.is_empty() {
+                    clear_user_rows(&mut connection, scope)
+                } else {
+                    Err(YivacyError::new(ErrorCode::Io))
+                };
                 if result.is_ok() {
-                    let mut context_cache = context_cache
+                    let mut cache = context_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut current = overlay
@@ -1084,19 +1140,23 @@ fn writer_loop(
                         UserDictionaryClearScope::Permanent => current.permanent_entries.clear(),
                         UserDictionaryClearScope::All => current.clear(),
                     }
-                    *context_cache = None;
+                    *cache = None;
                 }
                 let _ = ack.send(result);
             }
             WriterMessage::Replace { export, ack } => {
-                let result = replace_data(&mut connection, &export);
+                let result = if pending.is_empty() {
+                    replace_data(&mut connection, &export)
+                } else {
+                    Err(YivacyError::new(ErrorCode::Io))
+                };
                 if result.is_ok() {
-                    let mut context_cache = context_cache
+                    let mut cache = context_cache
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Ok(mut current) = overlay.write() {
                         *current = overlay_from_export(&export);
-                        *context_cache = None;
+                        *cache = None;
                     }
                 }
                 let _ = ack.send(result);
@@ -1105,17 +1165,24 @@ fn writer_loop(
         }
     }
 }
-
 fn enqueue_learning_event(
-    sender: &Sender<WriterMessage>,
+    sender: &SyncSender<WriterMessage>,
     stats: &QueueCounters,
     event: LearningEvent,
 ) -> bool {
+    if stats
+        .pending
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+            (pending < MAX_PENDING_EVENTS).then_some(pending + 1)
+        })
+        .is_err()
+    {
+        return false;
+    }
     stats.accepted.fetch_add(1, Ordering::AcqRel);
-    stats.pending.fetch_add(1, Ordering::AcqRel);
-    match sender.send(WriterMessage::Event(event)) {
+    match sender.try_send(WriterMessage::Event(event)) {
         Ok(()) => true,
-        Err(_) => {
+        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
             stats.accepted.fetch_sub(1, Ordering::AcqRel);
             stats.pending.fetch_sub(1, Ordering::AcqRel);
             false
@@ -1129,590 +1196,6 @@ fn queue_stats(stats: &QueueCounters) -> QueueStats {
         persisted: stats.persisted.load(Ordering::Acquire),
         pending: stats.pending.load(Ordering::Acquire),
     }
-}
-
-fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
-    let mut export: UserDataExport =
-        serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-    if (export.format_version, export.schema_version)
-        == (LEGACY_USER_DATA_FORMAT_VERSION, LEGACY_SCHEMA_VERSION)
-    {
-        export.format_version = USER_DATA_FORMAT_VERSION;
-        export.schema_version = SCHEMA_VERSION;
-    }
-    Ok(export)
-}
-
-fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    }
-    let connection = Connection::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    connection
-        .busy_timeout(Duration::from_millis(100))
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    connection
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
-        )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let version = connection
-        .query_row(
-            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get::<_, i32>(0),
-        )
-        .optional()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    match version {
-        None => {
-            create_user_tables(&connection)?;
-            connection
-                .execute(
-                    "INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?1)",
-                    params![SCHEMA_VERSION],
-                )
-                .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        }
-        Some(SCHEMA_VERSION) => create_user_tables(&connection)?,
-        Some(LEGACY_SCHEMA_VERSION) => {
-            create_user_tables(&connection)?;
-            connection
-                .execute(
-                    "UPDATE schema_meta SET value = ?1 WHERE key = 'schema_version'",
-                    params![SCHEMA_VERSION],
-                )
-                .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        }
-        Some(_) => return Err(YivacyError::new(ErrorCode::UnsupportedPack)),
-    }
-    connection
-        .pragma_update(None, "journal_mode", "WAL")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    Ok(connection)
-}
-
-fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
-    connection
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS user_entry (\
-               code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
-               last_sequence INTEGER NOT NULL, source INTEGER NOT NULL,\
-               reading_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(code, text)\
-             );\
-             CREATE TABLE IF NOT EXISTS user_permanent_entry (\
-               code TEXT NOT NULL, text TEXT NOT NULL, reading_json TEXT NOT NULL,\
-               PRIMARY KEY(code, text)\
-             );\
-             CREATE TABLE IF NOT EXISTS user_context_unigram (\
-               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL\
-             );\
-             CREATE TABLE IF NOT EXISTS user_context_bigram (\
-               previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
-               frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL,\
-               PRIMARY KEY(previous_word, next_word)\
-             );\
-             CREATE TABLE IF NOT EXISTS learning_state (\
-               singleton INTEGER PRIMARY KEY CHECK(singleton = 1),\
-               event_sequence INTEGER NOT NULL\
-             );\
-             INSERT OR IGNORE INTO learning_state(singleton, event_sequence) VALUES (1, 0);",
-        )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))
-}
-
-fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
-    let connection = open_connection(path)?;
-    Ok(overlay_from_export(&UserDataExport {
-        format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: SCHEMA_VERSION,
-        event_sequence: read_event_sequence(&connection)?,
-        entries: read_entries(&connection)?,
-        context_unigrams: read_context_unigrams(&connection)?,
-        context_bigrams: read_context_bigrams(&connection)?,
-    }))
-}
-
-fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
-    let mut statement = connection
-        .prepare(
-            "SELECT layer, code, text, frequency, last_sequence, source, reading_json FROM ( \
-               SELECT 0 AS layer, code, text, frequency, last_sequence, source, reading_json FROM user_entry \
-               UNION ALL \
-               SELECT 1 AS layer, code, text, NULL, NULL, NULL, reading_json FROM user_permanent_entry \
-             ) ORDER BY layer, code, text",
-        )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let rows = statement
-        .query_map([], |row| {
-            let layer = match row.get::<_, i64>(0)? {
-                0 => UserDictionaryLayer::Frequency,
-                1 => UserDictionaryLayer::Permanent,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
-            let source = match row.get::<_, Option<i64>>(5)? {
-                Some(1) => Some(CandidateSource::Dictionary),
-                Some(2) => Some(CandidateSource::Fallback),
-                Some(_) => return Err(rusqlite::Error::InvalidQuery),
-                None => None,
-            };
-            let reading_json = row.get::<_, String>(6)?;
-            let reading =
-                serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(UserDataEntry {
-                layer,
-                code: row.get(1)?,
-                text: row.get(2)?,
-                reading,
-                frequency: row.get(3)?,
-                last_sequence: row.get(4)?,
-                source,
-            })
-        })
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
-        .collect()
-}
-
-fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
-    let mut statement = connection
-        .prepare("SELECT word, frequency, last_sequence FROM user_context_unigram ORDER BY word")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(UserContextUnigram {
-                word: row.get(0)?,
-                frequency: row.get(1)?,
-                last_sequence: row.get(2)?,
-            })
-        })
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
-        .collect()
-}
-
-fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
-    let mut statement = connection
-        .prepare("SELECT previous_word, next_word, frequency, last_sequence FROM user_context_bigram ORDER BY previous_word, next_word")
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(UserContextBigram {
-                previous_word: row.get(0)?,
-                next_word: row.get(1)?,
-                frequency: row.get(2)?,
-                last_sequence: row.get(3)?,
-            })
-        })
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    rows.map(|row| row.map_err(|_| YivacyError::new(ErrorCode::Io)))
-        .collect()
-}
-
-fn read_event_sequence(connection: &Connection) -> Result<i64, YivacyError> {
-    connection
-        .query_row(
-            "SELECT event_sequence FROM learning_state WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))
-}
-
-fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
-    let mut overlay = UserOverlay {
-        event_sequence: export.event_sequence,
-        ..UserOverlay::default()
-    };
-    for entry in &export.entries {
-        match entry.layer {
-            UserDictionaryLayer::Frequency => {
-                overlay.counts.insert(
-                    (entry.code.clone(), entry.text.clone()),
-                    OverlayEntry {
-                        frequency: entry.frequency.unwrap().clamp(0, DEFAULT_COUNT_LIMIT),
-                        last_sequence: entry.last_sequence.unwrap(),
-                        source: entry.source.unwrap(),
-                        reading: entry.reading.clone(),
-                    },
-                );
-            }
-            UserDictionaryLayer::Permanent => {
-                overlay.permanent_entries.insert(
-                    (entry.code.clone(), entry.text.clone()),
-                    PermanentOverlayEntry {
-                        reading: entry.reading.clone(),
-                    },
-                );
-            }
-        }
-    }
-    for entry in export.context_unigrams.iter().take(MAX_CONTEXT_ENTRIES) {
-        overlay.context_unigrams.insert(
-            entry.word.clone(),
-            ContextCount {
-                frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                last_sequence: entry.last_sequence,
-            },
-        );
-    }
-    for entry in export.context_bigrams.iter().take(MAX_CONTEXT_ENTRIES) {
-        overlay.context_bigrams.insert(
-            (entry.previous_word.clone(), entry.next_word.clone()),
-            ContextCount {
-                frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                last_sequence: entry.last_sequence,
-            },
-        );
-    }
-    overlay
-}
-
-fn replace_data(connection: &mut Connection, export: &UserDataExport) -> Result<(), YivacyError> {
-    let transaction = connection
-        .transaction()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    transaction
-        .execute("DELETE FROM user_entry", [])
-        .map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_permanent_entry", [])
-        .map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_context_unigram", [])
-        .map_err(map_io)?;
-    transaction
-        .execute("DELETE FROM user_context_bigram", [])
-        .map_err(map_io)?;
-    for entry in &export.entries {
-        let reading_json = serde_json::to_string(&entry.reading)
-            .map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        match entry.layer {
-            UserDictionaryLayer::Frequency => {
-                transaction
-                    .execute(
-                        "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![
-                            entry.code,
-                            entry.text,
-                            entry.frequency.unwrap(),
-                            entry.last_sequence.unwrap(),
-                            source_value(entry.source.unwrap()),
-                            reading_json,
-                        ],
-                    )
-                    .map_err(map_io)?;
-            }
-            UserDictionaryLayer::Permanent => {
-                transaction
-                    .execute(
-                        "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, ?3)",
-                        params![entry.code, entry.text, reading_json],
-                    )
-                    .map_err(map_io)?;
-            }
-        }
-    }
-    for entry in &export.context_unigrams {
-        transaction
-            .execute(
-                "INSERT INTO user_context_unigram(word, frequency, last_sequence) VALUES (?1, ?2, ?3)",
-                params![entry.word, entry.frequency, entry.last_sequence],
-            )
-            .map_err(map_io)?;
-    }
-    for entry in &export.context_bigrams {
-        transaction
-            .execute(
-                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_sequence) VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    entry.previous_word,
-                    entry.next_word,
-                    entry.frequency,
-                    entry.last_sequence,
-                ],
-            )
-            .map_err(map_io)?;
-    }
-    transaction
-        .execute(
-            "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
-            params![export.event_sequence],
-        )
-        .map_err(map_io)?;
-    transaction.commit().map_err(map_io)
-}
-
-fn clear_user_rows(
-    connection: &mut Connection,
-    scope: UserDictionaryClearScope,
-) -> Result<(), YivacyError> {
-    let transaction = connection
-        .transaction()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    match scope {
-        UserDictionaryClearScope::Frequency => {
-            transaction
-                .execute("DELETE FROM user_entry", [])
-                .map_err(map_io)?;
-            transaction
-                .execute("DELETE FROM user_context_unigram", [])
-                .map_err(map_io)?;
-            transaction
-                .execute("DELETE FROM user_context_bigram", [])
-                .map_err(map_io)?;
-            transaction
-                .execute(
-                    "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
-                    [],
-                )
-                .map_err(map_io)?;
-        }
-        UserDictionaryClearScope::Permanent => {
-            transaction
-                .execute("DELETE FROM user_permanent_entry", [])
-                .map_err(map_io)?;
-        }
-        UserDictionaryClearScope::All => {
-            for table in [
-                "user_entry",
-                "user_permanent_entry",
-                "user_context_unigram",
-                "user_context_bigram",
-            ] {
-                let statement = format!("DELETE FROM {table}");
-                transaction.execute(&statement, []).map_err(map_io)?;
-            }
-            transaction
-                .execute(
-                    "UPDATE learning_state SET event_sequence = 0 WHERE singleton = 1",
-                    [],
-                )
-                .map_err(map_io)?;
-        }
-    }
-    transaction.commit().map_err(map_io)
-}
-
-fn read_dictionary_page(
-    connection: &Connection,
-    layer: UserDictionaryLayer,
-    offset: u64,
-    page_size: u8,
-) -> Result<UserDictionaryPage, YivacyError> {
-    let offset = i64::try_from(offset).map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-    let (table, columns) = match layer {
-        UserDictionaryLayer::Frequency => ("user_entry", "code, text, frequency"),
-        UserDictionaryLayer::Permanent => ("user_permanent_entry", "code, text, NULL"),
-    };
-    let total_count: i64 = connection
-        .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-            row.get(0)
-        })
-        .map_err(map_io)?;
-    let mut statement = connection
-        .prepare(&format!(
-            "SELECT {columns} FROM {table} ORDER BY code, text LIMIT ?1 OFFSET ?2"
-        ))
-        .map_err(map_io)?;
-    let rows = statement
-        .query_map(params![i64::from(page_size), offset], |row| {
-            let frequency = row.get::<_, Option<i64>>(2)?.map(|value| value as u64);
-            Ok(UserDictionaryRow {
-                code: row.get(0)?,
-                text: row.get(1)?,
-                frequency,
-            })
-        })
-        .map_err(map_io)?;
-    let entries = rows
-        .map(|row| row.map_err(map_io))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(UserDictionaryPage {
-        total_count: total_count as u64,
-        entries,
-    })
-}
-
-fn delete_dictionary_entry(
-    connection: &mut Connection,
-    layer: UserDictionaryLayer,
-    code: &str,
-    text: &str,
-) -> Result<(), YivacyError> {
-    let table = match layer {
-        UserDictionaryLayer::Frequency => "user_entry",
-        UserDictionaryLayer::Permanent => "user_permanent_entry",
-    };
-    let transaction = connection.transaction().map_err(map_io)?;
-    transaction
-        .execute(
-            &format!("DELETE FROM {table} WHERE code = ?1 AND text = ?2"),
-            params![code, text],
-        )
-        .map_err(map_io)?;
-    transaction.commit().map_err(map_io)
-}
-
-fn source_value(source: CandidateSource) -> i64 {
-    match source {
-        CandidateSource::Dictionary => 1,
-        CandidateSource::Fallback => 2,
-    }
-}
-
-fn write_event(
-    connection: &mut Connection,
-    event: &LearningEvent,
-    event_sequence: i64,
-) -> Result<(), YivacyError> {
-    let source = source_value(event.source);
-    let transaction = connection.transaction().map_err(map_io)?;
-    let tokens: Vec<_> = event
-        .token_path
-        .iter()
-        .filter(|token| {
-            !token.code.is_empty()
-                && token.code.len() <= 256
-                && !token.text.is_empty()
-                && token.text.chars().count() <= 256
-        })
-        .take(32)
-        .collect();
-    let reading = authoritative_reading(&tokens);
-    let code = learning_phrase_code(&event.code, &reading);
-    let reading_json =
-        serde_json::to_string(&reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-    transaction
-        .execute(
-            "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) \
-             VALUES (?1, ?2, 1, ?3, ?4, ?5) \
-             ON CONFLICT(code, text) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?6), \
-               last_sequence = excluded.last_sequence, source = excluded.source, \
-               reading_json = CASE WHEN excluded.reading_json != '[]' \
-                                   THEN excluded.reading_json ELSE user_entry.reading_json END",
-            params![
-                code,
-                event.text,
-                event_sequence,
-                source,
-                reading_json,
-                DEFAULT_COUNT_LIMIT,
-            ],
-        )
-        .map_err(map_io)?;
-    if event.permanent {
-        transaction
-            .execute(
-                "INSERT INTO user_permanent_entry(code, text, reading_json) \
-                 VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO NOTHING",
-                params![code, event.text, reading_json],
-            )
-            .map_err(map_io)?;
-    }
-    for token in &tokens {
-        write_context_unigram(&transaction, &token.text, event_sequence)?;
-    }
-    for pair in tokens.windows(2) {
-        write_context_bigram(&transaction, &pair[0].text, &pair[1].text, event_sequence)?;
-    }
-    transaction
-        .execute(
-            "UPDATE learning_state SET event_sequence = ?1 WHERE singleton = 1",
-            params![event_sequence],
-        )
-        .map_err(map_io)?;
-    transaction.commit().map_err(map_io)
-}
-
-fn write_context_unigram(
-    transaction: &Transaction<'_>,
-    word: &str,
-    event_sequence: i64,
-) -> Result<(), YivacyError> {
-    let exists = transaction
-        .query_row(
-            "SELECT 1 FROM user_context_unigram WHERE word = ?1",
-            params![word],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(map_io)?
-        .is_some();
-    if !exists {
-        let count: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| {
-                row.get(0)
-            })
-            .map_err(map_io)?;
-        if count >= MAX_CONTEXT_ENTRIES as i64 {
-            return Ok(());
-        }
-    }
-    transaction
-        .execute(
-            "INSERT INTO user_context_unigram(word, frequency, last_sequence) \
-             VALUES (?1, 1, ?2) \
-             ON CONFLICT(word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?3), last_sequence = excluded.last_sequence",
-            params![word, event_sequence, DEFAULT_COUNT_LIMIT],
-        )
-        .map(|_| ())
-        .map_err(map_io)
-}
-
-fn write_context_bigram(
-    transaction: &Transaction<'_>,
-    previous_word: &str,
-    next_word: &str,
-    event_sequence: i64,
-) -> Result<(), YivacyError> {
-    let exists = transaction
-        .query_row(
-            "SELECT 1 FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
-            params![previous_word, next_word],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(map_io)?
-        .is_some();
-    if !exists {
-        let count: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| {
-                row.get(0)
-            })
-            .map_err(map_io)?;
-        if count >= MAX_CONTEXT_ENTRIES as i64 {
-            return Ok(());
-        }
-    }
-    transaction
-        .execute(
-            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_sequence) \
-             VALUES (?1, ?2, 1, ?3) \
-             ON CONFLICT(previous_word, next_word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?4), last_sequence = excluded.last_sequence",
-            params![
-                previous_word,
-                next_word,
-                event_sequence,
-                DEFAULT_COUNT_LIMIT,
-            ],
-        )
-        .map(|_| ())
-        .map_err(map_io)
-}
-
-fn map_io(error: rusqlite::Error) -> YivacyError {
-    #[cfg(test)]
-    eprintln!("learning write failed: {error}");
-    #[cfg(not(test))]
-    let _ = error;
-    YivacyError::new(ErrorCode::Io)
 }
 
 #[cfg(test)]

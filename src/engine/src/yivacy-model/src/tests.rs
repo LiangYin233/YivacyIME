@@ -1715,10 +1715,7 @@ macro_rules! yivacy_tests {
             };
             let mut score_cache = BeamScoreCache::default();
             let mut rank_cache = BeamRankCache::default();
-            let mut ranked = Vec::new();
-            let mut all_parts = Vec::new();
-            let mut relative = Vec::new();
-            let mut text_indices = HashMap::new();
+            let mut scratch = super::RankEdgeScratch::new();
             let mut first_path = super::PartialPath::root(&[]);
             first_path.score_q16 = 2_000;
             let first_status = rank_edge_entries(
@@ -1730,17 +1727,14 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("first bucket ranking succeeds");
             assert!(first_status.cache_eligible);
             assert!(!first_status.cache_hit);
             assert_eq!(first_status.scanned_rows, 96);
-            let first_order = ranked
+            let first_order = scratch.ranked_entries
                 .iter()
                 .map(|entry| (entry.entry.text.clone(), entry.scores))
                 .collect::<Vec<_>>();
@@ -1756,17 +1750,14 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("cached bucket ranking succeeds");
             assert!(second_status.cache_hit);
             assert_eq!(second_status.scanned_rows, 0);
-            assert_eq!(ranked.len(), first_order.len());
-            for (scored, (text, first_scores)) in ranked.iter().zip(&first_order) {
+            assert_eq!(scratch.ranked_entries.len(), first_order.len());
+            for (scored, (text, first_scores)) in scratch.ranked_entries.iter().zip(&first_order) {
                 assert_eq!(&scored.entry.text, text);
                 assert_eq!(scored.scores.0, first_scores.0 + 1_000);
                 assert_eq!(scored.scores.1, first_scores.1);
@@ -1801,10 +1792,7 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("shared dictionary bucket ranking succeeds");
@@ -1813,11 +1801,11 @@ macro_rules! yivacy_tests {
             let common_penalty = super::segment_boundary_penalty_q16(1, &settings) + 123;
             let prior_top_scores = first_order
                 .iter()
-                .find(|(text, _)| text == &ranked[0].entry.text)
+                .find(|(text, _)| text == &scratch.ranked_entries[0].entry.text)
                 .expect("cached top row exists in the first ranking")
                 .1;
             assert_eq!(
-                ranked[0].scores.0,
+                scratch.ranked_entries[0].scores.0,
                 prior_top_scores.0 + 2_000 - common_penalty
             );
 
@@ -1833,10 +1821,7 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("saturated bucket ranking succeeds");
@@ -1868,16 +1853,13 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("learned bucket ranking succeeds");
             assert!(!learned_status.cache_hit);
             assert_eq!(learned_status.scanned_rows, 97);
-            let learned_order = ranked
+            let learned_order = scratch.ranked_entries
                 .iter()
                 .map(|entry| (entry.entry.text.clone(), entry.scores))
                 .collect::<Vec<_>>();
@@ -1907,16 +1889,13 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("identical learned bucket ranking succeeds");
             assert!(shared_learned_status.cache_hit);
             assert_eq!(shared_learned_status.scanned_rows, 0);
-            for scored in &ranked {
+            for scored in &scratch.ranked_entries {
                 let previous = learned_order
                     .iter()
                     .find(|(text, _)| text == &scored.entry.text)
@@ -1948,10 +1927,7 @@ macro_rules! yivacy_tests {
                 &mut score_cache,
                 &mut rank_cache,
                 None,
-                &mut ranked,
-                &mut all_parts,
-                &mut relative,
-                &mut text_indices,
+                &mut scratch,
                 None,
             )
             .expect("different learned bucket ranking succeeds");

@@ -5,7 +5,7 @@ description: Use when inspecting, changing, or documenting Yivacy's engine, cand
 
 # Yivacy Communication Protocol
 
-Use this skill for work on messages exchanged by the engine server, TSF bridge, candidate window, and settings UI. Treat the Rust IPC types and channel handlers as the contract source; the examples are reference snapshots and must be updated when the contract changes.
+Use this skill for work on messages exchanged by the engine server, TSF bridge, candidate window, and settings UI. Treat the Rust IPC types and channel handlers as the contract source. Keep payload examples in the JSON collection; the Markdown overview describes framing, ordering, and behavior.
 
 - Read [protocol overview and examples](references/protocol-examples.md) for framing, channel behavior, message ordering, and sample payloads.
 - Read the [machine-readable example collection](references/protocol-examples.json) when exact payloads are needed for tools or documentation.
@@ -27,5 +27,5 @@ Use this skill for work on messages exchanged by the engine server, TSF bridge, 
 - The candidate channel routes actions and viewport updates to the connection that published the current snapshot. Named-pipe revisions belong to each TSF instance. The UI assigns a unique display revision across all connections, maps navigation intents to that display revision, and translates accepted WebView actions and viewports back to the owner's TSF revision.
 - Each navigation intent has a per-snapshot `navigation_id`; a viewport echoes the last applied id (zero for the initial page). TSF buffers subsequent host keys until the matching revision/id report arrives. Boundary-clamped moves must also be acknowledged.
 - The Tauri WebView/Rust interface has its own command and event payloads. It is distinct from the JSON envelopes carried over named pipes.
-- Communication messages and endpoints do not carry compatibility version numbers. Ship the server, bridge, and UI together when changing message shapes. Candidate snapshots include a `selectable` flag, and engine session views include `candidates_selectable`. When changing message shapes or transport behavior, update the source contract and both reference files together. Keep examples representative of encoder output; use existing serialization/round-trip coverage when validation is requested.
+- Communication messages and endpoints do not carry compatibility version numbers. Ship the server, bridge, and UI together when changing message shapes. Candidate snapshots include a `selectable` flag, and engine session views include `candidates_selectable`. When changing message shapes or transport behavior, update the source contract and JSON examples together, and revise the overview when behavior changes. Keep examples representative of encoder output; use existing serialization/round-trip coverage when validation is requested.
 - TSF edits update the engine pre-edit through `Edit` while retaining the previous candidate list as nonselectable. After the trailing-edge debounce, `RefreshCandidates` ranks only the latest engine revision. Candidate selections for stale views are rejected by both UI routing and TSF.

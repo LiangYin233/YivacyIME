@@ -159,14 +159,14 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
 }
 
 #[test]
-fn events_beyond_the_former_queue_capacity_are_persisted() {
-    let path = path("unbounded");
+fn healthy_burst_of_events_is_accepted_and_persisted() {
+    let path = path("healthy-burst");
     let store = LearningStore::open(&path).expect("store should open");
     let count = 5_000;
     for _ in 0..count {
         assert!(
             store.record(event()),
-            "unbounded queue should accept each event"
+            "healthy burst should accept each event"
         );
     }
     store.flush().expect("barrier waits for every event");
@@ -211,18 +211,26 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
     std::thread::spawn(move || {
         flush_sender.send(flushing.flush()).unwrap();
     });
-    assert!(matches!(
-        flush_receiver.recv_timeout(Duration::from_millis(150)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    ));
+    assert_eq!(
+        flush_receiver
+            .recv_timeout(Duration::from_millis(150))
+            .expect("flush should promptly report the blocked store")
+            .err()
+            .map(|error| error.code()),
+        Some(yivacy_types::ErrorCode::Io)
+    );
 
     connection
         .execute_batch("DROP TRIGGER temporarily_reject_learning;")
         .expect("temporary blocker should be removed");
-    flush_receiver
-        .recv_timeout(Duration::from_secs(5))
-        .expect("flush should complete after the store recovers")
-        .expect("flush should succeed");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while adapter.stats().unwrap().pending != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(adapter.stats().unwrap().pending, 0);
+    adapter
+        .flush()
+        .expect("flush should succeed after recovery");
     let stats = adapter.stats().unwrap();
     assert_eq!(stats.accepted, 1);
     assert_eq!(stats.persisted, 1);
@@ -230,6 +238,139 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
     assert!(adapter.is_available());
     drop(connection);
     drop(adapter);
+    remove_database(&path);
+}
+
+#[test]
+fn writer_recovers_multiple_failed_events_in_fifo_order() {
+    let path = path("fifo-recovery");
+    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let connection = rusqlite::Connection::open(&path).expect("test connection should open");
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_learning BEFORE INSERT ON user_entry \
+             BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END;",
+        )
+        .expect("write blocker should install");
+
+    let texts = ["甲", "乙", "丙", "丁", "戊"];
+    for text in texts {
+        let mut event = event();
+        event.text = text.to_owned();
+        assert!(yivacy_types::LearningSink::record(adapter.as_ref(), event));
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while adapter.is_available() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !adapter.is_available(),
+        "writer should observe write failure"
+    );
+    assert_eq!(
+        adapter.flush().err().map(|error| error.code()),
+        Some(yivacy_types::ErrorCode::Io)
+    );
+    assert_eq!(adapter.stats().unwrap().pending, texts.len() as u64);
+
+    connection
+        .execute_batch("DROP TRIGGER reject_learning;")
+        .expect("write blocker should be removed");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while adapter.stats().unwrap().pending != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(adapter.stats().unwrap().pending, 0);
+    adapter
+        .flush()
+        .expect("flush should succeed after recovery");
+    let stats = adapter.stats().unwrap();
+    assert_eq!(stats.accepted, texts.len() as u64);
+    assert_eq!(stats.persisted, texts.len() as u64);
+
+    let exported: UserDataExport =
+        serde_json::from_slice(&adapter.export_json().expect("export should work"))
+            .expect("export should parse");
+    assert_eq!(exported.event_sequence, texts.len() as i64);
+    for (index, text) in texts.iter().enumerate() {
+        let row = exported
+            .entries
+            .iter()
+            .find(|entry| entry.text == *text)
+            .expect("each accepted event should persist");
+        assert_eq!(row.last_sequence, Some(index as i64 + 1));
+    }
+
+    drop(connection);
+    drop(adapter);
+    let reopened = LearningStore::open(&path).expect("recovered database should reopen");
+    assert_eq!(reopened.stats().accepted, 0);
+    for text in texts {
+        assert_eq!(reopened.overlay().frequency("shu", text), 1);
+    }
+    let reopened_export: UserDataExport =
+        serde_json::from_slice(&reopened.export_json().expect("reopened export should work"))
+            .expect("reopened export should parse");
+    assert_eq!(reopened_export.event_sequence, texts.len() as i64);
+    drop(reopened);
+    remove_database(&path);
+}
+
+#[test]
+fn failed_writes_have_bounded_admission_and_shutdown() {
+    let path = path("bounded-failure");
+    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let connection = rusqlite::Connection::open(&path).expect("test connection should open");
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_learning BEFORE INSERT ON user_entry \
+             BEGIN SELECT RAISE(ABORT, 'write failure'); END;",
+        )
+        .expect("write blocker should install");
+    assert!(yivacy_types::LearningSink::record(
+        adapter.as_ref(),
+        event()
+    ));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while adapter.is_available() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !adapter.is_available(),
+        "writer should observe write failure"
+    );
+
+    for _ in 1..8_192 {
+        assert!(yivacy_types::LearningSink::record(
+            adapter.as_ref(),
+            event()
+        ));
+    }
+    assert!(!yivacy_types::LearningSink::record(
+        adapter.as_ref(),
+        event()
+    ));
+    let stats = adapter.stats().expect("stats should be available");
+    assert_eq!(stats.accepted, 8_192);
+    assert_eq!(stats.pending, 8_192);
+    assert_eq!(stats.persisted, 0);
+    assert_eq!(
+        adapter.flush().err().map(|error| error.code()),
+        Some(yivacy_types::ErrorCode::Io)
+    );
+    assert_eq!(
+        adapter
+            .clear_dictionary(UserDictionaryClearScope::All)
+            .err()
+            .map(|error| error.code()),
+        Some(yivacy_types::ErrorCode::Io)
+    );
+    assert_eq!(adapter.stats().unwrap().pending, 8_192);
+
+    let started = Instant::now();
+    drop(adapter);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    drop(connection);
     remove_database(&path);
 }
 

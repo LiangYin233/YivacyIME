@@ -857,6 +857,16 @@ impl Session {
             .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"))
             .map(|candidate| candidate.score_q16)
             .max();
+        let ranking_context = CandidateRankingContext {
+            dictionary: &self.dictionary,
+            analysis,
+            direct_texts: &direct_texts,
+            canonical_code: &canonical_code,
+            quotas,
+            multi_syllable_query,
+            flattened_code_len,
+            best_complete_score,
+        };
         let mut beam_score_cache = yivacy_model::BeamScoreCache::default();
         let mut parallel_corrections = None;
         let decoded_sentences = if should_run_beams_in_parallel(
@@ -991,91 +1001,12 @@ impl Session {
         let Some(decoded_sentences) = decoded_sentences else {
             return Ok(None);
         };
-        let mut decoded_paths = BTreeMap::<CandidatePathKey, Vec<LearningToken>>::new();
-        let mut sentences = Vec::with_capacity(decoded_sentences.len());
-        for decoded in decoded_sentences {
-            if direct_texts.contains(decoded.candidate.text.as_str())
-                || decoded.token_path.len() == 1
-            {
-                let mut decoded_candidate = decoded.candidate;
-                decoded_candidate.kind = if decoded_candidate.text.chars().count() == 1 {
-                    CandidateKind::Character
-                } else {
-                    CandidateKind::Word
-                };
-                if let [token] = decoded.token_path.as_slice() {
-                    decoded_candidate.code = token.code.clone();
-                }
-                if multi_syllable_query {
-                    apply_multi_syllable_length_discount(&mut decoded_candidate);
-                }
-                if analysis.candidate_match_kind(
-                    &self.dictionary,
-                    &decoded_candidate,
-                    Some(&decoded.token_path),
-                ) == yivacy_model::CandidateMatchKind::PrefixCompletion
-                {
-                    cap_completion_score(
-                        &mut decoded_candidate,
-                        flattened_code_len,
-                        best_complete_score,
-                    );
-                }
-                if let Some(target) = exact_words
-                    .iter_mut()
-                    .chain(exact_characters.iter_mut())
-                    .find(|candidate| candidate.text == decoded_candidate.text)
-                {
-                    let decoded_wins = decoded_candidate.score_q16 > target.score_q16;
-                    if decoded_wins {
-                        target.score_q16 = decoded_candidate.score_q16;
-                        target.annotation = decoded_candidate.annotation;
-                    }
-                    if decoded_candidate.score_q16 >= target.score_q16
-                        && !decoded.token_path.is_empty()
-                    {
-                        decoded_paths.insert(candidate_path_key(target), decoded.token_path);
-                    }
-                } else {
-                    let candidate = decoded_candidate;
-                    let key = candidate_path_key(&candidate);
-                    match candidate.kind {
-                        CandidateKind::Word => {
-                            exact_words.push(candidate);
-                            exact_words.sort_by(candidate_order);
-                        }
-                        CandidateKind::Character => {
-                            exact_characters.push(candidate);
-                            exact_characters.sort_by(candidate_order);
-                            exact_characters.truncate(quotas.characters);
-                        }
-                        CandidateKind::Sentence => {
-                            unreachable!("full-span direct text is not a sentence")
-                        }
-                    }
-                    if !decoded.token_path.is_empty()
-                        && exact_words
-                            .iter()
-                            .chain(exact_characters.iter())
-                            .any(|item| {
-                                item.kind == key.0
-                                    && item.consumed_code_len == key.1
-                                    && item.text == key.2
-                            })
-                    {
-                        decoded_paths.insert(key, decoded.token_path);
-                    }
-                }
-            } else {
-                let mut candidate = decoded.candidate;
-                if is_short_word_combination(&candidate, &decoded.token_path) {
-                    candidate.kind = CandidateKind::Word;
-                }
-                let key = candidate_path_key(&candidate);
-                decoded_paths.insert(key, decoded.token_path);
-                sentences.push(candidate);
-            }
-        }
+        let (mut decoded_paths, mut sentences) = merge_decoded_beam_results(
+            decoded_sentences,
+            &ranking_context,
+            &mut exact_words,
+            &mut exact_characters,
+        );
         let Some(abbreviations) = measure_stage!(&mut timings, abbreviation_ns, {
             match cancellation {
                 Some(token) => yivacy_model::abbreviation_candidates_cancellable(
@@ -1315,74 +1246,21 @@ impl Session {
         };
         words.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
         characters.retain(|candidate| !direct_texts.contains(candidate.text.as_str()));
-        let mut competitive_words = words;
-        competitive_words.extend(recalled_words);
-        competitive_words.extend(short_combinations.iter().cloned());
-        for candidate in &mut competitive_words {
-            let token_path = decoded_paths
-                .get(&candidate_path_key(candidate))
-                .map(Vec::as_slice);
-            if analysis.candidate_match_kind(&self.dictionary, candidate, token_path)
-                == yivacy_model::CandidateMatchKind::PrefixCompletion
-            {
-                cap_completion_score(candidate, flattened_code_len, best_complete_score);
-            }
-        }
-        let mut protected_words = Vec::new();
-        for candidate in exact_words {
-            let token_path = decoded_paths
-                .get(&candidate_path_key(&candidate))
-                .map(Vec::as_slice);
-            match analysis.candidate_match_kind(&self.dictionary, &candidate, token_path) {
-                yivacy_model::CandidateMatchKind::FullSpelling
-                | yivacy_model::CandidateMatchKind::Abbreviation => {
-                    protected_words.push(candidate);
-                }
-                yivacy_model::CandidateMatchKind::PrefixCompletion
-                | yivacy_model::CandidateMatchKind::PartialSelection => {
-                    competitive_words.push(candidate);
-                }
-            }
-        }
-        let protected_words = merge_candidates(protected_words, &canonical_code, quotas.words);
-        let borrowed_sentence_slots = if short_combinations.is_empty() {
-            0
-        } else {
-            quotas.sentences.saturating_sub(sentences.len())
-        };
-        let supplemental_word_limit = quotas
-            .words
-            .saturating_sub(protected_words.len())
-            .saturating_add(borrowed_sentence_slots);
-        let competitive_words =
-            merge_candidates(competitive_words, &canonical_code, supplemental_word_limit);
-        let mut words = protected_words;
-        words.extend(competitive_words);
-        words = merge_candidates(
-            words,
-            &canonical_code,
-            quotas.words.saturating_add(borrowed_sentence_slots),
+        let mut ranked = assemble_quota_candidates(
+            CandidateQuotaInput {
+                sentences,
+                words,
+                characters,
+                recalled_words,
+                short_combinations,
+                exact_words,
+                exact_characters,
+                full_span_characters,
+                corrections,
+            },
+            &ranking_context,
+            &decoded_paths,
         );
-        characters.extend(exact_characters);
-        characters.extend(full_span_characters);
-        characters.sort_by(candidate_order);
-        characters.truncate(quotas.characters);
-        let mut ranked = sentences;
-        ranked.extend(words);
-        ranked.extend(characters);
-        ranked = append_correction_candidates(ranked, corrections, yivacy_model::MAX_CANDIDATES);
-        let (mut corrections, mut regular): (Vec<_>, Vec<_>) =
-            ranked.into_iter().partition(|candidate| {
-                has_annotation(
-                    candidate.annotation.as_deref(),
-                    ENGINE_RULES.runtime.correction_annotation,
-                )
-            });
-        regular.sort_by(candidate_order);
-        apply_long_word_filter(&mut regular, ENGINE_RULES.runtime.long_word_filter);
-        corrections.sort_by(candidate_order);
-        regular.extend(corrections);
-        let mut ranked = regular;
         let mut candidate_paths = BTreeMap::new();
         for candidate in &mut ranked {
             if is_cancelled(cancellation) {
@@ -1609,6 +1487,230 @@ impl Session {
         }
         Ok(())
     }
+}
+
+struct CandidateRankingContext<'a> {
+    dictionary: &'a MemoryDictionary,
+    analysis: &'a yivacy_model::SegmentationAnalysis,
+    direct_texts: &'a BTreeSet<String>,
+    canonical_code: &'a str,
+    quotas: yivacy_types::CandidateQuotas,
+    multi_syllable_query: bool,
+    flattened_code_len: usize,
+    best_complete_score: Option<i32>,
+}
+
+fn merge_decoded_beam_results(
+    decoded_sentences: Vec<yivacy_model::DecodedCandidate>,
+    context: &CandidateRankingContext<'_>,
+    exact_words: &mut Vec<Candidate>,
+    exact_characters: &mut Vec<Candidate>,
+) -> (
+    BTreeMap<CandidatePathKey, Vec<LearningToken>>,
+    Vec<Candidate>,
+) {
+    let mut decoded_paths = BTreeMap::<CandidatePathKey, Vec<LearningToken>>::new();
+    let mut sentences = Vec::with_capacity(decoded_sentences.len());
+    for decoded in decoded_sentences {
+        if context
+            .direct_texts
+            .contains(decoded.candidate.text.as_str())
+            || decoded.token_path.len() == 1
+        {
+            let mut decoded_candidate = decoded.candidate;
+            decoded_candidate.kind = if decoded_candidate.text.chars().count() == 1 {
+                CandidateKind::Character
+            } else {
+                CandidateKind::Word
+            };
+            if let [token] = decoded.token_path.as_slice() {
+                decoded_candidate.code = token.code.clone();
+            }
+            if context.multi_syllable_query {
+                apply_multi_syllable_length_discount(&mut decoded_candidate);
+            }
+            if context.analysis.candidate_match_kind(
+                context.dictionary,
+                &decoded_candidate,
+                Some(&decoded.token_path),
+            ) == yivacy_model::CandidateMatchKind::PrefixCompletion
+            {
+                cap_completion_score(
+                    &mut decoded_candidate,
+                    context.flattened_code_len,
+                    context.best_complete_score,
+                );
+            }
+            if let Some(target) = exact_words
+                .iter_mut()
+                .chain(exact_characters.iter_mut())
+                .find(|candidate| candidate.text == decoded_candidate.text)
+            {
+                let decoded_wins = decoded_candidate.score_q16 > target.score_q16;
+                if decoded_wins {
+                    target.score_q16 = decoded_candidate.score_q16;
+                    target.annotation = decoded_candidate.annotation;
+                }
+                if decoded_candidate.score_q16 >= target.score_q16 && !decoded.token_path.is_empty()
+                {
+                    decoded_paths.insert(candidate_path_key(target), decoded.token_path);
+                }
+            } else {
+                let candidate = decoded_candidate;
+                let key = candidate_path_key(&candidate);
+                match candidate.kind {
+                    CandidateKind::Word => {
+                        exact_words.push(candidate);
+                        exact_words.sort_by(candidate_order);
+                    }
+                    CandidateKind::Character => {
+                        exact_characters.push(candidate);
+                        exact_characters.sort_by(candidate_order);
+                        exact_characters.truncate(context.quotas.characters);
+                    }
+                    CandidateKind::Sentence => {
+                        unreachable!("full-span direct text is not a sentence")
+                    }
+                }
+                if !decoded.token_path.is_empty()
+                    && exact_words
+                        .iter()
+                        .chain(exact_characters.iter())
+                        .any(|item| {
+                            item.kind == key.0
+                                && item.consumed_code_len == key.1
+                                && item.text == key.2
+                        })
+                {
+                    decoded_paths.insert(key, decoded.token_path);
+                }
+            }
+        } else {
+            let mut candidate = decoded.candidate;
+            if is_short_word_combination(&candidate, &decoded.token_path) {
+                candidate.kind = CandidateKind::Word;
+            }
+            let key = candidate_path_key(&candidate);
+            decoded_paths.insert(key, decoded.token_path);
+            sentences.push(candidate);
+        }
+    }
+    (decoded_paths, sentences)
+}
+
+struct CandidateQuotaInput {
+    sentences: Vec<Candidate>,
+    words: Vec<Candidate>,
+    characters: Vec<Candidate>,
+    recalled_words: Vec<Candidate>,
+    short_combinations: Vec<Candidate>,
+    exact_words: Vec<Candidate>,
+    exact_characters: Vec<Candidate>,
+    full_span_characters: Vec<Candidate>,
+    corrections: Vec<Candidate>,
+}
+
+fn assemble_quota_candidates(
+    input: CandidateQuotaInput,
+    context: &CandidateRankingContext<'_>,
+    decoded_paths: &BTreeMap<CandidatePathKey, Vec<LearningToken>>,
+) -> Vec<Candidate> {
+    let CandidateQuotaInput {
+        sentences,
+        mut words,
+        mut characters,
+        recalled_words,
+        short_combinations,
+        exact_words,
+        exact_characters,
+        full_span_characters,
+        corrections,
+    } = input;
+    let mut competitive_words = words;
+    competitive_words.extend(recalled_words);
+    competitive_words.extend(short_combinations.iter().cloned());
+    for candidate in &mut competitive_words {
+        let token_path = decoded_paths
+            .get(&candidate_path_key(candidate))
+            .map(Vec::as_slice);
+        if context
+            .analysis
+            .candidate_match_kind(context.dictionary, candidate, token_path)
+            == yivacy_model::CandidateMatchKind::PrefixCompletion
+        {
+            cap_completion_score(
+                candidate,
+                context.flattened_code_len,
+                context.best_complete_score,
+            );
+        }
+    }
+    let mut protected_words = Vec::new();
+    for candidate in exact_words {
+        let token_path = decoded_paths
+            .get(&candidate_path_key(&candidate))
+            .map(Vec::as_slice);
+        match context
+            .analysis
+            .candidate_match_kind(context.dictionary, &candidate, token_path)
+        {
+            yivacy_model::CandidateMatchKind::FullSpelling
+            | yivacy_model::CandidateMatchKind::Abbreviation => {
+                protected_words.push(candidate);
+            }
+            yivacy_model::CandidateMatchKind::PrefixCompletion
+            | yivacy_model::CandidateMatchKind::PartialSelection => {
+                competitive_words.push(candidate);
+            }
+        }
+    }
+    let protected_words = merge_candidates(
+        protected_words,
+        context.canonical_code,
+        context.quotas.words,
+    );
+    let borrowed_sentence_slots = if short_combinations.is_empty() {
+        0
+    } else {
+        context.quotas.sentences.saturating_sub(sentences.len())
+    };
+    let supplemental_word_limit = context
+        .quotas
+        .words
+        .saturating_sub(protected_words.len())
+        .saturating_add(borrowed_sentence_slots);
+    let competitive_words = merge_candidates(
+        competitive_words,
+        context.canonical_code,
+        supplemental_word_limit,
+    );
+    words = protected_words;
+    words.extend(competitive_words);
+    words = merge_candidates(
+        words,
+        context.canonical_code,
+        context.quotas.words.saturating_add(borrowed_sentence_slots),
+    );
+    characters.extend(exact_characters);
+    characters.extend(full_span_characters);
+    characters.sort_by(candidate_order);
+    characters.truncate(context.quotas.characters);
+    let mut ranked = sentences;
+    ranked.extend(words);
+    ranked.extend(characters);
+    ranked = append_correction_candidates(ranked, corrections, yivacy_model::MAX_CANDIDATES);
+    let (mut corrections, mut regular): (Vec<_>, Vec<_>) =
+        ranked.into_iter().partition(|candidate| {
+            has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            )
+        });
+    regular.sort_by(candidate_order);
+    apply_long_word_filter(&mut regular, ENGINE_RULES.runtime.long_word_filter);
+    corrections.sort_by(candidate_order);
+    regular.extend(corrections);
+    regular
 }
 
 fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {

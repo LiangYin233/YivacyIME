@@ -1,4 +1,7 @@
-use super::{manifest_value, now_ms, utc_timestamp, workspace_root, ArtifactEntry};
+macro_rules! tests {
+    (package) => {
+use crate::workspace_root;
+use super::{manifest_value, now_ms, utc_timestamp, ArtifactEntry};
 
 fn entry(part: &str, name: &str) -> ArtifactEntry {
     ArtifactEntry {
@@ -164,6 +167,11 @@ fn generated_install_copy_prepends_build_metadata_to_the_template() {
     std::fs::remove_dir_all(output_dir).expect("temporary output directory should be removed");
 }
 
+
+    };
+    (boundaries) => {
+use crate::workspace_root;
+
 /// The manifests the boundary guard reads are the repository's own, so the
 /// guard is tested against the real files rather than a fixture that can drift.
 #[test]
@@ -279,4 +287,7 @@ fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
         super::manifest_sections(library).any(|section| section.starts_with("target.")),
         "the target section is visible to the platform-neutral guard"
     );
+}
+
+    };
 }

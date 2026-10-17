@@ -1,0 +1,161 @@
+macro_rules! tests {
+    (support) => {
+    fn temporary_root(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "yivacy-cli-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock should be after epoch")
+                .as_nanos()
+        ))
+    }
+
+
+    };
+    (model) => {
+        use super::*;
+        tests!(support);
+    fn valid_grammar_bytes() -> Vec<u8> {
+        let mut bytes = vec![0u8; 52];
+        const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+        bytes[..FORMAT.len()].copy_from_slice(FORMAT);
+        bytes[36..40].copy_from_slice(&2u32.to_le_bytes());
+        bytes[40..44].copy_from_slice(&4i32.to_le_bytes());
+        bytes[48..52].copy_from_slice(&1u32.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn model_import_stages_without_changing_existing_config_unless_enabled() {
+        let path = temporary_root("model-import");
+        std::fs::create_dir_all(&path).expect("test root should be created");
+        let source = path.join("user-grammar.gram");
+        std::fs::write(&source, valid_grammar_bytes()).expect("grammar should be written");
+        let data_dir = path.join("profile");
+        let root = DataRoot::from_path(&data_dir).expect("profile path is absolute");
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            0
+        );
+        assert_eq!(root.read_runtime_config().unwrap(), None);
+        assert_eq!(
+            std::fs::read(root.octagram_model("import-1").unwrap()).unwrap(),
+            valid_grammar_bytes()
+        );
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.octagram_model_metadata("import-1").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(metadata, serde_json::json!({"name": "user-grammar"}));
+
+        let mut existing = yivacy_engine::RuntimeConfig::default();
+        existing.generation = 12;
+        existing.dictionary_ids = vec!["my-dictionary".to_owned()];
+        existing.learning_enabled = false;
+        existing.log_level = "info".to_owned();
+        root.write_runtime_config(&existing).unwrap();
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            0
+        );
+        assert_eq!(root.read_runtime_config().unwrap(), Some(existing.clone()));
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+                "--enable".to_owned(),
+            ]),
+            0
+        );
+        let enabled = root.read_runtime_config().unwrap().unwrap();
+        assert_eq!(enabled.generation, 13);
+        assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-3"));
+        assert_eq!(enabled.dictionary_ids, existing.dictionary_ids);
+        assert_eq!(enabled.learning_enabled, existing.learning_enabled);
+        assert_eq!(enabled.log_level, existing.log_level);
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn invalid_model_import_does_not_create_a_profile() {
+        let path = temporary_root("invalid-model-import");
+        std::fs::create_dir_all(&path).expect("test root should be created");
+        let source = path.join("invalid.gram");
+        std::fs::write(&source, b"not an Octagram model").expect("invalid model should be written");
+        let data_dir = path.join("profile");
+
+        assert_eq!(
+            run_model_extended(&[
+                "model".to_owned(),
+                "import".to_owned(),
+                source.to_string_lossy().into_owned(),
+                "--data-dir".to_owned(),
+                data_dir.to_string_lossy().into_owned(),
+            ]),
+            3
+        );
+        assert!(!data_dir.exists());
+        let _ = std::fs::remove_dir_all(path);
+    }
+
+
+    };
+    (dictionary) => {
+        use super::*;
+        use sha2::Digest;
+        tests!(support);
+    #[test]
+    fn rime_import_writes_a_single_version_yvp_pack() {
+        let root = temporary_root("rime-import");
+        std::fs::create_dir_all(&root).expect("test root should be created");
+        let source = root.join("fixture.dict.yaml");
+        let output = root.join("fixture.yvp");
+        std::fs::write(
+            &source,
+            "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
+        )
+        .expect("Rime fixture should be written");
+
+        assert_eq!(import_rime(&source, &output, false), 0);
+        let pack = std::fs::read(&output).expect("YVP pack should be written");
+        assert_eq!(&pack[..4], b"YVP\0");
+        assert_eq!(u16::from_le_bytes(pack[4..6].try_into().unwrap()), 1);
+        let entries_offset = u64::from_le_bytes(pack[66..74].try_into().unwrap()) as usize;
+        assert_eq!(entries_offset, 104);
+
+        let manifest_path = output.with_extension("manifest.json");
+        let manifest_bytes =
+            std::fs::read(&manifest_path).expect("Rime manifest should be written");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).expect("manifest should be JSON");
+        assert!(manifest.get("format_version").is_none());
+        assert!(manifest.get("importer_version").is_none());
+        let manifest_hash: [u8; 32] = sha2::Sha256::digest(&manifest_bytes).into();
+        let entries = yivacy_pack::load_file_with_manifest(Some(manifest_hash), &output)
+            .expect("new YVP layout should verify with the Rime manifest");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "书");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+    };
+}

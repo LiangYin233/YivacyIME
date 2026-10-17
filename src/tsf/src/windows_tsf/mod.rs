@@ -226,6 +226,12 @@ struct RefreshCompletion {
     result: Result<EngineResponse, EngineClientError>,
 }
 
+enum ViewApplyResult {
+    Applied,
+    StaleContext,
+    RequestEditSessionFailed,
+}
+
 fn refresh_result_is_current(
     key: usize,
     refresh: &ActiveRefresh,
@@ -645,11 +651,11 @@ impl SharedState {
     }
 
     /// Applies one backend view to the host composition and the candidate window.
-    fn apply_view(&self, key: usize, view: SessionView) -> bool {
+    fn apply_view(&self, key: usize, view: SessionView) -> ViewApplyResult {
         let prepared = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
-                return false;
+                return ViewApplyResult::StaleContext;
             };
             (
                 state._context.clone(),
@@ -684,7 +690,7 @@ impl SharedState {
                 self.commit_preedit_literally(key, "request_edit_session_failed");
                 self.publish_ended_view(key, "request_edit_session_failed");
                 self.detach_context_for_key(key);
-                return false;
+                return ViewApplyResult::RequestEditSessionFailed;
             }
         };
         let anchor = ScreenRect {
@@ -740,7 +746,7 @@ impl SharedState {
             preedit_utf16.len()
         ));
         self.send_candidate_snapshot(snapshot);
-        true
+        ViewApplyResult::Applied
     }
 
     /// Applies candidate-window actions on the TSF thread that owns the
@@ -982,31 +988,93 @@ impl SharedState {
             .is_some_and(|state| state.key == key && state.navigation.pending())
     }
 
-    fn apply_engine_key(&self, context: &ITfContext, key: usize, event: TsfKeyEvent) -> bool {
-        if self.navigation_pending(key) {
-            let should_defer = self
-                .active_context
-                .borrow()
-                .as_ref()
-                .filter(|state| state.key == key)
-                .is_some_and(|state| {
-                    safe_to_defer_text_key(event)
-                        || (event.phase == KeyEventPhase::Up
-                            && (state.navigation.has_queued_key_down(event)
-                                || (matches!(event.virtual_key, 0x10 | 0xa0 | 0xa1)
-                                    && state.navigation.has_queued_shifted_key_down())))
-                });
-            if should_defer {
-                let queued = self
+    fn defer_navigation_key(&self, key: usize, event: TsfKeyEvent) -> bool {
+        if !self.navigation_pending(key) {
+            return false;
+        }
+        let should_defer = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .is_some_and(|state| {
+                safe_to_defer_text_key(event)
+                    || (event.phase == KeyEventPhase::Up
+                        && (state.navigation.has_queued_key_down(event)
+                            || (matches!(event.virtual_key, 0x10 | 0xa0 | 0xa1)
+                                && state.navigation.has_queued_shifted_key_down())))
+            });
+        if !should_defer {
+            return false;
+        }
+        let queued = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|state| state.navigation.push(event));
+        if queued {
+            true
+        } else {
+            self.degrade_all("navigation_key_queue_failed", false);
+            false
+        }
+    }
+
+    fn interrupt_candidate_refresh(
+        &self,
+        key: usize,
+        event: TsfKeyEvent,
+        stroke: KeyStrokeView,
+        input_mode: IpcInputMode,
+    ) {
+        if event.phase != KeyEventPhase::Down {
+            return;
+        }
+        let refresh_id = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .filter(|state| state.key == key)
+            .and_then(|state| state.active_refresh.as_ref().map(|refresh| refresh.id));
+        let Some(refresh_id) = refresh_id else {
+            return;
+        };
+        let interrupt = self
+            .engine
+            .borrow()
+            .as_ref()
+            .map(|client| client.interrupt_input(refresh_id, stroke, input_mode));
+        match interrupt {
+            Some(Ok(response)) if response.appends_input => {
+                if let Some(state) = self
                     .active_context
                     .borrow_mut()
                     .as_mut()
-                    .is_some_and(|state| state.navigation.push(event));
-                if queued {
-                    return true;
+                    .filter(|state| state.key == key)
+                {
+                    if state
+                        .active_refresh
+                        .as_ref()
+                        .is_some_and(|refresh| refresh.id == refresh_id)
+                    {
+                        state.active_refresh = None;
+                        state.candidate_refresh.cancel();
+                    }
                 }
-                self.degrade_all("navigation_key_queue_failed", false);
+                if let Some(waker) = self.debounce_waker.get() {
+                    waker.cancel_debounce_timer();
+                }
             }
+            Some(Err(error)) => tsf_debug(&format!(
+                "input interrupt failed refresh_id={refresh_id} context={key:#x}; route continues: {error}"
+            )),
+            _ => {}
+        }
+    }
+
+    fn apply_engine_key(&self, context: &ITfContext, key: usize, event: TsfKeyEvent) -> bool {
+        if self.defer_navigation_key(key, event) {
+            return true;
         }
         if !self.attach_context_for_key(context, key) {
             self.fail_key_event_to_host(key, event.phase, "attach_failed");
@@ -1046,49 +1114,7 @@ impl SharedState {
             unicode: event.unicode,
             modifiers: event.modifiers,
         };
-        let active_refresh_id = self
-            .active_context
-            .borrow()
-            .as_ref()
-            .filter(|state| state.key == key)
-            .and_then(|state| state.active_refresh.as_ref().map(|refresh| refresh.id));
-        if event.phase == KeyEventPhase::Down {
-            if let Some(refresh_id) = active_refresh_id {
-                let interrupt = self
-                    .engine
-                    .borrow()
-                    .as_ref()
-                    .map(|client| client.interrupt_input(refresh_id, stroke, input_mode));
-                match interrupt {
-                    Some(Ok(response)) if response.appends_input => {
-                        if let Some(state) = self
-                            .active_context
-                            .borrow_mut()
-                            .as_mut()
-                            .filter(|state| state.key == key)
-                        {
-                            if state
-                                .active_refresh
-                                .as_ref()
-                                .is_some_and(|refresh| refresh.id == refresh_id)
-                            {
-                                state.active_refresh = None;
-                                state.candidate_refresh.cancel();
-                            }
-                        }
-                        if let Some(waker) = self.debounce_waker.get() {
-                            waker.cancel_debounce_timer();
-                        }
-                    }
-                    Some(Err(error)) => {
-                        tsf_debug(&format!(
-                            "input interrupt failed refresh_id={refresh_id} context={key:#x}; route continues: {error}"
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-        }
+        self.interrupt_candidate_refresh(key, event, stroke, input_mode);
         let request = EngineRequest::RouteKeyEvent(KeyRouteRequest {
             stroke,
             phase: event.phase,
@@ -1098,6 +1124,10 @@ impl SharedState {
                 navigation_pending,
             },
         });
+        self.route_key_event(key, event, request)
+    }
+
+    fn route_key_event(&self, key: usize, event: TsfKeyEvent, request: EngineRequest) -> bool {
         let response = self
             .engine
             .borrow()
@@ -1144,9 +1174,15 @@ impl SharedState {
 
     fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
         if let Some(view) = decision.view {
-            if !self.apply_view(key, view) {
-                self.fail_key_to_host(key, "key_view_apply_failed");
-                return false;
+            match self.apply_view(key, view) {
+                ViewApplyResult::Applied => {}
+                ViewApplyResult::StaleContext => {
+                    self.fail_key_to_host(key, "key_view_apply_failed");
+                    return false;
+                }
+                // apply_view already committed the literal preedit, published
+                // the ended view, and detached after RequestEditSession failed.
+                ViewApplyResult::RequestEditSessionFailed => return false,
             }
         }
         match decision.effect {

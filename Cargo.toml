@@ -24,30 +24,6 @@ members = [
     "tools/yivacy-cli",
     "tools/xtask",
 ]
-default-members = [
-    "src/shared/ipc",
-    "src/shared/winpipe",
-    "src/engine/src/yivacy-types",
-    "src/engine/src/yivacy-rules",
-    "src/engine/src/yivacy-user",
-    "src/engine/src/yivacy-data",
-    "src/engine/src/yivacy-pinyin",
-    "src/engine/src/yivacy-input",
-    "src/engine/src/yivacy-dict",
-    "src/engine/src/yivacy-model",
-    "src/engine/src/yivacy-pack",
-    "src/engine/src/yivacy-compile",
-    "src/engine/src/yivacy-runtime",
-    "src/engine/src/yivacy-ffi",
-    "src/engine",
-    "src/server",
-    "src/tsf",
-    "tools/yivacy-harness",
-    "tools/yivacy-harness-cli",
-    "tools/yivacy-rime-import",
-    "tools/yivacy-cli",
-    "tools/xtask",
-]
 
 [workspace.package]
 version = "0.1.0"

@@ -136,7 +136,7 @@ use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
     HelloRequest, RuntimeConfig, UserDictionaryClearRequest, UserDictionaryClearScope,
     UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
-    UserDictionaryPageResponse, ENGINE_PIPE_NAME,
+    UserDictionaryPageResponse, UserDataExportRequest, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
@@ -1547,6 +1547,19 @@ async fn settings_reset_user_data(scope: UserDictionaryClearScope) -> Result<(),
     .map_err(|_| UiError::new("user_dictionary_clear_task_failed"))?
 }
 
+#[tauri::command]
+async fn settings_export_user_data(path: String) -> Result<bool, UiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        exchange_user_dictionary_request(
+            &EngineRequest::UserDataExport(UserDataExportRequest { path }),
+            "settings-ui-user-data-export",
+        )
+    })
+    .await
+    .map_err(|_| UiError::new("user_data_export_task_failed"))??;
+    Ok(true)
+}
+
 fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
     let window = app
         .get_webview_window("settings")
@@ -1920,6 +1933,7 @@ fn main() {
             settings_get_user_dictionary_page,
             settings_delete_user_entry,
             settings_reset_user_data,
+            settings_export_user_data,
             open_settings
         ])
         .setup(move |app| {

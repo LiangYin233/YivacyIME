@@ -285,6 +285,12 @@ pub struct UserDictionaryClearRequest {
     pub scope: UserDictionaryClearScope,
 }
 
+/// Writes the complete learning export to a path selected by the settings UI.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDataExportRequest {
+    pub path: String,
+}
+
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -308,6 +314,8 @@ pub enum EngineRequest {
     UserDictionaryDelete(UserDictionaryDeleteRequest),
     /// Clears one or both dictionary layers.
     UserDictionaryClear(UserDictionaryClearRequest),
+    /// Writes a complete learning export to a caller-selected file.
+    UserDataExport(UserDataExportRequest),
     Apply(RuntimeConfig),
     Status,
     Shutdown,
@@ -611,6 +619,16 @@ impl EngineRequest {
                     Ok(())
                 }
             }
+            Self::UserDataExport(export) => {
+                if export.path.is_empty()
+                    || export.path.len() > 32 * 1024
+                    || export.path.contains('\0')
+                {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                } else {
+                    Ok(())
+                }
+            }
             Self::Apply(config) => config.validate(),
             Self::UserDictionaryClear(_)
             | Self::Detach
@@ -655,14 +673,9 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
                 }
             }
             KeyOutput::MoveCursor { delta: 0 } => return false,
-            KeyOutput::Navigate { nav }
-                if matches!(
-                    nav,
-                    crate::CandidateNav::Move { delta: 0 } | crate::CandidateNav::Page { delta: 0 }
-                ) =>
-            {
-                return false
-            }
+            KeyOutput::Navigate {
+                nav: crate::CandidateNav::Move { delta: 0 } | crate::CandidateNav::Page { delta: 0 },
+            } => return false,
             _ => {}
         }
     }

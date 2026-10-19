@@ -318,9 +318,21 @@ pub struct LearningEvent {
     pub source: CandidateSource,
     /// Word-level decode selected for this commit, in composition order.
     pub token_path: Vec<LearningToken>,
+    /// Choices made while composing this committed result, in order.
+    pub selection_signals: Vec<LearningSelectionSignal>,
     /// True when this is the final result of a composition that included a
     /// partial segment selection.
     pub permanent: bool,
+}
+
+/// Ranking signal for one candidate accepted during a composition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LearningSelectionSignal {
+    /// One-based position in the full candidate list at selection time.
+    pub rank: u16,
+    /// Whether this candidate differed from the result an unassisted commit
+    /// would have selected from the same candidate snapshot.
+    pub changed_default: bool,
 }
 
 /// One dictionary word retained from an internal decoded path.
@@ -342,6 +354,9 @@ pub struct LearnedWord {
     pub reading: Vec<String>,
     /// Decayed preference for this learned phrase at the current snapshot.
     pub preference_q16: i32,
+    /// True when this phrase is retained as a permanent user dictionary entry.
+    /// Frequency-only learning must leave this false.
+    pub permanent: bool,
 }
 
 impl LearningEvent {
@@ -352,6 +367,7 @@ impl LearningEvent {
             text: commit.text.clone(),
             source: commit.source,
             token_path: Vec::new(),
+            selection_signals: Vec::new(),
             permanent: false,
         }
     }
@@ -414,6 +430,13 @@ pub trait ContextScoreSnapshot: Send + Sync {
     /// Learned phrases included in this immutable refresh snapshot.
     fn learned_words(&self) -> &[LearnedWord] {
         &[]
+    }
+
+    /// Whether a phrase is present in the permanent user dictionary.
+    fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
+        self.learned_words()
+            .iter()
+            .any(|word| word.permanent && word.code == code && word.text == text)
     }
 }
 

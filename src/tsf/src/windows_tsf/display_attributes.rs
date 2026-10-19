@@ -16,14 +16,16 @@ impl ITfDisplayAttributeInfo_Impl for CompositionAttributeInfo_Impl {
         if attribute.is_null() {
             return Err(E_POINTER.into());
         }
-        let mut value = TF_DISPLAYATTRIBUTE::default();
         // Leave crText unspecified so the host application chooses the text color.
-        value.lsStyle = TF_LS_SOLID;
-        value.crLine = TF_DA_COLOR {
-            r#type: TF_CT_COLORREF,
-            Anonymous: TF_DA_COLOR_0 {
-                cr: COLORREF(0x00a05a00),
+        let value = TF_DISPLAYATTRIBUTE {
+            lsStyle: TF_LS_SOLID,
+            crLine: TF_DA_COLOR {
+                r#type: TF_CT_COLORREF,
+                Anonymous: TF_DA_COLOR_0 {
+                    cr: COLORREF(0x00a05a00),
+                },
             },
+            ..Default::default()
         };
         // SAFETY: the caller supplied a non-null output pointer for this COM method.
         unsafe { *attribute = value };
@@ -91,7 +93,6 @@ impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
 }
 
 /// Keeps the COM DLL loaded while an implementation object is alive.
-
 impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
         Ok(CompositionAttributeEnumerator {

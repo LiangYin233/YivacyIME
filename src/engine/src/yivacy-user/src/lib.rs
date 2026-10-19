@@ -26,23 +26,19 @@ use storage::{
     parse_user_export, read_dictionary_page, replace_data, write_event,
 };
 
-const SCHEMA_VERSION: i32 = 1;
-const LEGACY_SCHEMA_VERSION: i32 = 4;
-pub const USER_DATA_FORMAT_VERSION: u16 = 1;
-const LEGACY_USER_DATA_FORMAT_VERSION: u16 = 4;
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
 const MAX_PENDING_EVENTS: u64 = 8_192;
 const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
 const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
+const DEFAULT_SELECTION_WEIGHT: f64 = 1.0;
+const CHANGED_DEFAULT_SELECTION_WEIGHT: f64 = 2.0;
 
-/// A versioned, explicit user-data export. Export is opt-in and may contain
+/// An explicit user-data export. Export is opt-in and may contain
 /// committed text; the runtime never writes this structure to its diagnostics.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserDataExport {
-    pub format_version: u16,
-    pub schema_version: i32,
     pub event_sequence: i64,
     pub entries: Vec<UserDataEntry>,
     pub context_unigrams: Vec<UserContextUnigram>,
@@ -50,7 +46,7 @@ pub struct UserDataExport {
 }
 
 /// One persisted learning row in an export or import document.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserDataEntry {
     pub layer: UserDictionaryLayer,
@@ -59,6 +55,8 @@ pub struct UserDataEntry {
     /// Canonical syllables of the selected token path, when known.
     pub reading: Vec<String>,
     pub frequency: Option<i64>,
+    /// Decayed effective observations at `last_sequence`.
+    pub effective_frequency: f64,
     pub last_sequence: Option<i64>,
     pub source: Option<CandidateSource>,
 }
@@ -96,32 +94,35 @@ pub struct UserDictionaryPage {
 }
 
 /// One persisted word count used by the contextual ranker.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserContextUnigram {
     pub word: String,
     pub frequency: i64,
+    /// Decayed effective observations at `last_sequence`.
+    pub effective_frequency: f64,
     pub last_sequence: i64,
 }
 
 /// One persisted adjacent-word transition used by the contextual ranker.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserContextBigram {
     pub previous_word: String,
     pub next_word: String,
     pub frequency: i64,
+    /// Decayed effective observations at `last_sequence`.
+    pub effective_frequency: f64,
     pub last_sequence: i64,
 }
 
 impl UserDataExport {
     fn validate(&self) -> Result<(), YivacyError> {
-        if (self.format_version, self.schema_version) != (USER_DATA_FORMAT_VERSION, SCHEMA_VERSION)
-            || self.event_sequence < 0
+        if self.event_sequence < 0
             || self.context_unigrams.len() > MAX_CONTEXT_ENTRIES
             || self.context_bigrams.len() > MAX_CONTEXT_ENTRIES
         {
-            return Err(YivacyError::new(ErrorCode::UnsupportedPack));
+            return Err(YivacyError::new(ErrorCode::Parse));
         }
         let mut keys = std::collections::HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
@@ -139,11 +140,13 @@ impl UserDataExport {
                                 .last_sequence
                                 .is_some_and(|value| (0..=self.event_sequence).contains(&value))
                             || entry.source.is_none()
+                            || !valid_effective_frequency(entry.effective_frequency)
                     }
                     UserDictionaryLayer::Permanent => {
                         entry.frequency.is_some()
                             || entry.last_sequence.is_some()
                             || entry.source.is_some()
+                            || entry.effective_frequency != 0.0
                     }
                 }
             {
@@ -160,6 +163,7 @@ impl UserDataExport {
                 || entry.word.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
+                || !valid_effective_frequency(entry.effective_frequency)
                 || !unigram_keys.insert(&entry.word)
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -173,6 +177,7 @@ impl UserDataExport {
                 || entry.next_word.chars().count() > 256
                 || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
+                || !valid_effective_frequency(entry.effective_frequency)
                 || !bigram_keys.insert((&entry.previous_word, &entry.next_word))
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -183,7 +188,7 @@ impl UserDataExport {
 }
 
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserOverlay {
     event_sequence: i64,
     counts: BTreeMap<(String, String), OverlayEntry>,
@@ -192,9 +197,10 @@ pub struct UserOverlay {
     context_bigrams: BTreeMap<(String, String), ContextCount>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct OverlayEntry {
     frequency: i64,
+    effective_frequency: f64,
     last_sequence: i64,
     source: CandidateSource,
     reading: Vec<String>,
@@ -205,9 +211,10 @@ struct PermanentOverlayEntry {
     reading: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct ContextCount {
     frequency: i64,
+    effective_frequency: f64,
     last_sequence: i64,
 }
 
@@ -221,6 +228,7 @@ impl Default for OverlayEntry {
     fn default() -> Self {
         Self {
             frequency: 0,
+            effective_frequency: 0.0,
             last_sequence: 0,
             source: CandidateSource::Dictionary,
             reading: Vec::new(),
@@ -232,6 +240,7 @@ impl UserOverlay {
     pub fn increment(&mut self, event: &LearningEvent) {
         self.event_sequence = self.event_sequence.saturating_add(1);
         let sequence = self.event_sequence;
+        let observation_weight = event_observation_weight(event);
         let tokens: Vec<_> = event
             .token_path
             .iter()
@@ -249,6 +258,12 @@ impl UserOverlay {
             .counts
             .entry((code.clone(), event.text.clone()))
             .or_default();
+        count.effective_frequency = updated_effective_count(
+            count.effective_frequency,
+            count.last_sequence,
+            sequence,
+            observation_weight,
+        );
         count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
         count.last_sequence = sequence;
         count.source = event.source;
@@ -263,13 +278,19 @@ impl UserOverlay {
                 });
         }
         for token in &tokens {
-            increment_context_count(&mut self.context_unigrams, token.text.clone(), sequence);
+            increment_context_count(
+                &mut self.context_unigrams,
+                token.text.clone(),
+                sequence,
+                observation_weight,
+            );
         }
         for pair in tokens.windows(2) {
             increment_context_count(
                 &mut self.context_bigrams,
                 (pair[0].text.clone(), pair[1].text.clone()),
                 sequence,
+                observation_weight,
             );
         }
     }
@@ -285,7 +306,11 @@ impl UserOverlay {
         let Some(entry) = self.counts.get(&(code.to_owned(), text.to_owned())) else {
             return 0.0;
         };
-        event_weighted_count(entry.frequency, entry.last_sequence, self.event_sequence)
+        decayed_effective_count(
+            entry.effective_frequency,
+            entry.last_sequence,
+            self.event_sequence,
+        )
     }
 
     pub fn len(&self) -> usize {
@@ -308,6 +333,7 @@ impl UserOverlay {
                 code: code.clone(),
                 text: text.clone(),
                 reading: entry.reading.clone(),
+                effective_frequency: entry.effective_frequency,
                 frequency: Some(entry.frequency),
                 last_sequence: Some(entry.last_sequence),
                 source: Some(entry.source),
@@ -321,6 +347,7 @@ impl UserOverlay {
                     code: code.clone(),
                     text: text.clone(),
                     reading: entry.reading.clone(),
+                    effective_frequency: 0.0,
                     frequency: None,
                     last_sequence: None,
                     source: None,
@@ -335,6 +362,7 @@ impl UserOverlay {
             .map(|(word, count)| UserContextUnigram {
                 word: word.clone(),
                 frequency: count.frequency,
+                effective_frequency: count.effective_frequency,
                 last_sequence: count.last_sequence,
             })
             .collect()
@@ -347,6 +375,7 @@ impl UserOverlay {
                 previous_word: previous_word.clone(),
                 next_word: next_word.clone(),
                 frequency: count.frequency,
+                effective_frequency: count.effective_frequency,
                 last_sequence: count.last_sequence,
             })
             .collect()
@@ -359,7 +388,11 @@ impl UserOverlay {
             .map(|(word, count)| {
                 (
                     word.clone(),
-                    event_weighted_count(count.frequency, count.last_sequence, self.event_sequence),
+                    decayed_effective_count(
+                        count.effective_frequency,
+                        count.last_sequence,
+                        self.event_sequence,
+                    ),
                 )
             })
             .collect();
@@ -367,7 +400,11 @@ impl UserOverlay {
         for ((previous, next), count) in &self.context_bigrams {
             bigram.entry(previous.clone()).or_default().insert(
                 next.clone(),
-                event_weighted_count(count.frequency, count.last_sequence, self.event_sequence),
+                decayed_effective_count(
+                    count.effective_frequency,
+                    count.last_sequence,
+                    self.event_sequence,
+                ),
             );
         }
         let mut outgoing = BTreeMap::<String, OutgoingContext>::new();
@@ -393,8 +430,8 @@ impl UserOverlay {
             .map(|(word, count)| {
                 (
                     word.clone(),
-                    preference_q16(event_weighted_count(
-                        count.frequency,
+                    preference_q16(decayed_effective_count(
+                        count.effective_frequency,
                         count.last_sequence,
                         self.event_sequence,
                     )),
@@ -405,8 +442,8 @@ impl UserOverlay {
         for ((code, text), entry) in &self.counts {
             phrase_preference.entry(code.clone()).or_default().insert(
                 text.clone(),
-                preference_q16(event_weighted_count(
-                    entry.frequency,
+                preference_q16(decayed_effective_count(
+                    entry.effective_frequency,
                     entry.last_sequence,
                     self.event_sequence,
                 )),
@@ -433,6 +470,7 @@ impl UserOverlay {
                         .and_then(|preferences| preferences.get(text))
                         .copied()
                         .unwrap_or_default(),
+                    permanent: false,
                 },
             );
         }
@@ -444,6 +482,7 @@ impl UserOverlay {
                     text: text.clone(),
                     reading: entry.reading.clone(),
                     preference_q16: 4_096,
+                    permanent: true,
                 });
             if phrase.reading.is_empty() {
                 phrase.reading = entry.reading.clone();
@@ -453,6 +492,7 @@ impl UserOverlay {
                 .and_then(|preferences| preferences.get(text))
                 .copied()
                 .unwrap_or(4_096);
+            phrase.permanent = true;
         }
         let learned_words = learned.into_values().collect();
         UserContextSnapshot {
@@ -494,25 +534,65 @@ impl UserOverlay {
     }
 }
 
-fn increment_context_count<K: Ord>(counts: &mut BTreeMap<K, ContextCount>, key: K, sequence: i64) {
+fn increment_context_count<K: Ord>(
+    counts: &mut BTreeMap<K, ContextCount>,
+    key: K,
+    sequence: i64,
+    observation_weight: f64,
+) {
     if !counts.contains_key(&key) && counts.len() >= MAX_CONTEXT_ENTRIES {
         return;
     }
     let count = counts.entry(key).or_default();
+    count.effective_frequency = updated_effective_count(
+        count.effective_frequency,
+        count.last_sequence,
+        sequence,
+        observation_weight,
+    );
     count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
     count.last_sequence = sequence;
 }
 
-fn event_weighted_count(frequency: i64, last_sequence: i64, current_sequence: i64) -> f64 {
+fn decayed_effective_count(effective: f64, last_sequence: i64, current_sequence: i64) -> f64 {
     if current_sequence <= last_sequence {
-        return frequency.max(0) as f64;
+        return effective.max(0.0);
     }
     let elapsed = current_sequence.saturating_sub(last_sequence) as f64;
-    (frequency.max(0) as f64) * 2.0_f64.powf(-elapsed / LEARNING_HALF_LIFE_EVENTS as f64)
+    effective.max(0.0) * 2.0_f64.powf(-elapsed / LEARNING_HALF_LIFE_EVENTS as f64)
+}
+
+fn updated_effective_count(
+    effective: f64,
+    last_sequence: i64,
+    current_sequence: i64,
+    observation_weight: f64,
+) -> f64 {
+    (decayed_effective_count(effective, last_sequence, current_sequence) + observation_weight)
+        .min(DEFAULT_COUNT_LIMIT as f64)
+}
+
+fn valid_effective_frequency(value: f64) -> bool {
+    value.is_finite() && (0.0..=DEFAULT_COUNT_LIMIT as f64).contains(&value)
+}
+
+fn event_observation_weight(event: &LearningEvent) -> f64 {
+    if event.selection_signals.is_empty() {
+        return DEFAULT_SELECTION_WEIGHT;
+    }
+    if event
+        .selection_signals
+        .iter()
+        .any(|signal| signal.changed_default)
+    {
+        CHANGED_DEFAULT_SELECTION_WEIGHT
+    } else {
+        DEFAULT_SELECTION_WEIGHT
+    }
 }
 
 fn preference_q16(weighted_frequency: f64) -> i32 {
-    (weighted_frequency * 4_096.0)
+    ((1.0 + weighted_frequency.max(0.0)).log2() * CONTEXT_Q16_PER_LOG2_POINT)
         .round()
         .clamp(0.0, i32::MAX as f64) as i32
 }
@@ -625,6 +705,13 @@ impl ContextScoreSnapshot for UserContextSnapshot {
 
     fn learned_words(&self) -> &[LearnedWord] {
         &self.learned_words
+    }
+
+    fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
+        self.learned_words
+            .binary_search_by(|word| (word.code.as_str(), word.text.as_str()).cmp(&(code, text)))
+            .ok()
+            .is_some_and(|index| self.learned_words[index].permanent)
     }
 }
 
@@ -762,8 +849,7 @@ impl LearningSink for LearningSinkAdapter {
         let Ok(overlay) = self.overlay.try_read() else {
             return 0;
         };
-        let weighted = overlay.ranked_frequency(code, text);
-        (weighted * 4_096.0).round().clamp(0.0, i32::MAX as f64) as i32
+        preference_q16(overlay.ranked_frequency(code, text))
     }
 
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
@@ -857,13 +943,11 @@ impl LearningStore {
         self.available.load(Ordering::Acquire)
     }
 
-    /// Exports committed learning rows in a stable, versioned JSON document.
+    /// Exports committed learning rows in a stable JSON document.
     pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
         self.flush()?;
         let overlay = self.overlay();
         let export = UserDataExport {
-            format_version: USER_DATA_FORMAT_VERSION,
-            schema_version: SCHEMA_VERSION,
             event_sequence: overlay.event_sequence,
             entries: overlay.to_entries(),
             context_unigrams: overlay.to_context_unigrams(),

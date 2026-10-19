@@ -104,10 +104,7 @@ fn tsf_error(stage: &str, error: &windows::core::Error) {
     ));
 }
 fn tsf_result<T>(stage: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
-    result.map_err(|e| {
-        tsf_error(stage, &e);
-        e
-    })
+    result.inspect_err(|error| tsf_error(stage, error))
 }
 static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
 static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
@@ -1398,7 +1395,7 @@ impl SharedState {
         let item: ITfLangBarItem = button.cast()?;
         let manager: ITfLangBarItemMgr = manager.cast()?;
         unsafe { manager.AddItem(&item)? };
-        unsafe { item.Show(true.into())? };
+        unsafe { item.Show(true)? };
         tsf_debug("language bar item registered");
         self.language_bar
             .borrow_mut()

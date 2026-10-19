@@ -179,12 +179,3 @@ export function subscribeCandidateHide(handler: () => void): () => void {
     unlisten?.();
   };
 }
-
-export function downloadJson(filename: string, payload: string) {
-  const blob = new Blob([payload], { type: "application/json" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(link.href);
-}

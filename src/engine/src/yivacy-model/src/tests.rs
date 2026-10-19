@@ -124,6 +124,13 @@ macro_rules! yivacy_tests {
                 0
             }
 
+            fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
+                self.0
+                    .iter()
+                    .find(|word| word.code == code && word.text == text)
+                    .map_or(0, |word| word.preference_q16)
+            }
+
             fn learned_words(&self) -> &[yivacy_types::LearnedWord] {
                 &self.0
             }
@@ -137,20 +144,128 @@ macro_rules! yivacy_tests {
                 text: "你好".to_owned(),
                 reading: vec!["ni".to_owned(), "hao".to_owned()],
                 preference_q16: 4_096,
+                permanent: true,
             }]);
 
             let candidates = beam_candidates_with_user_context_settings(
                 &dictionary,
                 "nihao",
-                BeamSearchSettings::new(8, 8),
+                BeamSearchSettings::new(8, 8).with_context_settings(0, 0, 4),
                 None,
                 &[],
                 Some(&snapshot),
             );
 
-            assert!(candidates
+            let learned = candidates
                 .iter()
-                .any(|candidate| candidate.candidate.text == "你好"));
+                .find(|candidate| candidate.candidate.text == "你好")
+                .expect("permanent learned phrase should be decoded");
+            assert_eq!(learned.candidate.annotation.as_deref(), Some("user"));
+        }
+
+        #[test]
+        fn full_phrase_permanent_label_survives_higher_scoring_split_path_deduplication() {
+            struct SplitPathSnapshot(LearnedWordSnapshot);
+
+            impl ContextScoreSnapshot for SplitPathSnapshot {
+                fn score_q16(&self, previous_word: &str, next_word: &str) -> i32 {
+                    if previous_word == "你" && next_word == "好" {
+                        100_000
+                    } else {
+                        0
+                    }
+                }
+
+                fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
+                    self.0.phrase_bonus_q16(code, text)
+                }
+
+                fn learned_words(&self) -> &[yivacy_types::LearnedWord] {
+                    self.0.learned_words()
+                }
+            }
+
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 100_000),
+                DictionaryEntry::from_syllables("好", ["hao"], 100_000),
+            ]);
+
+            for input_code in ["nihao", "ni'hao"] {
+                for (permanent, expected_annotation) in [(true, Some("user")), (false, None)] {
+                    let snapshot = SplitPathSnapshot(LearnedWordSnapshot(vec![
+                        yivacy_types::LearnedWord {
+                            code: "nihao".to_owned(),
+                            text: "你好".to_owned(),
+                            reading: vec!["ni".to_owned(), "hao".to_owned()],
+                            preference_q16: 0,
+                            permanent,
+                        },
+                    ]));
+                    let candidates = beam_candidates_with_user_context_settings(
+                        &dictionary,
+                        input_code,
+                        BeamSearchSettings::new(16, 8).with_context_settings(100, 0, 4),
+                        None,
+                        &[],
+                        Some(&snapshot),
+                    );
+                    let phrase = candidates
+                        .iter()
+                        .find(|candidate| candidate.candidate.text == "你好")
+                        .expect("full phrase candidate should be retained");
+
+                    assert_eq!(phrase.token_path.len(), 2);
+                    assert_eq!(phrase.candidate.code, input_code);
+                    assert_eq!(phrase.candidate.annotation.as_deref(), expected_annotation);
+                }
+            }
+        }
+
+        #[test]
+        fn frequency_only_learned_phrase_ranks_without_the_user_label() {
+            let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
+            let snapshot = LearnedWordSnapshot(vec![yivacy_types::LearnedWord {
+                code: "nh".to_owned(),
+                text: "你好".to_owned(),
+                reading: vec!["ni".to_owned(), "hao".to_owned()],
+                preference_q16: 4_096,
+                permanent: false,
+            }]);
+
+            let candidates = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                BeamSearchSettings::new(8, 8).with_context_settings(0, 0, 4),
+                None,
+                &[],
+                Some(&snapshot),
+            );
+            let learned = candidates
+                .iter()
+                .find(|candidate| candidate.candidate.text == "你好")
+                .expect("frequency learned phrase should remain available");
+            assert_eq!(learned.candidate.annotation, None);
+
+            let neutral_snapshot = LearnedWordSnapshot(vec![yivacy_types::LearnedWord {
+                code: "nh".to_owned(),
+                text: "你好".to_owned(),
+                reading: vec!["ni".to_owned(), "hao".to_owned()],
+                preference_q16: 0,
+                permanent: false,
+            }]);
+            let neutral = beam_candidates_with_user_context_settings(
+                &dictionary,
+                "nihao",
+                BeamSearchSettings::new(8, 8).with_context_settings(0, 0, 4),
+                None,
+                &[],
+                Some(&neutral_snapshot),
+            );
+            let neutral = neutral
+                .iter()
+                .find(|candidate| candidate.candidate.text == "你好")
+                .expect("frequency learned phrase should remain available at zero weight");
+            assert!(learned.candidate.score_q16 > neutral.candidate.score_q16);
         }
 
         #[test]
@@ -162,6 +277,7 @@ macro_rules! yivacy_tests {
                     text: format!("无关{index}"),
                     reading: vec!["wo".to_owned()],
                     preference_q16: 100_000,
+                    permanent: false,
                 })
                 .collect::<Vec<_>>();
             learned_words.push(yivacy_types::LearnedWord {
@@ -169,6 +285,7 @@ macro_rules! yivacy_tests {
                 text: "目标词".to_owned(),
                 reading: vec!["ni".to_owned(), "hao".to_owned()],
                 preference_q16: 1,
+                permanent: false,
             });
             let snapshot = LearnedWordSnapshot(learned_words);
 
@@ -1053,7 +1170,7 @@ macro_rules! yivacy_tests {
                 .collect();
 
             let candidates =
-                correction_candidates_from_paths(paths, "sji", 8, None).unwrap();
+                correction_candidates_from_paths(paths, "sji", 8, None, None).unwrap();
             assert_eq!(
                 candidates
                     .iter()
@@ -1562,7 +1679,7 @@ macro_rules! yivacy_tests {
                 Some(&prepared),
             );
 
-            assert_eq!(first, 900);
+            assert_eq!(first, 800);
             assert_eq!(saturated, first);
             assert_eq!(scorer.context_calls.load(Ordering::Relaxed), 1);
             let other_history = HistorySnapshot::new(vec!["另一段".to_owned()]);
@@ -1573,7 +1690,7 @@ macro_rules! yivacy_tests {
                 50,
                 Some(&prepared),
             );
-            assert_eq!(missed, 650);
+            assert_eq!(missed, 550);
             assert_eq!(
                 cache.user_scores.values().map(Vec::len).sum::<usize>(),
                 1,
@@ -1648,9 +1765,9 @@ macro_rules! yivacy_tests {
             let different =
                 cache.user_score_q16(&scorer, &different_window_history, &entry, 50);
 
-            assert_eq!(first, 900);
+            assert_eq!(first, 800);
             assert_eq!(repeated, first);
-            assert_eq!(different, 650);
+            assert_eq!(different, 550);
             assert_eq!(scorer.context_calls.load(Ordering::Relaxed), 2);
             assert_eq!(scorer.word_calls.load(Ordering::Relaxed), 1);
             assert_eq!(scorer.phrase_calls.load(Ordering::Relaxed), 1);

@@ -131,9 +131,7 @@ impl TapMappingGesture {
 
     fn on_key_up(&mut self, stroke: PhysicalKeyStroke) -> Option<usize> {
         let identity = KeyIdentity::from(stroke);
-        let Some((candidate, mapping_index)) = self.tap_candidate else {
-            return None;
-        };
+        let (candidate, mapping_index) = self.tap_candidate?;
         if candidate != identity {
             return None;
         }

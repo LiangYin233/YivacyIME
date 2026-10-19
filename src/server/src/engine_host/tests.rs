@@ -19,8 +19,9 @@ use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
     EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyContext,
     KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyModifiers, KeyRouteRequest,
-    KeyStrokeView, SessionView, UserDictionaryClearRequest, UserDictionaryClearScope,
-    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
+    KeyStrokeView, SessionView, UserDataExportRequest, UserDictionaryClearRequest,
+    UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
+    UserDictionaryPageRequest,
 };
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
@@ -234,7 +235,7 @@ fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
 fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
     let path = temp_root("learning-recovery");
     std::fs::create_dir_all(&path).expect("data root should be created");
-    let database_path = path.join("user-v4.db");
+    let database_path = path.join("user.db");
     std::fs::create_dir(&database_path).expect("database path should be unusable");
     let mut backend = Backend::open(BackendOptions::new(path.clone()))
         .expect("learning storage failure must not stop the engine");
@@ -285,6 +286,7 @@ fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
                 reading: vec!["hao".to_owned()],
             },
         ],
+        selection_signals: Vec::new(),
         permanent: false,
     };
     assert!(store.record(event.clone()));
@@ -409,6 +411,91 @@ fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
         other => panic!("expected empty frequency page, got {other:?}"),
     };
     assert_eq!(frequency_page.total_count, 0);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
+    let path = temp_root("user-data-export");
+    let root = DataRoot::from_path(&path).expect("data root should be valid");
+    root.ensure_layout().expect("data layout should exist");
+    let store = LearningStore::open(root.user_db()).expect("user data should open");
+    let event = LearningEvent {
+        code: "nihao".to_owned(),
+        text: "你好".to_owned(),
+        source: CandidateSource::Fallback,
+        token_path: vec![
+            LearningToken {
+                code: "ni".to_owned(),
+                text: "你".to_owned(),
+                reading: vec!["ni".to_owned()],
+            },
+            LearningToken {
+                code: "hao".to_owned(),
+                text: "好".to_owned(),
+                reading: vec!["hao".to_owned()],
+            },
+        ],
+        selection_signals: Vec::new(),
+        permanent: false,
+    };
+    assert!(store.record(event.clone()));
+    for index in 0..220 {
+        let mut large_event = event.clone();
+        large_event.text = format!("{}-{index}", "语".repeat(180));
+        assert!(store.record(large_event));
+    }
+    store.flush().expect("large fixture should persist");
+    let expected_export = store.export_json().expect("complete export should work");
+    assert!(expected_export.len() > 64 * 1024);
+    drop(store);
+
+    let mut backend =
+        Backend::open(BackendOptions::new(path.clone())).expect("backend should open for export");
+    assert_eq!(
+        backend.handle(
+            1,
+            EngineRequest::UserDataExport(UserDataExportRequest {
+                path: path.join("backup.json").to_string_lossy().into_owned(),
+            }),
+        ),
+        EngineResponse::Error(ErrorResponse {
+            code: error_code::HELLO_REQUIRED,
+        })
+    );
+    backend.handle(1, hello());
+
+    let export_path = path.join("backup.json");
+    assert_eq!(
+        backend.handle(
+            1,
+            EngineRequest::UserDataExport(UserDataExportRequest {
+                path: export_path.to_string_lossy().into_owned(),
+            }),
+        ),
+        EngineResponse::Ack
+    );
+    assert_eq!(
+        std::fs::read(&export_path).expect("export file should be complete"),
+        expected_export
+    );
+    assert!(matches!(
+        backend.handle(
+            1,
+            EngineRequest::UserDataExport(UserDataExportRequest {
+                path: path
+                    .join("missing-parent")
+                    .join("backup.json")
+                    .to_string_lossy()
+                    .into_owned(),
+            }),
+        ),
+        EngineResponse::Error(ErrorResponse {
+            code: error_code::INTERNAL
+        })
+    ));
+
     drop(backend);
     let _ = std::fs::remove_dir_all(path);
 }

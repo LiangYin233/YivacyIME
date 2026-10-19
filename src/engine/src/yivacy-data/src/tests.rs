@@ -37,7 +37,7 @@ fn layout_and_config_are_idempotent() {
     for name in ["dictionaries", "octagram", "logs", "tmp"] {
         assert!(path.join(name).is_dir());
     }
-    assert_eq!(root.user_db(), path.join("user-v4.db"));
+    assert_eq!(root.user_db(), path.join("user.db"));
 
     root.write_runtime_config(&RuntimeConfig::default())
         .unwrap();
@@ -46,55 +46,6 @@ fn layout_and_config_are_idempotent() {
         root.read_runtime_config().unwrap(),
         Some(RuntimeConfig::default())
     );
-    let _ = std::fs::remove_dir_all(path);
-}
-
-#[test]
-fn runtime_config_defaults_missing_octagram_model_to_disabled() {
-    let mut value = serde_json::to_value(RuntimeConfig::default()).unwrap();
-    value.as_object_mut().unwrap().remove("octagram_model_id");
-    let config: RuntimeConfig = serde_json::from_value(value).unwrap();
-    assert_eq!(config.octagram_model_id, None);
-}
-
-#[test]
-fn runtime_config_migrates_and_persists_default_dictionary_toggle() {
-    let path = std::env::temp_dir().join(format!(
-        "yivacy-data-default-dictionary-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&path).unwrap();
-    let root = DataRoot::from_path(&path).unwrap();
-    let mut legacy = serde_json::to_value(RuntimeConfig::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("default_dictionary_enabled");
-    std::fs::write(
-        root.desired_config_path(),
-        serde_json::to_vec_pretty(&legacy).unwrap(),
-    )
-    .unwrap();
-
-    let mut migrated = root
-        .read_runtime_config()
-        .unwrap()
-        .expect("legacy config should load");
-    assert!(migrated.default_dictionary_enabled);
-    migrated.default_dictionary_enabled = false;
-    root.write_runtime_config(&migrated).unwrap();
-    assert!(
-        !root
-            .read_runtime_config()
-            .unwrap()
-            .unwrap()
-            .default_dictionary_enabled
-    );
-
     let _ = std::fs::remove_dir_all(path);
 }
 

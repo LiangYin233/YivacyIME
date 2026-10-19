@@ -210,6 +210,18 @@ macro_rules! yivacy_tests {
             let encoded = encode_engine_request(&clear).unwrap();
             assert_eq!(decode_engine_request(&encoded).unwrap(), clear);
 
+            let export = EngineRequest::UserDataExport(UserDataExportRequest {
+                path: r"C:\Users\example\yivacy-user-data.json".to_owned(),
+            });
+            let encoded = encode_engine_request(&export).unwrap();
+            assert_eq!(decode_engine_request(&encoded).unwrap(), export);
+            for path in [String::new(), "bad\0path".to_owned(), "x".repeat(32 * 1024 + 1)] {
+                assert_eq!(
+                    EngineRequest::UserDataExport(UserDataExportRequest { path }).validate(),
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                );
+            }
+
             let response = EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
                 layer: UserDictionaryLayer::Permanent,
                 offset: 0,

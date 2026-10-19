@@ -1736,6 +1736,8 @@ struct PreparedBeamEntry<'a> {
     metadata: Arc<PreparedEntryMetadata>,
 }
 
+type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
+
 fn learned_entry_reading(
     dictionary: &MemoryDictionary,
     learned: &yivacy_types::LearnedWord,
@@ -1780,7 +1782,7 @@ fn add_learned_edges(
         if learned.code.is_empty() || learned.text.is_empty() {
             continue;
         }
-        let Some(reading) = learned_entry_reading(dictionary, &learned) else {
+        let Some(reading) = learned_entry_reading(dictionary, learned) else {
             continue;
         };
         let matches = graph.matches_reading(&reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4);
@@ -2047,7 +2049,7 @@ impl PreparedEntryMetadata {
 
 struct PreparedEntryCache<'a> {
     entries: HashMap<usize, Arc<PreparedEntryMetadata>>,
-    buckets: HashMap<(String, Option<Vec<String>>), Arc<[PreparedBeamEntry<'a>]>>,
+    buckets: HashMap<(String, Option<Vec<String>>), PreparedBeamBucket<'a>>,
     text_ids: HashMap<String, usize>,
     next_text_id: usize,
 }
@@ -2199,11 +2201,8 @@ impl BeamScoreCache {
         } else {
             self.user_static_scores_q16(model, entry)
         };
-        let weighted = context_score
-            .saturating_add(word_preference)
-            .saturating_mul(i32::from(weight_percent))
-            / 100;
-        let score_q16 = weighted.saturating_add(phrase_bonus);
+        let weighted_context = context_score.saturating_mul(i32::from(weight_percent)) / 100;
+        let score_q16 = weighted_context.saturating_add(word_preference.max(phrase_bonus));
         if let Some((cache_history, history_window, key)) = cache_slot {
             self.user_scores
                 .entry(key)
@@ -2458,7 +2457,7 @@ impl BeamScoringContext<'_> {
                         .decoder
                         .max_user_context_weight_percent,
                 );
-                if let Some(cache) = score_cache.as_deref_mut() {
+                if let Some(cache) = score_cache {
                     cache.user_score_q16_prepared(
                         model,
                         history,
@@ -2467,12 +2466,14 @@ impl BeamScoringContext<'_> {
                         prepared_entry,
                     )
                 } else {
-                    let weighted = model
+                    let context = model
                         .score_context_q16(&history.tokens, &entry.text)
-                        .saturating_add(model.word_preference_q16(&entry.text))
                         .saturating_mul(i32::from(weight_percent))
                         / 100;
-                    weighted.saturating_add(model.phrase_bonus_q16(&entry.code, &entry.text))
+                    let preference = model
+                        .word_preference_q16(&entry.text)
+                        .max(model.phrase_bonus_q16(&entry.code, &entry.text));
+                    context.saturating_add(preference)
                 }
             })
         });
@@ -2687,8 +2688,11 @@ impl BeamRankCache<'_> {
         );
         let key = UserBucketCacheKey {
             dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
-            learned_bucket_identity: (!edge.learned_bucket.is_empty())
-                .then(|| Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+            learned_bucket_identity: (!edge.learned_bucket.is_empty()).then_some(Arc::as_ptr(
+                &edge.learned_bucket,
+            )
+                as *const ()
+                as usize),
             history_window,
             history: tokens.to_vec(),
             scorer_identity: std::ptr::from_ref(model) as *const () as usize,
@@ -2872,7 +2876,7 @@ fn beam_rank_cache_key(
     Some(BeamRankCacheKey {
         dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
         learned_bucket_identity: (!edge.learned_bucket.is_empty())
-            .then(|| Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+            .then_some(Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
         ends_input,
         context_previous: scoring
             .context_model
@@ -3075,7 +3079,7 @@ where
     let group_key = (
         Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
         (!edge.learned_bucket.is_empty())
-            .then(|| Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
+            .then_some(Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
     );
     let text_groups = rank_cache
         .text_groups
@@ -3190,7 +3194,7 @@ pub fn score_dictionary_entry_with_context(
     let path = PartialPath::root(initial_context);
     let mut settings = BeamModelSettings::new(search);
     settings.weight_scale = DictionaryWeightScale::new(dictionary);
-    let (score, octagram_score, user_score) =
+    let (score, octagram_score, _user_score) =
         scoring.extension_score_q16(&path, entry, ends_input, &settings, 0);
     let base_score = entry_score_q16_with_length_bonus(
         entry.weight,
@@ -3200,7 +3204,11 @@ pub fn score_dictionary_entry_with_context(
     );
     (
         score.saturating_sub(base_score),
-        candidate_annotations(octagram_score, user_score, false),
+        candidate_annotations(
+            octagram_score,
+            user_context.is_some_and(|model| model.is_permanent_phrase(&entry.code, &entry.text)),
+            false,
+        ),
     )
 }
 
@@ -3688,6 +3696,8 @@ fn beam_candidates_with_model_settings_cached(
         }
         let text = path.shared.full_text().to_owned();
         let token_path = path.shared.learning_tokens();
+        let permanent_user_entry =
+            candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
         let kind = full_span_candidate_kind(&text);
         candidates.push(DecodedCandidate {
             candidate: Candidate {
@@ -3700,7 +3710,7 @@ fn beam_candidates_with_model_settings_cached(
                 score_q16: path.score_q16,
                 annotation: candidate_annotations(
                     path.octagram_score_q16,
-                    path.user_score_q16,
+                    permanent_user_entry,
                     path.abbreviation_used,
                 ),
             },
@@ -3756,20 +3766,54 @@ fn octagram_score_q16_with_scale(score: f64, q16_per_score_point: f64) -> i32 {
 
 fn candidate_annotations(
     octagram_score_q16: i32,
-    user_score_q16: i32,
+    permanent_user_entry: bool,
     abbreviation_used: bool,
 ) -> Option<String> {
     let mut annotations = Vec::with_capacity(3);
     if octagram_score_q16 > 0 {
         annotations.push(OCTAGRAM_ANNOTATION);
     }
-    if user_score_q16 > 0 {
+    if permanent_user_entry {
         annotations.push("user");
     }
     if abbreviation_used {
         annotations.push("abbrev");
     }
     (!annotations.is_empty()).then(|| annotations.join(" · "))
+}
+
+fn path_has_permanent_user_entry(
+    model: Option<&dyn ContextScoreSnapshot>,
+    token_path: &[LearningToken],
+) -> bool {
+    model.is_some_and(|model| {
+        token_path
+            .iter()
+            .any(|token| model.is_permanent_phrase(&token.code, &token.text))
+    })
+}
+
+fn candidate_has_permanent_user_entry(
+    model: Option<&dyn ContextScoreSnapshot>,
+    candidate_code: &str,
+    candidate_text: &str,
+    token_path: &[LearningToken],
+) -> bool {
+    model.is_some_and(|model| {
+        let canonical_reading_code: String =
+            if !token_path.is_empty() && token_path.iter().all(|token| !token.reading.is_empty()) {
+                token_path
+                    .iter()
+                    .flat_map(|token| token.reading.iter().map(String::as_str))
+                    .collect()
+            } else {
+                String::new()
+            };
+        model.is_permanent_phrase(candidate_code, candidate_text)
+            || (!canonical_reading_code.is_empty()
+                && model.is_permanent_phrase(&canonical_reading_code, candidate_text))
+            || path_has_permanent_user_entry(Some(model), token_path)
+    })
 }
 
 /// Finds dictionary paths that use at least one configured adjacent-key correction.
@@ -4224,14 +4268,20 @@ fn correction_candidates_inner_cached(
         .skip(1)
         .flat_map(|paths| paths.iter().cloned())
         .collect();
-    let candidates = correction_candidates_from_paths(complete, code, search.limit, cancellation);
-    candidates
+    correction_candidates_from_paths(
+        complete,
+        code,
+        search.limit,
+        scoring.user_context,
+        cancellation,
+    )
 }
 
 fn correction_candidates_from_paths(
     mut paths: Vec<PartialPath>,
     code: &str,
     limit: usize,
+    user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let limit = limit.min(MAX_CORRECTION_CANDIDATES);
@@ -4252,6 +4302,12 @@ fn correction_candidates_from_paths(
         }
         let text = path.shared.full_text().to_owned();
         let kind = full_span_candidate_kind(&text);
+        let permanent_user_entry = candidate_has_permanent_user_entry(
+            user_context,
+            code,
+            &text,
+            &path.shared.learning_tokens(),
+        );
         candidates.push(Candidate {
             id: (candidates.len() as u32).saturating_add(1),
             text,
@@ -4263,7 +4319,7 @@ fn correction_candidates_from_paths(
             annotation: Some(
                 match candidate_annotations(
                     path.octagram_score_q16,
-                    path.user_score_q16,
+                    permanent_user_entry,
                     path.abbreviation_used,
                 ) {
                     Some(labels) => format!("纠错 · {labels}"),

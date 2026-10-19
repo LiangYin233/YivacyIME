@@ -3,5 +3,5 @@
   "identifier": "settings",
   "description": "Permissions required by the settings window.",
   "windows": ["settings"],
-  "permissions": ["core:default", "dialog:allow-open"]
+  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
 }

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { downloadJson, hasTauri, invokeSettings } from "../ipc";
+import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { hasTauri, invokeSettings } from "../ipc";
 import type {
   EngineRuntimeStatus,
   SettingsSection,
@@ -227,47 +228,24 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [refresh, showToast]);
 
   const exportUserData = useCallback(async () => {
-    const entries: Array<{
-      layer: UserDictionaryLayer;
-      code: string;
-      text: string;
-      reading: string[];
-      frequency: number | null;
-      last_sequence: number | null;
-      source: "dictionary" | null;
-    }> = [];
-    for (const layer of ["permanent", "frequency"] as const) {
-      const firstPage = await getUserDictionaryPage(layer, 0);
-      if (!firstPage) return;
-      const appendEntries = (page: UserDictionaryPage) => {
-        entries.push(...page.entries.map((entry) => ({
-          layer,
-          code: entry.code,
-          text: entry.text,
-          reading: [],
-          frequency: layer === "frequency" ? entry.frequency : null,
-          last_sequence: layer === "frequency" ? 0 : null,
-          source: layer === "frequency" ? "dictionary" as const : null,
-        })));
-      };
-      appendEntries(firstPage);
-      for (let offset = USER_DICTIONARY_PAGE_SIZE; offset < firstPage.total_count; offset += USER_DICTIONARY_PAGE_SIZE) {
-        const page = await getUserDictionaryPage(layer, offset);
-        if (!page) return;
-        appendEntries(page);
-      }
+    try {
+      const path = await saveFileDialog({
+        title: "导出用户数据",
+        defaultPath: "yivacy-user-data.json",
+        filters: [{ name: "JSON 文件", extensions: ["json"] }],
+      });
+      if (!path) return;
+      const exported = await invokeSettings<boolean>(
+        "settings_export_user_data",
+        { path },
+        (message) => showToast(message, "error"),
+      );
+      if (!exported) return;
+      showToast("用户数据已导出");
+    } catch (error) {
+      showToast(`无法导出用户数据：${String(error)}`, "error");
     }
-    const payload = JSON.stringify({
-      format_version: 1,
-      schema_version: 1,
-      event_sequence: 0,
-      entries,
-      context_unigrams: [],
-      context_bigrams: [],
-    }, null, 2);
-    downloadJson("yivacy-user-data.json", payload);
-    showToast("用户数据已导出");
-  }, [getUserDictionaryPage, showToast]);
+  }, [showToast]);
 
   const value = useMemo<SettingsContextValue>(
     () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserData, exportUserData, toast, showToast }),

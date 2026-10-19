@@ -24,6 +24,8 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 设置 UI 使用同一引擎通道管理用户词典。分页查询返回当前层的数据库总数和一页词条；每页最多 8 条，以适配 64 KiB 帧。永久层词条的 `frequency` 为 `null`，调频层返回实际频次。单条删除按层、编码和文本定位，清空请求可指定一层或两层；删除和清空成功返回 Ack。管理请求不需要 Attach。
 
+设置 UI 导出时先由系统保存对话框选择文件，再请求 server 调用学习存储的完整 JSON 导出并写入该路径。导出内容不经过 IPC 帧，因此不受 64 KiB 响应上限限制；写入或学习队列 flush 失败时返回错误，不返回 Ack。
+
 ### 按键路由与映射
 
 RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode 和修饰键。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
@@ -66,6 +68,10 @@ Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持�
 ### settings_get_user_dictionary_page — WebView invoke -> Rust
 
 设置页按层和偏移读取数据库分页；每页最多 8 条。返回结构与引擎分页响应相同。
+
+### settings_export_user_data — WebView invoke -> Rust
+
+参数是系统保存对话框返回的目标路径。成功时返回 `true`；server 完整写入前发生错误时 invoke 会失败。
 
 ### settings_reset_user_data — WebView invoke -> Rust
 

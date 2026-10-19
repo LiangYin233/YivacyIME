@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BinaryHeap};
 use yivacy_pinyin::{PinyinGraph, SPELLING_ABBREVIATION_PENALTY_Q16};
 use yivacy_types::ErrorCode;
 
+type LegacyGraphMatchIndex = BTreeMap<(usize, String, Vec<String>, bool), (i32, u8)>;
+
 #[test]
 fn corpus_weight_statistics_follow_merged_entries_and_empty_corpora() {
     let empty = MemoryDictionary::new([]);
@@ -22,7 +24,7 @@ fn corpus_weight_statistics_follow_merged_entries_and_empty_corpora() {
 
 fn legacy_retain_graph_match(
     dictionary: &MemoryDictionary,
-    matches: &mut BTreeMap<(usize, String, Vec<String>, bool), (i32, u8)>,
+    matches: &mut LegacyGraphMatchIndex,
     end: usize,
     reading_index: usize,
     is_partial: bool,

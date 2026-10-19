@@ -1,7 +1,7 @@
 use super::{
     ContextCount, LearningEvent, LearningSinkAdapter, LearningStore, UserContextSnapshot,
     UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserOverlay,
-    MAX_CONTEXT_ENTRIES, USER_DATA_FORMAT_VERSION,
+    MAX_CONTEXT_ENTRIES,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -35,6 +35,7 @@ fn event() -> LearningEvent {
         text: "数".to_owned(),
         source: CandidateSource::Dictionary,
         token_path: Vec::new(),
+        selection_signals: Vec::new(),
         permanent: false,
     }
 }
@@ -110,6 +111,41 @@ fn accepted_commits_are_reloaded_from_sqlite() {
 }
 
 #[test]
+fn changed_default_selection_uses_stronger_effective_weight_and_round_trips() {
+    let database_path = path("selection-weight");
+    let store = LearningStore::open(&database_path).expect("store should open");
+    let mut selected = event();
+    selected
+        .selection_signals
+        .push(yivacy_types::LearningSelectionSignal {
+            rank: 2,
+            changed_default: true,
+        });
+    assert!(store.record(selected));
+    store.flush().expect("strong selection should persist");
+    assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    assert!((store.overlay().ranked_frequency("shu", "数") - 2.0).abs() < 1e-9);
+    assert_eq!(
+        store
+            .overlay()
+            .context_snapshot()
+            .phrase_bonus_q16("shu", "数"),
+        (3.0_f64.log2() * 4_096.0).round() as i32
+    );
+    let exported: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("export should work"))
+            .expect("export should parse");
+    assert_eq!(exported.entries[0].frequency, Some(1));
+    assert_eq!(exported.entries[0].effective_frequency, 2.0);
+    drop(store);
+
+    let reopened = LearningStore::open(&database_path).expect("database should reopen");
+    assert!((reopened.overlay().ranked_frequency("shu", "数") - 2.0).abs() < 1e-9);
+    drop(reopened);
+    remove_database(&database_path);
+}
+
+#[test]
 fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() {
     let database_path = path("learned-reading");
     let store = LearningStore::open(&database_path).expect("store should open");
@@ -131,16 +167,13 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
     let bytes = store.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export should parse");
-    assert_eq!(exported.format_version, 1);
     assert_eq!(exported.entries[0].code, "jiayi");
     assert_eq!(exported.entries[0].reading, ["jia", "yi"]);
     drop(store);
 
     let imported_path = path("learned-reading-import");
     let imported = LearningStore::open(&imported_path).expect("target should open");
-    imported
-        .import_json(&bytes)
-        .expect("v1 export should import");
+    imported.import_json(&bytes).expect("export should import");
     assert_eq!(
         imported.overlay().context_snapshot().learned_words()[0].reading,
         ["jia", "yi"]
@@ -418,7 +451,7 @@ fn runtime_sink_adapter_enqueues_without_store_lock_and_flushes() {
 }
 
 #[test]
-fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
+fn export_import_round_trip_replaces_rows_transactionally() {
     let source_path = path("export-source");
     let target_path = path("export-target");
     let source = LearningStore::open(&source_path).expect("source should open");
@@ -430,8 +463,6 @@ fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
     source.flush().expect("source should flush");
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
-    assert_eq!(exported.format_version, USER_DATA_FORMAT_VERSION);
-    assert_eq!(exported.schema_version, 1);
     assert_eq!(exported.entries.len(), 2);
     assert_eq!(exported.context_unigrams.len(), 2);
     assert_eq!(exported.context_bigrams.len(), 1);
@@ -457,43 +488,10 @@ fn export_import_round_trip_is_v1_and_replaces_rows_transactionally() {
 }
 
 #[test]
-fn legacy_v4_export_imports_and_is_reexported_as_v1() {
-    let source_path = path("legacy-v4-export-source");
-    let target_path = path("legacy-v4-export-target");
-    let source = LearningStore::open(&source_path).expect("source should open");
-    assert!(source.record(event()));
-    source.flush().expect("source should flush");
-    let mut legacy_export: serde_json::Value =
-        serde_json::from_slice(&source.export_json().expect("export should work"))
-            .expect("export should be JSON");
-    legacy_export["format_version"] = serde_json::json!(4);
-    legacy_export["schema_version"] = serde_json::json!(4);
-    let legacy_bytes = serde_json::to_vec(&legacy_export).expect("legacy export should serialize");
-
-    let target = LearningStore::open(&target_path).expect("target should open");
-    target
-        .import_json(&legacy_bytes)
-        .expect("v4 export should import");
-    assert_eq!(target.overlay().frequency("shu", "数"), 1);
-    let normalized: UserDataExport =
-        serde_json::from_slice(&target.export_json().expect("normalized export should work"))
-            .expect("normalized export should parse");
-    assert_eq!(normalized.format_version, 1);
-    assert_eq!(normalized.schema_version, 1);
-
-    drop(source);
-    drop(target);
-    remove_database(&source_path);
-    remove_database(&target_path);
-}
-
-#[test]
-fn settings_dictionary_export_shape_imports_both_layers_as_v1() {
+fn settings_dictionary_export_shape_imports_both_layers() {
     let database_path = path("settings-export-shape");
     let store = LearningStore::open(&database_path).expect("store should open");
     let exported = serde_json::json!({
-        "format_version": 1,
-        "schema_version": 1,
         "event_sequence": 0,
         "entries": [
             {
@@ -502,6 +500,7 @@ fn settings_dictionary_export_shape_imports_both_layers_as_v1() {
                 "text": "甲乙",
                 "reading": [],
                 "frequency": null,
+                "effective_frequency": 0.0,
                 "last_sequence": null,
                 "source": null
             },
@@ -511,6 +510,7 @@ fn settings_dictionary_export_shape_imports_both_layers_as_v1() {
                 "text": "书",
                 "reading": [],
                 "frequency": 3,
+                "effective_frequency": 3.0,
                 "last_sequence": 0,
                 "source": "dictionary"
             }
@@ -718,16 +718,14 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
 }
 
 #[test]
-fn unsupported_export_shapes_and_versions_are_rejected_without_mutation() {
+fn malformed_export_shapes_are_rejected_without_mutation() {
     let path = path("strict-export");
     let store = LearningStore::open(&path).expect("store should open");
     store.record(event());
     store.flush().expect("baseline event should persist");
     let unknown_field = r#"{
-      "format_version": 2,
-      "schema_version": 2,
       "event_sequence": 1,
-      "entries": [{"code":"ci","text":"词","frequency":3,"last_sequence":1,"source":"dictionary","unexpected":true}],
+      "entries": [{"layer":"frequency","code":"ci","text":"词","reading":[],"frequency":3,"effective_frequency":3.0,"last_sequence":1,"source":"dictionary","unexpected":true}],
       "context_unigrams": [],
       "context_bigrams": []
     }"#.as_bytes();
@@ -738,39 +736,55 @@ fn unsupported_export_shapes_and_versions_are_rejected_without_mutation() {
             .map(|error| error.code()),
         Some(yivacy_types::ErrorCode::Parse)
     );
-    let unsupported_version = r#"{
-      "format_version": 2,
-      "schema_version": 999,
-      "event_sequence": 0,
-      "entries": [],
-      "context_unigrams": [],
-      "context_bigrams": []
-    }"#
-    .as_bytes();
-    assert_eq!(
-        store
-            .import_json(unsupported_version)
-            .err()
-            .map(|error| error.code()),
-        Some(yivacy_types::ErrorCode::UnsupportedPack)
-    );
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
     drop(store);
     remove_database(&path);
 }
 
 #[test]
-fn recency_decay_uses_learning_event_order() {
+fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_history() {
     let mut overlay = UserOverlay::default();
     overlay.increment(&event());
     overlay.increment(&event());
-    assert_eq!(overlay.ranked_frequency("shu", "数"), 2.0);
+    let after_two_consecutive_observations =
+        1.0 + 2.0_f64.powf(-1.0 / super::LEARNING_HALF_LIFE_EVENTS as f64);
+    assert!(
+        (overlay.ranked_frequency("shu", "数") - after_two_consecutive_observations).abs() < 1e-12
+    );
     overlay.event_sequence += super::LEARNING_HALF_LIFE_EVENTS;
     let decayed = overlay.ranked_frequency("shu", "数");
-    assert!((decayed - 1.0).abs() < 1e-9);
+    assert!((decayed - after_two_consecutive_observations * 0.5).abs() < 1e-12);
     assert!(
-        (super::event_weighted_count(2, 42, 42 + super::LEARNING_HALF_LIFE_EVENTS) - 1.0).abs()
-            < 1e-9
+        (super::decayed_effective_count(2.0, 42, 42 + super::LEARNING_HALF_LIFE_EVENTS) - 1.0)
+            .abs()
+            < 1e-12
+    );
+
+    let mut overlay = UserOverlay::default();
+    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
+    overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
+    overlay.event_sequence += super::LEARNING_HALF_LIFE_EVENTS - 1;
+    let mut selected_again = event_with_path(&[("a", "甲"), ("b", "乙")]);
+    selected_again
+        .selection_signals
+        .push(yivacy_types::LearningSelectionSignal {
+            rank: 2,
+            changed_default: true,
+        });
+    overlay.increment(&selected_again);
+
+    assert_eq!(overlay.frequency("shu", "数"), 3);
+    let after_half_life_and_strong_reselection = after_two_consecutive_observations * 0.5 + 2.0;
+    assert!(
+        (overlay.ranked_frequency("shu", "数") - after_half_life_and_strong_reselection).abs()
+            < 1e-12
+    );
+    let snapshot = overlay.context_snapshot();
+    assert!((snapshot.unigram["甲"] - after_half_life_and_strong_reselection).abs() < 1e-12);
+    assert!((snapshot.bigram["甲"]["乙"] - after_half_life_and_strong_reselection).abs() < 1e-12);
+    assert_eq!(
+        overlay.event_sequence,
+        1 + 1 + super::LEARNING_HALF_LIFE_EVENTS
     );
 }
 
@@ -822,13 +836,16 @@ fn original_context_score_q16(
 
 #[test]
 fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
-    let mut overlay = UserOverlay::default();
-    overlay.event_sequence = 10;
+    let mut overlay = UserOverlay {
+        event_sequence: 10,
+        ..UserOverlay::default()
+    };
     overlay.context_bigrams.extend([
         (
             ("甲".to_owned(), "乙".to_owned()),
             ContextCount {
                 frequency: 7,
+                effective_frequency: 7.0,
                 last_sequence: 10,
             },
         ),
@@ -836,6 +853,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
             ("甲".to_owned(), "丙".to_owned()),
             ContextCount {
                 frequency: 3,
+                effective_frequency: 3.0,
                 last_sequence: 5,
             },
         ),
@@ -843,6 +861,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
             ("甲".to_owned(), "零".to_owned()),
             ContextCount {
                 frequency: 0,
+                effective_frequency: 0.0,
                 last_sequence: 10,
             },
         ),
@@ -850,6 +869,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
             ("乙".to_owned(), "甲".to_owned()),
             ContextCount {
                 frequency: 4,
+                effective_frequency: 4.0,
                 last_sequence: 8,
             },
         ),
@@ -859,6 +879,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
             "甲".to_owned(),
             ContextCount {
                 frequency: 6,
+                effective_frequency: 6.0,
                 last_sequence: 10,
             },
         ),
@@ -866,6 +887,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
             "已知".to_owned(),
             ContextCount {
                 frequency: 3,
+                effective_frequency: 3.0,
                 last_sequence: 7,
             },
         ),
@@ -873,6 +895,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
             "零".to_owned(),
             ContextCount {
                 frequency: 0,
+                effective_frequency: 0.0,
                 last_sequence: 10,
             },
         ),
@@ -943,8 +966,6 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
     assert_eq!(learned.score_context_q16(&[], "乙"), 0);
 
     let empty_export = UserDataExport {
-        format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: 1,
         event_sequence: 0,
         entries: Vec::new(),
         context_unigrams: Vec::new(),
@@ -966,150 +987,91 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
-fn database_schema_is_v1_and_normalizes_v4_while_rejecting_other_versions() {
-    let database_path = path("schema-v1");
-    let legacy_path = path("schema-v4");
-    let unsupported_path = path("schema-v3");
-    let store = LearningStore::open(&database_path).expect("fresh v1 database should open");
-    drop(store);
-    let connection =
-        rusqlite::Connection::open(&database_path).expect("database should remain openable");
-    let version: i32 = connection
-        .query_row(
-            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("schema version should be queryable");
-    assert_eq!(version, 1);
-    drop(connection);
-
-    let store = LearningStore::open(&legacy_path).expect("legacy fixture should open");
+fn current_schema_keeps_learning_data_across_reopen() {
+    let database_path = path("current-schema");
+    let store = LearningStore::open(&database_path).expect("current database should open");
     assert!(store.record(event()));
-    store.flush().expect("legacy fixture row should persist");
-    drop(store);
-    let connection =
-        rusqlite::Connection::open(&legacy_path).expect("legacy database should remain openable");
-    connection
-        .execute(
-            "UPDATE schema_meta SET value = 4 WHERE key = 'schema_version'",
-            [],
-        )
-        .expect("legacy schema marker should be set");
-    drop(connection);
-
-    let store = LearningStore::open(&legacy_path).expect("v4 database should normalize and open");
+    store.flush().expect("current learning row should persist");
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
     drop(store);
-    let connection = rusqlite::Connection::open(&legacy_path)
-        .expect("normalized database should remain openable");
-    let normalized_version: i32 = connection
-        .query_row(
-            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("normalized schema version should be queryable");
-    let preserved_frequency: i64 = connection
-        .query_row(
-            "SELECT frequency FROM user_entry WHERE code = 'shu' AND text = '数'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("previous learning row should remain");
-    assert_eq!(normalized_version, 1);
-    assert_eq!(preserved_frequency, 1);
-    drop(connection);
 
+    let reopened = LearningStore::open(&database_path).expect("current database should reopen");
+    assert_eq!(reopened.overlay().frequency("shu", "数"), 1);
+    drop(reopened);
+    remove_database(&database_path);
+}
+
+#[test]
+fn current_effective_counts_reselection_persists_across_restart() {
+    let database_path = path("current-effective-reselection");
     {
-        let connection =
-            rusqlite::Connection::open(&unsupported_path).expect("database should open");
+        let store = LearningStore::open(&database_path).expect("current schema should be created");
+        drop(store);
+        let connection = rusqlite::Connection::open(&database_path).expect("fixture should open");
         connection
             .execute_batch(
-                "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
-                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 3);",
+                "UPDATE learning_state SET event_sequence = 1442 WHERE singleton = 1;\
+                 INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES ('shu', '数', 2, 1.0, 1442, 1, '[]');\
+                 INSERT INTO user_permanent_entry(code, text, reading_json) VALUES ('shu', '数', '[]');\
+                 INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) VALUES ('甲', 2, 1.0, 1442);\
+                 INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) VALUES ('甲', '乙', 2, 1.0, 1442);",
             )
-            .expect("unsupported schema fixture should be created");
+            .expect("current schema fixture should be seeded");
     }
-    assert_eq!(
-        LearningStore::open(&unsupported_path)
-            .err()
-            .map(|error| error.code()),
-        Some(yivacy_types::ErrorCode::UnsupportedPack)
-    );
-    remove_database(&database_path);
-    remove_database(&legacy_path);
-    remove_database(&unsupported_path);
 
-    let database_path = path("schema-v2-unsupported");
-    {
-        let connection =
-            rusqlite::Connection::open(&database_path).expect("v2 database should be creatable");
-        connection
-            .execute_batch(
-                "CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);\
-                 INSERT INTO schema_meta(key, value) VALUES ('schema_version', 2);\
-                 CREATE TABLE user_entry (code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(code, text));\
-                 INSERT INTO user_entry(code, text, frequency, last_sequence, source) VALUES ('jy', '甲乙', 2, 4, 1);",
-            )
-            .expect("v2 database fixture should be inserted");
-    }
-    assert_eq!(
-        LearningStore::open(&database_path)
-            .err()
-            .map(|error| error.code()),
-        Some(yivacy_types::ErrorCode::UnsupportedPack)
-    );
-    let connection = rusqlite::Connection::open(&database_path)
-        .expect("rejected v2 database should remain intact");
-    let schema_version: i32 = connection
-        .query_row(
-            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("original schema version should remain");
-    let journal_mode: String = connection
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .expect("original journal mode should remain");
-    let has_reading_column: bool = connection
-        .prepare("PRAGMA table_info(user_entry)")
-        .expect("legacy table should remain queryable")
-        .query_map([], |row| row.get::<_, String>(1))
-        .expect("legacy columns should be queryable")
-        .filter_map(Result::ok)
-        .any(|column| column == "reading_json");
-    assert_eq!(schema_version, 2);
-    assert_eq!(journal_mode, "delete");
-    assert!(!has_reading_column);
-    let saved_frequency: i64 = connection
-        .query_row(
-            "SELECT frequency FROM user_entry WHERE code = 'jy' AND text = '甲乙'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("legacy learning row should remain");
-    assert_eq!(saved_frequency, 2);
-    drop(connection);
+    let store = LearningStore::open(&database_path).expect("current database should open");
+    assert_eq!(store.overlay().frequency("shu", "数"), 2);
+    assert!((store.overlay().ranked_frequency("shu", "数") - 1.0).abs() < 1e-9);
+    let snapshot = store.overlay().context_snapshot();
+    assert_eq!(snapshot.learned_words().len(), 1);
+    assert!(snapshot.learned_words()[0].permanent);
+    assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
+    assert!((snapshot.bigram["甲"]["乙"] - 1.0).abs() < 1e-9);
+    let decay = 2.0_f64.powf(-1.0 / super::LEARNING_HALF_LIFE_EVENTS as f64);
+    let expected_after_reselection = decay + 1.0;
+    let mut reselection = event_with_path(&[("a", "甲"), ("b", "乙")]);
+    reselection.code = "shu".to_owned();
+    assert!(store.record(reselection));
+    store.flush().expect("reselection should persist");
+    let updated = store.overlay();
+    assert_eq!(updated.frequency("shu", "数"), 3);
+    assert!((updated.ranked_frequency("shu", "数") - expected_after_reselection).abs() < 1e-12);
+    let updated_snapshot = updated.context_snapshot();
+    assert!((updated_snapshot.unigram["甲"] - expected_after_reselection).abs() < 1e-12);
+    assert!((updated_snapshot.bigram["甲"]["乙"] - expected_after_reselection).abs() < 1e-12);
+    let exported: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("updated export should work"))
+            .expect("updated export should parse");
+    let entry = exported
+        .entries
+        .iter()
+        .find(|entry| entry.layer == UserDictionaryLayer::Frequency)
+        .expect("frequency row should remain exported");
+    assert_eq!(entry.frequency, Some(3));
+    assert!((entry.effective_frequency - expected_after_reselection).abs() < 1e-12);
+    let exported_unigram = exported
+        .context_unigrams
+        .iter()
+        .find(|entry| entry.word == "甲")
+        .expect("seeded unigram should remain exported");
+    assert!((exported_unigram.effective_frequency - expected_after_reselection).abs() < 1e-12);
+    let exported_bigram = exported
+        .context_bigrams
+        .iter()
+        .find(|entry| entry.previous_word == "甲" && entry.next_word == "乙")
+        .expect("seeded bigram should remain exported");
+    assert!((exported_bigram.effective_frequency - expected_after_reselection).abs() < 1e-12);
+    drop(store);
 
-    let imported_path = path("v2-json-unsupported");
-    let imported = LearningStore::open(&imported_path).expect("current target store should open");
-    imported.record(event());
-    imported
-        .flush()
-        .expect("current learning row should persist");
-    let v2_json = r#"{
-      "format_version": 2,
-      "schema_version": 2,
-      "event_sequence": 0,
-      "entries": [],
-      "context_unigrams": [],
-      "context_bigrams": []
-    }"#
-    .as_bytes();
-    assert!(imported.import_json(v2_json).is_err());
-    assert_eq!(imported.overlay().frequency("shu", "数"), 1);
-    drop(imported);
+    let reopened = LearningStore::open(&database_path).expect("current database should reopen");
+    let reopened_overlay = reopened.overlay();
+    assert_eq!(reopened_overlay.frequency("shu", "数"), 3);
+    assert!(
+        (reopened_overlay.ranked_frequency("shu", "数") - expected_after_reselection).abs() < 1e-12
+    );
+    let reopened_snapshot = reopened_overlay.context_snapshot();
+    assert!((reopened_snapshot.unigram["甲"] - expected_after_reselection).abs() < 1e-12);
+    assert!((reopened_snapshot.bigram["甲"]["乙"] - expected_after_reselection).abs() < 1e-12);
+    drop(reopened);
     remove_database(&database_path);
-    remove_database(&imported_path);
 }

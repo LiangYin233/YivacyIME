@@ -1,15 +1,29 @@
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
     default_runtime_config, Action, CandidateSource, ConfigInputMode, ConfigKeyMapping,
     ConfigKeyMappingTrigger, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine,
     EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyRoutingContext, KeyStroke, LearningEvent, LearningSinkAdapter, LearningStore, LearningToken,
-    PhysicalKeyStroke, UserDictionaryLayer,
+    KeyRoutingContext, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
+    LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke, UserDictionaryLayer,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Default)]
+struct SignalRecordingSink(Mutex<Vec<LearningEvent>>);
+
+impl LearningSink for SignalRecordingSink {
+    fn record(&self, event: LearningEvent) -> bool {
+        self.0
+            .lock()
+            .expect("signal sink lock should work")
+            .push(event);
+        true
+    }
+}
 
 #[test]
 fn persisted_user_bigram_ranking_follows_commit_order() {
@@ -27,6 +41,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
             .collect::<String>(),
         source: CandidateSource::Dictionary,
         token_path,
+        selection_signals: Vec::new(),
         permanent: false,
     };
     let token = |code: &str, text: &str| LearningToken {
@@ -88,6 +103,7 @@ fn permanent_dictionary_rows_are_recalled_by_the_engine() {
                 reading: vec!["hao".to_owned()],
             },
         ],
+        selection_signals: Vec::new(),
         permanent: true,
     };
     assert!(store.record(event));
@@ -499,6 +515,38 @@ fn enter_commit_is_selected_by_key_mapping_configuration() {
 }
 
 #[test]
+fn key_routed_enter_default_records_unchanged_selection_signal() {
+    let sink = Arc::new(SignalRecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("尼", ["ni"], 90),
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
+    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mut session = EngineSession::new(engine.new_session().unwrap(), mappings);
+    for character in ['n', 'i'] {
+        session
+            .handle(Action::Key(KeyStroke::text(character)))
+            .expect("input should be accepted");
+    }
+
+    let decision = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            &routing_context(),
+        )
+        .expect("Enter should route");
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "你");
+
+    let events = sink.0.lock().expect("signal sink lock should work");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].selection_signals.len(), 1);
+    assert_eq!(events[0].selection_signals[0].rank, 1);
+    assert!(!events[0].selection_signals[0].changed_default);
+}
+
+#[test]
 fn configured_enter_without_composition_passes_through() {
     let mappings = default_runtime_config().unwrap().key_mappings;
     let mut session = routed_session(mappings);
@@ -650,4 +698,215 @@ fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers
         .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &english)
         .unwrap();
     assert_eq!(right_in_english.disposition, KeyDisposition::PassThrough);
+}
+
+#[test]
+fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay() {
+    let db_path = std::env::temp_dir().join(format!(
+        "yivacy-engine-learning-eval-{}-{}.db",
+        std::process::id(),
+        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("我", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+        DictionaryEntry::from_syllables("号", ["hao"], 100),
+        DictionaryEntry::from_syllables("吃", ["chi"], 1_000),
+        DictionaryEntry::from_syllables("持", ["chi"], 1),
+    ]);
+    let learning = LearningSinkAdapter::new(
+        LearningStore::open(&db_path).expect("learning evaluation store should open"),
+    );
+    let engine = Engine::with_dictionary(dictionary.clone())
+        .with_max_correction_edits(0)
+        .with_learning_sink(learning.clone());
+    let query = |engine: &Engine, code: &str| {
+        let mut session = engine.new_session().expect("session should create");
+        session
+            .handle(Action::InsertText(code.to_owned()))
+            .expect("evaluation input should be accepted");
+        session.snapshot().candidates.clone()
+    };
+    let score = |engine: &Engine, code: &str, text: &str| {
+        query(engine, code)
+            .into_iter()
+            .find(|candidate| candidate.text == text)
+            .expect("evaluation candidate should be present")
+            .score_q16
+    };
+    let baseline = query(&engine, "ni");
+    assert_eq!(baseline.len(), 2);
+    let default_word = baseline[0].text.clone();
+    let active_word = baseline[1].text.clone();
+    let initial_default_score = score(&engine, "ni", &default_word);
+    let initial_active_score = score(&engine, "ni", &active_word);
+    let held_out_scores: Vec<_> = query(&engine, "hao")
+        .iter()
+        .map(|candidate| (candidate.text.clone(), candidate.score_q16))
+        .collect();
+
+    let commit_default = |engine: &Engine, code: &str| {
+        let mut session = engine.new_session().expect("session should create");
+        session
+            .handle(Action::InsertText(code.to_owned()))
+            .expect("training input should be accepted");
+        session
+            .handle(Action::Commit)
+            .expect("default choice should commit")
+            .committed
+            .expect("default choice should produce a commit")
+            .text
+    };
+    assert_eq!(commit_default(&engine, "ni"), default_word);
+    learning.flush().expect("default event should persist");
+    let default_gain = score(&engine, "ni", &default_word) - initial_default_score;
+    assert!(default_gain > 0, "default commit should raise its word");
+
+    let mut active_session = engine.new_session().expect("session should create");
+    active_session
+        .handle(Action::InsertText("ni".to_owned()))
+        .expect("active-selection input should be accepted");
+    let active_candidate_id = active_session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == active_word)
+        .expect("the alternative should remain selectable")
+        .id;
+    assert_eq!(
+        active_session
+            .commit_candidate(active_candidate_id)
+            .expect("active choice should commit")
+            .committed
+            .expect("active choice should produce a commit")
+            .text,
+        active_word
+    );
+    learning
+        .flush()
+        .expect("active-selection event should persist");
+    let active_gain = score(&engine, "ni", &active_word) - initial_active_score;
+    assert!(
+        active_gain > default_gain,
+        "changing the default should have the stronger first observation"
+    );
+    assert_eq!(query(&engine, "ni")[0].text, active_word);
+
+    let chi_baseline = query(&engine, "chi");
+    assert_eq!(chi_baseline[0].text, "吃");
+    let low_frequency_alternative = chi_baseline
+        .iter()
+        .find(|candidate| candidate.text == "持")
+        .expect("low-frequency homophone should be selectable");
+    let low_frequency_initial_score = low_frequency_alternative.score_q16;
+    let mut misselection_session = engine.new_session().expect("session should create");
+    misselection_session
+        .handle(Action::InsertText("chi".to_owned()))
+        .expect("misselection input should be accepted");
+    let low_frequency_alternative_id = misselection_session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "持")
+        .expect("low-frequency homophone should be selectable in the commit session")
+        .id;
+    assert_eq!(
+        misselection_session
+            .commit_candidate(low_frequency_alternative_id)
+            .expect("alternative should commit")
+            .committed
+            .expect("alternative should produce a commit")
+            .text,
+        "持"
+    );
+    learning.flush().expect("misselection should persist");
+    let chi_after_misselection = query(&engine, "chi");
+    assert_eq!(chi_after_misselection[0].text, "吃");
+    assert!(
+        chi_after_misselection
+            .iter()
+            .find(|candidate| candidate.text == "持")
+            .expect("learned homophone should remain available")
+            .score_q16
+            > low_frequency_initial_score
+    );
+    assert_eq!(
+        query(&engine, "hao")
+            .iter()
+            .map(|candidate| (candidate.text.clone(), candidate.score_q16))
+            .collect::<Vec<_>>(),
+        held_out_scores,
+        "one wrong homophone choice should leave the untrained hao holdout unchanged"
+    );
+
+    let after_one_active = score(&engine, "ni", &active_word);
+    assert_eq!(commit_default(&engine, "ni"), active_word);
+    learning.flush().expect("repeat event should persist");
+    let after_two_observations = score(&engine, "ni", &active_word);
+    assert_eq!(commit_default(&engine, "ni"), active_word);
+    learning.flush().expect("second repeat should persist");
+    let after_three_observations = score(&engine, "ni", &active_word);
+    let second_increment = after_two_observations - after_one_active;
+    let third_increment = after_three_observations - after_two_observations;
+    assert!(second_increment > 0 && third_increment > 0);
+    assert!(
+        second_increment > third_increment,
+        "log preference increments should diminish as the same choice repeats"
+    );
+
+    assert_eq!(
+        query(&engine, "hao")
+            .iter()
+            .map(|candidate| (candidate.text.clone(), candidate.score_q16))
+            .collect::<Vec<_>>(),
+        held_out_scores,
+        "the untouched hao holdout should keep its baseline scores"
+    );
+
+    let noise_event = LearningEvent {
+        code: "xi".to_owned(),
+        text: "西".to_owned(),
+        source: CandidateSource::Dictionary,
+        token_path: vec![LearningToken {
+            code: "xi".to_owned(),
+            text: "西".to_owned(),
+            reading: vec!["xi".to_owned()],
+        }],
+        selection_signals: vec![LearningSelectionSignal {
+            rank: 1,
+            changed_default: false,
+        }],
+        permanent: false,
+    };
+    let before_decay_default = score(&engine, "ni", &default_word);
+    for _ in 0..1_440 {
+        assert!(
+            learning.record(noise_event.clone()),
+            "noise event should queue"
+        );
+    }
+    learning.flush().expect("decay events should persist");
+    let decayed_default = score(&engine, "ni", &default_word);
+    assert!(
+        decayed_default < before_decay_default,
+        "later events should decay the older word preference"
+    );
+    let decayed_candidates = query(&engine, "ni");
+
+    drop(engine);
+    drop(learning);
+    let reopened = LearningSinkAdapter::new(
+        LearningStore::open(&db_path).expect("persisted learning store should reopen"),
+    );
+    let restarted_engine = Engine::with_dictionary(dictionary)
+        .with_max_correction_edits(0)
+        .with_learning_sink(reopened.clone());
+    assert_eq!(query(&restarted_engine, "ni"), decayed_candidates);
+
+    drop(restarted_engine);
+    drop(reopened);
+    let _ = std::fs::remove_file(&db_path);
+    let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
 }

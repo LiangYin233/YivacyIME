@@ -132,11 +132,15 @@ impl ITfLangBarItem_Impl for LanguageBarItem_Impl {
         if info.is_null() {
             return Err(E_POINTER.into());
         }
-        let mut value = TF_LANGBARITEMINFO::default();
-        value.clsidService = CLSID_YIVACY_IME;
-        value.guidItem = GUID_LBI_INPUTMODE;
-        value.dwStyle =
-            TF_LBI_TEXT | TF_LBI_TOOLTIP | TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+        let mut value = TF_LANGBARITEMINFO {
+            clsidService: CLSID_YIVACY_IME,
+            guidItem: GUID_LBI_INPUTMODE,
+            dwStyle: TF_LBI_TEXT
+                | TF_LBI_TOOLTIP
+                | TF_LBI_STYLE_BTN_BUTTON
+                | TF_LBI_STYLE_SHOWNINTRAY,
+            ..Default::default()
+        };
         let description: Vec<u16> = "Yivacy 中英文输入模式".encode_utf16().collect();
         for (slot, unit) in value.szDescription.iter_mut().zip(description) {
             *slot = unit;

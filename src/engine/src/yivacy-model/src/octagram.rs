@@ -238,18 +238,10 @@ pub(crate) struct PreparedOctagramWord {
 }
 
 /// Bounded memoization for the repeated Octagram lookups within one correction search.
+#[derive(Default)]
 pub(crate) struct OctagramScoreCache {
     scores: HashMap<OctagramScoreKey, f64>,
     contexts: HashMap<PreparedContextKey, PreparedOctagramContext>,
-}
-
-impl Default for OctagramScoreCache {
-    fn default() -> Self {
-        Self {
-            scores: HashMap::default(),
-            contexts: HashMap::default(),
-        }
-    }
 }
 
 impl OctagramScoreCache {
@@ -595,22 +587,16 @@ impl OctagramModel {
     fn query_node_after_prefix(&self, prefix: &[u8]) -> Option<u32> {
         let mut node = 0u32;
         for &byte in prefix {
-            let Some(unit) = self.unit(node) else {
-                return None;
-            };
+            let unit = self.unit(node)?;
             let next = node ^ darts_offset(unit) ^ u32::from(byte);
-            let Some(next_unit) = self.unit(next) else {
-                return None;
-            };
+            let next_unit = self.unit(next)?;
             if darts_label(next_unit) != u32::from(byte) {
                 return None;
             }
             node = next;
         }
 
-        let Some(unit) = self.unit(node) else {
-            return None;
-        };
+        let unit = self.unit(node)?;
         Some(node ^ darts_offset(unit))
     }
 }

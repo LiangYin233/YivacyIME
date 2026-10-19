@@ -36,7 +36,7 @@ pub(crate) fn timestamp() -> String {
         };
         // GetLocalTime fills the provided SYSTEMTIME structure synchronously.
         unsafe { GetLocalTime(&mut local) };
-        return format_fields(
+        format_fields(
             local.wYear,
             local.wMonth,
             local.wDay,
@@ -44,7 +44,7 @@ pub(crate) fn timestamp() -> String {
             local.wMinute,
             local.wSecond,
             local.wMilliseconds,
-        );
+        )
     }
 
     #[cfg(not(windows))]

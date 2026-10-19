@@ -19,8 +19,8 @@ pub use yivacy_runtime::{CandidateStageTimings, Engine, Session};
 pub use yivacy_types::{
     Action, Candidate, CandidateKind, CandidatePreference, CandidateQuotas, CandidateSource,
     CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, KeyStroke, LearnedWord,
-    LearningEvent, LearningSink, LearningToken, Modifiers, Segment, SegmentKind, Snapshot,
-    SnapshotStatus, YivacyError,
+    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, Modifiers, Segment,
+    SegmentKind, Snapshot, SnapshotStatus, YivacyError,
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore};
 pub use yivacy_user::{

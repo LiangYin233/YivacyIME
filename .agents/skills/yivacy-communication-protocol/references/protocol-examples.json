@@ -870,6 +870,25 @@
       "message": {
         "kind": "ack"
       }
+    },
+    {
+      "label": "user-data-export",
+      "channel": "engine",
+      "direction": "UI -> server",
+      "message": {
+        "kind": "user_data_export",
+        "payload": {
+          "path": "C:\\Users\\example\\yivacy-user-data.json"
+        }
+      }
+    },
+    {
+      "label": "user-data-export-result",
+      "channel": "engine",
+      "direction": "server -> UI",
+      "message": {
+        "kind": "ack"
+      }
     }
   ],
   "tauri_examples": [
@@ -1196,6 +1215,14 @@
         "scope": "all"
       },
       "result": null
+    },
+    {
+      "name": "settings_export_user_data",
+      "direction": "WebView invoke -> Rust",
+      "arguments": {
+        "path": "C:\\Users\\example\\yivacy-user-data.json"
+      },
+      "result": true
     }
   ],
   "runtime_config_examples": [

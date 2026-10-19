@@ -14,8 +14,8 @@ use yivacy_pinyin::{
 };
 use yivacy_types::{
     Action, Candidate, CandidateKind, CandidatePreference, CandidateSource, CommitResult,
-    ErrorCode, HandleResult, LearningEvent, LearningSink, LearningToken, Segment, Snapshot,
-    SnapshotStatus, YivacyError,
+    ErrorCode, HandleResult, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
+    Segment, Snapshot, SnapshotStatus, YivacyError,
 };
 
 use yivacy_rules::{runtime::LongWordFilter, ENGINE_RULES};
@@ -256,6 +256,7 @@ struct PartialSelection {
     source: CandidateSource,
     candidate_id: u32,
     token_path: Vec<LearningToken>,
+    selection_signal: LearningSelectionSignal,
     is_correction: bool,
 }
 
@@ -434,6 +435,10 @@ impl Session {
         let mut selected_text = self.selected_text.clone();
         let mut selected_code = self.selected_code.clone();
         let mut selection_history = self.selection_history.clone();
+        let mut learning_selection_signals: Vec<_> = selection_history
+            .iter()
+            .map(|selection| selection.selection_signal)
+            .collect();
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let mut committed_is_correction = false;
@@ -482,14 +487,17 @@ impl Session {
                 // Candidate ordering puts sentence rows before partial word and
                 // character rows. Enter picks the first non-correction result
                 // that covers all remaining input, including a single character.
-                let selected = self.snapshot.candidates.iter().find(|candidate| {
-                    usize::from(candidate.consumed_code_len) == draft_input.len()
-                        && !has_annotation(
-                            candidate.annotation.as_deref(),
-                            ENGINE_RULES.runtime.correction_annotation,
-                        )
-                });
+                let selected =
+                    default_commit_candidate(&self.snapshot.candidates, draft_input.len());
                 if let Some(selected) = selected {
+                    learning_selection_signals.push(
+                        candidate_selection_signal(
+                            &self.snapshot.candidates,
+                            selected.id,
+                            draft_input.len(),
+                        )
+                        .expect("default candidate is in the current candidate list"),
+                    );
                     committed_is_correction = has_annotation(
                         selected.annotation.as_deref(),
                         ENGINE_RULES.runtime.correction_annotation,
@@ -668,6 +676,7 @@ impl Session {
                 commit,
                 learning_token_path,
             );
+            event.selection_signals = learning_selection_signals;
             event.permanent = permanent_learning && !committed_is_correction;
             let _ = sink.record(event);
         }
@@ -861,6 +870,13 @@ impl Session {
             analysis,
             direct_texts: &direct_texts,
             canonical_code: &canonical_code,
+            raw_code: code,
+            legacy_code: legacy_code.as_deref(),
+            user_context: user_context_for_ranking,
+            legacy_learning_sink: user_context_snapshot
+                .is_none()
+                .then_some(self.learning_sink.as_deref())
+                .flatten(),
             quotas,
             multi_syllable_query,
             flattened_code_len,
@@ -1065,7 +1081,14 @@ impl Session {
             if analysis.candidate_match_kind(&self.dictionary, candidate, None)
                 == yivacy_model::CandidateMatchKind::PrefixCompletion
             {
-                cap_completion_score(candidate, flattened_code_len, best_complete_score);
+                let has_learning_preference =
+                    candidate_has_learning_preference(candidate, None, &ranking_context);
+                cap_completion_score(
+                    candidate,
+                    flattened_code_len,
+                    best_complete_score,
+                    has_learning_preference,
+                );
             }
         }
         if multi_syllable_query {
@@ -1119,9 +1142,23 @@ impl Session {
                 (!has_exact_character
                     && candidate.code == canonical_code
                     && !has_annotation(candidate.annotation.as_deref(), "abbrev"))
-                    || has_annotation(candidate.annotation.as_deref(), "user")
+                    || candidate_has_learning_preference(
+                        candidate,
+                        decoded_paths
+                            .get(&candidate_path_key(candidate))
+                            .map(Vec::as_slice),
+                        &ranking_context,
+                    )
             });
-            sentences.retain(|candidate| has_annotation(candidate.annotation.as_deref(), "user"));
+            sentences.retain(|candidate| {
+                candidate_has_learning_preference(
+                    candidate,
+                    decoded_paths
+                        .get(&candidate_path_key(candidate))
+                        .map(Vec::as_slice),
+                    &ranking_context,
+                )
+            });
         }
         let mut corrections = if single_final_query {
             Vec::new()
@@ -1314,7 +1351,6 @@ impl Session {
         }
         if bonus > 0 {
             candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-            candidate.annotation = append_annotation(candidate.annotation.as_deref(), "user");
         }
     }
 
@@ -1332,6 +1368,9 @@ impl Session {
             .find(|candidate| candidate.id == candidate_id)
             .cloned()
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let selection_signal =
+            candidate_selection_signal(&self.snapshot.candidates, candidate.id, self.input.len())
+                .expect("selected candidate is in the current candidate list");
         let candidate_token_path = self
             .candidate_paths
             .get(&candidate.id)
@@ -1367,6 +1406,12 @@ impl Session {
             .flat_map(|selection| selection.token_path.clone())
             .collect();
         learning_token_path.extend(candidate_token_path.clone());
+        let mut learning_selection_signals: Vec<_> = self
+            .selection_history
+            .iter()
+            .map(|selection| selection.selection_signal)
+            .collect();
+        learning_selection_signals.push(selection_signal);
         let mut next_candidate_id = self.next_candidate_id;
         let mut analysis_update = None;
         let (
@@ -1409,6 +1454,7 @@ impl Session {
                 source: candidate.source,
                 candidate_id: candidate.id,
                 token_path: candidate_token_path.clone(),
+                selection_signal,
                 is_correction: has_annotation(
                     candidate.annotation.as_deref(),
                     ENGINE_RULES.runtime.correction_annotation,
@@ -1468,6 +1514,7 @@ impl Session {
                         commit,
                         learning_token_path,
                     );
+                    event.selection_signals = learning_selection_signals;
                     event.permanent = permanent_learning;
                     let _ = sink.record(event);
                 }
@@ -1493,6 +1540,10 @@ struct CandidateRankingContext<'a> {
     analysis: &'a yivacy_model::SegmentationAnalysis,
     direct_texts: &'a BTreeSet<String>,
     canonical_code: &'a str,
+    raw_code: &'a str,
+    legacy_code: Option<&'a str>,
+    user_context: Option<&'a dyn yivacy_types::ContextScoreSnapshot>,
+    legacy_learning_sink: Option<&'a dyn LearningSink>,
     quotas: yivacy_types::CandidateQuotas,
     multi_syllable_query: bool,
     flattened_code_len: usize,
@@ -1534,10 +1585,16 @@ fn merge_decoded_beam_results(
                 Some(&decoded.token_path),
             ) == yivacy_model::CandidateMatchKind::PrefixCompletion
             {
+                let has_learning_preference = candidate_has_learning_preference(
+                    &decoded_candidate,
+                    Some(&decoded.token_path),
+                    context,
+                );
                 cap_completion_score(
                     &mut decoded_candidate,
                     context.flattened_code_len,
                     context.best_complete_score,
+                    has_learning_preference,
                 );
             }
             if let Some(target) = exact_words
@@ -1637,10 +1694,13 @@ fn assemble_quota_candidates(
             .candidate_match_kind(context.dictionary, candidate, token_path)
             == yivacy_model::CandidateMatchKind::PrefixCompletion
         {
+            let has_learning_preference =
+                candidate_has_learning_preference(candidate, token_path, context);
             cap_completion_score(
                 candidate,
                 context.flattened_code_len,
                 context.best_complete_score,
+                has_learning_preference,
             );
         }
     }
@@ -1919,18 +1979,100 @@ fn has_annotation(annotation: Option<&str>, label: &str) -> bool {
     annotation.is_some_and(|annotation| annotation.split(" · ").any(|item| item == label))
 }
 
+fn default_commit_candidate(candidates: &[Candidate], input_code_len: usize) -> Option<&Candidate> {
+    candidates.iter().find(|candidate| {
+        usize::from(candidate.consumed_code_len) == input_code_len
+            && !has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            )
+    })
+}
+
+fn candidate_selection_signal(
+    candidates: &[Candidate],
+    candidate_id: u32,
+    input_code_len: usize,
+) -> Option<LearningSelectionSignal> {
+    let rank = candidates
+        .iter()
+        .position(|candidate| candidate.id == candidate_id)?
+        .saturating_add(1);
+    let default_candidate_id = default_commit_candidate(candidates, input_code_len)
+        .or_else(|| {
+            candidates.iter().find(|candidate| {
+                !has_annotation(
+                    candidate.annotation.as_deref(),
+                    ENGINE_RULES.runtime.correction_annotation,
+                )
+            })
+        })
+        .map(|candidate| candidate.id);
+    Some(LearningSelectionSignal {
+        rank: u16::try_from(rank).unwrap_or(u16::MAX),
+        changed_default: default_candidate_id != Some(candidate_id),
+    })
+}
+
 fn cap_completion_score(
     candidate: &mut Candidate,
     typed_letters: usize,
     complete_score: Option<i32>,
+    has_learning_preference: bool,
 ) {
-    if candidate.code.chars().count() > typed_letters
-        && !has_annotation(candidate.annotation.as_deref(), "user")
-    {
+    if candidate.code.chars().count() > typed_letters && !has_learning_preference {
         if let Some(score) = complete_score {
             candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
         }
     }
+}
+
+fn candidate_has_learning_preference(
+    candidate: &Candidate,
+    token_path: Option<&[LearningToken]>,
+    context: &CandidateRankingContext<'_>,
+) -> bool {
+    if let Some(model) = context.user_context {
+        if model.phrase_bonus_q16(&candidate.code, &candidate.text) > 0
+            || model.word_preference_q16(&candidate.text) > 0
+            || model.is_permanent_phrase(&candidate.code, &candidate.text)
+        {
+            return true;
+        }
+        return token_path.is_some_and(|tokens| {
+            tokens.iter().any(|token| {
+                model.word_preference_q16(&token.text) > 0
+                    || model.phrase_bonus_q16(&token.code, &token.text) > 0
+                    || model.is_permanent_phrase(&token.code, &token.text)
+            })
+        });
+    }
+
+    let Some(sink) = context.legacy_learning_sink else {
+        return false;
+    };
+    let candidate_codes = [
+        Some(candidate.code.as_str()),
+        Some(context.raw_code),
+        Some(context.canonical_code),
+        context.legacy_code,
+    ];
+    if candidate_codes
+        .into_iter()
+        .flatten()
+        .any(|code| sink.rank_bonus_q16(code, &candidate.text) > 0)
+    {
+        return true;
+    }
+    token_path.is_some_and(|tokens| {
+        tokens.iter().any(|token| {
+            sink.rank_bonus_q16(&token.code, &token.text) > 0
+                || candidate_codes
+                    .into_iter()
+                    .flatten()
+                    .any(|code| sink.rank_bonus_q16(code, &token.text) > 0)
+        })
+    })
 }
 
 fn is_short_word_combination(candidate: &Candidate, token_path: &[LearningToken]) -> bool {

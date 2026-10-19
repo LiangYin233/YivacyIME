@@ -48,7 +48,7 @@ impl LearningSink for RankBonusSink {
     }
 
     fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
-        let matches_text = self.texts.iter().any(|expected| *expected == text);
+        let matches_text = self.texts.contains(&text);
         if matches_text && self.code.is_none_or(|expected| expected == code) {
             self.bonus_q16
         } else {
@@ -622,6 +622,237 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
 }
 
 #[test]
+fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_span() {
+    let candidates = vec![
+        Candidate {
+            id: 7,
+            text: "部首".to_owned(),
+            kind: CandidateKind::Word,
+            consumed_code_len: 2,
+            code: "ni".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 10,
+            annotation: None,
+        },
+        Candidate {
+            id: 8,
+            text: "纠错项".to_owned(),
+            kind: CandidateKind::Word,
+            consumed_code_len: 4,
+            code: "nhao".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 9,
+            annotation: Some("纠错".to_owned()),
+        },
+        Candidate {
+            id: 9,
+            text: "另一个部分".to_owned(),
+            kind: CandidateKind::Word,
+            consumed_code_len: 3,
+            code: "nih".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 8,
+            annotation: None,
+        },
+    ];
+
+    let default = super::candidate_selection_signal(&candidates, 7, 4)
+        .expect("first non-correction should be selectable by default");
+    let alternate = super::candidate_selection_signal(&candidates, 9, 4)
+        .expect("alternate should be selectable");
+    assert_eq!(default.rank, 1);
+    assert!(!default.changed_default);
+    assert_eq!(alternate.rank, 3);
+    assert!(alternate.changed_default);
+}
+
+#[test]
+fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("尼", ["ni"], 90),
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
+
+    let mut explicit = engine.new_session().expect("session should create");
+    type_code(&mut explicit, "ni");
+    let candidates = &explicit.snapshot().candidates;
+    let default_id = super::default_commit_candidate(candidates, 2)
+        .expect("Enter default should exist")
+        .id;
+    let alternate = candidates
+        .iter()
+        .find(|candidate| candidate.id != default_id && candidate.consumed_code_len == 2)
+        .expect("a second full-span candidate should be available");
+    let alternate_id = alternate.id;
+    let alternate_rank = candidates
+        .iter()
+        .position(|candidate| candidate.id == alternate_id)
+        .expect("alternate should be in the list")
+        + 1;
+    explicit
+        .commit_candidate(alternate_id)
+        .expect("explicit alternate should commit");
+
+    let mut explicit_default = engine.new_session().expect("session should create");
+    type_code(&mut explicit_default, "ni");
+    let explicit_default_id =
+        super::default_commit_candidate(&explicit_default.snapshot().candidates, 2)
+            .expect("Enter default should exist")
+            .id;
+    explicit_default
+        .commit_candidate(explicit_default_id)
+        .expect("explicit default should commit");
+
+    let mut default = engine.new_session().expect("session should create");
+    type_code(&mut default, "ni");
+    let default_candidates = &default.snapshot().candidates;
+    let default_rank = default_candidates
+        .iter()
+        .position(|candidate| {
+            super::default_commit_candidate(default_candidates, 2)
+                .is_some_and(|selected| selected.id == candidate.id)
+        })
+        .expect("Enter default should be in the list")
+        + 1;
+    default
+        .handle(Action::Commit)
+        .expect("Enter should commit the default candidate");
+
+    let events = sink.0.lock().expect("sink lock should work");
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].selection_signals.len(), 1);
+    assert_eq!(
+        usize::from(events[0].selection_signals[0].rank),
+        alternate_rank
+    );
+    assert!(events[0].selection_signals[0].changed_default);
+    assert_eq!(events[1].selection_signals.len(), 1);
+    assert_eq!(
+        usize::from(events[1].selection_signals[0].rank),
+        default_rank
+    );
+    assert!(!events[1].selection_signals[0].changed_default);
+    assert_eq!(events[2].selection_signals.len(), 1);
+    assert_eq!(
+        usize::from(events[2].selection_signals[0].rank),
+        default_rank
+    );
+    assert!(!events[2].selection_signals[0].changed_default);
+}
+
+#[test]
+fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("中", ["zhong"], 100),
+        DictionaryEntry::from_syllables("是", ["shi"], 100),
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
+
+    let mut composed = engine.new_session().expect("session should create");
+    type_code(&mut composed, "zhongshi");
+    let prefix = composed
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.text == "中"
+                && candidate.consumed_code_len == 5
+                && candidate.annotation.as_deref() != Some("纠错")
+        })
+        .expect("first word should be selectable")
+        .id;
+    let prefix_rank = composed
+        .snapshot()
+        .candidates
+        .iter()
+        .position(|candidate| candidate.id == prefix)
+        .expect("prefix should be in the list")
+        + 1;
+    let initial_default_id = super::default_commit_candidate(&composed.snapshot().candidates, 8)
+        .expect("full-span default should be available")
+        .id;
+    let prefix_changed_default = prefix != initial_default_id;
+    composed
+        .commit_candidate(prefix)
+        .expect("first word should remain partial");
+    let suffix_candidates = &composed.snapshot().candidates;
+    let suffix_default_rank = suffix_candidates
+        .iter()
+        .position(|candidate| {
+            super::default_commit_candidate(suffix_candidates, 3)
+                .is_some_and(|selected| selected.id == candidate.id)
+        })
+        .expect("suffix default should be in the list")
+        + 1;
+    composed
+        .handle(Action::Commit)
+        .expect("Enter should commit the suffix");
+
+    let mut undone = engine.new_session().expect("session should create");
+    type_code(&mut undone, "zhongshi");
+    let prefix = undone
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| {
+            candidate.text == "中"
+                && candidate.consumed_code_len == 5
+                && candidate.annotation.as_deref() != Some("纠错")
+        })
+        .expect("first word should be selectable")
+        .id;
+    undone
+        .commit_candidate(prefix)
+        .expect("first word should remain partial");
+    undone
+        .handle(Action::MoveCursor { delta: -3 })
+        .expect("cursor should move to the suffix start");
+    undone
+        .handle(Action::Backspace)
+        .expect("backspace should undo the partial choice");
+    assert_eq!(undone.snapshot().preedit, "zhongshi");
+    let restored_candidates = &undone.snapshot().candidates;
+    let restored_default_rank = restored_candidates
+        .iter()
+        .position(|candidate| {
+            super::default_commit_candidate(restored_candidates, 8)
+                .is_some_and(|selected| selected.id == candidate.id)
+        })
+        .expect("restored default should be in the list")
+        + 1;
+    undone
+        .handle(Action::Commit)
+        .expect("Enter should commit the restored input");
+
+    let events = sink.0.lock().expect("sink lock should work");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].text, "中是");
+    assert_eq!(events[0].selection_signals.len(), 2);
+    assert_eq!(
+        usize::from(events[0].selection_signals[0].rank),
+        prefix_rank
+    );
+    assert_eq!(
+        events[0].selection_signals[0].changed_default,
+        prefix_changed_default
+    );
+    assert_eq!(
+        usize::from(events[0].selection_signals[1].rank),
+        suffix_default_rank
+    );
+    assert!(!events[0].selection_signals[1].changed_default);
+    assert_eq!(events[1].selection_signals.len(), 1);
+    assert_eq!(
+        usize::from(events[1].selection_signals[0].rank),
+        restored_default_rank
+    );
+    assert!(!events[1].selection_signals[0].changed_default);
+}
+
+#[test]
 fn correction_after_a_partial_selection_does_not_enter_either_learning_layer() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([
@@ -825,7 +1056,7 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
             assert_eq!(candidate.text, target, "{input}");
             assert_eq!(candidate.kind, kind);
             assert_eq!(usize::from(candidate.consumed_code_len), code.len());
-            assert!(has_annotation(candidate.annotation.as_deref(), "user"));
+            assert!(!has_annotation(candidate.annotation.as_deref(), "user"));
             let discount = if code == "nihao" {
                 2 * ENGINE_RULES.runtime.multi_syllable_length_discount_q16
             } else {
@@ -1655,10 +1886,7 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
         .iter()
         .find(|candidate| candidate.text == "第二")
         .expect("the learned phrase should remain selectable");
-    assert!(learned
-        .annotation
-        .as_deref()
-        .is_some_and(|annotation| annotation.split(" · ").any(|label| label == "user")));
+    assert!(!has_annotation(learned.annotation.as_deref(), "user"));
 }
 
 #[test]
@@ -1789,10 +2017,7 @@ fn canonical_spellings_keep_learning_from_legacy_aliases() {
         .iter()
         .find(|candidate| candidate.text == "略")
         .expect("the canonical spelling should find the dictionary entry");
-    assert!(candidate
-        .annotation
-        .as_deref()
-        .is_some_and(|annotation| annotation.split(" · ").any(|label| label == "user")));
+    assert!(!has_annotation(candidate.annotation.as_deref(), "user"));
 }
 
 #[test]

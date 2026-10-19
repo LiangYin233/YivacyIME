@@ -23,7 +23,7 @@ use yivacy_engine::{
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
-    StatusResponse, UserDictionaryEntry, UserDictionaryPageResponse,
+    StatusResponse, UserDataExportRequest, UserDictionaryEntry, UserDictionaryPageResponse,
 };
 
 use super::host::{ConnectionId, EngineHost};
@@ -209,6 +209,7 @@ impl Backend {
                     None => failure(error_code::INTERNAL),
                 }
             }
+            EngineRequest::UserDataExport(export) => self.export_user_data(export),
             other => self
                 .host
                 .handle_with_refresh_cancellation(connection, other, cancellation),
@@ -253,6 +254,20 @@ impl Backend {
             }),
             Some(Err(error)) => failure(error.code().as_u32()),
             None => failure(error_code::INTERNAL),
+        }
+    }
+
+    fn export_user_data(&self, request: UserDataExportRequest) -> EngineResponse {
+        let Some(learning) = self.learning.as_ref() else {
+            return failure(error_code::INTERNAL);
+        };
+        let bytes = match learning.export_json() {
+            Ok(bytes) => bytes,
+            Err(error) => return failure(error.code().as_u32()),
+        };
+        match std::fs::write(request.path, bytes) {
+            Ok(()) => EngineResponse::Ack,
+            Err(_) => failure(error_code::INTERNAL),
         }
     }
 

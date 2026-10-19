@@ -9,6 +9,10 @@ use yivacy_pinyin::{
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
+type PinyinGraphPending = BinaryHeap<Reverse<(Reverse<i32>, i32, u8, usize, usize)>>;
+type DictionaryReadingRows = BTreeMap<(Vec<String>, String), (i32, bool)>;
+type GroupedDictionaryRows = BTreeMap<String, DictionaryReadingRows>;
+
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
@@ -299,7 +303,7 @@ struct CompactPinyinMatch {
 
 #[derive(Default)]
 struct PinyinGraphSearchScratch {
-    pending: BinaryHeap<Reverse<(Reverse<i32>, i32, u8, usize, usize)>>,
+    pending: PinyinGraphPending,
     best_seen: HashMap<(usize, usize), (i32, u8)>,
     matches: HashMap<(usize, usize, bool), (i32, u8)>,
     graph_edge_offsets: Vec<usize>,
@@ -430,8 +434,7 @@ impl CodePrefixMatches<'_> {
 impl MemoryDictionary {
     /// Builds a memory dictionary and merges duplicate `(pronunciation, text)` rows by maximum weight.
     pub fn new(entries: impl IntoIterator<Item = DictionaryEntry>) -> Self {
-        let mut grouped: BTreeMap<String, BTreeMap<(Vec<String>, String), (i32, bool)>> =
-            BTreeMap::new();
+        let mut grouped = GroupedDictionaryRows::new();
         for mut entry in entries {
             if entry.text.is_empty() {
                 continue;
@@ -1512,7 +1515,7 @@ fn retain_graph_match(
 }
 
 fn schedule_graph_state(
-    pending: &mut BinaryHeap<Reverse<(Reverse<i32>, i32, u8, usize, usize)>>,
+    pending: &mut PinyinGraphPending,
     best_seen: &mut HashMap<(usize, usize), (i32, u8)>,
     scheduled_states: &mut usize,
     state: (usize, usize),

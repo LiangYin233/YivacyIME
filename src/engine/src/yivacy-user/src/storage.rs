@@ -2,15 +2,7 @@ use super::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
-    let mut export: UserDataExport =
-        serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-    if (export.format_version, export.schema_version)
-        == (LEGACY_USER_DATA_FORMAT_VERSION, LEGACY_SCHEMA_VERSION)
-    {
-        export.format_version = USER_DATA_FORMAT_VERSION;
-        export.schema_version = SCHEMA_VERSION;
-    }
-    Ok(export)
+    serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
 }
 
 pub(super) fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
@@ -24,41 +16,7 @@ pub(super) fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
     connection
         .busy_timeout(Duration::from_millis(100))
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    connection
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
-        )
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    let version = connection
-        .query_row(
-            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
-            [],
-            |row| row.get::<_, i32>(0),
-        )
-        .optional()
-        .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-    match version {
-        None => {
-            create_user_tables(&connection)?;
-            connection
-                .execute(
-                    "INSERT INTO schema_meta(key, value) VALUES ('schema_version', ?1)",
-                    params![SCHEMA_VERSION],
-                )
-                .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        }
-        Some(SCHEMA_VERSION) => create_user_tables(&connection)?,
-        Some(LEGACY_SCHEMA_VERSION) => {
-            create_user_tables(&connection)?;
-            connection
-                .execute(
-                    "UPDATE schema_meta SET value = ?1 WHERE key = 'schema_version'",
-                    params![SCHEMA_VERSION],
-                )
-                .map_err(|_| YivacyError::new(ErrorCode::Io))?;
-        }
-        Some(_) => return Err(YivacyError::new(ErrorCode::UnsupportedPack)),
-    }
+    create_user_tables(&connection)?;
     connection
         .pragma_update(None, "journal_mode", "WAL")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -70,6 +28,7 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS user_entry (\
                code TEXT NOT NULL, text TEXT NOT NULL, frequency INTEGER NOT NULL,\
+               effective_frequency REAL NOT NULL DEFAULT 0.0,\
                last_sequence INTEGER NOT NULL, source INTEGER NOT NULL,\
                reading_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY(code, text)\
              );\
@@ -78,11 +37,13 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
                PRIMARY KEY(code, text)\
              );\
              CREATE TABLE IF NOT EXISTS user_context_unigram (\
-               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL\
+               word TEXT PRIMARY KEY, frequency INTEGER NOT NULL,\
+               effective_frequency REAL NOT NULL DEFAULT 0.0, last_sequence INTEGER NOT NULL\
              );\
              CREATE TABLE IF NOT EXISTS user_context_bigram (\
                previous_word TEXT NOT NULL, next_word TEXT NOT NULL,\
-               frequency INTEGER NOT NULL, last_sequence INTEGER NOT NULL,\
+               frequency INTEGER NOT NULL, effective_frequency REAL NOT NULL DEFAULT 0.0,\
+               last_sequence INTEGER NOT NULL,\
                PRIMARY KEY(previous_word, next_word)\
              );\
              CREATE TABLE IF NOT EXISTS learning_state (\
@@ -97,8 +58,6 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
 pub(super) fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
     let connection = open_connection(path)?;
     Ok(overlay_from_export(&UserDataExport {
-        format_version: USER_DATA_FORMAT_VERSION,
-        schema_version: SCHEMA_VERSION,
         event_sequence: read_event_sequence(&connection)?,
         entries: read_entries(&connection)?,
         context_unigrams: read_context_unigrams(&connection)?,
@@ -109,10 +68,10 @@ pub(super) fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
     let mut statement = connection
         .prepare(
-            "SELECT layer, code, text, frequency, last_sequence, source, reading_json FROM ( \
-               SELECT 0 AS layer, code, text, frequency, last_sequence, source, reading_json FROM user_entry \
+            "SELECT layer, code, text, frequency, effective_frequency, last_sequence, source, reading_json FROM ( \
+               SELECT 0 AS layer, code, text, frequency, effective_frequency, last_sequence, source, reading_json FROM user_entry \
                UNION ALL \
-               SELECT 1 AS layer, code, text, NULL, NULL, NULL, reading_json FROM user_permanent_entry \
+               SELECT 1 AS layer, code, text, NULL, 0.0, NULL, NULL, reading_json FROM user_permanent_entry \
              ) ORDER BY layer, code, text",
         )
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -123,13 +82,13 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 1 => UserDictionaryLayer::Permanent,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };
-            let source = match row.get::<_, Option<i64>>(5)? {
+            let source = match row.get::<_, Option<i64>>(6)? {
                 Some(1) => Some(CandidateSource::Dictionary),
                 Some(2) => Some(CandidateSource::Fallback),
                 Some(_) => return Err(rusqlite::Error::InvalidQuery),
                 None => None,
             };
-            let reading_json = row.get::<_, String>(6)?;
+            let reading_json = row.get::<_, String>(7)?;
             let reading =
                 serde_json::from_str(&reading_json).map_err(|_| rusqlite::Error::InvalidQuery)?;
             Ok(UserDataEntry {
@@ -138,7 +97,8 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
                 text: row.get(2)?,
                 reading,
                 frequency: row.get(3)?,
-                last_sequence: row.get(4)?,
+                effective_frequency: row.get::<_, f64>(4)?,
+                last_sequence: row.get(5)?,
                 source,
             })
         })
@@ -149,14 +109,15 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
 
 fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT word, frequency, last_sequence FROM user_context_unigram ORDER BY word")
+        .prepare("SELECT word, frequency, effective_frequency, last_sequence FROM user_context_unigram ORDER BY word")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
             Ok(UserContextUnigram {
                 word: row.get(0)?,
                 frequency: row.get(1)?,
-                last_sequence: row.get(2)?,
+                effective_frequency: row.get::<_, f64>(2)?,
+                last_sequence: row.get(3)?,
             })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -166,7 +127,7 @@ fn read_context_unigrams(connection: &Connection) -> Result<Vec<UserContextUnigr
 
 fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram>, YivacyError> {
     let mut statement = connection
-        .prepare("SELECT previous_word, next_word, frequency, last_sequence FROM user_context_bigram ORDER BY previous_word, next_word")
+        .prepare("SELECT previous_word, next_word, frequency, effective_frequency, last_sequence FROM user_context_bigram ORDER BY previous_word, next_word")
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let rows = statement
         .query_map([], |row| {
@@ -174,7 +135,8 @@ fn read_context_bigrams(connection: &Connection) -> Result<Vec<UserContextBigram
                 previous_word: row.get(0)?,
                 next_word: row.get(1)?,
                 frequency: row.get(2)?,
-                last_sequence: row.get(3)?,
+                effective_frequency: row.get::<_, f64>(3)?,
+                last_sequence: row.get(4)?,
             })
         })
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
@@ -204,6 +166,7 @@ pub(super) fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
                     (entry.code.clone(), entry.text.clone()),
                     OverlayEntry {
                         frequency: entry.frequency.unwrap().clamp(0, DEFAULT_COUNT_LIMIT),
+                        effective_frequency: entry.effective_frequency,
                         last_sequence: entry.last_sequence.unwrap(),
                         source: entry.source.unwrap(),
                         reading: entry.reading.clone(),
@@ -225,6 +188,7 @@ pub(super) fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
             entry.word.clone(),
             ContextCount {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
+                effective_frequency: entry.effective_frequency,
                 last_sequence: entry.last_sequence,
             },
         );
@@ -234,6 +198,7 @@ pub(super) fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
             (entry.previous_word.clone(), entry.next_word.clone()),
             ContextCount {
                 frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
+                effective_frequency: entry.effective_frequency,
                 last_sequence: entry.last_sequence,
             },
         );
@@ -267,11 +232,12 @@ pub(super) fn replace_data(
             UserDictionaryLayer::Frequency => {
                 transaction
                     .execute(
-                        "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                         params![
                             entry.code,
                             entry.text,
                             entry.frequency.unwrap(),
+                            entry.effective_frequency,
                             entry.last_sequence.unwrap(),
                             source_value(entry.source.unwrap()),
                             reading_json,
@@ -292,19 +258,20 @@ pub(super) fn replace_data(
     for entry in &export.context_unigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_unigram(word, frequency, last_sequence) VALUES (?1, ?2, ?3)",
-                params![entry.word, entry.frequency, entry.last_sequence],
+                "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4)",
+                params![entry.word, entry.frequency, entry.effective_frequency, entry.last_sequence],
             )
             .map_err(map_io)?;
     }
     for entry in &export.context_bigrams {
         transaction
             .execute(
-                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_sequence) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     entry.previous_word,
                     entry.next_word,
                     entry.frequency,
+                    entry.effective_frequency,
                     entry.last_sequence,
                 ],
             )
@@ -459,22 +426,46 @@ pub(super) fn write_event(
     let code = learning_phrase_code(&event.code, &reading);
     let reading_json =
         serde_json::to_string(&reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+    let previous = transaction
+        .query_row(
+            "SELECT frequency, effective_frequency, last_sequence FROM user_entry WHERE code = ?1 AND text = ?2",
+            params![code, event.text],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?)),
+        )
+        .optional()
+        .map_err(map_io)?;
+    let observation_weight = event_observation_weight(event);
+    let (frequency, effective_frequency) = previous.map_or(
+        (1, observation_weight),
+        |(frequency, effective, last_sequence)| {
+            (
+                frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
+                updated_effective_count(
+                    effective,
+                    last_sequence,
+                    event_sequence,
+                    observation_weight,
+                ),
+            )
+        },
+    );
     transaction
         .execute(
-            "INSERT INTO user_entry(code, text, frequency, last_sequence, source, reading_json) \
-             VALUES (?1, ?2, 1, ?3, ?4, ?5) \
+            "INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
              ON CONFLICT(code, text) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?6), \
+               frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, \
                last_sequence = excluded.last_sequence, source = excluded.source, \
                reading_json = CASE WHEN excluded.reading_json != '[]' \
                                    THEN excluded.reading_json ELSE user_entry.reading_json END",
             params![
                 code,
                 event.text,
+                frequency,
+                effective_frequency,
                 event_sequence,
                 source,
                 reading_json,
-                DEFAULT_COUNT_LIMIT,
             ],
         )
         .map_err(map_io)?;
@@ -488,10 +479,21 @@ pub(super) fn write_event(
             .map_err(map_io)?;
     }
     for token in &tokens {
-        write_context_unigram(&transaction, &token.text, event_sequence)?;
+        write_context_unigram(
+            &transaction,
+            &token.text,
+            event_sequence,
+            observation_weight,
+        )?;
     }
     for pair in tokens.windows(2) {
-        write_context_bigram(&transaction, &pair[0].text, &pair[1].text, event_sequence)?;
+        write_context_bigram(
+            &transaction,
+            &pair[0].text,
+            &pair[1].text,
+            event_sequence,
+            observation_weight,
+        )?;
     }
     transaction
         .execute(
@@ -506,6 +508,7 @@ fn write_context_unigram(
     transaction: &Transaction<'_>,
     word: &str,
     event_sequence: i64,
+    observation_weight: f64,
 ) -> Result<(), YivacyError> {
     let exists = transaction
         .query_row(
@@ -526,13 +529,28 @@ fn write_context_unigram(
             return Ok(());
         }
     }
+    let previous = transaction
+        .query_row(
+            "SELECT frequency, effective_frequency, last_sequence FROM user_context_unigram WHERE word = ?1",
+            params![word],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?)),
+        )
+        .optional()
+        .map_err(map_io)?;
+    let (frequency, effective) =
+        previous.map_or((1, observation_weight), |(frequency, effective, last)| {
+            (
+                frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
+                updated_effective_count(effective, last, event_sequence, observation_weight),
+            )
+        });
     transaction
         .execute(
-            "INSERT INTO user_context_unigram(word, frequency, last_sequence) \
-             VALUES (?1, 1, ?2) \
+            "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
+             VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?3), last_sequence = excluded.last_sequence",
-            params![word, event_sequence, DEFAULT_COUNT_LIMIT],
+               frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, last_sequence = excluded.last_sequence",
+            params![word, frequency, effective, event_sequence],
         )
         .map(|_| ())
         .map_err(map_io)
@@ -543,6 +561,7 @@ fn write_context_bigram(
     previous_word: &str,
     next_word: &str,
     event_sequence: i64,
+    observation_weight: f64,
 ) -> Result<(), YivacyError> {
     let exists = transaction
         .query_row(
@@ -563,17 +582,33 @@ fn write_context_bigram(
             return Ok(());
         }
     }
+    let previous = transaction
+        .query_row(
+            "SELECT frequency, effective_frequency, last_sequence FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
+            params![previous_word, next_word],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?)),
+        )
+        .optional()
+        .map_err(map_io)?;
+    let (frequency, effective) =
+        previous.map_or((1, observation_weight), |(frequency, effective, last)| {
+            (
+                frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
+                updated_effective_count(effective, last, event_sequence, observation_weight),
+            )
+        });
     transaction
         .execute(
-            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, last_sequence) \
-             VALUES (?1, ?2, 1, ?3) \
+            "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT(previous_word, next_word) DO UPDATE SET \
-               frequency = MIN(frequency + 1, ?4), last_sequence = excluded.last_sequence",
+               frequency = excluded.frequency, effective_frequency = excluded.effective_frequency, last_sequence = excluded.last_sequence",
             params![
                 previous_word,
                 next_word,
+                frequency,
+                effective,
                 event_sequence,
-                DEFAULT_COUNT_LIMIT,
             ],
         )
         .map(|_| ())

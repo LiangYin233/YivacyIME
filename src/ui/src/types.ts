@@ -95,7 +95,15 @@ export type EngineRuntimeStatus = {
   learning_pending: number;
 };
 
+export type CandidateUiConfig = {
+  theme: "green" | "blue" | "dark";
+  enter_ms: number;
+  exit_ms: number;
+  highlight_ms: number;
+};
+
 export type SettingsState = {
+  candidate_ui: CandidateUiConfig;
   learning_enabled: boolean;
   default_dictionary_enabled: boolean;
   max_correction_edits: number;
@@ -111,4 +119,4 @@ export type SettingsState = {
   key_mapping_json: string;
 };
 
-export type SettingsSection = "overview" | "dictionaries" | "octagram" | "user" | "system";
+export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system";

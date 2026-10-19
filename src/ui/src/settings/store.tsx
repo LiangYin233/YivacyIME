@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
+import { DEFAULT_CANDIDATE_UI } from "../candidate/appearance";
 import { hasTauri, invokeSettings } from "../ipc";
 import type {
   EngineRuntimeStatus,
@@ -16,6 +17,7 @@ const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
   : __YIVACY_PREVIEW_DATA_DIR__;
 
 const defaultSettings: SettingsState = {
+  candidate_ui: DEFAULT_CANDIDATE_UI,
   learning_enabled: true,
   default_dictionary_enabled: true,
   max_correction_edits: 1,

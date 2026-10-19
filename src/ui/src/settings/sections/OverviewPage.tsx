@@ -31,7 +31,7 @@ export function OverviewPage() {
           <div className="setting-list">
             <div className="setting-line">
               <span><strong>个性化学习</strong><small>仅记录成功提交的候选，不保存未提交的组合串</small></span>
-              <Toggle id="learning-toggle" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
+              <Toggle id="learning-toggle" ariaLabel="个性化学习" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
             </div>
             <label className="setting-line correction-setting" htmlFor="max-correction-edits">
               <span><strong>拼音错拼纠正</strong><small>选择允许的同行邻键替换次数；重启引擎后生效</small></span>

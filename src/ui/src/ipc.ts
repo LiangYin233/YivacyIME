@@ -161,12 +161,12 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
 }
 
 /** Notifies the candidate surface when the native window must close without a snapshot. */
-export function subscribeCandidateHide(handler: () => void): () => void {
+export function subscribeCandidateHide(handler: (generation: number) => void): () => void {
   if (!hasTauri) return () => {};
 
   let unlisten: (() => void) | undefined;
   let disposed = false;
-  void listen<null>("candidate-hide-request", () => handler())
+  void listen<number>("candidate-hide-request", (event) => handler(event.payload))
     .then((dispose) => {
       if (disposed) dispose();
       else unlisten = dispose;
@@ -178,4 +178,10 @@ export function subscribeCandidateHide(handler: () => void): () => void {
     disposed = true;
     unlisten?.();
   };
+}
+
+/** Finish only the native hide transition that produced this event. */
+export function finishCandidateExit(generation: number) {
+  if (hasTauri) void invoke("candidate_finish_exit", { generation })
+    .catch((error) => uiDebug(`candidate exit failed: ${String(error)}`));
 }

@@ -21,6 +21,8 @@ pub struct DataRoot {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
+    #[serde(default)]
+    pub candidate_ui: CandidateUiConfig,
     pub protocol_version: u16,
     pub generation: u64,
     pub dictionary_ids: Vec<String>,
@@ -41,6 +43,34 @@ pub struct RuntimeConfig {
     pub log_level: String,
     /// Expert key mappings loaded from the user-edited runtime JSON.
     pub key_mappings: Vec<KeyMapping>,
+}
+
+/// Candidate presentation preferences, defaulted for existing config files.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CandidateUiConfig {
+    pub theme: String,
+    pub enter_ms: u16,
+    pub exit_ms: u16,
+    pub highlight_ms: u16,
+}
+impl Default for CandidateUiConfig {
+    fn default() -> Self {
+        Self {
+            theme: "green".into(),
+            enter_ms: 280,
+            exit_ms: 280,
+            highlight_ms: 140,
+        }
+    }
+}
+impl CandidateUiConfig {
+    pub fn is_valid(&self) -> bool {
+        matches!(self.theme.as_str(), "green" | "blue" | "dark")
+            && self.enter_ms <= 2000
+            && self.exit_ms <= 2000
+            && self.highlight_ms <= 1000
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -117,6 +147,7 @@ pub enum CandidateNav {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
+            candidate_ui: CandidateUiConfig::default(),
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation: 0,
             dictionary_ids: Vec::new(),
@@ -356,7 +387,8 @@ fn default_key_mappings() -> Vec<KeyMapping> {
 
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
-        if self.protocol_version != RUNTIME_CONFIG_VERSION
+        if !self.candidate_ui.is_valid()
+            || self.protocol_version != RUNTIME_CONFIG_VERSION
             || self.dictionary_ids.len() > MAX_DICTIONARY_IDS
             || self.max_correction_edits > yivacy_rules::ENGINE_RULES.pinyin.max_correction_edits
             || self.user_context_weight_percent

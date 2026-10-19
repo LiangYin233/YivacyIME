@@ -1764,6 +1764,10 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let path = temp_root("apply");
     let root = DataRoot::from_path(&path).unwrap();
     write_correction_pack(&root.dictionary_pack("custom").unwrap());
+    let mut initial = yivacy_engine::RuntimeConfig::default();
+    initial.candidate_ui.theme = "dark".into();
+    initial.candidate_ui.exit_ms = 1200;
+    root.write_runtime_config(&initial).unwrap();
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
         ..BackendOptions::new(path)
@@ -1792,6 +1796,7 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
         error_code::HELLO_REQUIRED
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(stored.candidate_ui, initial.candidate_ui);
     assert_eq!(stored.generation, 1);
     assert!(!stored.learning_enabled);
     assert_eq!(stored.max_correction_edits, 2);
@@ -1816,7 +1821,9 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
         backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
         EngineResponse::Applied { generation: 2 }
     );
-    assert_eq!(root.read_runtime_config().unwrap().unwrap().generation, 2);
+    let stored = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(stored.generation, 2);
+    assert_eq!(stored.candidate_ui, initial.candidate_ui);
 }
 
 #[test]

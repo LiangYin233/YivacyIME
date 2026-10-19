@@ -919,6 +919,12 @@
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
+        },
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
         }
       }
     },
@@ -950,6 +956,12 @@
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
+        },
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
         }
       }
     },
@@ -989,6 +1001,12 @@
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
+        },
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
         }
       }
     },
@@ -1012,6 +1030,12 @@
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
+        },
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
         }
       }
     },
@@ -1038,6 +1062,12 @@
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
+        },
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
         }
       }
     },
@@ -1223,6 +1253,78 @@
         "path": "C:\\Users\\example\\yivacy-user-data.json"
       },
       "result": true
+    },
+    {
+      "name": "candidate_get_ui_config",
+      "arguments": {},
+      "result": {
+        "theme": "green",
+        "enter_ms": 280,
+        "exit_ms": 280,
+        "highlight_ms": 140
+      }
+    },
+    {
+      "name": "settings_set_candidate_ui",
+      "arguments": {
+        "config": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
+        }
+      },
+      "result": {
+        "default_dictionary_enabled": true,
+        "learning_enabled": true,
+        "max_correction_edits": 1,
+        "candidate_preference": "balanced",
+        "user_context_weight_percent": 20,
+        "boundary_penalty_units": 32,
+        "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
+        "log_level": "warn",
+        "dictionaries": [],
+        "octagram_models": [
+          {
+            "id": "import-1",
+            "name": "基础搭配",
+            "bytes": 2048,
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "enabled": true
+          }
+        ],
+        "key_mapping_json": "[\n  {\n    \"key\": {\n      \"virtual_key\": 124,\n      \"scan_code\": null,\n      \"extended\": null,\n      \"unicode\": null,\n      \"modifiers\": 0,\n      \"input_mode\": \"chinese\"\n    },\n    \"output\": {\n      \"type\": \"insert_code\",\n      \"text\": \"shu\"\n    }\n  }\n]",
+        "user_dictionary_counts": {
+          "frequency_count": 7,
+          "permanent_count": 1
+        },
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
+        }
+      }
+    },
+    {
+      "name": "candidate-ui-changed",
+      "payload": {
+        "theme": "green",
+        "enter_ms": 280,
+        "exit_ms": 280,
+        "highlight_ms": 140
+      }
+    },
+    {
+      "name": "candidate-hide-request",
+      "payload": 7
+    },
+    {
+      "name": "candidate_finish_exit",
+      "arguments": {
+        "generation": 7
+      },
+      "result": null
     }
   ],
   "runtime_config_examples": [
@@ -1378,7 +1480,13 @@
               "second": "”"
             }
           }
-        ]
+        ],
+        "candidate_ui": {
+          "theme": "green",
+          "enter_ms": 280,
+          "exit_ms": 280,
+          "highlight_ms": 140
+        }
       }
     }
   ]

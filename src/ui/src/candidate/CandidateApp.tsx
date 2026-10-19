@@ -1,6 +1,10 @@
+import { listen } from "@tauri-apps/api/event";
+import { DEFAULT_CANDIDATE_UI, candidateAppearanceStyle } from "./appearance";
+import { invokeSettings } from "../ipc";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   hasTauri,
+  finishCandidateExit,
   getCandidateWindowLimits,
   sendCandidate,
   sendViewport,
@@ -27,7 +31,7 @@ import {
   type CandidatePresentation,
   type CandidateWindowGeometry,
 } from "./layout";
-import type { CandidateIntent, CandidateSnapshot, CandidateWindowLimits } from "../types";
+import type { CandidateUiConfig, CandidateIntent, CandidateSnapshot, CandidateWindowLimits } from "../types";
 
 // `visible` permits presentation. The native window opens only after this
 // surface has measured a nonempty page and synchronized its content size.
@@ -48,7 +52,7 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
   maxWindowWidth: 320,
   maxWindowHeight: 360,
 };
-const CANDIDATE_EXIT_FALLBACK_MS = 340;
+
 
 /**
  * The candidate window owns pagination and the highlight.
@@ -59,6 +63,25 @@ const CANDIDATE_EXIT_FALLBACK_MS = 340;
  * resolve numbered and Enter commits.
  */
 export function CandidateApp() {
+  const [appearance, setAppearance] = useState<CandidateUiConfig>(DEFAULT_CANDIDATE_UI);
+  const appearanceRef = useRef(appearance);
+  appearanceRef.current = appearance;
+  useEffect(() => {
+    if (!hasTauri) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let receivedChange = false;
+    void listen<CandidateUiConfig>("candidate-ui-changed", (event) => {
+      receivedChange = true;
+      setAppearance(event.payload);
+    }).then(async (dispose) => {
+      if (disposed) { dispose(); return; }
+      unlisten = dispose;
+      const config = await invokeSettings<CandidateUiConfig>("candidate_get_ui_config");
+      if (config && !disposed && !receivedChange) setAppearance(config);
+    }).catch((error) => console.error("候选框外观订阅失败", error));
+    return () => { disposed = true; unlisten?.(); };
+  }, []);
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
   const [exitingPresentation, setExitingPresentation] = useState<CandidatePresentation | null>(null);
   const [surfaceShown, setSurfaceShown] = useState(false);
@@ -78,6 +101,7 @@ export function CandidateApp() {
   const visibilityTransition = useRef(0);
   const exitTimer = useRef<number | null>(null);
   const shownRef = useRef(false);
+  const hideGeneration = useRef<number | null>(null);
   const lastPresented = useRef<CandidatePresentation | null>(null);
   const geometrySync = useRef<{
     version: number;
@@ -142,8 +166,10 @@ export function CandidateApp() {
           exitTimer.current = window.setTimeout(() => {
             if (visibilityTransition.current !== transition || shownRef.current) return;
             setExitingPresentation(null);
+            if (hideGeneration.current !== null) finishCandidateExit(hideGeneration.current);
+            hideGeneration.current = null;
             exitTimer.current = null;
-          }, CANDIDATE_EXIT_FALLBACK_MS);
+          }, appearanceRef.current.exit_ms + 60);
         }
         shownRef.current = false;
         setSurfaceShown(false);
@@ -154,7 +180,8 @@ export function CandidateApp() {
     };
 
     const unsubscribeSnapshot = subscribeCandidate(applySnapshot);
-    const unsubscribeHide = subscribeCandidateHide(() => {
+    const unsubscribeHide = subscribeCandidateHide((generation) => {
+      hideGeneration.current = generation;
       const current = stateRef.current.snapshot;
       if (!current.visible) return;
       applySnapshot({ ...current, visible: false, selectable: false });
@@ -233,6 +260,7 @@ export function CandidateApp() {
           exitTimer.current = null;
           ++visibilityTransition.current;
           shownRef.current = true;
+          hideGeneration.current = null;
           setExitingPresentation(null);
           setSurfaceShown(true);
           setEntering(true);
@@ -292,6 +320,8 @@ export function CandidateApp() {
       {displayedSnapshot ? (
         <div
           ref={frameRef}
+          style={candidateAppearanceStyle(appearance)}
+          data-candidate-theme={appearance.theme}
           className={`candidate-frame${preparing ? " candidate-preparing" : ""}${surfaceShown && entering ? " candidate-entering" : ""}${exiting ? " candidate-exiting" : ""}`}
           onAnimationEnd={(event) => {
             if (event.animationName === "candidate-frame-enter") setEntering(false);
@@ -300,6 +330,8 @@ export function CandidateApp() {
               exitTimer.current = null;
               ++visibilityTransition.current;
               setExitingPresentation(null);
+              if (hideGeneration.current !== null) finishCandidateExit(hideGeneration.current);
+              hideGeneration.current = null;
             }
           }}
         >

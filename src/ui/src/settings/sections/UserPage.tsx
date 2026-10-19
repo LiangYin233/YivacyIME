@@ -76,7 +76,7 @@ function DictionaryLayerTable({ layer, totalCount }: { layer: UserDictionaryLaye
         <span className="nav-count">{totalCount.toLocaleString()} 条</span>
       </div>
       <div className="user-table-wrap">
-        <table>
+        <table aria-label={`${title}词条`}>
           <thead><tr><th>词条</th><th>编码</th><th>{layer === "permanent" ? "频次" : "使用次数"}</th><th></th></tr></thead>
           <tbody>
             {loading ? (

@@ -22,7 +22,7 @@ export function DictionariesPage() {
   }, [importing]);
 
   const enabledCount = settings.dictionaries.filter((item) => item.enabled).length + Number(settings.default_dictionary_enabled);
-  const normalizedQuery = query.toLowerCase();
+  const normalizedQuery = query.trim().toLowerCase();
   const visible = settings.dictionaries.filter((item) => item.name.toLowerCase().includes(normalizedQuery));
   const showDefaultDictionary = "yivacy 默认词典 内置默认词典 随应用安装".includes(normalizedQuery);
   const dictionaryCount = settings.dictionaries.length + 1;
@@ -148,6 +148,9 @@ export function DictionariesPage() {
                 onRemove={() => void removeDictionary(item)}
               />
             ))}
+            {!showDefaultDictionary && visible.length === 0 ? (
+              <div className="empty-state" role="status">没有匹配的词库</div>
+            ) : null}
           </div>
         </section>
         <section className="callout">
@@ -242,7 +245,7 @@ function DictionaryRow({
       <div className="dictionary-symbol">{item.name.slice(0, 1)}</div>
       <div className="dictionary-main"><strong>{item.name}</strong><span>{item.source} · {item.entries.toLocaleString()} 条</span></div>
       <div className="dictionary-details"><span>{item.hash}</span><span className="license">{item.license}</span></div>
-      <Toggle className="compact-toggle" checked={item.enabled} onChange={onToggle} />
+      <Toggle className="compact-toggle" ariaLabel={`${item.name} 启用词库`} checked={item.enabled} onChange={onToggle} />
       <div className="dictionary-actions" ref={actionsRef}>
         <button
           ref={menuButtonRef}

@@ -770,6 +770,7 @@ macro_rules! yivacy_tests {
 
         fn dictionary_settings() -> SettingsStateStore {
             SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
+                candidate_ui: CandidateUiConfig::default(),
                 learning_enabled: true,
                 default_dictionary_enabled: true,
                 max_correction_edits: 1,
@@ -872,6 +873,7 @@ macro_rules! yivacy_tests {
             temporary
                 .root
                 .write_runtime_config(&StoredRuntimeConfig {
+                    candidate_ui: CandidateUiConfig::default(),
                     protocol_version: RUNTIME_CONFIG_VERSION,
                     generation: 1,
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
@@ -1112,6 +1114,7 @@ macro_rules! yivacy_tests {
         fn system_settings_persist_learning_log_correction_and_dictionary_config() {
             let temporary = TemporaryDataRoot::new();
             let state = SettingsState {
+                candidate_ui: CandidateUiConfig::default(),
                 learning_enabled: true,
                 default_dictionary_enabled: true,
                 max_correction_edits: 1,
@@ -1236,6 +1239,7 @@ macro_rules! yivacy_tests {
             temporary.root.write_runtime_config(&stored).unwrap();
 
             let settings = SettingsStateStore(Arc::new(Mutex::new(Some(SettingsState {
+                candidate_ui: CandidateUiConfig::default(),
                 learning_enabled: false,
                 default_dictionary_enabled: true,
                 max_correction_edits: 2,
@@ -1269,6 +1273,27 @@ macro_rules! yivacy_tests {
                 serde_json::to_string_pretty(&defaults.key_mappings).unwrap()
             );
             assert_eq!(settings.get().unwrap().key_mapping_json, updated.key_mapping_json);
+        }
+
+        #[test]
+        fn candidate_appearance_persists_and_survives_other_settings_updates() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let appearance = CandidateUiConfig {
+                theme: "dark".into(), enter_ms: 0, exit_ms: 1200, highlight_ms: 250,
+            };
+            settings.update_runtime(&temporary.root, |state| {
+                state.candidate_ui = appearance.clone();
+                Ok(())
+            }).unwrap();
+            settings.update_runtime(&temporary.root, |state| {
+                state.learning_enabled = false;
+                Ok(())
+            }).unwrap();
+            let saved = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(saved.protocol_version, 1);
+            assert_eq!(saved.candidate_ui, appearance);
+            assert_eq!(settings.get().unwrap().candidate_ui, appearance);
         }
 
         #[test]

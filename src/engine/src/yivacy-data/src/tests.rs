@@ -250,3 +250,30 @@ fn runtime_config_rejects_zero_cursor_move_delta() {
     });
     assert_eq!(invalid_config.validate(), Err(DataError::InvalidConfig));
 }
+
+#[test]
+fn candidate_ui_defaults_in_existing_v1_configs_and_round_trips() {
+    let mut json = serde_json::to_value(RuntimeConfig::default()).unwrap();
+    json.as_object_mut().unwrap().remove("candidate_ui");
+    let mut config: RuntimeConfig = serde_json::from_value(json).unwrap();
+    assert_eq!(config.protocol_version, 1);
+    assert_eq!(config.candidate_ui, CandidateUiConfig::default());
+    assert_eq!(config.candidate_ui.enter_ms, 280);
+    config.candidate_ui = CandidateUiConfig {
+        theme: "dark".into(),
+        enter_ms: 0,
+        exit_ms: 2000,
+        highlight_ms: 1000,
+    };
+    config.validate().unwrap();
+    let saved: RuntimeConfig =
+        serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+    assert_eq!(saved, config);
+    config.candidate_ui.exit_ms = 2001;
+    assert!(config.validate().is_err());
+    config.candidate_ui = CandidateUiConfig {
+        theme: "invalid".into(),
+        ..CandidateUiConfig::default()
+    };
+    assert!(config.validate().is_err());
+}

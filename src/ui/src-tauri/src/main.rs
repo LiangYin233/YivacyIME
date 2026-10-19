@@ -127,16 +127,16 @@ fn ui_debug(message: &str) {
         );
     }
 }
-use yivacy_data::RuntimeConfig as StoredRuntimeConfig;
 use yivacy_data::{
     default_runtime_config, CandidatePreference, DataError, DataRoot, MAX_DICTIONARY_IDS,
     RUNTIME_CONFIG_VERSION,
 };
+use yivacy_data::{CandidateUiConfig, RuntimeConfig as StoredRuntimeConfig};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
-    HelloRequest, RuntimeConfig, UserDictionaryClearRequest, UserDictionaryClearScope,
-    UserDictionaryDeleteRequest, UserDictionaryLayer, UserDictionaryPageRequest,
-    UserDictionaryPageResponse, UserDataExportRequest, ENGINE_PIPE_NAME,
+    HelloRequest, RuntimeConfig, UserDataExportRequest, UserDictionaryClearRequest,
+    UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
+    UserDictionaryPageRequest, UserDictionaryPageResponse, ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
@@ -176,6 +176,8 @@ struct UserDictionaryCounts {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct SettingsState {
+    #[serde(default)]
+    candidate_ui: CandidateUiConfig,
     learning_enabled: bool,
     #[serde(default = "default_true")]
     default_dictionary_enabled: bool,
@@ -320,6 +322,7 @@ fn default_settings() -> SettingsState {
     let key_mapping_json =
         serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
+        candidate_ui: config.candidate_ui,
         learning_enabled: config.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: config.max_correction_edits,
@@ -776,6 +779,7 @@ fn restart_engine(
         user_context_weight_percent: request.user_context_weight_percent,
         boundary_penalty_units: request.boundary_penalty_units,
         log_level: request.log_level.clone(),
+        candidate_ui: existing.candidate_ui.clone(),
         key_mappings: existing.key_mappings.clone(),
     };
     root.write_runtime_config(&stored)
@@ -812,9 +816,6 @@ struct CandidateState {
     routing: Arc<Mutex<CandidateRouting>>,
     visibility_generation: Arc<AtomicU64>,
 }
-
-const CANDIDATE_FADE_OUT_MS: u64 = 160;
-const CANDIDATE_FADE_OUT_DURATION: Duration = Duration::from_millis(CANDIDATE_FADE_OUT_MS);
 
 #[tauri::command]
 async fn settings_get_state(
@@ -946,6 +947,7 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         user_context_weight_percent: state.user_context_weight_percent,
         boundary_penalty_units: state.boundary_penalty_units,
         log_level: state.log_level.clone(),
+        candidate_ui: state.candidate_ui.clone(),
         key_mappings: existing.key_mappings,
     };
     root.write_runtime_config(&stored)
@@ -957,6 +959,31 @@ fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     serde_json::to_string_pretty(&config.key_mappings)
         .map_err(|_| UiError::new("runtime_config_read_failed"))
+}
+
+#[tauri::command]
+fn candidate_get_ui_config(
+    settings: State<'_, SettingsStateStore>,
+) -> Result<CandidateUiConfig, UiError> {
+    Ok(settings.get()?.candidate_ui)
+}
+
+#[tauri::command]
+fn settings_set_candidate_ui(
+    app: AppHandle,
+    settings: State<'_, SettingsStateStore>,
+    config: CandidateUiConfig,
+) -> Result<SettingsState, UiError> {
+    if !config.is_valid() {
+        return Err(UiError::new("invalid_candidate_ui"));
+    }
+    let next = settings.update_runtime(&default_data_root(), |state| {
+        state.candidate_ui = config;
+        Ok(())
+    })?;
+    app.emit("candidate-ui-changed", &next.candidate_ui)
+        .map_err(|_| UiError::new("candidate_ui_notify_failed"))?;
+    Ok(next)
 }
 
 #[tauri::command]
@@ -1807,18 +1834,39 @@ fn show_candidate_window(state: &CandidateState, window: &WebviewWindow) -> taur
     set_candidate_window_visible(window, true)
 }
 
+#[tauri::command]
+fn candidate_finish_exit(
+    app: AppHandle,
+    state: State<'_, CandidateState>,
+    generation: u64,
+) -> Result<(), UiError> {
+    if state.visibility_generation.load(Ordering::SeqCst) != generation {
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window("candidate") {
+        set_candidate_window_visible(&window, false)
+            .map_err(|_| UiError::new("candidate_hide_failed"))?;
+    }
+    Ok(())
+}
+
 fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateState) {
     let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(window) = app.get_webview_window("candidate") {
-        if let Err(error) = window.emit("candidate-hide-request", ()) {
+        if let Err(error) = window.emit("candidate-hide-request", generation) {
             ui_debug(&format!("candidate hide animation event failed: {error}"));
         }
     }
 
+    let delay = app
+        .state::<SettingsStateStore>()
+        .get()
+        .map(|settings| u64::from(settings.candidate_ui.exit_ms))
+        .unwrap_or(280);
     let target = app.clone();
     let current = state.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(CANDIDATE_FADE_OUT_DURATION).await;
+        tokio::time::sleep(Duration::from_millis(delay + 60)).await;
         let main_app = target.clone();
         let _ = target.run_on_main_thread(move || {
             if current.visibility_generation.load(Ordering::SeqCst) != generation {
@@ -1919,6 +1967,9 @@ fn main() {
             settings_get_engine_status,
             settings_restart_engine,
             settings_reset_key_mappings,
+            candidate_finish_exit,
+            candidate_get_ui_config,
+            settings_set_candidate_ui,
             settings_set_learning,
             settings_set_max_correction_edits,
             settings_set_decode_preferences,

@@ -1,5 +1,7 @@
 import { useEffect, type ComponentType } from "react";
 import type { SvgIconProps } from "@mui/material/SvgIcon";
+import PaletteOutlinedIcon from "@mui/icons-material/PaletteOutlined";
+import { AppearancePage } from "./sections/AppearancePage";
 import HomeOutlinedIcon from "@mui/icons-material/HomeOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import LibraryBooksOutlinedIcon from "@mui/icons-material/LibraryBooksOutlined";
@@ -19,6 +21,7 @@ import { SystemPage } from "./sections/SystemPage";
 
 const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label: string }[] = [
   { section: "overview", Icon: HomeOutlinedIcon, label: "输入配置" },
+  { section: "appearance", Icon: PaletteOutlinedIcon, label: "候选框外观" },
   { section: "dictionaries", Icon: LibraryBooksOutlinedIcon, label: "词典管理" },
   { section: "octagram", Icon: HubOutlinedIcon, label: "搭配模型" },
   { section: "user", Icon: PersonOutlinedIcon, label: "用户词典" },
@@ -59,7 +62,7 @@ export function SettingsApp() {
       <aside className="settings-sidebar">
         <nav className="settings-nav" aria-label="设置导航">
           {NAV.map(({ section, Icon, label }) => (
-            <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} onClick={() => setActiveSection(section)}>
+            <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} aria-current={activeSection === section ? "page" : undefined} onClick={() => setActiveSection(section)}>
               <span className="nav-icon"><Icon fontSize="inherit" /></span>
               <span>{label}</span>
               {section === "user" ? <span className="nav-count" title="永久层 / 调频层" aria-label={`永久层 ${dictionaryCounts?.permanent_count ?? "不可用"} 条，调频层 ${dictionaryCounts?.frequency_count ?? "不可用"} 条`}>
@@ -99,6 +102,7 @@ export function SettingsApp() {
 }
 
 function renderSection(section: SettingsSection) {
+  if (section === "appearance") return <AppearancePage />;
   if (section === "dictionaries") return <DictionariesPage />;
   if (section === "octagram") return <OctagramPage />;
   if (section === "user") return <UserPage />;

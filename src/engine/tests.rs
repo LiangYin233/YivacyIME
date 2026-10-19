@@ -369,6 +369,123 @@ fn consumed_key_down_pairs_its_key_up_disposition() {
 }
 
 #[test]
+fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
+    let keys = [
+        (0x38, '8'),
+        (0x39, '9'),
+        (0x30, '0'),
+        (0x68, '8'),
+        (0x69, '9'),
+        (0x60, '0'),
+    ];
+    for pending in [false, true] {
+        for stale in [false, true] {
+            let mut session = routed_session(Vec::new());
+            session.handle(Action::InsertText("shi".into())).unwrap();
+            assert!(!session.snapshot().candidates.is_empty());
+            if stale {
+                session.edit(Action::Key(KeyStroke::text('s'))).unwrap();
+            }
+            let before = session.snapshot().clone();
+            let context = KeyRoutingContext {
+                navigation_pending: pending,
+                ..routing_context()
+            };
+            for (vk, digit) in keys {
+                for phase in [KeyEventPhase::Down, KeyEventPhase::Down, KeyEventPhase::Up] {
+                    let mut event = key_event(phase, vk, Some(digit), 0);
+                    event.stroke.repeat = phase == KeyEventPhase::Down;
+                    let decision = session.route_key_event(event, &context).unwrap();
+                    assert_eq!(
+                        decision.disposition,
+                        KeyDisposition::Consume,
+                        "{vk:x}, {pending}, {stale}"
+                    );
+                    assert!(decision.snapshot.is_none());
+                    assert!(decision.effect.is_none());
+                    assert_eq!(session.snapshot(), &before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ignored_candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
+    for (vk, digit) in [
+        (0x38, '8'),
+        (0x39, '9'),
+        (0x30, '0'),
+        (0x68, '8'),
+        (0x69, '9'),
+        (0x60, '0'),
+    ] {
+        let mut session = routed_session(Vec::new());
+        let context = routing_context();
+        let decision = session
+            .route_key_event(key_event(KeyEventPhase::Down, vk, Some(digit), 0), &context)
+            .unwrap();
+        assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+        session.handle(Action::InsertText("shi".into())).unwrap();
+        let before = session.snapshot().clone();
+        for modifiers in [2, 4, 8] {
+            let decision = session
+                .route_key_event(
+                    key_event(KeyEventPhase::Down, vk, Some(digit), modifiers),
+                    &context,
+                )
+                .unwrap();
+            assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+            assert!(decision.snapshot.is_none());
+            assert_eq!(session.snapshot(), &before);
+        }
+    }
+    for (vk, symbol) in [(0x38, '*'), (0x39, '('), (0x30, ')')] {
+        let mut session = routed_session(Vec::new());
+        session.handle(Action::InsertText("shi".into())).unwrap();
+        let decision = session
+            .route_key_event(
+                key_event(KeyEventPhase::Down, vk, Some(symbol), 1),
+                &routing_context(),
+            )
+            .unwrap();
+        assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+        assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, "shi");
+    }
+}
+
+#[test]
+fn seventh_candidate_selects_the_current_page() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new(
+        "一二三四五六七八九十"
+            .chars()
+            .map(|ch| DictionaryEntry::from_syllables(ch.to_string(), ["shi"], 100)),
+    ));
+    let mut session = EngineSession::new(engine.new_session().unwrap(), Vec::new());
+    session.handle(Action::InsertText("shi".into())).unwrap();
+    let page = session
+        .snapshot()
+        .candidates
+        .iter()
+        .take(7)
+        .collect::<Vec<_>>();
+    assert_eq!(page.len(), 7);
+    let expected = page[6].text.clone();
+    let context = KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: page.iter().map(|candidate| candidate.id).collect(),
+            selected_id: None,
+        }),
+        ..routing_context()
+    };
+    let decision = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x37, Some('7'), 0), &context)
+        .unwrap();
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, expected);
+}
+
+#[test]
 fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
     let mappings = default_runtime_config().unwrap().key_mappings;
     let mut session = routed_session(mappings);

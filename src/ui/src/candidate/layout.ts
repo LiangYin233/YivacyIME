@@ -151,8 +151,8 @@ const TOOLBAR_GAP = 7;
 const INDICATOR_RESERVE = 48;
 /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
 export const ROW_GAP = 2;
-/** Candidate rows are numbered with the 1–9 selection keys. */
-export const MAX_CANDIDATES_PER_PAGE = 9;
+/** Candidate rows are numbered with the 1–7 selection keys. */
+export const MAX_CANDIDATES_PER_PAGE = 7;
 
 /** Widest candidate list that fits the supplied native window width. */
 export function candidateListBudget(maxWindowWidth: number): number {

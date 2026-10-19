@@ -34,7 +34,7 @@ test("empty and hidden snapshots never produce a candidate surface", () => {
 });
 
 test("a nonempty surface waits for pagination of the current snapshot and limits", () => {
-  const layout = { snapshot, limits, starts: [0, 9, 18, 20] };
+  const layout = { snapshot, limits, starts: [0, 7, 14, 20] };
   assert.equal(candidatePresentation(snapshot, null, limits, initial), null);
   assert.equal(candidatePresentation(snapshot, { ...layout, starts: [] }, limits, initial), null);
   assert.equal(candidatePresentation({ ...snapshot }, layout, limits, initial), null);
@@ -44,44 +44,44 @@ test("a nonempty surface waits for pagination of the current snapshot and limits
 
 test("a complete presentation retains the current page and highlight for exit", () => {
   const navigation = { pageIndex: 1, selectedId: 12, navigationId: 3 };
-  const layout = { snapshot, limits, starts: [0, 9, 18, 20] };
+  const layout = { snapshot, limits, starts: [0, 7, 14, 20] };
   const presented = candidatePresentation(snapshot, layout, limits, navigation);
   assert.deepEqual(presented.navigation, navigation);
-  assert.deepEqual(presented.snapshot.candidates.slice(...pageRange(presented.starts, presented.navigation.pageIndex)), items.slice(9, 18));
+  assert.deepEqual(presented.snapshot.candidates.slice(...pageRange(presented.starts, presented.navigation.pageIndex)), items.slice(7, 14));
   const retained = { ...snapshot, selectable: false };
   assert.equal(candidatePresentation(retained, { ...layout, snapshot: retained }, limits, initial).snapshot.selectable, false);
 });
 
 test("consecutive navigation is applied in order before the viewport is reported", () => {
-  const starts = [0, 9, 18, 20];
+  const starts = [0, 7, 14, 20];
   const one = applyCandidateIntent(initial, starts, items, intent(1, { page: { delta: 1 } }));
   const two = applyCandidateIntent(one, starts, items, intent(2, { page: { delta: 1 } }));
   assert.deepEqual(two, { pageIndex: 2, selectedId: null, navigationId: 2 });
-  assert.deepEqual(items.slice(...pageRange(starts, two.pageIndex)).map((item) => item.id), [19, 20]);
+  assert.deepEqual(items.slice(...pageRange(starts, two.pageIndex)).map((item) => item.id), [15, 16, 17, 18, 19, 20]);
   assert.equal(applyCandidateIntent(two, starts, items, intent(1, { page: { delta: -1 } })), two);
 });
 
 test("a boundary-clamped page turn still acknowledges its navigation id", () => {
-  assert.deepEqual(applyCandidateIntent(initial, [0, 9, 20], items, intent(1, { page: { delta: -1 } })),
+  assert.deepEqual(applyCandidateIntent(initial, [0, 7, 14, 20], items, intent(1, { page: { delta: -1 } })),
     { pageIndex: 0, selectedId: null, navigationId: 1 });
 });
 
 test("moving the highlight across a page boundary reports the new page", () => {
-  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 9 }, [0, 9, 18, 20], items,
-    intent(1, { move: { delta: 1 } })), { pageIndex: 1, selectedId: 10, navigationId: 1 });
+  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 7 }, [0, 7, 14, 20], items,
+    intent(1, { move: { delta: 1 } })), { pageIndex: 1, selectedId: 8, navigationId: 1 });
 });
 
-test("short candidates are split into pages of at most nine rows", () => {
+test("short candidates are split into pages of at most seven rows", () => {
   const starts = computePageStarts(Array.from({ length: 20 }, () => 20), 10_000);
 
-  assert.deepEqual(starts, [0, 9, 18, 20]);
+  assert.deepEqual(starts, [0, 7, 14, 20]);
   for (let page = 0; page < starts.length - 1; page += 1) {
     const [start, end] = pageRange(starts, page);
-    assert.ok(end - start <= 9);
+    assert.ok(end - start <= 7);
   }
 });
 
-test("wide candidates still break pages before the nine-row limit", () => {
+test("wide candidates still break pages before the seven-row limit", () => {
   assert.deepEqual(computePageStarts([40, 40, 40, 40], 83), [0, 2, 4]);
 });
 

@@ -210,7 +210,7 @@ impl EngineSession {
                 }
             }
             None if context.navigation_pending
-                && (0x31..=0x39).contains(&stroke.virtual_key)
+                && (0x31..=0x37).contains(&stroke.virtual_key)
                 && stroke.modifiers & SHIFT == 0 =>
             {
                 self.decision(KeyDisposition::Consume, None, None)
@@ -351,7 +351,12 @@ impl EngineSession {
             0x1b if composing => self.apply_action(Action::Cancel),
             0x21 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: -1 })),
             0x22 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: 1 })),
-            0x31..=0x39 if composing && stroke.modifiers & SHIFT == 0 => {
+            0x30 | 0x38 | 0x39 | 0x60 | 0x68 | 0x69
+                if composing && stroke.modifiers & SHIFT == 0 =>
+            {
+                Ok(self.decision(KeyDisposition::Consume, None, None))
+            }
+            0x31..=0x37 if composing && stroke.modifiers & SHIFT == 0 => {
                 let ordinal = usize::from(vk - 0x30);
                 if !self.session.candidates_current() {
                     Ok(self.decision(KeyDisposition::Consume, None, None))
@@ -361,7 +366,6 @@ impl EngineSession {
                     self.pass_key_to_host(stroke)
                 }
             }
-            0x30 if composing => self.pass_key_to_host(stroke),
             0x41..=0x5a => {
                 let character = stroke
                     .unicode

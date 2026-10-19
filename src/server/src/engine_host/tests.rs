@@ -1744,6 +1744,30 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
         })
     ));
 
+    for digit in ['8', '9', '0'] {
+        for pending in [false, true] {
+            let request = if pending {
+                routed_key_while_navigation_pending(
+                    digit as u16,
+                    Some(digit),
+                    KeyModifiers(0),
+                    Some(viewport.clone()),
+                )
+            } else {
+                routed_key(
+                    digit as u16,
+                    Some(digit),
+                    KeyModifiers(0),
+                    Some(viewport.clone()),
+                )
+            };
+            let ignored = key_decision(backend.handle(1, request));
+            assert_eq!(ignored.disposition, KeyDisposition::Consume);
+            assert!(ignored.effect.is_none());
+            assert!(ignored.view.is_none());
+        }
+    }
+
     let selected = key_decision(backend.handle(
         1,
         routed_key(u16::from(b'1'), Some('1'), KeyModifiers(0), Some(viewport)),

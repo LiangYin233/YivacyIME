@@ -31,6 +31,92 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{CandidateKind, ContextScoreSnapshot, SegmentKind};
 
+        #[test]
+        fn corpus_priors_are_invariant_under_frequency_rescaling_including_zero_rows() {
+            let entries = [
+                ("清楚", vec!["qing", "chu"], 137),
+                ("请", vec!["qing"], 1_263),
+                ("出", vec!["chu"], 2_902),
+                ("罄", vec!["qing"], 0),
+            ];
+            let make = |scale| {
+                MemoryDictionary::new(entries.iter().map(|(text, reading, weight)| {
+                    DictionaryEntry::from_syllables(*text, reading.iter().copied(), weight * scale)
+                }))
+            };
+            let baseline = make(1);
+            for scale in [10, 1_000, 100_000] {
+                let dictionary = make(scale);
+                for (text, _, weight) in &entries {
+                    assert_eq!(
+                        super::entry_score_q16(&baseline, *weight, text),
+                        super::entry_score_q16(&dictionary, weight * scale, text),
+                    );
+                }
+                assert_eq!(
+                    beam_candidates(&baseline, "qingchu", 64, 8),
+                    beam_candidates(&dictionary, "qingchu", 64, 8)
+                );
+            }
+        }
+
+        #[test]
+        fn zero_frequency_corpora_have_finite_uniform_priors() {
+            for weight in [0, i32::MAX] {
+                let dictionary = MemoryDictionary::new([
+                    DictionaryEntry::from_syllables("清", ["qing"], weight),
+                    DictionaryEntry::from_syllables("请", ["qing"], weight),
+                ]);
+                let candidates = exact_candidates(&dictionary, "qing", 8);
+                assert_eq!(candidates.len(), 2);
+                assert_eq!(candidates[0].score_q16, -super::Q16_SCORE_UNIT);
+                assert_eq!(candidates[0].score_q16, candidates[1].score_q16);
+            }
+        }
+
+        #[test]
+        fn segmentation_uses_corpus_priors_and_the_configured_boundary_cost() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("春", ["chun"], 1_000_000),
+                DictionaryEntry::from_syllables("风", ["feng"], 1_000_000),
+                DictionaryEntry::from_syllables("春风", ["chun", "feng"], 1_000),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dictionary, "chunfeng", 0);
+            let loose = super::best_segments_with_analysis_settings(&analysis, 0, None)
+                .unwrap()
+                .unwrap();
+            let tight = super::best_segments_with_analysis_settings(&analysis, 64, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                loose
+                    .iter()
+                    .map(|segment| segment.code.as_str())
+                    .collect::<Vec<_>>(),
+                ["chun", "feng"]
+            );
+            assert_eq!(
+                tight
+                    .iter()
+                    .map(|segment| segment.code.as_str())
+                    .collect::<Vec<_>>(),
+                ["chunfeng"]
+            );
+            assert_eq!(
+                beam_candidates_with_user_context_settings(
+                    &dictionary,
+                    "chunfeng",
+                    BeamSearchSettings::new(64, 8).with_context_settings(0, 0, 4),
+                    None,
+                    &[],
+                    None,
+                )[0]
+                .token_path
+                .len(),
+                loose.len()
+            );
+        }
+
         struct LearnedWordSnapshot(Vec<yivacy_types::LearnedWord>);
 
         impl ContextScoreSnapshot for LearnedWordSnapshot {
@@ -309,7 +395,7 @@ macro_rules! yivacy_tests {
             assert_eq!(mixed_candidate.annotation.as_deref(), Some("abbrev"));
             assert_eq!(
                 mixed_candidate.score_q16,
-                super::entry_score_q16(100_000, "今天吃什么")
+                super::entry_score_q16(&dictionary, 100_000, "今天吃什么")
                     - 2 * super::SPELLING_ABBREVIATION_PENALTY_Q16
             );
             let mixed_edge = segment_edges(&dictionary, "jtchishenme")
@@ -322,7 +408,7 @@ macro_rules! yivacy_tests {
                 .expect("the graph should retain the same mixed spelling");
             assert_eq!(
                 mixed_candidate.score_q16,
-                super::entry_score_q16(100_000, "今天吃什么") - mixed_edge.penalty_q16
+                super::entry_score_q16(&dictionary, 100_000, "今天吃什么") - mixed_edge.penalty_q16
             );
 
             let initials = abbreviation_candidates(&dictionary, "dnys", 16);
@@ -330,7 +416,7 @@ macro_rules! yivacy_tests {
             assert_eq!(initials[0].code, "dangnianyeshi");
             assert_eq!(
                 initials[0].score_q16,
-                super::entry_score_q16(100_000, "当年也是")
+                super::entry_score_q16(&dictionary, 100_000, "当年也是")
                     - 4 * super::SPELLING_ABBREVIATION_PENALTY_Q16
             );
         }
@@ -716,9 +802,9 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn normalized_dictionary_weights_keep_adjacent_source_ranks_distinct() {
-            assert!(super::weight_q16(6_969) > super::weight_q16(6_965));
-            assert!(super::weight_q16(6_965) > super::weight_q16(6_962));
+        fn dictionary_weights_keep_adjacent_source_ranks_distinct() {
+            assert!(super::DictionaryWeightScale::default().score_q16(6_969) > super::DictionaryWeightScale::default().score_q16(6_965));
+            assert!(super::DictionaryWeightScale::default().score_q16(6_965) > super::DictionaryWeightScale::default().score_q16(6_962));
         }
 
         #[test]
@@ -915,7 +1001,7 @@ macro_rules! yivacy_tests {
             assert_eq!(two_edits[0].code, "dji");
             assert_eq!(
                 two_edits[0].score_q16,
-                super::entry_score_q16(100, "是") - 2 * CORRECTION_EDIT_PENALTY_Q16
+                super::entry_score_q16(&dictionary, 100, "是") - 2 * CORRECTION_EDIT_PENALTY_Q16
             );
 
             let two_syllables =

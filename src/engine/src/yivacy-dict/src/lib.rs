@@ -24,7 +24,7 @@ pub struct DictionaryEntry {
     pub syllables: Vec<String>,
     /// True when the row represents a pinyin reading with known boundaries.
     pub reading_is_authoritative: bool,
-    /// Non-negative, source-independent ranking weight.
+    /// Non-negative source frequency or rank, normalized against the loaded corpus.
     pub weight: i32,
 }
 
@@ -191,6 +191,9 @@ pub struct MemoryDictionary {
     pinyin_code_index: Vec<PinyinCodeNode>,
     single_syllable_codes_by_initial: BTreeMap<char, Vec<String>>,
     candidate_count: usize,
+    total_weight: u64,
+    minimum_positive_weight: i32,
+    zero_weight_count: usize,
 }
 
 /// One complete dictionary code matched by a full/abbreviated spelling path.
@@ -501,6 +504,17 @@ impl MemoryDictionary {
             })
             .collect();
         let candidate_count = entries.values().map(Vec::len).sum();
+        let mut total_weight = 0u64;
+        let mut minimum_positive_weight = i32::MAX;
+        let mut zero_weight_count = 0usize;
+        for entry in entries.values().flatten() {
+            if entry.weight > 0 {
+                total_weight = total_weight.saturating_add(entry.weight as u64);
+                minimum_positive_weight = minimum_positive_weight.min(entry.weight);
+            } else {
+                zero_weight_count += 1;
+            }
+        }
         let mut spelling_index = vec![SpellingNodeBuilder::default()];
         let mut readings = Vec::new();
         let mut pinyin_code_index = vec![PinyinCodeNode::default()];
@@ -613,6 +627,9 @@ impl MemoryDictionary {
             pinyin_code_index,
             single_syllable_codes_by_initial,
             candidate_count,
+            total_weight,
+            minimum_positive_weight,
+            zero_weight_count,
         }
     }
 
@@ -652,6 +669,20 @@ impl MemoryDictionary {
     /// Returns the total number of distinct `(code, reading, text)` dictionary rows.
     pub fn candidate_count(&self) -> usize {
         self.candidate_count
+    }
+
+    /// Weight mass after duplicate readings have been merged.
+    pub fn total_weight(&self) -> u64 {
+        self.total_weight
+    }
+
+    /// Lowest positive source weight, used for scale-relative zero smoothing.
+    pub fn minimum_positive_weight(&self) -> Option<i32> {
+        (self.total_weight > 0).then_some(self.minimum_positive_weight)
+    }
+
+    pub fn zero_weight_count(&self) -> usize {
+        self.zero_weight_count
     }
 
     /// Returns all entries in deterministic code/text order for controlled merging.

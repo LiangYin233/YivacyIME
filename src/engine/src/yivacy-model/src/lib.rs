@@ -182,6 +182,7 @@ fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>
 pub struct SegmentationAnalysis {
     code: String,
     edges: Vec<SegmentEdge>,
+    segmentation_scores_q16: Vec<i32>,
     correction_edges: Vec<SegmentEdge>,
     pinyin_graph: PinyinGraph,
     correction_graph: Option<PinyinGraph>,
@@ -293,9 +294,11 @@ impl SegmentationAnalysis {
                     Some(correction_match_cache),
                 )
             };
+        let segmentation_scores_q16 = score_segmentation_edges(dictionary, &edges, cancellation)?;
         Some(Self {
             code: code.to_owned(),
             edges,
+            segmentation_scores_q16,
             correction_edges,
             pinyin_graph: graph,
             correction_graph,
@@ -444,7 +447,7 @@ pub fn exact_candidates_with_analysis(
                 consumed_code_len,
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text)
+                score_q16: entry_score_q16(dictionary, entry.weight, &entry.text)
                     .saturating_sub(edge.penalty_q16),
                 annotation: (edge.penalty_q16 > 0 && edge.correction_edits == 0)
                     .then(|| "abbrev".to_owned()),
@@ -506,7 +509,7 @@ fn exact_candidates_inner(
             consumed_code_len,
             code: entry.code.clone(),
             source: CandidateSource::Dictionary,
-            score_q16: entry_score_q16(entry.weight, &entry.text),
+            score_q16: entry_score_q16(dictionary, entry.weight, &entry.text),
             annotation: None,
         };
         rank(&mut candidate);
@@ -580,7 +583,7 @@ fn abbreviation_candidates_inner(
                             .unwrap_or(u16::MAX),
                         code: code.to_owned(),
                         source: CandidateSource::Dictionary,
-                        score_q16: entry_score_q16(entry.weight, &entry.text)
+                        score_q16: entry_score_q16(dictionary, entry.weight, &entry.text)
                             .saturating_sub(spelling_penalty),
                         annotation: Some("abbrev".to_owned()),
                     });
@@ -631,7 +634,7 @@ fn abbreviation_candidates_inner(
                 consumed_code_len: u16::try_from(abbreviation.chars().count()).unwrap_or(u16::MAX),
                 code: spelling_match.code.clone(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text)
+                score_q16: entry_score_q16(dictionary, entry.weight, &entry.text)
                     .saturating_sub(spelling_penalty),
                 annotation: Some("abbrev".to_owned()),
             });
@@ -740,7 +743,7 @@ fn prefix_candidates_inner(
                 consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text).saturating_sub(
+                score_q16: entry_score_q16(dictionary, entry.weight, &entry.text).saturating_sub(
                     i32::try_from(
                         entry
                             .code
@@ -917,7 +920,7 @@ fn prefix_unit_candidates_inner(
                 consumed_code_len,
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
-                score_q16: entry_score_q16(entry.weight, &entry.text)
+                score_q16: entry_score_q16(dictionary, entry.weight, &entry.text)
                     .saturating_sub(edge.penalty_q16),
                 annotation: None,
             };
@@ -1159,7 +1162,8 @@ fn prune_mixed_segment_edges(
         scores.push(
             lookup_edge_entries(dictionary, edge, usize::MAX)
                 .map(|entry| {
-                    entry_score_q16(entry.weight, &entry.text).saturating_sub(edge.penalty_q16)
+                    entry_score_q16(dictionary, entry.weight, &entry.text)
+                        .saturating_sub(edge.penalty_q16)
                 })
                 .max()
                 .unwrap_or(i32::MIN),
@@ -1327,7 +1331,16 @@ fn best_segments_inner(
     let Some(edges) = segment_edges_inner(dictionary, code, cancellation) else {
         return Ok(None);
     };
-    best_segments_from_edges(code, &edges, cancellation)
+    let Some(scores) = score_segmentation_edges(dictionary, &edges, cancellation) else {
+        return Ok(None);
+    };
+    best_segments_from_edges(
+        code,
+        &edges,
+        &scores,
+        SEGMENT_BOUNDARY_PENALTY_Q16,
+        cancellation,
+    )
 }
 
 /// Chooses segments from a candidate refresh's shared analysis.
@@ -1335,20 +1348,68 @@ pub fn best_segments_with_analysis_cancellable(
     analysis: &SegmentationAnalysis,
     cancellation: &AtomicBool,
 ) -> Result<Option<Vec<Segment>>, YivacyError> {
-    best_segments_from_edges(analysis.code(), &analysis.edges, Some(cancellation))
+    best_segments_with_analysis_settings(
+        analysis,
+        DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+        Some(cancellation),
+    )
 }
 
 /// Chooses segments from an already-built analysis without cancellation.
 pub fn best_segments_with_analysis(
     analysis: &SegmentationAnalysis,
 ) -> Result<Vec<Segment>, YivacyError> {
-    best_segments_from_edges(analysis.code(), &analysis.edges, None)?
+    best_segments_with_analysis_settings(analysis, DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS, None)?
         .ok_or_else(|| YivacyError::new(yivacy_types::ErrorCode::Internal))
+}
+
+/// Selects spelling-valid segments using the same corpus prior and boundary cost
+/// as candidate decoding. Raw tails remain available when no dictionary path covers them.
+pub fn best_segments_with_analysis_settings(
+    analysis: &SegmentationAnalysis,
+    boundary_penalty_units: u8,
+    cancellation: Option<&AtomicBool>,
+) -> Result<Option<Vec<Segment>>, YivacyError> {
+    let penalty = i32::from(
+        boundary_penalty_units.min(
+            yivacy_rules::ENGINE_RULES
+                .decoder
+                .max_segment_boundary_penalty_units,
+        ),
+    ) * SEGMENT_BOUNDARY_Q16_PER_UNIT;
+    best_segments_from_edges(
+        analysis.code(),
+        &analysis.edges,
+        &analysis.segmentation_scores_q16,
+        penalty,
+        cancellation,
+    )
+}
+
+fn score_segmentation_edges(
+    dictionary: &MemoryDictionary,
+    edges: &[SegmentEdge],
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<i32>> {
+    let mut scores = Vec::with_capacity(edges.len());
+    for edge in edges {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let score = lookup_edge_entries(dictionary, edge, MAX_EDGE_ENTRIES)
+            .map(|entry| entry_score_q16(dictionary, entry.weight, &entry.text))
+            .max()
+            .unwrap_or(UNKNOWN_CONTEXT_PENALTY_Q16);
+        scores.push(score);
+    }
+    Some(scores)
 }
 
 fn best_segments_from_edges(
     code: &str,
     edges: &[SegmentEdge],
+    edge_scores_q16: &[i32],
+    boundary_penalty_q16: i32,
     cancellation: Option<&AtomicBool>,
 ) -> Result<Option<Vec<Segment>>, YivacyError> {
     if code.is_empty() {
@@ -1359,26 +1420,28 @@ fn best_segments_from_edges(
     }
     let chars: Vec<char> = code.chars().collect();
     let mut by_start = vec![Vec::new(); chars.len()];
-    for edge in edges.iter().cloned() {
+    for (edge, score) in edges.iter().cloned().zip(edge_scores_q16.iter().copied()) {
         if edge.start < chars.len() {
-            by_start[edge.start].push(edge);
+            by_start[edge.start].push((edge, score));
         }
     }
     for values in &mut by_start {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        values.sort_by(edge_order);
+        values.sort_by(|left, right| edge_order(&left.0, &right.0));
     }
 
     #[derive(Clone)]
     struct State {
         cost: i32,
+        score_q16: i32,
         edge_indexes: Vec<(usize, usize)>,
     }
     let mut states: Vec<Option<State>> = vec![None; chars.len() + 1];
     states[0] = Some(State {
         cost: 0,
+        score_q16: 0,
         edge_indexes: Vec::new(),
     });
     for start in 0..chars.len() {
@@ -1388,7 +1451,7 @@ fn best_segments_from_edges(
         let Some(state) = states[start].clone() else {
             continue;
         };
-        for (edge_index, edge) in by_start[start].iter().enumerate() {
+        for (edge_index, (edge, score)) in by_start[start].iter().enumerate() {
             if is_cancelled(cancellation) {
                 return Ok(None);
             }
@@ -1398,6 +1461,13 @@ fn best_segments_from_edges(
             }
             let candidate = State {
                 cost: state.cost.saturating_add(edge.penalty_q16),
+                score_q16: state.score_q16.saturating_add(*score).saturating_sub(
+                    if state.edge_indexes.is_empty() {
+                        0
+                    } else {
+                        boundary_penalty_q16
+                    },
+                ),
                 edge_indexes: state
                     .edge_indexes
                     .iter()
@@ -1408,7 +1478,9 @@ fn best_segments_from_edges(
             let replace = states[next].as_ref().is_none_or(|current| {
                 candidate.cost < current.cost
                     || (candidate.cost == current.cost
-                        && candidate.edge_indexes.len() < current.edge_indexes.len())
+                        && (candidate.score_q16 > current.score_q16
+                            || (candidate.score_q16 == current.score_q16
+                                && candidate.edge_indexes.len() < current.edge_indexes.len())))
             });
             if replace {
                 states[next] = Some(candidate);
@@ -1424,7 +1496,7 @@ fn best_segments_from_edges(
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let edge = &by_start[*start][*edge_index];
+        let edge = &by_start[*start][*edge_index].0;
         segments.push(Segment {
             start: u16::try_from(edge.start)
                 .map_err(|_| yivacy_types::ErrorCode::InputTooLong)
@@ -1890,6 +1962,7 @@ fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModelSettings) -
 
 struct BeamModelSettings {
     search: BeamSearchSettings,
+    weight_scale: DictionaryWeightScale,
     length_bonus_per_character_q16: i32,
     octagram_q16_per_score_point: f64,
 }
@@ -1937,6 +2010,7 @@ impl PreparedEntryMetadata {
                 entry.weight,
                 &entry.text,
                 settings.length_bonus_per_character_q16,
+                settings.weight_scale,
             ),
             octagram_word: octagram.map(|model| model.prepare_word(&entry.text)),
             word: Arc::from(entry.text.as_str()),
@@ -2225,6 +2299,7 @@ impl BeamModelSettings {
     fn new(search: BeamSearchSettings) -> Self {
         Self {
             search,
+            weight_scale: DictionaryWeightScale::default(),
             length_bonus_per_character_q16: DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
             octagram_q16_per_score_point: OCTAGRAM_Q16_PER_SCORE_POINT,
         }
@@ -2408,6 +2483,7 @@ impl BeamScoringContext<'_> {
                         entry.weight,
                         &entry.text,
                         settings.length_bonus_per_character_q16,
+                        settings.weight_scale,
                     )
                 },
                 |metadata| metadata.score_q16,
@@ -3097,6 +3173,7 @@ fn rank_scored_entries(entries: &mut Vec<ScoredBeamEntry<'_>>) {
 /// Scores one dictionary row with the same context path used by beam edges.
 /// This is used by exact and leading-word rows before their category cap.
 pub fn score_dictionary_entry_with_context(
+    dictionary: &MemoryDictionary,
     entry: &yivacy_dict::DictionaryEntry,
     ends_input: bool,
     search: BeamSearchSettings,
@@ -3111,13 +3188,15 @@ pub fn score_dictionary_entry_with_context(
         user_context,
     };
     let path = PartialPath::root(initial_context);
-    let settings = BeamModelSettings::new(search);
+    let mut settings = BeamModelSettings::new(search);
+    settings.weight_scale = DictionaryWeightScale::new(dictionary);
     let (score, octagram_score, user_score) =
         scoring.extension_score_q16(&path, entry, ends_input, &settings, 0);
     let base_score = entry_score_q16_with_length_bonus(
         entry.weight,
         &entry.text,
         settings.length_bonus_per_character_q16,
+        settings.weight_scale,
     );
     (
         score.saturating_sub(base_score),
@@ -3440,11 +3519,12 @@ fn beam_candidates_with_model_settings_cached(
     dictionary: &MemoryDictionary,
     code: &str,
     scoring: BeamScoringContext<'_>,
-    settings: BeamModelSettings,
+    mut settings: BeamModelSettings,
     analysis: Option<&SegmentationAnalysis>,
     cancellation: Option<&AtomicBool>,
     score_cache: &mut BeamScoreCache,
 ) -> Option<Vec<DecodedCandidate>> {
+    settings.weight_scale = DictionaryWeightScale::new(dictionary);
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
         return Some(Vec::new());
     }
@@ -3904,7 +3984,8 @@ fn correction_candidates_inner_cached(
         ..search
     };
     let chars: Vec<char> = code.chars().collect();
-    let settings = BeamModelSettings::new(search);
+    let mut settings = BeamModelSettings::new(search);
+    settings.weight_scale = DictionaryWeightScale::new(dictionary);
     let edit_levels = usize::from(max_correction_edits) + 1;
     let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
     let mut correction_edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
@@ -4291,40 +4372,67 @@ fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| left.code.cmp(&right.code))
 }
 
-fn entry_score_q16(weight: i32, text: &str) -> i32 {
-    entry_score_q16_with_length_bonus(weight, text, DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16)
+/// Corpus-relative unigram prior. Multiplying every positive source weight by
+/// the same factor leaves probabilities (including zero-weight smoothing) equal.
+#[derive(Clone, Copy)]
+struct DictionaryWeightScale {
+    total_mass: f64,
+    zero_mass: f64,
 }
 
-fn entry_score_q16_with_length_bonus(weight: i32, text: &str, bonus_per_character_q16: i32) -> i32 {
+impl Default for DictionaryWeightScale {
+    fn default() -> Self {
+        Self {
+            total_mass: 1.0,
+            zero_mass: 0.5,
+        }
+    }
+}
+
+impl DictionaryWeightScale {
+    fn new(dictionary: &MemoryDictionary) -> Self {
+        let Some(minimum) = dictionary.minimum_positive_weight() else {
+            return Self {
+                total_mass: dictionary.candidate_count().max(1) as f64,
+                zero_mass: 1.0,
+            };
+        };
+        let zero_mass = f64::from(minimum) * 0.5;
+        Self {
+            total_mass: dictionary.total_weight() as f64
+                + dictionary.zero_weight_count() as f64 * zero_mass,
+            zero_mass,
+        }
+    }
+
+    fn score_q16(self, weight: i32) -> i32 {
+        let mass = if weight > 0 {
+            f64::from(weight)
+        } else {
+            self.zero_mass
+        };
+        ((mass / self.total_mass).log2() * f64::from(Q16_SCORE_UNIT)).round() as i32
+    }
+}
+
+fn entry_score_q16(dictionary: &MemoryDictionary, weight: i32, text: &str) -> i32 {
+    entry_score_q16_with_length_bonus(
+        weight,
+        text,
+        DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
+        DictionaryWeightScale::new(dictionary),
+    )
+}
+
+fn entry_score_q16_with_length_bonus(
+    weight: i32,
+    text: &str,
+    bonus_per_character_q16: i32,
+    weight_scale: DictionaryWeightScale,
+) -> i32 {
     let length_bonus =
         text.chars().count().saturating_sub(1).min(8) as i32 * bonus_per_character_q16;
-    weight_q16(weight)
-        .saturating_sub(DICTIONARY_WEIGHT_Q16_AT_MAX)
-        .saturating_add(length_bonus)
-}
-
-fn weight_q16(weight: i32) -> i32 {
-    let value = weight.max(0);
-    if value == 0 {
-        return 0;
-    }
-    let normalized_max = NORMALIZED_DICTIONARY_WEIGHT_MAX.max(1);
-    let score_at_max = DICTIONARY_WEIGHT_Q16_AT_MAX.max(0);
-    if value <= normalized_max {
-        let numerator = i64::from(value).saturating_mul(i64::from(score_at_max));
-        let denominator = i64::from(normalized_max);
-        return i32::try_from((numerator + denominator / 2) / denominator).unwrap_or(i32::MAX);
-    }
-
-    // Shipped rank sources use a normalized 0..10,000 score. Keep that range
-    // linear so adjacent source scores remain distinct, and retain a smooth
-    // logarithmic tail for older fixtures and packs with larger frequencies.
-    let ratio = f64::from(value) / f64::from(normalized_max);
-    let tail = ratio.log2() * f64::from(Q16_SCORE_UNIT);
-    if !tail.is_finite() || tail >= f64::from(i32::MAX.saturating_sub(score_at_max)) {
-        return i32::MAX;
-    }
-    score_at_max.saturating_add(tail.round() as i32)
+    weight_scale.score_q16(weight).saturating_add(length_bonus)
 }
 
 #[cfg(test)]

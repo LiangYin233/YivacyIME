@@ -4,6 +4,22 @@ use std::collections::{BTreeMap, BinaryHeap};
 use yivacy_pinyin::{PinyinGraph, SPELLING_ABBREVIATION_PENALTY_Q16};
 use yivacy_types::ErrorCode;
 
+#[test]
+fn corpus_weight_statistics_follow_merged_entries_and_empty_corpora() {
+    let empty = MemoryDictionary::new([]);
+    assert_eq!(empty.total_weight(), 0);
+    assert_eq!(empty.minimum_positive_weight(), None);
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("清", ["qing"], 10),
+        DictionaryEntry::from_syllables("清", ["qing"], 20),
+        DictionaryEntry::from_syllables("请", ["qing"], 7),
+        DictionaryEntry::from_syllables("罄", ["qing"], 0),
+    ]);
+    assert_eq!(dictionary.total_weight(), 27);
+    assert_eq!(dictionary.minimum_positive_weight(), Some(7));
+    assert_eq!(dictionary.zero_weight_count(), 1);
+}
+
 fn legacy_retain_graph_match(
     dictionary: &MemoryDictionary,
     matches: &mut BTreeMap<(usize, String, Vec<String>, bool), (i32, u8)>,

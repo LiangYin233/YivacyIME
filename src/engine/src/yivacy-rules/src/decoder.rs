@@ -28,8 +28,6 @@ pub struct DecoderRules {
     pub octagram_q16_per_score_point: f64,
     pub segment_boundary_q16_per_unit: i32,
     pub default_length_bonus_per_character_q16: i32,
-    pub normalized_dictionary_weight_max: i32,
-    pub dictionary_weight_q16_at_max: i32,
     pub default_user_context_weight_percent: u8,
     pub max_user_context_weight_percent: u8,
     pub q16_score_unit: i32,
@@ -64,8 +62,6 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     octagram_q16_per_score_point: 1_024.0,
     segment_boundary_q16_per_unit: 1_024,
     default_length_bonus_per_character_q16: 2_048,
-    normalized_dictionary_weight_max: 10_000,
-    dictionary_weight_q16_at_max: 65_536,
     default_user_context_weight_percent: 20,
     max_user_context_weight_percent: 50,
     q16_score_unit: 4_096,
@@ -130,10 +126,6 @@ pub const OCTAGRAM_Q16_PER_SCORE_POINT: f64 = DECODER_RULES.octagram_q16_per_sco
 pub const SEGMENT_BOUNDARY_Q16_PER_UNIT: i32 = DECODER_RULES.segment_boundary_q16_per_unit;
 pub const DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16: i32 =
     DECODER_RULES.default_length_bonus_per_character_q16;
-/// Highest built-in source-independent dictionary rank before logarithmic tail handling.
-pub const NORMALIZED_DICTIONARY_WEIGHT_MAX: i32 = DECODER_RULES.normalized_dictionary_weight_max;
-/// Q16 rank assigned to [`NORMALIZED_DICTIONARY_WEIGHT_MAX`].
-pub const DICTIONARY_WEIGHT_Q16_AT_MAX: i32 = DECODER_RULES.dictionary_weight_q16_at_max;
 /// Default contribution from user-history context, in percent.
 pub const DEFAULT_USER_CONTEXT_WEIGHT_PERCENT: u8 =
     DECODER_RULES.default_user_context_weight_percent;

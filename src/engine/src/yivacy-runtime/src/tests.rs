@@ -679,7 +679,9 @@ fn correction_limit_zero_disables_correction_candidates() {
 #[test]
 fn correction_paths_follow_the_configured_boundary_penalty() {
     let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("世间", ["shi", "jian"], 9_000),
+        // The complete word is deliberately just below the split path's
+        // probability by less than the 64-unit boundary cost.
+        DictionaryEntry::from_syllables("世间", ["shi", "jian"], 2_500),
         DictionaryEntry::from_syllables("是", ["shi"], 10_000),
         DictionaryEntry::from_syllables("见", ["jian"], 10_000),
     ]);
@@ -792,12 +794,21 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
             1,
         ));
         let dictionary = MemoryDictionary::new(entries);
-        let base_score = yivacy_model::exact_candidates(
-            &MemoryDictionary::new([DictionaryEntry::from_syllables(target, syllables, 1)]),
+        let mut base_score = None;
+        yivacy_model::exact_candidates_with_ranking(
+            &dictionary,
             code,
-            1,
-        )[0]
-        .score_q16;
+            kind,
+            64,
+            |candidate| {
+                if candidate.text == target {
+                    base_score = Some(candidate.score_q16);
+                }
+            },
+            None,
+        )
+        .unwrap();
+        let base_score = base_score.expect("all rows are scored before the recall limit");
         let engine = Engine::with_dictionary(dictionary)
             .with_max_correction_edits(0)
             .with_learning_sink(Arc::new(RankBonusSink {
@@ -831,6 +842,145 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
             );
         }
     }
+}
+
+#[test]
+fn adaptive_word_frequency_ranking_is_scale_invariant_and_keeps_learning_paths() {
+    let cases = [
+        (
+            "wsm",
+            "为什么",
+            vec![
+                ("为什么", vec!["wei", "shen", "me"], 100_000),
+                ("我", vec!["wo"], 1_000_000),
+                ("是", vec!["shi"], 1_000_000),
+                ("们", vec!["men"], 10_000),
+            ],
+            vec![(
+                "weishenme".to_owned(),
+                "为什么".to_owned(),
+                "wei'shen'me".to_owned(),
+            )],
+        ),
+        (
+            "qingchu",
+            "清楚",
+            vec![
+                ("清楚", vec!["qing", "chu"], 100_000),
+                ("请", vec!["qing"], 1_000_000),
+                ("出", vec!["chu"], 1_000_000),
+            ],
+            vec![(
+                "qingchu".to_owned(),
+                "清楚".to_owned(),
+                "qing'chu".to_owned(),
+            )],
+        ),
+        (
+            "diyige",
+            "第一个",
+            vec![
+                ("第一个", vec!["di", "yi", "ge"], 100_000),
+                ("的", vec!["di"], 1_000_000),
+                ("一", vec!["yi"], 1_000_000),
+                ("个", vec!["ge"], 1_000_000),
+            ],
+            vec![(
+                "diyige".to_owned(),
+                "第一个".to_owned(),
+                "di'yi'ge".to_owned(),
+            )],
+        ),
+    ];
+
+    for (code, expected, rows, expected_path) in cases {
+        let mut baseline_path = None;
+        for scale in [1, 1_000] {
+            let dictionary = MemoryDictionary::new(rows.iter().map(|(text, syllables, weight)| {
+                DictionaryEntry::from_syllables(*text, syllables.clone(), *weight * scale)
+            }));
+            let sink = Arc::new(RecordingSink::default());
+            let engine = Engine::with_dictionary(dictionary)
+                .with_max_correction_edits(0)
+                .with_learning_sink(Arc::clone(&sink));
+            let mut session = engine.new_session().expect("session should create");
+            type_code(&mut session, code);
+
+            let first = session
+                .snapshot()
+                .candidates
+                .first()
+                .expect("the input should have a candidate");
+            assert_eq!(first.text, expected, "{code} at scale {scale}");
+            let commit = session
+                .commit_candidate(first.id)
+                .expect("the top candidate should commit");
+            assert_eq!(commit.committed.unwrap().text, expected);
+
+            let events = sink.0.lock().expect("sink should lock");
+            assert_eq!(events.len(), 1);
+            let path = events[0]
+                .token_path
+                .iter()
+                .map(|token| {
+                    (
+                        token.code.clone(),
+                        token.text.clone(),
+                        token.reading.join("'"),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(path, expected_path, "{code} at scale {scale}");
+            if let Some(previous) = &baseline_path {
+                assert_eq!(
+                    &path, previous,
+                    "scaling all weights must preserve the path"
+                );
+            } else {
+                baseline_path = Some(path);
+            }
+        }
+    }
+}
+
+#[test]
+fn full_decode_stays_first_when_its_leading_word_has_a_higher_score() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("春风", ["chun", "feng"], 1_000_000_000),
+        DictionaryEntry::from_syllables("啊", ["a"], 1),
+    ]))
+    .with_max_correction_edits(0)
+    .with_decode_preferences(CandidatePreference::Balanced, 20, 64)
+    .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "chunfenga");
+
+    let candidates = &session.snapshot().candidates;
+    let first = &candidates[0];
+    assert_eq!(first.text, "春风啊");
+    assert_eq!(first.consumed_code_len, 9);
+    let prefix = candidates
+        .iter()
+        .find(|candidate| candidate.text == "春风")
+        .unwrap();
+    assert!(prefix.score_q16 > first.score_q16);
+    assert_eq!(prefix.consumed_code_len, 8);
+    let commit = session
+        .handle(Action::Commit)
+        .expect("the default choice should commit");
+    assert_eq!(commit.committed.unwrap().text, "春风啊");
+
+    let events = sink.0.lock().expect("sink should lock");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0]
+            .token_path
+            .iter()
+            .map(|token| (token.code.as_str(), token.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("chunfeng", "春风"), ("a", "啊")]
+    );
 }
 
 #[test]
@@ -1362,6 +1512,22 @@ fn short_word_combinations_use_word_rows_and_keep_their_learning_path() {
             .token_path
             .iter()
             .map(|token| token.code.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ni", "hao"]
+    );
+    assert_eq!(
+        events[0]
+            .token_path
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<String>(),
+        selected_text
+    );
+    assert_eq!(
+        events[0]
+            .token_path
+            .iter()
+            .map(|token| token.reading.join("'"))
             .collect::<Vec<_>>(),
         vec!["ni", "hao"]
     );

@@ -766,12 +766,11 @@ impl Session {
             return Ok(None);
         };
         let Some(segments) = measure_stage!(&mut timings, segments_ns, {
-            match cancellation {
-                Some(token) => {
-                    yivacy_model::best_segments_with_analysis_cancellable(analysis, token)?
-                }
-                None => Some(yivacy_model::best_segments_with_analysis(analysis)?),
-            }
+            yivacy_model::best_segments_with_analysis_settings(
+                analysis,
+                self.boundary_penalty_units,
+                cancellation,
+            )?
         }) else {
             return Ok(None);
         };
@@ -1707,6 +1706,26 @@ fn assemble_quota_candidates(
             )
         });
     regular.sort_by(candidate_order);
+    // Keep the best complete decode ahead of supplemental leading-word choices,
+    // as libime does when it emits its n-best sentences before prefix candidates.
+    let input_len = context.analysis.code().chars().count();
+    if let Some(index) = regular.iter().position(|candidate| {
+        candidate.source == CandidateSource::Dictionary
+            && usize::from(candidate.consumed_code_len) == input_len
+            && matches!(
+                context.analysis.candidate_match_kind(
+                    context.dictionary,
+                    candidate,
+                    decoded_paths
+                        .get(&candidate_path_key(candidate))
+                        .map(Vec::as_slice),
+                ),
+                yivacy_model::CandidateMatchKind::FullSpelling
+                    | yivacy_model::CandidateMatchKind::Abbreviation
+            )
+    }) {
+        regular[..=index].rotate_right(1);
+    }
     apply_long_word_filter(&mut regular, ENGINE_RULES.runtime.long_word_filter);
     corrections.sort_by(candidate_order);
     regular.extend(corrections);
@@ -1836,6 +1855,7 @@ fn apply_dictionary_context_rank(
                 break;
             }
             let score = yivacy_model::score_dictionary_entry_with_context(
+                dictionary,
                 entry,
                 ends_input,
                 search,

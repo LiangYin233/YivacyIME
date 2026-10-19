@@ -27,7 +27,7 @@ For TSF-only development, use the bridge helper first if needed, then run the fu
 cargo xtask package
 ```
 
-Do not claim that a build is complete when only a file under `target/` was rebuilt. The runtime is loaded from `artifacts/`, and the registered TSF DLL must be the absolute `artifacts/yivacy_tsf.dll` path.
+Do not claim that a build is complete when only a file under `target/` was rebuilt. The runtime is loaded from `artifacts/`.
 
 ## Verification
 
@@ -39,9 +39,7 @@ After refreshing artifacts:
 4. Run the relevant tests and checks, at minimum the focused package tests for the changed component. `cargo xtask check-boundaries` must pass: the engine server links only `yivacy-ipc` and `yivacy-engine`, every crate below `yivacy-engine` stays internal to `src/engine`, and the engine library stays platform-neutral.
 5. Check `git status` before committing. Generated files under `artifacts/` are normally ignored, but the packaged output must still be refreshed locally.
 
-## Runtime and registration
-
-Use the Windows TSF registration workflow for changes to the DLL, profile, categories, or registered icon. Register the exact absolute path to `artifacts/yivacy_tsf.dll`; do not register a relative path or a DLL from `target/`.
+## Runtime resources
 
 Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.
 

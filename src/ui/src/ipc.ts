@@ -10,7 +10,7 @@ import type {
 /** True when the page runs inside the Tauri window rather than a plain browser. */
 export const hasTauri = "__TAURI_INTERNALS__" in window;
 
-export function uiDebug(message: string) {
+function uiDebug(message: string) {
   try {
     console.debug(`[yivacy-candidate] ${message}`);
   } catch {

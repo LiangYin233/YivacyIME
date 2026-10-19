@@ -66,7 +66,7 @@ export type CandidatePreference = "balanced" | "sentence_first" | "word_characte
 
 export type UserDictionaryLayer = "frequency" | "permanent";
 
-export type UserDictionaryEntry = {
+type UserDictionaryEntry = {
   code: string;
   text: string;
   frequency: number | null;

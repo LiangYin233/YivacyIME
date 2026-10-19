@@ -8,7 +8,7 @@ import { Toggle } from "../components/Toggle";
 import { DecodingSettings } from "./DecodingSettings";
 
 export function OverviewPage() {
-  const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection, showToast } = useSettings();
+  const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
 
   return (

@@ -111,10 +111,10 @@ function DictionaryLayerTable({ layer, totalCount }: { layer: UserDictionaryLaye
         <span className="metric-muted">第 {pageCount ? pageIndex + 1 : 0} / {pageCount} 页</span>
         <div className="button-row">
           <button className="text-button" aria-label={`上一页：${title}`} disabled={loading || pageIndex === 0 || !page} onClick={() => setPageIndex((current) => current - 1)}>
-            <ArrowBackOutlinedIcon fontSize="small" />上一页
+            <ArrowBackOutlinedIcon fontSize="small" />
           </button>
           <button className="text-button" aria-label={`下一页：${title}`} disabled={loading || pageIndex + 1 >= pageCount || !page} onClick={() => setPageIndex((current) => current + 1)}>
-            下一页<ArrowForwardOutlinedIcon fontSize="small" />
+            <ArrowForwardOutlinedIcon fontSize="small" />
           </button>
         </div>
       </div>

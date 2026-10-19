@@ -22,13 +22,10 @@
     .\tools\dev\windows-tsf-smoke.ps1 -ReportPath build\smoke-after-bridge.json
 #>
 param(
-    [string]$ReportPath = "$PSScriptRoot\..\..\build\windows-tsf-smoke.json",
-    [string]$CandidateExe = ""
+    [string]$ReportPath = "$PSScriptRoot\..\..\build\windows-tsf-smoke.json"
 )
 $ErrorActionPreference = 'Stop'
-$env:YIVACY_TSF_DEBUG = '1'
 $env:YIVACY_TSF_DEBUG_FILE = "$ReportPath.tsf.log"
-$env:YIVACY_CANDIDATE_EXE = $CandidateExe
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $source = @'

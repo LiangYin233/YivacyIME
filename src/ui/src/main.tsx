@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import "./style.css";
+import "./style.scss";
 import { CandidateApp } from "./candidate/CandidateApp";
 import { SettingsApp } from "./settings/SettingsApp";
 import { SettingsProvider } from "./settings/store";

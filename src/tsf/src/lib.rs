@@ -35,12 +35,6 @@ pub use bridge::{
 pub use yivacy_ipc::engine::KeyEventPhase;
 pub use yivacy_ipc::CandidateNav;
 
-#[cfg(not(windows))]
-/// Portable placeholder retained so `cargo test --workspace` can run on CI hosts.
-pub fn platform_available() -> bool {
-    false
-}
-
 #[cfg(windows)]
 mod windows_tsf;
 
@@ -49,8 +43,3 @@ pub use windows_tsf::{
     activate_current_user, register_current_user, register_current_user_at,
     unregister_current_user, DllCanUnloadNow, DllGetClassObject,
 };
-
-/// Reports whether this target was built with the Windows TSF host.
-pub fn platform_available_for_build() -> bool {
-    cfg!(windows)
-}

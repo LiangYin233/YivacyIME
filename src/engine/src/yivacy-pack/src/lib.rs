@@ -249,19 +249,6 @@ pub fn load_file_with_manifest(
     decode_with_manifest(expected_manifest_hash, &mapped)
 }
 
-/// Loads the first verified pack in priority order, preserving the last error
-/// when every candidate is unavailable or corrupt.
-pub fn load_with_fallback(paths: &[&std::path::Path]) -> Result<Vec<DictionaryEntry>, YivacyError> {
-    let mut last_error = YivacyError::new(ErrorCode::Io);
-    for path in paths {
-        match load_file(path) {
-            Ok(dictionary) => return Ok(dictionary),
-            Err(error) => last_error = error,
-        }
-    }
-    Err(last_error)
-}
-
 fn align_to_eight(value: usize) -> usize {
     value.saturating_add(7) & !7
 }

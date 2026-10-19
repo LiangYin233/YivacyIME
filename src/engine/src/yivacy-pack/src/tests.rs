@@ -1,7 +1,4 @@
-use super::{
-    decode, decode_with_manifest, encode, encode_with_manifest, load_file, load_with_fallback,
-    HEADER_SIZE,
-};
+use super::{decode, decode_with_manifest, encode, encode_with_manifest, load_file, HEADER_SIZE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
@@ -149,22 +146,4 @@ fn mapped_file_loader_validates_and_decodes_pack() {
         test_entries()
     );
     let _ = std::fs::remove_file(path);
-}
-
-#[test]
-fn fallback_loader_skips_corrupt_new_pack_and_keeps_previous_snapshot() {
-    let corrupt_path = temporary_path("corrupt");
-    let good_path = temporary_path("good");
-    let mut corrupt = encode(&test_dictionary());
-    corrupt[HEADER_SIZE + 26] ^= 0x40;
-    std::fs::write(&corrupt_path, corrupt).expect("corrupt fixture should write");
-    std::fs::write(&good_path, encode(&test_dictionary())).expect("good fixture should write");
-
-    let paths = [corrupt_path.as_path(), good_path.as_path()];
-    assert_eq!(
-        load_with_fallback(&paths).expect("old verified pack should load"),
-        test_entries()
-    );
-    let _ = std::fs::remove_file(corrupt_path);
-    let _ = std::fs::remove_file(good_path);
 }

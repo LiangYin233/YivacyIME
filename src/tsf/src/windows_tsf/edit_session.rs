@@ -105,6 +105,33 @@ pub(super) fn context_key(context: &ITfContext) -> usize {
     Interface::as_raw(context) as usize
 }
 
+/// Focus callbacks may run while the host cannot grant a synchronous write
+/// lock. Keep the old composition slot alive until cancellation can run.
+pub(super) fn request_cancellation(
+    context: &ITfContext,
+    thread_id: u32,
+    composition: Rc<RefCell<CompositionSlot>>,
+) -> windows::core::Result<()> {
+    let session: ITfEditSession = EditSession {
+        context: context.clone(),
+        update: ended_view(),
+        composition,
+        require_existing_composition: true,
+        anchor: Rc::new(RefCell::new(RECT::default())),
+        state: Weak::new(),
+        context_key: context_key(context),
+    }
+    .into();
+    unsafe {
+        context.RequestEditSession(
+            thread_id,
+            &session,
+            TF_ES_READWRITE | windows::Win32::UI::TextServices::TF_ES_ASYNCDONTCARE,
+        )?
+    }
+    .ok()
+}
+
 fn apply_display_attribute(
     context: &ITfContext,
     ec: u32,

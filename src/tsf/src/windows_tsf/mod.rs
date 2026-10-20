@@ -1,6 +1,7 @@
 mod com_server;
 mod display_attributes;
 mod edit_session;
+mod input_context;
 mod registration;
 mod runtime;
 mod service_interfaces;
@@ -256,6 +257,57 @@ impl ContextState {
 }
 
 impl SharedState {
+    fn allow_input_context(&self, context: Option<&ITfContext>) -> bool {
+        let Some(context) = context else {
+            return false;
+        };
+        if !input_context::is_disabled(context) {
+            return true;
+        }
+        self.cancel_disabled_input();
+        false
+    }
+
+    fn focused_context(&self) -> Option<ITfContext> {
+        let manager = self.thread_manager.borrow().clone()?;
+        unsafe { manager.GetFocus().and_then(|document| document.GetTop()) }.ok()
+    }
+
+    /// Cancels rather than committing pre-edit when the host disables input.
+    fn cancel_disabled_input(&self) {
+        // Forget ownership before any COM/IPC call can dispatch a callback.
+        let active = self.active_context.borrow_mut().take();
+        if let Some(waker) = self.debounce_waker.get() {
+            waker.cancel_debounce_timer();
+        }
+        if let Ok(mut completions) = self.refresh_completions.lock() {
+            completions.clear();
+        }
+        if let Some(transport) = self.transport.borrow().as_ref() {
+            transport.drain_actions();
+            transport.drain_viewports();
+        }
+        let mut visibility = self.candidate_visibility.get();
+        visibility.on_service_focus_lost();
+        self.candidate_visibility.set(visibility);
+        let Some(state) = active else {
+            return;
+        };
+        self.send_candidate_snapshot(candidate_snapshot(&ended_view(), ScreenRect::default()));
+        if state.attached {
+            if let Some(client) = self.engine.borrow().as_ref() {
+                let _ = client.request_key_path(&EngineRequest::Detach);
+            }
+        }
+        if let Err(error) = edit_session::request_cancellation(
+            &state._context,
+            self.thread_id.get(),
+            state.composition,
+        ) {
+            tsf_error("disabled context composition cancellation", &error);
+        }
+    }
+
     fn set_debounce_waker(&self, waker: Option<ThreadWaker>) {
         self.debounce_waker.set(waker);
     }
@@ -461,6 +513,10 @@ impl SharedState {
     }
 
     fn on_document_focus(&self, focus: Option<&ITfDocumentMgr>) {
+        let context = focus.and_then(|document| unsafe { document.GetTop() }.ok());
+        if context.is_some() && !self.allow_input_context(context.as_ref()) {
+            return;
+        }
         let active =
             self.active_context.borrow().as_ref().map(|state| {
                 (
@@ -1314,6 +1370,9 @@ impl SharedState {
             return;
         }
         let _busy = CallbackGuard(&self.busy);
+        if !self.allow_input_context(self.focused_context().as_ref()) {
+            return;
+        }
         self.apply_pending_candidate_actions();
     }
 

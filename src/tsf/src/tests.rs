@@ -1,4 +1,76 @@
 macro_rules! yivacy_tests {
+    (input_context) => {
+        use super::*;
+        use windows::Win32::System::Com::IEnumGUID;
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::TextServices::{
+            ITfCompartment, ITfCompartment_Impl, ITfCompartmentMgr_Impl,
+        };
+
+        #[implement(ITfCompartment)]
+        struct TestCompartment {
+            value: Option<i32>,
+        }
+
+        impl ITfCompartment_Impl for TestCompartment_Impl {
+            fn GetValue(&self) -> windows::core::Result<VARIANT> {
+                Ok(self.value.map(VARIANT::from).unwrap_or_default())
+            }
+            fn SetValue(&self, _: u32, _: *const VARIANT) -> windows::core::Result<()> {
+                Err(E_FAIL.into())
+            }
+        }
+
+        #[implement(ITfCompartmentMgr)]
+        struct TestCompartments {
+            disabled: Option<i32>,
+            empty: Option<i32>,
+            missing_disabled: bool,
+        }
+
+        impl ITfCompartmentMgr_Impl for TestCompartments_Impl {
+            fn GetCompartment(&self, guid: *const GUID) -> windows::core::Result<ITfCompartment> {
+                let guid = unsafe { *guid };
+                let value = if guid == GUID_COMPARTMENT_KEYBOARD_DISABLED {
+                    if self.missing_disabled {
+                        return Err(E_FAIL.into());
+                    }
+                    self.disabled
+                } else if guid == GUID_COMPARTMENT_EMPTYCONTEXT {
+                    self.empty
+                } else {
+                    return Err(E_FAIL.into());
+                };
+                Ok(TestCompartment { value }.into())
+            }
+            fn ClearCompartment(&self, _: u32, _: *const GUID) -> windows::core::Result<()> {
+                Err(E_FAIL.into())
+            }
+            fn EnumCompartments(&self) -> windows::core::Result<IEnumGUID> {
+                Err(E_FAIL.into())
+            }
+        }
+
+        #[test]
+        fn password_context_flags_are_independent_and_unset_values_allow_editors() {
+            for (disabled, empty, missing_disabled, expected) in [
+                (Some(1), Some(0), false, true),
+                (Some(0), Some(1), false, true),
+                (Some(-1), None, false, true),
+                (Some(0), Some(0), false, false),
+                (None, None, false, false),
+                (None, Some(1), true, true),
+                (None, None, true, false),
+            ] {
+                let manager: ITfCompartmentMgr = TestCompartments {
+                    disabled,
+                    empty,
+                    missing_disabled,
+                }.into();
+                assert_eq!(compartments_disable_input(&manager), expected);
+            }
+        }
+    };
     (data) => {
         use super::ensure_layout;
         use std::time::{SystemTime, UNIX_EPOCH};
@@ -1412,6 +1484,18 @@ macro_rules! yivacy_tests {
                 Some(&refresh),
                 &debounce,
                 Some(&ended_view),
+            ));
+
+            // Disabled input cancels the active refresh and detaches. A late
+            // result must also stay stale after the same context is reattached.
+            debounce.cancel();
+            assert!(!refresh_result_is_current(
+                1, &refresh, false, 1, None, &debounce, Some(&view),
+            ));
+            debounce.schedule(started);
+            let restarted = ActiveRefresh { id: 8, ..refresh.clone() };
+            assert!(!refresh_result_is_current(
+                1, &refresh, true, 1, Some(&restarted), &debounce, Some(&view),
             ));
         }
 

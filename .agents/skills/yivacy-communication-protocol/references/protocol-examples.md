@@ -28,6 +28,8 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 ### 按键路由与映射
 
+TSF 在四个按键回调和候选唤醒入口检查 context 的 `GUID_COMPARTMENT_KEYBOARD_DISABLED` 和 `GUID_COMPARTMENT_EMPTYCONTEXT`。任一非零时放行原按键、取消旧组合、隐藏候选并释放本地会话及待处理动作；迟到刷新不能恢复已取消的视图。缺失或未设置的 compartment 不禁用普通编辑器，空焦点沿用原有焦点离开处理。
+
 RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode 和修饰键。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队按键阶段，随后继续把事件交给引擎。
 
 候选窗口每页最多显示 7 项，仍按可用宽度提前分页。中文组字期间，不带修饰键的 1–7 按当前页编号选词，8、9、0（含数字小键盘）被消费并忽略；候选刷新或导航等待期间同样忽略，按键抬起沿用按下时的消费结果。组合外的数字、Shift 符号和宿主快捷键沿用正常路由；用户自定义映射仍优先匹配。

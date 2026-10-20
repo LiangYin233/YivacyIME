@@ -166,24 +166,24 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        // Claim every key event so the engine can return its route decision in
-        // OnKeyDown. This callback stays local to avoid an extra IPC round trip.
+        // Route enabled-context keys in OnKeyDown without probing the engine here.
         let _busy = self.enter_callback();
-        self.reconcile();
-        if context.ok().is_err() {
+        if !self.allow_input_context(context.ok().ok()) {
             return Ok(false.into());
         }
+        self.reconcile();
         let _ = (wparam, lparam);
         Ok(true.into())
     }
 
     fn OnTestKeyUp(
         &self,
-        _context: Ref<ITfContext>,
+        context: Ref<ITfContext>,
         _wparam: windows::Win32::Foundation::WPARAM,
         _lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        Ok(true.into())
+        let _busy = self.enter_callback();
+        Ok(self.allow_input_context(context.ok().ok()).into())
     }
 
     fn OnKeyDown(
@@ -193,6 +193,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         let _busy = self.enter_callback();
+        if !self.allow_input_context(context.ok().ok()) {
+            return Ok(false.into());
+        }
         self.reconcile();
         self.apply_pending_candidate_actions();
         let mut event = normalize_key(wparam, lparam);
@@ -209,6 +212,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         let _busy = self.enter_callback();
+        if !self.allow_input_context(context.ok().ok()) {
+            return Ok(false.into());
+        }
         self.reconcile();
         self.apply_pending_candidate_actions();
         let mut event = normalize_key(wparam, lparam);
@@ -246,10 +252,12 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
 
     fn OnPushContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
+        self.allow_input_context(self.focused_context().as_ref());
         Ok(())
     }
 
     fn OnPopContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
+        self.allow_input_context(self.focused_context().as_ref());
         Ok(())
     }
 }

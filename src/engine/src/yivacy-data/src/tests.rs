@@ -186,11 +186,10 @@ fn runtime_config_rejects_unknown_fields() {
 }
 
 #[test]
-fn runtime_config_defaults_and_validates_decode_preferences() {
+fn runtime_config_defaults_and_validates_scoring_settings() {
     let defaults = RuntimeConfig::default();
     assert_eq!(default_runtime_config().unwrap(), defaults);
     assert_eq!(defaults.protocol_version, 1);
-    assert_eq!(defaults.candidate_preference, CandidatePreference::Balanced);
     assert_eq!(defaults.user_context_weight_percent, 20);
     assert_eq!(defaults.boundary_penalty_units, 32);
     assert_eq!(defaults.validate(), Ok(()));

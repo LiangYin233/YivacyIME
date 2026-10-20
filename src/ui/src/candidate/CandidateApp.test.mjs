@@ -47,13 +47,15 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   const { createRoot } = await import('react-dom/client');
   const { CandidateApp } = await import(modulePath.href);
   const root = createRoot(window.document.body);
-  const snapshot = text => ({visible:true,selectable:true,selected_id:1,anchor:{left:10,top:20,right:10,bottom:40},candidates:[{id:1,ordinal:1,kind:'word',text,annotation:null}]});
+  const snapshot = text => ({visible:true,selectable:true,selected_id:1,anchor:{left:10,top:20,right:10,bottom:40},candidates:[{id:1,ordinal:1,text,annotation:null}]});
   const frame = () => document.querySelector('.candidate-frame:not(.candidate-stage)');
   const endExit = () => { const event = new window.Event('animationend',{bubbles:true}); event.animationName='candidate-frame-exit'; frame().querySelector('.candidate-surface').dispatchEvent(event); };
   try {
     await act(async()=>root.render(createElement(CandidateApp)));
     await act(async()=>handlers.snapshot(snapshot('旧候选')));
     assert.match(frame().textContent,/旧候选/);
+    assert.equal(frame().querySelector('.candidate-kind'), null);
+    assert.equal(document.querySelector('.candidate-measure .candidate-kind'), null);
     await act(async()=>{ handlers.snapshot({...snapshot('旧候选'),visible:false}); handlers.hide(1); });
     const reportedPages = viewports.length;
     delaySizing = true;

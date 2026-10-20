@@ -32,24 +32,11 @@ pub struct ScreenRect {
     pub bottom: i32,
 }
 
-/// Granularity represented by one candidate choice.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateKind {
-    /// Multi-character candidate that covers all unconsumed code.
-    Sentence,
-    /// Multi-character word that covers a prefix of the unconsumed code.
-    Word,
-    /// Single-character candidate; it may cover all or part of the unconsumed code.
-    Character,
-}
-
 /// One candidate row rendered by the candidate window.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateItem {
     pub id: u32,
     pub ordinal: u16,
-    pub kind: CandidateKind,
     pub text: String,
     pub annotation: Option<String>,
 }

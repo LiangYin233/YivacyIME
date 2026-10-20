@@ -4,7 +4,7 @@ macro_rules! yivacy_tests {
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::mpsc;
         use std::time::Instant;
-        use yivacy_ipc::candidate::{CandidateItem, CandidateKind, CandidateNav, ScreenRect};
+        use yivacy_ipc::candidate::{CandidateItem, CandidateNav, ScreenRect};
         use yivacy_ipc::{
             decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, UiMessage,
         };
@@ -48,7 +48,6 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: candidate_id,
                     ordinal: 1,
-                    kind: CandidateKind::Word,
                     text: format!("候选{candidate_id}"),
                     annotation: None,
                 }],
@@ -698,7 +697,7 @@ macro_rules! yivacy_tests {
     };
     (candidate_window) => {
         use super::candidate_content_size_is_current;
-        use yivacy_ipc::{CandidateItem, CandidateKind, CandidateSnapshot, ScreenRect};
+        use yivacy_ipc::{CandidateItem, CandidateSnapshot, ScreenRect};
 
         #[test]
         fn content_size_only_opens_the_current_nonempty_visible_snapshot() {
@@ -710,7 +709,6 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: 1,
                     ordinal: 1,
-                    kind: CandidateKind::Word,
                     text: "候选".to_owned(),
                     annotation: None,
                 }],
@@ -792,7 +790,6 @@ macro_rules! yivacy_tests {
                 learning_enabled: true,
                 default_dictionary_enabled: true,
                 max_correction_edits: 1,
-                candidate_preference: CandidatePreference::Balanced,
                 user_context_weight_percent: 20,
                 boundary_penalty_units: 32,
                 data_dir: "test-data".to_owned(),
@@ -900,7 +897,6 @@ macro_rules! yivacy_tests {
                     octagram_model_id: None,
                     learning_enabled: true,
                     max_correction_edits: 1,
-                    candidate_preference: CandidatePreference::Balanced,
                     user_context_weight_percent: 20,
                     boundary_penalty_units: 32,
                     log_level: "warn".to_owned(),
@@ -1130,12 +1126,15 @@ macro_rules! yivacy_tests {
         #[test]
         fn system_settings_persist_learning_log_correction_and_dictionary_config() {
             let temporary = TemporaryDataRoot::new();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig::default())
+                .expect("the local runtime config should be written");
             let state = SettingsState {
                 candidate_ui: CandidateUiConfig::default(),
                 learning_enabled: true,
                 default_dictionary_enabled: true,
                 max_correction_edits: 1,
-                candidate_preference: CandidatePreference::Balanced,
                 user_context_weight_percent: 20,
                 boundary_penalty_units: 32,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
@@ -1160,7 +1159,6 @@ macro_rules! yivacy_tests {
                     state.learning_enabled = false;
                     state.default_dictionary_enabled = false;
                     state.max_correction_edits = 2;
-                    state.candidate_preference = CandidatePreference::SentenceFirst;
                     state.user_context_weight_percent = 37;
                     state.boundary_penalty_units = 44;
                     state.log_level = "debug".to_owned();
@@ -1183,7 +1181,6 @@ macro_rules! yivacy_tests {
             assert!(!stored.learning_enabled);
             assert!(!stored.default_dictionary_enabled);
             assert_eq!(stored.max_correction_edits, 2);
-            assert_eq!(stored.candidate_preference, CandidatePreference::SentenceFirst);
             assert_eq!(stored.user_context_weight_percent, 37);
             assert_eq!(stored.boundary_penalty_units, 44);
             assert_eq!(stored.log_level, "debug");
@@ -1234,7 +1231,6 @@ macro_rules! yivacy_tests {
             let mut stored = StoredRuntimeConfig::default();
             stored.generation = 7;
             stored.learning_enabled = false;
-            stored.candidate_preference = CandidatePreference::WordCharacterFirst;
             stored.user_context_weight_percent = 43;
             stored.boundary_penalty_units = 45;
             stored.log_level = "info".to_owned();
@@ -1260,7 +1256,6 @@ macro_rules! yivacy_tests {
                 learning_enabled: false,
                 default_dictionary_enabled: true,
                 max_correction_edits: 2,
-                candidate_preference: CandidatePreference::WordCharacterFirst,
                 user_context_weight_percent: 43,
                 boundary_penalty_units: 45,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
@@ -1279,7 +1274,6 @@ macro_rules! yivacy_tests {
 
             assert_eq!(reread.generation, 8);
             assert!(!reread.learning_enabled);
-            assert_eq!(reread.candidate_preference, CandidatePreference::WordCharacterFirst);
             assert_eq!(reread.user_context_weight_percent, 43);
             assert_eq!(reread.boundary_penalty_units, 45);
             assert_eq!(reread.log_level, "info");

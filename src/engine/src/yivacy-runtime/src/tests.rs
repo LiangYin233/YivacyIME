@@ -1,15 +1,14 @@
 use super::{
-    append_correction_candidates, apply_long_word_filter, candidate_order, has_annotation,
-    merge_candidates, should_run_beams_in_parallel, with_serial_beams_for_test, Engine,
-    ENGINE_RULES,
+    append_correction_candidates, candidate_order, has_annotation, merge_candidates,
+    should_run_beams_in_parallel, with_serial_beams_for_test, Engine, ENGINE_RULES,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{
-    Action, Candidate, CandidateKind, CandidatePreference, CandidateSource, ContextScoreSnapshot,
-    ErrorCode, KeyStroke, LearningEvent, LearningSink, LearningToken, SnapshotStatus,
+    Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
+    LearningSink, LearningToken, SnapshotStatus,
 };
 
 #[derive(Default)]
@@ -127,7 +126,7 @@ fn parallel_beam_candidates_match_the_serial_path() {
 }
 
 #[test]
-fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
+fn candidate_pool_uses_one_global_order_and_the_64_candidate_cap() {
     let mut entries = (0..80)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("词语{index}"), ["shu", "fu"], 80_000 - index)
@@ -148,45 +147,25 @@ fn candidate_preferences_apply_their_sentence_word_and_character_quotas() {
     ]);
     let dictionary = MemoryDictionary::new(entries);
 
-    for preference in [
-        CandidatePreference::Balanced,
-        CandidatePreference::SentenceFirst,
-        CandidatePreference::WordCharacterFirst,
-    ] {
-        let quotas = preference.quotas();
-        let engine = Engine::with_dictionary(dictionary.clone())
-            .with_max_correction_edits(0)
-            .with_decode_preferences(preference, 20, 32);
-        let mut session = engine.new_session().expect("session should create");
-        type_code(&mut session, "shufu");
-        let candidates = &session.snapshot().candidates;
-        assert!(candidates.len() <= 64);
-        let sentence_count = candidates
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
-            .count();
-        let word_count = candidates
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Word)
-            .count();
-        assert!(sentence_count <= quotas.sentences);
-        assert!(
-            (quotas.words..=quotas.words + quotas.sentences.saturating_sub(sentence_count))
-                .contains(&word_count),
-            "only short combinations may use empty sentence quota slots for {preference:?}"
-        );
-        assert!(
-            candidates
-                .iter()
-                .filter(|candidate| candidate.kind == CandidateKind::Character)
-                .count()
-                == quotas.characters
-        );
-    }
+    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "shufu");
+    let candidates = &session.snapshot().candidates;
+
+    assert_eq!(candidates.len(), yivacy_model::MAX_CANDIDATES);
+    assert!(candidates
+        .windows(2)
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
+    assert!(candidates.windows(2).all(|pair| pair[0].id < pair[1].id));
+    let identities = candidates
+        .iter()
+        .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(identities.len(), candidates.len());
 }
 
 #[test]
-fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
+fn candidates_share_one_score_order_and_receive_fresh_ids() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("高分词", ["shu", "fu"], 100_000),
         DictionaryEntry::from_syllables("前导语境", ["shu"], 90_000),
@@ -203,54 +182,18 @@ fn candidates_from_all_categories_share_one_score_order_and_fresh_ids() {
         .collect::<Vec<_>>();
     assert!(regular
         .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Word));
+        .any(|candidate| candidate.consumed_code_len == 5));
     assert!(regular
         .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Sentence));
-    assert!(regular
-        .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Character));
+        .any(|candidate| candidate.consumed_code_len < 5));
     assert!(regular
         .windows(2)
-        .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
     assert!(candidates.windows(2).all(|pair| pair[0].id < pair[1].id));
 }
 
 #[test]
-fn long_word_filter_promotes_configured_words_at_one_based_position() {
-    let candidate = |text: &str, kind, score_q16| Candidate {
-        id: 0,
-        text: text.to_owned(),
-        kind,
-        consumed_code_len: 3,
-        code: "jie".to_owned(),
-        source: CandidateSource::Dictionary,
-        score_q16,
-        annotation: None,
-    };
-    let mut candidates = vec![
-        candidate("接", CandidateKind::Character, 100),
-        candidate("解", CandidateKind::Character, 90),
-        candidate("姐", CandidateKind::Character, 80),
-        candidate("结", CandidateKind::Character, 70),
-        candidate("界", CandidateKind::Character, 60),
-        candidate("饥饿", CandidateKind::Word, 50),
-        candidate("极恶", CandidateKind::Word, 40),
-    ];
-
-    apply_long_word_filter(&mut candidates, ENGINE_RULES.runtime.long_word_filter);
-
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|candidate| candidate.text.as_str())
-            .collect::<Vec<_>>(),
-        ["接", "解", "姐", "饥饿", "极恶", "结", "界"]
-    );
-}
-
-#[test]
-fn jie_query_inserts_two_words_after_three_top_candidates() {
+fn jie_candidates_follow_the_unified_score_order() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("接", ["jie"], 10_000),
         DictionaryEntry::from_syllables("解", ["jie"], 9_000),
@@ -264,16 +207,15 @@ fn jie_query_inserts_two_words_after_three_top_candidates() {
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "jie");
 
-    assert_eq!(
-        session
-            .snapshot()
-            .candidates
+    let candidates = &session.snapshot().candidates;
+    assert!(candidates
+        .windows(2)
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
+    for expected in ["接", "解", "姐", "结", "界", "饥饿", "极恶"] {
+        assert!(candidates
             .iter()
-            .take(7)
-            .map(|candidate| candidate.text.as_str())
-            .collect::<Vec<_>>(),
-        ["接", "解", "姐", "饥饿", "极恶", "结", "界"]
-    );
+            .any(|candidate| candidate.text == expected));
+    }
 }
 
 #[test]
@@ -674,7 +616,6 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
         Candidate {
             id: 7,
             text: "部首".to_owned(),
-            kind: CandidateKind::Word,
             consumed_code_len: 2,
             code: "ni".to_owned(),
             source: CandidateSource::Dictionary,
@@ -684,7 +625,6 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
         Candidate {
             id: 8,
             text: "纠错项".to_owned(),
-            kind: CandidateKind::Word,
             consumed_code_len: 4,
             code: "nhao".to_owned(),
             source: CandidateSource::Dictionary,
@@ -694,7 +634,6 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
         Candidate {
             id: 9,
             text: "另一个部分".to_owned(),
-            kind: CandidateKind::Word,
             consumed_code_len: 3,
             code: "nih".to_owned(),
             source: CandidateSource::Dictionary,
@@ -964,11 +903,8 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
         DictionaryEntry::from_syllables("见", ["jian"], 10_000),
     ]);
     for (boundary, expected) in [(0, "是见"), (64, "世间")] {
-        let engine = Engine::with_dictionary(dictionary.clone()).with_decode_preferences(
-            CandidatePreference::Balanced,
-            20,
-            boundary,
-        );
+        let engine =
+            Engine::with_dictionary(dictionary.clone()).with_decode_preferences(20, boundary);
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, "sjijian");
         let candidate = session
@@ -1013,7 +949,7 @@ fn recall_keeps_common_words_visible_ahead_of_long_completions() {
 }
 
 #[test]
-fn recalled_dictionary_words_use_the_word_quota() {
+fn recalled_dictionary_candidates_use_their_global_limit() {
     let mut entries = (0..10)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("问候{index}"), ["ni", "hao"], 200 - index)
@@ -1026,29 +962,26 @@ fn recalled_dictionary_words_use_the_word_quota() {
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, code);
         let candidates = &session.snapshot().candidates;
-        assert_eq!(
-            candidates
-                .iter()
-                .filter(|candidate| candidate.kind == CandidateKind::Word)
-                .map(|candidate| candidate.text.as_str())
-                .collect::<BTreeSet<_>>()
-                .len(),
-            11
-        );
+        assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+        let distinct = candidates
+            .iter()
+            .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(distinct.len(), candidates.len());
+        assert!(candidates.iter().any(|candidate| candidate.text == "问候0"));
         assert!(candidates.iter().any(|candidate| candidate.text == "你好"));
     }
 }
 
 #[test]
 fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
-    for (code, target, kind) in [
-        ("shi", "弑", CandidateKind::Character),
-        ("nihao", "偏好词", CandidateKind::Word),
-    ] {
+    for (code, target, use_single_character_rows) in
+        [("shi", "弑", true), ("nihao", "偏好词", false)]
+    {
         let mut entries = (0..80)
             .map(|index| {
                 let character = char::from_u32(0x4e00 + index).unwrap();
-                let text = if kind == CandidateKind::Character {
+                let text = if use_single_character_rows {
                     character.to_string()
                 } else {
                     format!("词{character}")
@@ -1076,7 +1009,6 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
         yivacy_model::exact_candidates_with_ranking(
             &dictionary,
             code,
-            kind,
             64,
             |candidate| {
                 if candidate.text == target {
@@ -1101,7 +1033,6 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
             let snapshot = session.refresh_candidates().unwrap().snapshot;
             let candidate = &snapshot.candidates[0];
             assert_eq!(candidate.text, target, "{input}");
-            assert_eq!(candidate.kind, kind);
             assert_eq!(usize::from(candidate.consumed_code_len), code.len());
             assert!(!has_annotation(candidate.annotation.as_deref(), "user"));
             let discount = if code == "nihao" {
@@ -1229,7 +1160,7 @@ fn full_decode_stays_first_when_its_leading_word_has_a_higher_score() {
         DictionaryEntry::from_syllables("啊", ["a"], 1),
     ]))
     .with_max_correction_edits(0)
-    .with_decode_preferences(CandidatePreference::Balanced, 20, 64)
+    .with_decode_preferences(20, 64)
     .with_learning_sink(Arc::clone(&sink));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "chunfenga");
@@ -1262,7 +1193,7 @@ fn full_decode_stays_first_when_its_leading_word_has_a_higher_score() {
 }
 
 #[test]
-fn longer_prefix_choices_are_scored_before_the_word_quota() {
+fn longer_prefix_choices_are_scored_before_the_global_candidate_limit() {
     let mut entries = (0..32)
         .map(|index| {
             DictionaryEntry::from_syllables(
@@ -1287,14 +1218,13 @@ fn longer_prefix_choices_are_scored_before_the_word_quota() {
     let candidate = &snapshot.candidates[0];
     assert_eq!(candidate.text, "事实上");
     assert_eq!(candidate.consumed_code_len, 11);
-    assert_eq!(candidate.kind, CandidateKind::Word);
     let selection = session.commit_candidate(candidate.id).unwrap();
     assert!(selection.committed.is_none());
     assert_eq!(selection.snapshot.preedit, "事实上ren");
 }
 
 #[test]
-fn partial_characters_fill_the_selected_preference_quota() {
+fn partial_candidates_share_the_global_candidate_limit() {
     let dictionary = MemoryDictionary::new((0..40).map(|index| {
         DictionaryEntry::from_syllables(
             char::from_u32(0x4e00 + index).unwrap().to_string(),
@@ -1302,32 +1232,19 @@ fn partial_characters_fill_the_selected_preference_quota() {
             1_000 - index as i32,
         )
     }));
-    for preference in [
-        CandidatePreference::Balanced,
-        CandidatePreference::SentenceFirst,
-        CandidatePreference::WordCharacterFirst,
-    ] {
-        let engine = Engine::with_dictionary(dictionary.clone())
-            .with_max_correction_edits(0)
-            .with_decode_preferences(preference, 20, 32);
-        let mut session = engine.new_session().unwrap();
-        session.edit(Action::InsertText("nina".to_owned())).unwrap();
-        let snapshot = session.refresh_candidates().unwrap().snapshot;
-        assert_eq!(
-            snapshot
-                .candidates
-                .iter()
-                .filter(|candidate| candidate.kind == CandidateKind::Character)
-                .count(),
-            preference.quotas().characters,
-            "{preference:?}"
-        );
-        assert!(snapshot.candidates.len() <= 64);
-    }
+    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
+    let mut session = engine.new_session().unwrap();
+    session.edit(Action::InsertText("nina".to_owned())).unwrap();
+    let snapshot = session.refresh_candidates().unwrap().snapshot;
+    assert!(snapshot.candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert!(snapshot
+        .candidates
+        .windows(2)
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
 }
 
 #[test]
-fn literal_completion_survives_exact_code_and_partial_word_quotas() {
+fn literal_completion_survives_exact_and_partial_candidate_competition() {
     let mut entries = (0..40)
         .map(|index| DictionaryEntry::from_syllables(format!("你词{index}"), ["ni"], 10_000))
         .collect::<Vec<_>>();
@@ -1473,11 +1390,10 @@ fn cursor_moves_reuse_candidates_and_return_independent_snapshots() {
 }
 
 #[test]
-fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
+fn candidate_merge_deduplicates_text_and_consumption_length_and_keeps_the_best_path() {
     let exact = Candidate {
         id: 1,
         text: "书".to_owned(),
-        kind: CandidateKind::Character,
         consumed_code_len: 3,
         code: "shu".to_owned(),
         source: CandidateSource::Dictionary,
@@ -1510,6 +1426,7 @@ fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
             let mut candidates = duplicate;
             candidates.push(other_prefix.clone());
             let merged = merge_candidates(candidates, "shu", 2);
+            assert_eq!(merged.len(), 2);
             assert_eq!(merged[0], other_prefix);
             assert_eq!(
                 merged[1],
@@ -1527,11 +1444,56 @@ fn candidate_merge_keeps_the_best_score_and_any_complete_commit_path() {
 }
 
 #[test]
+fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你好", ["ni"], 100),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 90),
+        DictionaryEntry::from_syllables("好", ["hao"], 80),
+    ]))
+    .with_max_correction_edits(0);
+
+    let mut partial = engine.new_session().expect("session should create");
+    type_code(&mut partial, "nihao");
+    let candidates = &partial.snapshot().candidates;
+    let partial_id = candidates
+        .iter()
+        .find(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 2)
+        .expect("the shorter selection should remain available")
+        .id;
+    let full_id = candidates
+        .iter()
+        .find(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
+        .expect("the full-span selection should remain available")
+        .id;
+    assert_ne!(partial_id, full_id);
+    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+
+    let partial_result = partial
+        .commit_candidate(partial_id)
+        .expect("the shorter candidate should be selectable");
+    assert!(partial_result.committed.is_none());
+    assert_eq!(partial_result.snapshot.preedit, "你好hao");
+
+    let mut full = engine.new_session().expect("second session should create");
+    type_code(&mut full, "nihao");
+    let full_id = full
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
+        .expect("the full-span candidate should remain available")
+        .id;
+    let full_result = full
+        .commit_candidate(full_id)
+        .expect("the full-span candidate should be selectable");
+    assert_eq!(full_result.committed.unwrap().text, "你好");
+}
+
+#[test]
 fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels() {
     let base = Candidate {
         id: 1,
         text: "甲乙".to_owned(),
-        kind: CandidateKind::Sentence,
         consumed_code_len: 2,
         code: "ab".to_owned(),
         source: CandidateSource::Dictionary,
@@ -1568,7 +1530,6 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
         .map(|index| Candidate {
             id: index + 1,
             text: format!("普通{index}"),
-            kind: CandidateKind::Sentence,
             consumed_code_len: 5,
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
@@ -1580,7 +1541,6 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
         .map(|index| Candidate {
             id: 100 + index,
             text: format!("纠正{index}"),
-            kind: CandidateKind::Sentence,
             consumed_code_len: 5,
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
@@ -1639,7 +1599,7 @@ fn candidate_ids_are_monotonic_across_state_updates() {
 }
 
 #[test]
-fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
+fn exact_full_code_matches_compete_in_the_global_candidate_pool() {
     let mut entries: Vec<_> = (0..40)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
@@ -1658,24 +1618,19 @@ fn exact_full_code_matches_are_words_and_survive_sentence_limit() {
     let direct_matches: Vec<_> = candidates
         .iter()
         .filter(|candidate| {
-            candidate.kind == CandidateKind::Word
-                && candidate.code == "shufu"
+            candidate.code == "shufu"
                 && candidate.consumed_code_len == 5
                 && candidate.text != "书服"
         })
         .collect();
-    assert_eq!(direct_matches.len(), 32);
-    assert!(candidates.len() <= 64);
-    assert!(
-        candidates
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
-            .count()
-            <= yivacy_model::MAX_SENTENCE_CANDIDATES
-    );
+    assert_eq!(direct_matches.len(), 40);
+    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert!(candidates.iter().any(|candidate| candidate.text == "书服"));
     assert!(candidates
-        .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "书服"));
+        .get(1..)
+        .unwrap_or_default()
+        .windows(2)
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
 
     let selected = direct_matches[31];
     let selected_id = selected.id;
@@ -1703,17 +1658,14 @@ fn exact_full_code_matches_can_fill_the_snapshot_limit() {
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
-    assert_eq!(candidates.len(), 32);
-    assert!(candidates
-        .iter()
-        .all(|candidate| candidate.kind == CandidateKind::Word));
+    assert_eq!(candidates.len(), yivacy_model::MAX_CANDIDATES);
     assert!(candidates
         .iter()
         .all(|candidate| candidate.code == "shufu" && candidate.consumed_code_len == 5));
 }
 
 #[test]
-fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
+fn composed_candidates_share_the_global_cap_and_score_order() {
     let mut entries = Vec::new();
     entries.extend((0..8).map(|index| {
         DictionaryEntry::from_syllables(format!("左词{index}"), ["shu"], 100 - index)
@@ -1728,24 +1680,23 @@ fn composed_sentence_candidate_count_is_capped_before_partial_rows() {
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
-    assert_eq!(
-        candidates
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Sentence)
-            .count(),
-        yivacy_model::MAX_SENTENCE_CANDIDATES
-    );
-    assert!(candidates.len() <= 64);
-    assert!(candidates
+    let regular = candidates
+        .iter()
+        .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
+        .collect::<Vec<_>>();
+    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert!(regular
+        .get(1..)
+        .unwrap_or_default()
         .windows(2)
-        .all(|pair| pair[0].kind <= pair[1].kind));
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
     assert!(candidates
         .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Word));
+        .any(|candidate| candidate.consumed_code_len == 5));
 }
 
 #[test]
-fn short_word_combinations_use_word_rows_and_keep_their_learning_path() {
+fn full_span_combinations_keep_their_learning_path() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 10_000),
         DictionaryEntry::from_syllables("尼", ["ni"], 9_000),
@@ -1763,18 +1714,15 @@ fn short_word_combinations_use_word_rows_and_keep_their_learning_path() {
         .snapshot()
         .candidates
         .iter()
-        .filter(|candidate| {
-            candidate.kind == CandidateKind::Word && candidate.consumed_code_len == 5
-        })
+        .filter(|candidate| candidate.consumed_code_len == 5 && candidate.text.chars().count() == 2)
         .collect::<Vec<_>>();
-    assert!(combinations.len() > yivacy_model::MAX_SENTENCE_CANDIDATES);
-    let selected = combinations[3];
-    assert_eq!(selected.text.chars().count(), 2);
+    assert!(!combinations.is_empty());
+    let selected = *combinations.last().unwrap();
     let selected_id = selected.id;
     let selected_text = selected.text.clone();
     let committed = session
         .commit_candidate(selected_id)
-        .expect("a short combination past the sentence cap should be selectable");
+        .expect("a full-span combination should be selectable");
     assert_eq!(
         committed
             .committed
@@ -1812,7 +1760,7 @@ fn short_word_combinations_use_word_rows_and_keep_their_learning_path() {
 }
 
 #[test]
-fn high_scoring_short_combinations_compete_with_partial_word_rows() {
+fn high_scoring_short_combinations_compete_in_the_global_order() {
     let mut entries = (0..32)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("偏低候选{index}"), ["ni"], 32 - index)
@@ -1835,19 +1783,14 @@ fn high_scoring_short_combinations_compete_with_partial_word_rows() {
     let short_combinations = candidates
         .iter()
         .filter(|candidate| {
-            candidate.kind == CandidateKind::Word
-                && candidate.code == "nihao"
+            candidate.code == "nihao"
                 && candidate.consumed_code_len == 5
                 && candidate.text.chars().count() == 2
         })
         .collect::<Vec<_>>();
     let partial_words = candidates
         .iter()
-        .filter(|candidate| {
-            candidate.kind == CandidateKind::Word
-                && candidate.code == "ni"
-                && candidate.consumed_code_len < 5
-        })
+        .filter(|candidate| candidate.code == "ni" && candidate.consumed_code_len < 5)
         .count();
 
     assert!(
@@ -1859,17 +1802,15 @@ fn high_scoring_short_combinations_compete_with_partial_word_rows() {
         "short combinations should displace lower-scoring partial words"
     );
     assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
-    assert!(
-        candidates
-            .iter()
-            .filter(|candidate| candidate.kind == CandidateKind::Word)
-            .count()
-            <= CandidatePreference::Balanced.quotas().words + yivacy_model::MAX_SENTENCE_CANDIDATES
-    );
+    assert!(candidates
+        .get(1..)
+        .unwrap_or_default()
+        .windows(2)
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
 }
 
 #[test]
-fn single_vowel_syllables_only_show_exact_characters_by_default() {
+fn single_vowel_syllable_exact_candidates_share_the_global_pool() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("的", ["de"], 100),
         DictionaryEntry::from_syllables("得", ["de"], 90),
@@ -1883,16 +1824,12 @@ fn single_vowel_syllables_only_show_exact_characters_by_default() {
     let candidates = &session.snapshot().candidates;
     assert!(candidates.iter().any(|candidate| candidate.text == "的"));
     assert!(candidates.iter().any(|candidate| candidate.text == "得"));
-    assert!(candidates
-        .iter()
-        .all(|candidate| candidate.kind == CandidateKind::Character));
-    assert!(!candidates
-        .iter()
-        .any(|candidate| { candidate.text == "德国" || candidate.text == "第二" }));
+    assert!(candidates.iter().any(|candidate| candidate.text == "德国"));
+    assert!(!candidates.iter().any(|candidate| candidate.text == "第二"));
 }
 
 #[test]
-fn single_vowel_syllable_falls_back_to_exact_full_code_words() {
+fn single_vowel_syllable_keeps_exact_full_code_candidates() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("德国", ["de"], 100),
         DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
@@ -2086,7 +2023,7 @@ fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
 }
 
 #[test]
-fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
+fn enter_commits_the_top_full_code_candidate_ahead_of_partial_candidates() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
         DictionaryEntry::from_syllables("我", ["wo"], 90),
@@ -2096,12 +2033,13 @@ fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().unwrap();
     type_code(&mut session, "womenqu");
-    assert_eq!(session.snapshot().candidates[0].kind, CandidateKind::Word);
+    assert_eq!(session.snapshot().candidates[0].text, "我们去");
+    assert_eq!(session.snapshot().candidates[0].consumed_code_len, 7);
     assert!(session
         .snapshot()
         .candidates
         .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Word));
+        .any(|candidate| candidate.consumed_code_len == 7));
 
     let result = session.handle(Action::Commit).unwrap();
     assert_eq!(result.committed.unwrap().text, "我们去");
@@ -2109,7 +2047,7 @@ fn enter_commits_the_top_full_code_word_ahead_of_partial_rows() {
 }
 
 #[test]
-fn full_span_single_character_candidates_are_characters_and_enter_still_commits_them() {
+fn full_span_single_character_candidate_still_commits_on_enter() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
         "你",
         ["ni"],
@@ -2119,10 +2057,7 @@ fn full_span_single_character_candidates_are_characters_and_enter_still_commits_
     type_code(&mut session, "ni");
 
     assert_eq!(session.snapshot().candidates.len(), 1);
-    assert_eq!(
-        session.snapshot().candidates[0].kind,
-        CandidateKind::Character
-    );
+    assert_eq!(session.snapshot().candidates[0].text, "你");
     assert_eq!(
         session.snapshot().candidates[0].consumed_code_len,
         session.input.len() as u16
@@ -2134,7 +2069,7 @@ fn full_span_single_character_candidates_are_characters_and_enter_still_commits_
 }
 
 #[test]
-fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
+fn cascade_keeps_partial_candidates_until_the_suffix_is_filled() {
     let sink = Arc::new(RecordingSink::default());
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
@@ -2148,30 +2083,23 @@ fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
     type_code(&mut session, "womenquni");
 
     let candidates = &session.snapshot().candidates;
-    assert!(candidates.len() <= 64);
-    assert!(
-        candidates
-            .iter()
-            .take_while(|candidate| candidate.kind == CandidateKind::Sentence)
-            .count()
-            <= yivacy_model::MAX_SENTENCE_CANDIDATES
-    );
+    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
     assert!(candidates
         .iter()
         .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
         .collect::<Vec<_>>()
         .windows(2)
-        .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
     assert!(candidates
         .iter()
-        .any(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们"));
-    assert!(candidates.iter().any(|candidate| {
-        candidate.kind == CandidateKind::Character && candidate.text == "我"
-    }));
+        .any(|candidate| { candidate.text == "我们" && candidate.consumed_code_len == 5 }));
+    assert!(candidates
+        .iter()
+        .any(|candidate| candidate.text == "我" && candidate.consumed_code_len == 2));
 
     let word_id = candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们")
+        .find(|candidate| candidate.text == "我们" && candidate.consumed_code_len == 5)
         .unwrap()
         .id;
     let word = session
@@ -2189,7 +2117,7 @@ fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
         .snapshot
         .candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Character && candidate.text == "去")
+        .find(|candidate| candidate.text == "去" && candidate.consumed_code_len == 2)
         .expect("the suffix should have a character choice")
         .id;
     let character = session
@@ -2204,7 +2132,7 @@ fn cascade_keeps_selected_word_and_character_until_the_suffix_is_filled() {
         .snapshot
         .candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Character && candidate.text == "你")
+        .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
         .expect("the remaining input should have a full-span result")
         .id;
     let committed = session
@@ -2232,7 +2160,7 @@ fn backspace_at_residual_start_restores_the_latest_partial_selection() {
         .snapshot()
         .candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们")
+        .find(|candidate| candidate.text == "我们" && candidate.consumed_code_len == 5)
         .unwrap()
         .id;
     session.commit_candidate(word_id).unwrap();
@@ -2249,7 +2177,7 @@ fn backspace_at_residual_start_restores_the_latest_partial_selection() {
         .snapshot()
         .candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "我们")
+        .find(|candidate| candidate.text == "我们" && candidate.consumed_code_len == 5)
         .unwrap()
         .id;
     session.commit_candidate(word_id).unwrap();
@@ -2322,11 +2250,7 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
         .snapshot()
         .candidates
         .iter()
-        .find(|candidate| {
-            candidate.kind == CandidateKind::Character
-                && candidate.text == "中"
-                && candidate.consumed_code_len == 5
-        })
+        .find(|candidate| candidate.text == "中" && candidate.consumed_code_len == 5)
         .expect("the first word should be selectable")
         .id;
     session
@@ -2379,7 +2303,7 @@ fn reordered_short_word_candidate_keeps_its_decoded_learning_path() {
     let candidates = &session.snapshot().candidates;
     let decoded_sentence = candidates
         .iter()
-        .find(|candidate| candidate.kind == CandidateKind::Word && candidate.text == "你好")
+        .find(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
         .expect("decoded short word combination should be available");
     assert!(decoded_sentence.id > candidates[0].id);
     let selected_id = decoded_sentence.id;
@@ -2582,7 +2506,7 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
 
     let context_disabled = baseline
         .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))))
-        .with_decode_preferences(CandidatePreference::Balanced, 0, 32);
+        .with_decode_preferences(0, 32);
     let mut without_context_weight = context_disabled
         .new_session()
         .expect("session should create");
@@ -2604,7 +2528,7 @@ fn corrected_sentences_follow_the_user_context_weight() {
     for (weight, expected) in [(0, "你们"), (20, "你好")] {
         let engine = Engine::with_dictionary(dictionary.clone())
             .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))))
-            .with_decode_preferences(CandidatePreference::Balanced, weight, 32);
+            .with_decode_preferences(weight, 32);
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, "mihao");
         let corrected = session
@@ -2876,13 +2800,7 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
         assert_eq!(
             candidates
                 .iter()
-                .map(|candidate| {
-                    (
-                        candidate.kind,
-                        candidate.consumed_code_len,
-                        candidate.text.as_str(),
-                    )
-                })
+                .map(|candidate| { (candidate.consumed_code_len, candidate.text.as_str(),) })
                 .collect::<BTreeSet<_>>()
                 .len(),
             candidates.len(),
@@ -2891,8 +2809,7 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
         if input == "nhao" {
             assert!(candidates
                 .iter()
-                .any(|candidate| candidate.kind == CandidateKind::Word
-                    && candidate.text == "精确候选"));
+                .any(|candidate| candidate.text == "精确候选"));
             assert!(candidates
                 .iter()
                 .any(|candidate| candidate.annotation.as_deref() == Some("abbrev")));
@@ -2926,12 +2843,12 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
         .iter()
         .find(|candidate| candidate.text == "我去")
         .expect("the exact full-code word should remain available");
-    assert_eq!(exact.kind, CandidateKind::Word);
+    assert_eq!(exact.consumed_code_len, 4);
     let prefix = candidates
         .iter()
         .find(|candidate| candidate.text == "我却用它来寻找光明")
         .expect("the longer prefix continuation should remain available");
-    assert_eq!(prefix.kind, CandidateKind::Word);
+    assert_eq!(prefix.consumed_code_len, 4);
     assert!(
         candidates
             .iter()
@@ -2945,7 +2862,7 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
 }
 
 #[test]
-fn single_token_completion_does_not_evict_full_span_direct_words() {
+fn single_token_completion_competes_without_evicting_full_span_direct_candidates() {
     let mut entries = (0..32)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("完整词{index}"), ["ni", "ha"], 10_000 - index)
@@ -2965,22 +2882,30 @@ fn single_token_completion_does_not_evict_full_span_direct_words() {
         let text = format!("完整词{index}");
         assert!(
             candidates.iter().any(|candidate| {
-                candidate.kind == CandidateKind::Word
-                    && candidate.text == text
+                candidate.text == text
                     && candidate.code == "niha"
                     && candidate.consumed_code_len == 4
             }),
             "full-span direct word {text} should remain available"
         );
     }
-    assert!(
-        !candidates.iter().any(|candidate| candidate.text == "你好"),
-        "the completion must not consume a protected direct-word slot"
-    );
+    let best_direct_score = candidates
+        .iter()
+        .filter(|candidate| candidate.code == "niha" && candidate.consumed_code_len == 4)
+        .map(|candidate| candidate.score_q16)
+        .max()
+        .expect("the direct candidates should remain available");
+    let completion = candidates
+        .iter()
+        .find(|candidate| candidate.text == "你好")
+        .expect("the completion should compete in the unified candidate pool");
+    assert_eq!(completion.code, "nihao");
+    assert_eq!(completion.consumed_code_len, 4);
+    assert!(completion.score_q16 < best_direct_score);
 }
 
 #[test]
-fn one_letter_input_only_displays_single_character_candidates() {
+fn one_letter_input_candidates_use_the_global_limit_and_order() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("我", ["wo"], 10),
         DictionaryEntry::from_syllables("我们", ["wo", "men"], 100_000),
@@ -2997,9 +2922,10 @@ fn one_letter_input_only_displays_single_character_candidates() {
 
     let candidates = &session.snapshot().candidates;
     assert!(!candidates.is_empty());
+    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
     assert!(candidates
-        .iter()
-        .all(|candidate| candidate.text.chars().count() == 1));
+        .windows(2)
+        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
 }
 
 #[test]
@@ -3181,11 +3107,7 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
         .snapshot()
         .candidates
         .iter()
-        .find(|candidate| {
-            candidate.text == "你"
-                && candidate.kind == CandidateKind::Character
-                && candidate.consumed_code_len == 2
-        })
+        .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
         .expect("the leading character should be selectable")
         .id;
     recorder
@@ -3241,7 +3163,7 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
 }
 
 #[test]
-fn normal_nihao_survives_correction_quota_and_remains_default_commit_for_each_preference() {
+fn normal_nihao_survives_correction_competition_and_remains_default_commit() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 10_000),
         DictionaryEntry::from_syllables("米", ["mi"], 9_000),
@@ -3249,41 +3171,23 @@ fn normal_nihao_survives_correction_quota_and_remains_default_commit_for_each_pr
         DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10_000),
     ]);
 
-    for preference in [
-        CandidatePreference::Balanced,
-        CandidatePreference::SentenceFirst,
-        CandidatePreference::WordCharacterFirst,
-    ] {
-        let engine = Engine::with_dictionary(dictionary.clone())
-            .with_max_correction_edits(1)
-            .with_decode_preferences(preference, 20, 32);
-        let mut session = engine.new_session().expect("session should create");
-        type_code(&mut session, "nihao");
-        let candidates = &session.snapshot().candidates;
-        assert!(
-            candidates.iter().any(|candidate| {
-                candidate.text == "你好"
-                    && usize::from(candidate.consumed_code_len) == "nihao".len()
-                    && !has_annotation(candidate.annotation.as_deref(), "纠错")
-            }),
-            "normal complete result must survive {preference:?}"
-        );
-        assert!(
-            candidates.iter().any(|candidate| {
-                candidate.text == "米好" && has_annotation(candidate.annotation.as_deref(), "纠错")
-            }),
-            "the competing correction should still be available for {preference:?}"
-        );
+    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(1);
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "nihao");
+    let candidates = &session.snapshot().candidates;
+    assert!(candidates.iter().any(|candidate| {
+        candidate.text == "你好"
+            && usize::from(candidate.consumed_code_len) == "nihao".len()
+            && !has_annotation(candidate.annotation.as_deref(), "纠错")
+    }));
+    assert!(candidates.iter().any(|candidate| {
+        candidate.text == "米好" && has_annotation(candidate.annotation.as_deref(), "纠错")
+    }));
 
-        let committed = session
-            .handle(Action::Commit)
-            .expect("default commit should work");
-        assert_eq!(
-            committed.committed.expect("commit result").text,
-            "你好",
-            "default commit should choose the normal complete row for {preference:?}"
-        );
-    }
+    let committed = session
+        .handle(Action::Commit)
+        .expect("default commit should work");
+    assert_eq!(committed.committed.expect("commit result").text, "你好");
 }
 
 struct LateWordPreference;
@@ -3336,9 +3240,11 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
     let engine = baseline.with_learning_sink(Arc::new(SnapshotSink(Arc::new(LateWordPreference))));
     let mut boosted = engine.new_session().expect("session should create");
     type_code(&mut boosted, "nihao");
-    assert!(boosted.snapshot().candidates.iter().any(|candidate| {
-        candidate.text == "目标词" && candidate.kind == CandidateKind::Word
-    }));
+    assert!(boosted
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| { candidate.text == "目标词" }));
 }
 
 #[test]

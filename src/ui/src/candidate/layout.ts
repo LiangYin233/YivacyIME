@@ -7,7 +7,6 @@
 import type {
   CandidateItem,
   CandidateIntent,
-  CandidateKind,
   CandidateSnapshot,
   CandidateWindowLimits,
   ScreenRect,
@@ -80,26 +79,6 @@ export function sameCandidateWindowGeometry(
     && left.anchor.bottom === right.anchor.bottom
     && left.limits.maxWindowWidth === right.limits.maxWindowWidth
     && left.limits.maxWindowHeight === right.limits.maxWindowHeight;
-}
-
-const CANDIDATE_KIND_LABELS: Record<CandidateKind, string> = {
-  sentence: "句",
-  word: "词",
-  character: "字",
-};
-
-const CANDIDATE_KIND_TITLES: Record<CandidateKind, string> = {
-  sentence: "整句候选",
-  word: "词语候选",
-  character: "单字候选",
-};
-
-export function candidateKindLabel(kind: CandidateKind): string {
-  return CANDIDATE_KIND_LABELS[kind];
-}
-
-export function candidateKindTitle(kind: CandidateKind): string {
-  return CANDIDATE_KIND_TITLES[kind];
 }
 
 export type CandidateNavigationState = {

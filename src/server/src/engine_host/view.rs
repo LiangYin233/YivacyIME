@@ -4,8 +4,7 @@
 //! lengths, candidate ordinals, or visibility from internal structures.
 
 use yivacy_engine::{
-    Action, Candidate, CandidateKind as EngineCandidateKind, ErrorCode, KeyStroke, Modifiers,
-    Snapshot, SnapshotStatus, YivacyError,
+    Action, Candidate, ErrorCode, KeyStroke, Modifiers, Snapshot, SnapshotStatus, YivacyError,
 };
 use yivacy_ipc::engine::{EditAction, EngineAction, KeyStrokeView, SessionView};
 
@@ -43,11 +42,6 @@ fn candidate_item(candidate: &Candidate, index: usize) -> yivacy_ipc::CandidateI
     yivacy_ipc::CandidateItem {
         id: candidate.id,
         ordinal: u16::try_from(index + 1).unwrap_or(u16::MAX),
-        kind: match candidate.kind {
-            EngineCandidateKind::Sentence => yivacy_ipc::CandidateKind::Sentence,
-            EngineCandidateKind::Word => yivacy_ipc::CandidateKind::Word,
-            EngineCandidateKind::Character => yivacy_ipc::CandidateKind::Character,
-        },
         text: candidate.text.clone(),
         annotation: display_annotation(candidate.annotation.as_deref()),
     }

@@ -219,7 +219,6 @@ fn run(options: Options) -> ExitCode {
                 backend_options.config_generation = config.generation;
                 backend_options.learning_enabled = config.learning_enabled;
                 backend_options.max_correction_edits = config.max_correction_edits;
-                backend_options.candidate_preference = config.candidate_preference;
                 backend_options.user_context_weight_percent = config.user_context_weight_percent;
                 backend_options.boundary_penalty_units = config.boundary_penalty_units;
                 backend_options.key_mappings = config.key_mappings;

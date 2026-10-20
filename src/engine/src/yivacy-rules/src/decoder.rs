@@ -7,8 +7,6 @@ pub struct DecoderRules {
     pub max_prefix_entries: usize,
     pub max_prefix_codes: usize,
     pub max_candidates: usize,
-    pub max_sentence_candidates: usize,
-    pub max_word_candidates: usize,
     pub max_correction_candidates: usize,
     pub correction_edit_penalty_q16: i32,
     pub max_abbreviation_codes: usize,
@@ -24,6 +22,7 @@ pub struct DecoderRules {
     pub max_pinyin_code_matches: usize,
     pub max_context_entries: usize,
     pub max_learned_words_per_search: usize,
+    pub default_paths_per_context: usize,
     pub max_paths_per_context: usize,
     pub octagram_q16_per_score_point: f64,
     pub segment_boundary_q16_per_unit: i32,
@@ -41,8 +40,6 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_prefix_entries: 16,
     max_prefix_codes: 64,
     max_candidates: 64,
-    max_sentence_candidates: 3,
-    max_word_candidates: 32,
     max_correction_candidates: 8,
     correction_edit_penalty_q16: 32_768,
     max_abbreviation_codes: 64,
@@ -58,6 +55,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_pinyin_code_matches: 4_096,
     max_context_entries: 65_536,
     max_learned_words_per_search: 256,
+    default_paths_per_context: 3,
     max_paths_per_context: 4,
     octagram_q16_per_score_point: 1_024.0,
     segment_boundary_q16_per_unit: 1_024,
@@ -79,13 +77,6 @@ pub const MAX_PREFIX_ENTRIES: usize = DECODER_RULES.max_prefix_entries;
 pub const MAX_PREFIX_CODES: usize = DECODER_RULES.max_prefix_codes;
 /// Hard limit for one visible candidate snapshot.
 pub const MAX_CANDIDATES: usize = DECODER_RULES.max_candidates;
-/// Maximum number of full-input candidates retained in the sentence group.
-pub const MAX_SENTENCE_CANDIDATES: usize = DECODER_RULES.max_sentence_candidates;
-/// Maximum number of leading word choices retained in a candidate snapshot.
-pub const MAX_WORD_CANDIDATES: usize = DECODER_RULES.max_word_candidates;
-/// Maximum number of leading single-character choices retained in a snapshot.
-pub const MAX_CHARACTER_CANDIDATES: usize =
-    MAX_CANDIDATES - MAX_SENTENCE_CANDIDATES - MAX_WORD_CANDIDATES;
 /// Maximum number of corrected candidates retained for one input snapshot.
 pub const MAX_CORRECTION_CANDIDATES: usize = DECODER_RULES.max_correction_candidates;
 /// Fixed ranking penalty for one adjacent-key substitution.

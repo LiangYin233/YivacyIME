@@ -18,8 +18,6 @@ import {
   applyCandidateIntent,
   candidateNavigationForLayout,
   candidateListBudget,
-  candidateKindLabel,
-  candidateKindTitle,
   candidatePresentation,
   CANDIDATE_FRAME_PADDING_X,
   computePageStarts,
@@ -81,7 +79,6 @@ function CandidateSurface({ presentation, selectable }: {
               }}
             >
               <span className="ordinal">{index + 1}.</span>
-              <span className={`candidate-kind kind-${item.kind}`} title={candidateKindTitle(item.kind)}>{candidateKindLabel(item.kind)}</span>
               <span className="text" title={item.text}>{item.text}</span>
               {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
             </li>
@@ -411,7 +408,6 @@ export function CandidateApp() {
         {snapshot.candidates.map((item) => (
           <span className="candidate-row" key={item.id}>
             <span className="ordinal">{item.ordinal}.</span>
-            <span className={`candidate-kind kind-${item.kind}`}>{candidateKindLabel(item.kind)}</span>
             <span className="text">{item.text}</span>
             {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
           </span>

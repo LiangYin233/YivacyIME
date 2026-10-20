@@ -4393,7 +4393,6 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-rules",
- "yivacy-types",
 ]
 
 [[package]]

@@ -9,11 +9,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, default_runtime_config, Action, Candidate,
-    CandidateKind as EngineCandidateKind, CandidateSource, ConfigInputMode, ConfigKeyMapping,
-    ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DataRoot, DictionaryEntry, Engine,
-    ErrorCode, KeyStroke, LearningEvent, LearningStore, LearningToken, MemoryDictionary, Modifiers,
-    Snapshot, SnapshotStatus,
+    built_in_entries, default_runtime_config, Action, Candidate, CandidateSource, ConfigInputMode,
+    ConfigKeyMapping, ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DataRoot,
+    DictionaryEntry, Engine, ErrorCode, KeyStroke, LearningEvent, LearningStore, LearningToken,
+    MemoryDictionary, Modifiers, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
@@ -509,7 +508,6 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
     let mut backend = Backend::open(BackendOptions {
         octagram_model_id: Some("import-1".to_owned()),
         learning_enabled: false,
-        candidate_preference: yivacy_engine::CandidatePreference::SentenceFirst,
         user_context_weight_percent: 42,
         boundary_penalty_units: 12,
         ..BackendOptions::new(path)
@@ -531,10 +529,6 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
         "the unchanged Named Pipe apply shape must preserve the loaded Octagram selection"
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(
-        stored.candidate_preference,
-        yivacy_engine::CandidatePreference::SentenceFirst
-    );
     assert_eq!(stored.user_context_weight_percent, 42);
     assert_eq!(stored.boundary_penalty_units, 12);
 }
@@ -911,9 +905,7 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
     let word_id = view
         .candidates
         .iter()
-        .find(|candidate| {
-            candidate.kind == yivacy_ipc::CandidateKind::Word && candidate.text == "我们"
-        })
+        .find(|candidate| candidate.text == "我们")
         .expect("the full input should include a leading word choice")
         .id;
 
@@ -934,9 +926,7 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
     let sentence_id = partial
         .candidates
         .iter()
-        .find(|candidate| {
-            candidate.kind == yivacy_ipc::CandidateKind::Character && candidate.text == "你"
-        })
+        .find(|candidate| candidate.text == "你")
         .expect("the suffix should be offered as a full-span candidate")
         .id;
     let completed = view_of(host.handle(
@@ -1995,34 +1985,21 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
     assert!(!view.end_composition);
     assert!(!view.candidates.is_empty());
     assert_eq!(view.candidates[0].ordinal, 1);
-    assert_eq!(
-        view.candidates[0].kind,
-        yivacy_ipc::CandidateKind::Character
-    );
 }
 
 #[test]
-fn candidate_kinds_project_to_the_wire_contract_in_cascade_order() {
-    let kinds = [
-        EngineCandidateKind::Sentence,
-        EngineCandidateKind::Word,
-        EngineCandidateKind::Character,
-    ];
+fn candidate_items_project_without_engine_kind_metadata() {
+    let texts = ["一个句子", "一个词语", "字"];
     let snapshot = Snapshot {
         preedit: "abc".to_owned(),
         cursor_utf16: 3,
         segments: Vec::new(),
-        candidates: kinds
+        candidates: texts
             .into_iter()
             .enumerate()
-            .map(|(index, kind)| Candidate {
+            .map(|(index, text)| Candidate {
                 id: index as u32 + 1,
-                text: match kind {
-                    EngineCandidateKind::Sentence => "一个句子".to_owned(),
-                    EngineCandidateKind::Word => "一个词语".to_owned(),
-                    EngineCandidateKind::Character => "字".to_owned(),
-                },
-                kind,
+                text: text.to_owned(),
                 consumed_code_len: 1,
                 code: "a".to_owned(),
                 source: CandidateSource::Dictionary,
@@ -2035,14 +2012,26 @@ fn candidate_kinds_project_to_the_wire_contract_in_cascade_order() {
     };
     let view = session_view(&snapshot, true);
     assert_eq!(
-        view.candidates
-            .iter()
-            .map(|candidate| candidate.kind)
-            .collect::<Vec<_>>(),
+        view.candidates,
         vec![
-            yivacy_ipc::CandidateKind::Sentence,
-            yivacy_ipc::CandidateKind::Word,
-            yivacy_ipc::CandidateKind::Character,
+            yivacy_ipc::CandidateItem {
+                id: 1,
+                ordinal: 1,
+                text: "一个句子".to_owned(),
+                annotation: None,
+            },
+            yivacy_ipc::CandidateItem {
+                id: 2,
+                ordinal: 2,
+                text: "一个词语".to_owned(),
+                annotation: None,
+            },
+            yivacy_ipc::CandidateItem {
+                id: 3,
+                ordinal: 3,
+                text: "字".to_owned(),
+                annotation: None,
+            },
         ]
     );
     assert!(view.validate().is_ok());
@@ -2065,27 +2054,21 @@ fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
             .expect("key should be accepted");
     }
 
-    let view = session_view(session.snapshot(), session.candidates_current());
-    assert!(view
+    let snapshot = session.snapshot();
+    assert!(!snapshot.candidates.is_empty());
+    let expected_texts = snapshot
         .candidates
         .iter()
-        .any(|candidate| candidate.kind == yivacy_ipc::CandidateKind::Sentence));
-    assert!(view
-        .candidates
-        .iter()
-        .any(|candidate| candidate.kind == yivacy_ipc::CandidateKind::Word));
-    assert!(view
-        .candidates
-        .iter()
-        .any(|candidate| candidate.kind == yivacy_ipc::CandidateKind::Character));
-    assert!(view.candidates.windows(2).any(|pair| {
-        let rank = |kind| match kind {
-            yivacy_ipc::CandidateKind::Sentence => 0,
-            yivacy_ipc::CandidateKind::Word => 1,
-            yivacy_ipc::CandidateKind::Character => 2,
-        };
-        rank(pair[0].kind) > rank(pair[1].kind)
-    }));
+        .map(|candidate| candidate.text.as_str())
+        .collect::<Vec<_>>();
+    let view = session_view(snapshot, session.candidates_current());
+    assert_eq!(
+        view.candidates
+            .iter()
+            .map(|candidate| candidate.text.as_str())
+            .collect::<Vec<_>>(),
+        expected_texts
+    );
     assert!(view.validate().is_ok());
 }
 

@@ -18,10 +18,6 @@ const CANDIDATE_TOKENS = [
   "--candidate-accent",
   "--candidate-selection",
   "--candidate-muted",
-  "--candidate-badge",
-  "--candidate-badge-text",
-  "--candidate-selected-badge",
-  "--candidate-disabled-badge",
 ];
 const CARD_TOKENS = ["--theme-band-1", "--theme-band-2", "--theme-band-3", "--theme-ink"];
 
@@ -52,6 +48,10 @@ test("every declared palette has a complete colour block", () => {
 test("the stylesheet declares no palette the settings page cannot pick", () => {
   const declared = [...themeBlocks().keys()].sort();
   assert.deepEqual(declared, CANDIDATE_THEMES.map((theme) => theme.id).sort());
+});
+
+test("candidate palettes contain no kind-badge colours", () => {
+  assert.doesNotMatch(source, /--candidate-(?:badge|badge-text|selected-badge|disabled-badge)\s*:/);
 });
 
 test("palette names are unique and non-empty", () => {

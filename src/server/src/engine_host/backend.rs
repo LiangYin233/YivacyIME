@@ -16,8 +16,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, load_dictionary_pack, CandidatePreference, ConfigKeyMapping, DataRoot,
-    Engine, ErrorCode, LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
+    built_in_entries, load_dictionary_pack, ConfigKeyMapping, DataRoot, Engine, ErrorCode,
+    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
     RuntimeConfig as StoredConfig, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
     RUNTIME_CONFIG_VERSION,
 };
@@ -46,7 +46,6 @@ pub struct BackendOptions {
     /// Generation of the settings runtime configuration this backend serves.
     pub config_generation: u64,
     pub learning_enabled: bool,
-    pub candidate_preference: CandidatePreference,
     pub user_context_weight_percent: u8,
     pub boundary_penalty_units: u8,
     /// Maximum adjacent-key corrections allowed for one input.
@@ -69,7 +68,6 @@ impl BackendOptions {
             octagram_model_id: None,
             config_generation: 0,
             learning_enabled: true,
-            candidate_preference: CandidatePreference::Balanced,
             user_context_weight_percent: 20,
             boundary_penalty_units: 32,
             max_correction_edits: 1,
@@ -312,7 +310,6 @@ impl Backend {
             octagram_model_id: options.octagram_model_id.clone(),
             learning_enabled: options.learning_enabled,
             max_correction_edits: options.max_correction_edits,
-            candidate_preference: options.candidate_preference,
             user_context_weight_percent: options.user_context_weight_percent,
             boundary_penalty_units: options.boundary_penalty_units,
             log_level: config.log_level,
@@ -397,7 +394,6 @@ fn build_engine(
     let mut engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(options.max_correction_edits)
         .with_decode_preferences(
-            options.candidate_preference,
             options.user_context_weight_percent,
             options.boundary_penalty_units,
         );

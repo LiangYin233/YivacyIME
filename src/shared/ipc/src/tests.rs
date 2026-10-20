@@ -16,7 +16,6 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: 42,
                     ordinal: 1,
-                    kind: CandidateKind::Character,
                     text: "书".to_owned(),
                     annotation: Some("user".to_owned()),
                 }],
@@ -39,28 +38,24 @@ macro_rules! yivacy_tests {
                 CandidateItem {
                     id: 0,
                     ordinal: 9,
-                    kind: CandidateKind::Sentence,
                     text: String::new(),
                     annotation: Some("x".repeat(1_025)),
                 },
                 CandidateItem {
                     id: 0,
                     ordinal: 0,
-                    kind: CandidateKind::Character,
                     text: "多字".to_owned(),
                     annotation: None,
                 },
                 CandidateItem {
                     id: 2,
                     ordinal: 4,
-                    kind: CandidateKind::Word,
                     text: "\u{7}".to_owned(),
                     annotation: None,
                 },
                 CandidateItem {
                     id: 2,
                     ordinal: 1,
-                    kind: CandidateKind::Sentence,
                     text: "many".repeat(257),
                     annotation: None,
                 },
@@ -69,7 +64,6 @@ macro_rules! yivacy_tests {
                 CandidateItem {
                     id: 0,
                     ordinal: 0,
-                    kind: CandidateKind::Sentence,
                     text: format!("句子{index}"),
                     annotation: None,
                 }
@@ -87,6 +81,17 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 decode_candidate_snapshot(b"{}"),
                 Err(ProtocolErrorCode::InvalidCandidateSnapshot)
+            );
+
+            let item = serde_json::to_value(&snapshot().candidates[0]).unwrap();
+            assert_eq!(
+                item,
+                serde_json::json!({
+                    "id": 42,
+                    "ordinal": 1,
+                    "text": "书",
+                    "annotation": "user"
+                })
             );
         }
 
@@ -279,7 +284,6 @@ macro_rules! yivacy_tests {
                 candidates: vec![CandidateItem {
                     id: 4,
                     ordinal: 1,
-                    kind: crate::CandidateKind::Character,
                     text: "书".to_owned(),
                     annotation: None,
                 }],

@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-pub use yivacy_types::CandidatePreference;
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
 pub const MAX_DICTIONARY_IDS: usize = 64;
@@ -32,8 +31,6 @@ pub struct RuntimeConfig {
     pub octagram_model_id: Option<String>,
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
-    /// Sentence/word/character candidate quota preset.
-    pub candidate_preference: CandidatePreference,
     /// User history context contribution, in percent.
     pub user_context_weight_percent: u8,
     /// Word segmentation boundary penalty, in model score units.
@@ -124,7 +121,6 @@ impl Default for RuntimeConfig {
             octagram_model_id: None,
             learning_enabled: true,
             max_correction_edits: yivacy_rules::ENGINE_RULES.pinyin.default_correction_edits,
-            candidate_preference: CandidatePreference::Balanced,
             user_context_weight_percent: default_user_context_weight_percent(),
             boundary_penalty_units: default_boundary_penalty_units(),
             log_level: "warn".to_owned(),

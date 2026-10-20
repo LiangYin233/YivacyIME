@@ -82,7 +82,7 @@ export function AppearancePage() {
         <div className="candidate-frame candidate-entering" key={previewKey}>
           <section className="candidate-surface" aria-label="候选框外观预览"><div className="candidate-toolbar">
             <ol className="candidate-list">{["你好", "您好", "你"].map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>
-              <span className="ordinal">{index + 1}.</span><span className="candidate-kind">{index === 2 ? "字" : "词"}</span><span className="text">{text}</span>
+              <span className="ordinal">{index + 1}.</span><span className="text">{text}</span>
             </li>)}</ol><span className="page-indicator">1 / 2</span>
           </div></section>
         </div>

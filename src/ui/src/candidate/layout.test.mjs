@@ -4,8 +4,6 @@ import {
   applyCandidateIntent,
   candidateNavigationForLayout,
   candidateListBudget,
-  candidateKindLabel,
-  candidateKindTitle,
   candidatePresentation,
   computePageStarts,
   initialCandidateNavigation,
@@ -174,15 +172,4 @@ test("identical candidate geometry is deduplicated while anchor or limits change
     ...geometry,
     limits: { ...geometry.limits, maxWindowWidth: 900 },
   }), false);
-});
-
-test("candidate kinds have compact visible labels and full titles", () => {
-  assert.deepEqual(
-    ["sentence", "word", "character"].map(candidateKindLabel),
-    ["句", "词", "字"],
-  );
-  assert.deepEqual(
-    ["sentence", "word", "character"].map(candidateKindTitle),
-    ["整句候选", "词语候选", "单字候选"],
-  );
 });

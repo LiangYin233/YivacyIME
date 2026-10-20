@@ -2,12 +2,9 @@ import type { CandidateThemeId } from "./themes";
 
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 
-export type CandidateKind = "sentence" | "word" | "character";
-
 export type CandidateItem = {
   id: number;
   ordinal: number;
-  kind: CandidateKind;
   text: string;
   annotation?: string | null;
 };
@@ -66,8 +63,6 @@ export type OctagramModelItem = {
   enabled: boolean;
 };
 
-export type CandidatePreference = "balanced" | "sentence_first" | "word_character_first";
-
 export type UserDictionaryLayer = "frequency" | "permanent";
 
 type UserDictionaryEntry = {
@@ -111,7 +106,6 @@ export type SettingsState = {
   learning_enabled: boolean;
   default_dictionary_enabled: boolean;
   max_correction_edits: number;
-  candidate_preference: CandidatePreference;
   user_context_weight_percent: number;
   boundary_penalty_units: number;
   data_dir: string;

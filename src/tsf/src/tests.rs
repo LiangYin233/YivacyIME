@@ -1,7 +1,7 @@
 macro_rules! yivacy_tests {
     (candidate_ui) => {
         use super::*;
-        use yivacy_ipc::{CandidateItem, CandidateKind};
+        use yivacy_ipc::CandidateItem;
         use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl, ITfCandidateListUIElement};
 
         fn state() -> Rc<SharedState> {
@@ -128,7 +128,6 @@ macro_rules! yivacy_tests {
                 candidates: (0..16).map(|index| CandidateItem {
                     id: 100 + index,
                     ordinal: index as u16 + 1,
-                    kind: CandidateKind::Word,
                     text: format!("candidate {index}"),
                     annotation: None,
                 }).collect(),
@@ -315,17 +314,12 @@ macro_rules! yivacy_tests {
             CandidateNavigation, CandidateVisibility, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyEventPhase, SessionView};
-        use yivacy_ipc::{CandidateItem, CandidateKind, CandidateViewport, ScreenRect};
+        use yivacy_ipc::{CandidateItem, CandidateViewport, ScreenRect};
 
         fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
             CandidateItem {
                 id,
                 ordinal,
-                kind: if text.chars().count() == 1 {
-                    CandidateKind::Character
-                } else {
-                    CandidateKind::Word
-                },
                 text: text.to_owned(),
                 annotation: None,
             }
@@ -1254,7 +1248,6 @@ macro_rules! yivacy_tests {
                 candidates: vec![yivacy_ipc::CandidateItem {
                     id: 4,
                     ordinal: 1,
-                    kind: yivacy_ipc::CandidateKind::Character,
                     text: "书".to_owned(),
                     annotation: None,
                 }],
@@ -1395,7 +1388,6 @@ macro_rules! yivacy_tests {
                 .map(|index| yivacy_ipc::CandidateItem {
                     id: index + 1,
                     ordinal: (index + 1) as u16,
-                    kind: yivacy_ipc::CandidateKind::Character,
                     text: "x".repeat(900),
                     annotation: None,
                 })

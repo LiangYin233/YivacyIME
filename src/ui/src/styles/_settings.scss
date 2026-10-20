@@ -200,16 +200,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .key-mappings-empty, .key-mapping-unavailable { padding: 20px; border: 1px dashed tokens.$soft-border; border-radius: 9px; color: tokens.$text-muted; background: #f8fcf9; font-size: tokens.$text-sm; text-align: center; }
 .key-mapping-unavailable { padding: 11px 12px; border-style: solid; text-align: left; }
 
-.decode-preference-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 17px; }
-.decode-preference-card {
-  display: grid; gap: 8px; min-height: 138px; padding: 15px; border: 1px solid #e1eee6; border-radius: 11px; background: tokens.$surface; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s;
-  &:hover { border-color: #9bc9ab; }
-  &.selected { border-color: #4b9c68; background: #f1faf4; box-shadow: 0 0 0 2px #d9f0df; }
-  input { accent-color: tokens.$brand; }
-}
-.decode-preference-title { color: tokens.$text-primary; font-size: tokens.$text-md; font-weight: 650; }
-.decode-preference-description { min-height: 40px; color: tokens.$text-secondary; font-size: tokens.$text-xs; line-height: 1.55; }
-.decode-preference-quota { color: tokens.$text-accent; font-size: tokens.$text-xs; font-variant-numeric: tabular-nums; }
 .decode-setting-list { margin-top: 8px; }
 .correction-setting { min-height: 78px; }
 .correction-control { flex: 0 1 240px; min-width: 180px; }
@@ -296,8 +286,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   .octagram-main { min-width: calc(100% - 48px); }
   .octagram-status { margin-left: 43px; text-align: left; }
   .octagram-remove { margin-left: auto; }
-  .decode-preference-grid { grid-template-columns: minmax(0, 1fr); }
-  .decode-preference-card { min-height: 0; }
   .setting-line {
     &.correction-setting {
       align-items: flex-start; flex-direction: column; padding: 12px 0;

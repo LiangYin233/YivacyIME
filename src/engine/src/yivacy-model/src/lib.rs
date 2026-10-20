@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock};
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::PinyinGraph;
 use yivacy_types::{
-    Candidate, CandidateKind, CandidateSource, ContextScoreSnapshot, LearningToken, Segment,
-    SegmentKind, YivacyError,
+    Candidate, CandidateSource, ContextScoreSnapshot, LearningToken, Segment, SegmentKind,
+    YivacyError,
 };
 
 pub use yivacy_rules::decoder::*;
@@ -23,22 +23,6 @@ use octagram::{
 
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
-}
-
-fn full_span_candidate_kind(text: &str) -> CandidateKind {
-    if text.chars().count() == 1 {
-        CandidateKind::Character
-    } else {
-        CandidateKind::Sentence
-    }
-}
-
-fn dictionary_candidate_kind(text: &str) -> CandidateKind {
-    if text.chars().count() == 1 {
-        CandidateKind::Character
-    } else {
-        CandidateKind::Word
-    }
 }
 
 /// Optional immutable Katz-style context model.
@@ -391,20 +375,19 @@ impl SegmentationAnalysis {
 
 /// Converts one code query to immutable, deterministically sorted candidates.
 pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize) -> Vec<Candidate> {
-    exact_candidates_inner(dictionary, code, None, limit, &mut |_| {}, None)
+    exact_candidates_inner(dictionary, code, limit, &mut |_| {}, None)
         .expect("non-cancellable model path must complete")
 }
 
-/// Scores all exact entries of one category before retaining its best choices.
+/// Scores all exact entries before retaining the best choices.
 pub fn exact_candidates_with_ranking(
     dictionary: &MemoryDictionary,
     code: &str,
-    kind: CandidateKind,
     limit: usize,
     mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
-    exact_candidates_inner(dictionary, code, Some(kind), limit, &mut rank, cancellation)
+    exact_candidates_inner(dictionary, code, limit, &mut rank, cancellation)
 }
 
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative
@@ -412,7 +395,6 @@ pub fn exact_candidates_with_ranking(
 pub fn exact_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    kind: CandidateKind,
     limit: usize,
     mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
@@ -436,14 +418,9 @@ pub fn exact_candidates_with_analysis(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let entry_kind = dictionary_candidate_kind(&entry.text);
-            if entry_kind != kind {
-                continue;
-            }
             let mut candidate = Candidate {
                 id: 0,
                 text: entry.text.clone(),
-                kind: entry_kind,
                 consumed_code_len,
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
@@ -480,7 +457,6 @@ pub fn exact_texts_with_analysis(
 fn exact_candidates_inner(
     dictionary: &MemoryDictionary,
     code: &str,
-    kind: Option<CandidateKind>,
     limit: usize,
     rank: &mut impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
@@ -498,14 +474,9 @@ fn exact_candidates_inner(
         if is_cancelled(cancellation) {
             return None;
         }
-        let entry_kind = dictionary_candidate_kind(&entry.text);
-        if kind.is_some_and(|kind| kind != entry_kind) {
-            continue;
-        }
         let mut candidate = Candidate {
             id: 0,
             text: entry.text.clone(),
-            kind: entry_kind,
             consumed_code_len,
             code: entry.code.clone(),
             source: CandidateSource::Dictionary,
@@ -578,7 +549,6 @@ fn abbreviation_candidates_inner(
                     candidates.push(Candidate {
                         id: 0,
                         text: entry.text.clone(),
-                        kind: dictionary_candidate_kind(&entry.text),
                         consumed_code_len: u16::try_from(abbreviation.chars().count())
                             .unwrap_or(u16::MAX),
                         code: code.to_owned(),
@@ -630,7 +600,6 @@ fn abbreviation_candidates_inner(
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
-                kind: dictionary_candidate_kind(&entry.text),
                 consumed_code_len: u16::try_from(abbreviation.chars().count()).unwrap_or(u16::MAX),
                 code: spelling_match.code.clone(),
                 source: CandidateSource::Dictionary,
@@ -739,7 +708,6 @@ fn prefix_candidates_inner(
             candidates.push(Candidate {
                 id: 0,
                 text: entry.text.clone(),
-                kind: dictionary_candidate_kind(&entry.text),
                 consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
@@ -766,18 +734,17 @@ fn prefix_candidates_inner(
     Some(candidates)
 }
 
-/// Returns dictionary entries that can consume one leading word or character.
+/// Returns dictionary entries that can consume a leading part of the input.
 ///
 /// Only exact edges that stop before the end of the residual input are partial
-/// choices. Whole-input candidates stay in the sentence group, and unfinished
-/// syllable recall remains handled by [`prefix_candidates`].
+/// choices. Whole-input candidates are supplied by exact and beam retrieval,
+/// and unfinished syllable recall remains handled by [`prefix_candidates`].
 pub fn prefix_unit_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
-    kind: CandidateKind,
     limit: usize,
 ) -> Vec<Candidate> {
-    prefix_unit_candidates_inner(dictionary, code, kind, limit, None, &mut |_| {}, None)
+    prefix_unit_candidates_inner(dictionary, code, limit, None, &mut |_| {}, None)
         .expect("non-cancellable model path must complete")
 }
 
@@ -785,14 +752,12 @@ pub fn prefix_unit_candidates(
 pub fn prefix_unit_candidates_cancellable(
     dictionary: &MemoryDictionary,
     code: &str,
-    kind: CandidateKind,
     limit: usize,
     cancellation: &AtomicBool,
 ) -> Option<Vec<Candidate>> {
     prefix_unit_candidates_inner(
         dictionary,
         code,
-        kind,
         limit,
         None,
         &mut |_| {},
@@ -800,17 +765,15 @@ pub fn prefix_unit_candidates_cancellable(
     )
 }
 
-/// Returns leading word or character choices from a refresh's shared analysis.
+/// Returns leading choices from a refresh's shared analysis.
 pub fn prefix_unit_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    kind: CandidateKind,
     limit: usize,
 ) -> Vec<Candidate> {
     prefix_unit_candidates_inner(
         dictionary,
         analysis.code(),
-        kind,
         limit,
         Some(analysis),
         &mut |_| {},
@@ -823,14 +786,12 @@ pub fn prefix_unit_candidates_with_analysis(
 pub fn prefix_unit_candidates_with_analysis_cancellable(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    kind: CandidateKind,
     limit: usize,
     cancellation: &AtomicBool,
 ) -> Option<Vec<Candidate>> {
     prefix_unit_candidates_inner(
         dictionary,
         analysis.code(),
-        kind,
         limit,
         Some(analysis),
         &mut |_| {},
@@ -838,11 +799,10 @@ pub fn prefix_unit_candidates_with_analysis_cancellable(
     )
 }
 
-/// Applies runtime scoring before pruning leading word or character choices.
+/// Applies runtime scoring before pruning leading choices.
 pub fn prefix_unit_candidates_with_ranking(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    kind: CandidateKind,
     limit: usize,
     mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
@@ -850,7 +810,6 @@ pub fn prefix_unit_candidates_with_ranking(
     prefix_unit_candidates_inner(
         dictionary,
         analysis.code(),
-        kind,
         limit,
         Some(analysis),
         &mut rank,
@@ -861,13 +820,12 @@ pub fn prefix_unit_candidates_with_ranking(
 fn prefix_unit_candidates_inner(
     dictionary: &MemoryDictionary,
     code: &str,
-    kind: CandidateKind,
     limit: usize,
     analysis: Option<&SegmentationAnalysis>,
     rank: &mut impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
-    if code.is_empty() || limit == 0 || kind == CandidateKind::Sentence {
+    if code.is_empty() || limit == 0 {
         return Some(Vec::new());
     }
     if is_cancelled(cancellation) {
@@ -888,7 +846,6 @@ fn prefix_unit_candidates_inner(
     };
     let analysis = analysis.or(owned_analysis.as_ref())?;
     let edges = &analysis.edges;
-    let complete_texts = exact_texts_with_analysis(dictionary, analysis);
     for edge in edges
         .iter()
         .filter(|edge| edge.start == 0 && edge.end < code_len && edge.kind == SegmentKind::Exact)
@@ -901,22 +858,9 @@ fn prefix_unit_candidates_inner(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let text_len = entry.text.chars().count();
-            if complete_texts.contains(&entry.text) {
-                continue;
-            }
-            let matches_kind = match kind {
-                CandidateKind::Word => text_len > 1,
-                CandidateKind::Character => text_len == 1,
-                CandidateKind::Sentence => false,
-            };
-            if !matches_kind {
-                continue;
-            }
             let mut candidate = Candidate {
                 id: 0,
                 text: entry.text.clone(),
-                kind,
                 consumed_code_len,
                 code: entry.code.clone(),
                 source: CandidateSource::Dictionary,
@@ -936,10 +880,9 @@ fn retain_ranked_candidate(candidates: &mut Vec<Candidate>, candidate: Candidate
         candidate_order(left, right)
             .then_with(|| right.consumed_code_len.cmp(&left.consumed_code_len))
     };
-    if let Some(index) = candidates
-        .iter()
-        .position(|existing| existing.text == candidate.text && existing.kind == candidate.kind)
-    {
+    if let Some(index) = candidates.iter().position(|existing| {
+        existing.text == candidate.text && existing.consumed_code_len == candidate.consumed_code_len
+    }) {
         if order(&candidate, &candidates[index]) != Ordering::Less {
             return;
         }
@@ -1955,7 +1898,7 @@ impl BeamSearchSettings {
             limit: candidate_limit,
             user_context_weight_percent: DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
             boundary_penalty_units: DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
-            paths_per_context: MAX_SENTENCE_CANDIDATES,
+            paths_per_context: DECODER_RULES.default_paths_per_context,
         }
     }
 
@@ -3732,12 +3675,10 @@ fn beam_candidates_with_model_settings_cached(
         let token_path = path.shared.learning_tokens();
         let permanent_user_entry =
             candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
-        let kind = full_span_candidate_kind(&text);
         candidates.push(DecodedCandidate {
             candidate: Candidate {
                 id: (candidates.len() as u32).saturating_add(1),
                 text,
-                kind,
                 consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
                 code: code.to_owned(),
                 source: CandidateSource::Dictionary,
@@ -4335,7 +4276,6 @@ fn correction_candidates_from_paths(
             continue;
         }
         let text = path.shared.full_text().to_owned();
-        let kind = full_span_candidate_kind(&text);
         let permanent_user_entry = candidate_has_permanent_user_entry(
             user_context,
             code,
@@ -4345,7 +4285,6 @@ fn correction_candidates_from_paths(
         candidates.push(Candidate {
             id: (candidates.len() as u32).saturating_add(1),
             text,
-            kind,
             consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
             code: code.to_owned(),
             source: CandidateSource::Dictionary,

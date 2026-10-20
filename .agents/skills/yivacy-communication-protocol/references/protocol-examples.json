@@ -121,35 +121,30 @@
               {
                 "id": 1,
                 "ordinal": 1,
-                "kind": "sentence",
                 "text": "中国人民",
                 "annotation": null
               },
               {
                 "id": 2,
                 "ordinal": 2,
-                "kind": "sentence",
                 "text": "中华文化",
                 "annotation": null
               },
               {
                 "id": 3,
                 "ordinal": 3,
-                "kind": "sentence",
                 "text": "中国发展",
                 "annotation": null
               },
               {
                 "id": 4,
                 "ordinal": 4,
-                "kind": "word",
                 "text": "中国",
                 "annotation": null
               },
               {
                 "id": 5,
                 "ordinal": 5,
-                "kind": "character",
                 "text": "中",
                 "annotation": null
               }
@@ -395,7 +390,6 @@
               {
                 "id": 1,
                 "ordinal": 1,
-                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -571,7 +565,6 @@
               {
                 "id": 1,
                 "ordinal": 1,
-                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -648,7 +641,6 @@
               {
                 "id": 1,
                 "ordinal": 1,
-                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -678,7 +670,6 @@
               {
                 "id": 1,
                 "ordinal": 1,
-                "kind": "character",
                 "text": "书",
                 "annotation": null
               }
@@ -927,7 +918,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "balanced",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
@@ -965,7 +955,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "balanced",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
@@ -1003,7 +992,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "balanced",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
@@ -1047,7 +1035,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "balanced",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
@@ -1070,7 +1057,6 @@
       "name": "settings_set_decode_preferences",
       "direction": "WebView invoke -> Rust",
       "arguments": {
-        "candidatePreference": "sentence_first",
         "userContextWeightPercent": 20,
         "boundaryPenaltyUnits": 32
       },
@@ -1078,7 +1064,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "sentence_first",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
@@ -1107,7 +1092,6 @@
           "default_dictionary_enabled": true,
           "learning_enabled": true,
           "max_correction_edits": 1,
-          "candidate_preference": "balanced",
           "user_context_weight_percent": 20,
           "boundary_penalty_units": 32,
           "log_level": "warn",
@@ -1161,7 +1145,6 @@
             {
               "id": 1,
               "ordinal": 1,
-              "kind": "sentence",
               "text": "你好",
               "annotation": null
             }
@@ -1223,7 +1206,6 @@
           {
             "id": 1,
             "ordinal": 1,
-            "kind": "character",
             "text": "书",
             "annotation": null
           }
@@ -1315,7 +1297,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "balanced",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "data_dir": "C:\\Users\\example\\AppData\\Local\\YivacyIME",
@@ -1376,7 +1357,6 @@
         "default_dictionary_enabled": true,
         "learning_enabled": true,
         "max_correction_edits": 1,
-        "candidate_preference": "balanced",
         "user_context_weight_percent": 20,
         "boundary_penalty_units": 32,
         "log_level": "warn",

@@ -21,7 +21,6 @@ const defaultSettings: SettingsState = {
   learning_enabled: true,
   default_dictionary_enabled: true,
   max_correction_edits: 1,
-  candidate_preference: "balanced",
   user_context_weight_percent: 20,
   boundary_penalty_units: 32,
   data_dir: previewDataDirectory,
@@ -155,7 +154,6 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
             default_dictionary_enabled: settings.default_dictionary_enabled,
             learning_enabled: settings.learning_enabled,
             max_correction_edits: settings.max_correction_edits,
-            candidate_preference: settings.candidate_preference,
             user_context_weight_percent: settings.user_context_weight_percent,
             boundary_penalty_units: settings.boundary_penalty_units,
             log_level: settings.log_level,
@@ -172,7 +170,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [settings.dictionaries, settings.default_dictionary_enabled, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.candidate_preference, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
+  }, [settings.dictionaries, settings.default_dictionary_enabled, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {

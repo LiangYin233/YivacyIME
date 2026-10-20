@@ -6,48 +6,6 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-/// Candidate category quotas selected by the user's presentation preference.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidatePreference {
-    /// Keep sentence, word, and character choices in a balanced mix.
-    #[default]
-    Balanced,
-    /// Reserve more of the 64 visible choices for complete sentences.
-    SentenceFirst,
-    /// Reserve more choices for leading words and characters.
-    WordCharacterFirst,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CandidateQuotas {
-    pub sentences: usize,
-    pub words: usize,
-    pub characters: usize,
-}
-
-impl CandidatePreference {
-    /// Returns fixed category caps whose total is the 64-candidate snapshot limit.
-    pub const fn quotas(self) -> CandidateQuotas {
-        match self {
-            Self::Balanced => CandidateQuotas {
-                sentences: 3,
-                words: 32,
-                characters: 29,
-            },
-            Self::SentenceFirst => CandidateQuotas {
-                sentences: 5,
-                words: 24,
-                characters: 35,
-            },
-            Self::WordCharacterFirst => CandidateQuotas {
-                sentences: 1,
-                words: 32,
-                characters: 31,
-            },
-        }
-    }
-}
 use std::fmt;
 use std::sync::Arc;
 
@@ -231,19 +189,6 @@ pub enum CandidateSource {
     Fallback,
 }
 
-/// Role of a candidate in the cascading sentence, word, and character list.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateKind {
-    /// Multi-character candidate in the full-input sentence group.
-    Sentence,
-    /// Multi-character dictionary word covering part or all of the remaining input, including
-    /// exact full-code matches.
-    Word,
-    /// Single-character candidate; it may cover all or part of the remaining input.
-    Character,
-}
-
 /// A value candidate, valid only in the snapshot that produced it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Candidate {
@@ -251,8 +196,6 @@ pub struct Candidate {
     pub id: u32,
     /// Text inserted on commit.
     pub text: String,
-    /// Candidate role in the cascading list.
-    pub kind: CandidateKind,
     /// Number of leading raw-input Unicode scalars consumed by this candidate.
     pub consumed_code_len: u16,
     /// Dictionary code or raw input code.

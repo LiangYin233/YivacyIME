@@ -130,8 +130,8 @@ fn ui_debug(message: &str) {
     }
 }
 use yivacy_data::{
-    default_runtime_config, CandidatePreference, DataError, DataRoot,
-    RuntimeConfig as StoredRuntimeConfig, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION,
+    default_runtime_config, DataError, DataRoot, RuntimeConfig as StoredRuntimeConfig,
+    MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION,
 };
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
@@ -183,8 +183,6 @@ struct SettingsState {
     #[serde(default = "default_true")]
     default_dictionary_enabled: bool,
     max_correction_edits: u8,
-    #[serde(default)]
-    candidate_preference: CandidatePreference,
     #[serde(default = "default_user_context_weight_percent")]
     user_context_weight_percent: u8,
     #[serde(default = "default_boundary_penalty_units")]
@@ -207,8 +205,6 @@ struct SettingsRuntimeRequest {
     octagram_model_id: Option<String>,
     learning_enabled: bool,
     max_correction_edits: u8,
-    #[serde(default)]
-    candidate_preference: CandidatePreference,
     #[serde(default = "default_user_context_weight_percent")]
     user_context_weight_percent: u8,
     #[serde(default = "default_boundary_penalty_units")]
@@ -347,7 +343,6 @@ fn default_settings() -> SettingsState {
         learning_enabled: config.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: config.max_correction_edits,
-        candidate_preference: config.candidate_preference,
         user_context_weight_percent: config.user_context_weight_percent,
         boundary_penalty_units: config.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
@@ -796,7 +791,6 @@ fn restart_engine(
         octagram_model_id: request.octagram_model_id.clone(),
         learning_enabled: request.learning_enabled,
         max_correction_edits: request.max_correction_edits,
-        candidate_preference: request.candidate_preference,
         user_context_weight_percent: request.user_context_weight_percent,
         boundary_penalty_units: request.boundary_penalty_units,
         log_level: request.log_level.clone(),
@@ -808,7 +802,6 @@ fn restart_engine(
         state.learning_enabled = request.learning_enabled;
         state.default_dictionary_enabled = request.default_dictionary_enabled;
         state.max_correction_edits = request.max_correction_edits;
-        state.candidate_preference = request.candidate_preference;
         state.user_context_weight_percent = request.user_context_weight_percent;
         state.boundary_penalty_units = request.boundary_penalty_units;
         state.log_level = request.log_level;
@@ -963,7 +956,6 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         octagram_model_id: enabled_octagram_models.into_iter().next(),
         learning_enabled: state.learning_enabled,
         max_correction_edits: state.max_correction_edits,
-        candidate_preference: state.candidate_preference,
         user_context_weight_percent: state.user_context_weight_percent,
         boundary_penalty_units: state.boundary_penalty_units,
         log_level: state.log_level.clone(),
@@ -1030,7 +1022,6 @@ fn settings_set_max_correction_edits(
 #[tauri::command]
 fn settings_set_decode_preferences(
     settings: State<'_, SettingsStateStore>,
-    candidate_preference: CandidatePreference,
     user_context_weight_percent: u8,
     boundary_penalty_units: u8,
 ) -> Result<SettingsState, UiError> {
@@ -1038,7 +1029,6 @@ fn settings_set_decode_preferences(
         if user_context_weight_percent > 50 || boundary_penalty_units > 64 {
             return Err(UiError::new("invalid_decode_preferences"));
         }
-        state.candidate_preference = candidate_preference;
         state.user_context_weight_percent = user_context_weight_percent;
         state.boundary_penalty_units = boundary_penalty_units;
         Ok(())
@@ -2085,21 +2075,18 @@ fn main() {
                                 yivacy_ipc::CandidateItem {
                                     id: 1,
                                     ordinal: 1,
-                                    kind: yivacy_ipc::CandidateKind::Sentence,
                                     text: "你好".to_owned(),
                                     annotation: Some("preview".to_owned()),
                                 },
                                 yivacy_ipc::CandidateItem {
                                     id: 2,
                                     ordinal: 2,
-                                    kind: yivacy_ipc::CandidateKind::Word,
                                     text: "中国".to_owned(),
                                     annotation: Some("preview".to_owned()),
                                 },
                                 yivacy_ipc::CandidateItem {
                                     id: 3,
                                     ordinal: 3,
-                                    kind: yivacy_ipc::CandidateKind::Character,
                                     text: "中".to_owned(),
                                     annotation: Some("preview".to_owned()),
                                 },

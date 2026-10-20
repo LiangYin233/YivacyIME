@@ -10,8 +10,10 @@ macro_rules! yivacy_tests {
             correction_candidates_with_context, correction_candidates_with_context_cancellable,
             correction_candidates_with_user_context_analysis,
             correction_candidates_with_user_context_analysis_cached,
-            exact_candidates, exact_candidates_with_ranking, prefix_candidates, prefix_candidates_with_analysis,
-            prefix_unit_candidates, prefix_unit_candidates_with_analysis, prefix_unit_candidates_with_ranking, BeamSearchSettings,
+            exact_candidates, exact_candidates_with_analysis, exact_candidates_with_ranking,
+            prefix_candidates, prefix_candidates_with_analysis,
+            prefix_unit_candidates, prefix_unit_candidates_with_analysis,
+            prefix_unit_candidates_with_ranking, BeamSearchSettings,
             BeamEdge, BeamModelSettings, BeamRankCache, BeamScoringContext, EntryScoreParts,
             cached_bucket_prefix_bounds,
             HistorySnapshot, PreparedEntryCache, PreparedEntryMetadata,
@@ -25,11 +27,11 @@ macro_rules! yivacy_tests {
             CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_EDGE_ENTRIES,
             MAX_PREFIX_ENTRIES,
         };
-        use std::collections::HashMap;
+        use std::collections::{HashMap, HashSet};
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
-        use yivacy_types::{CandidateKind, ContextScoreSnapshot, SegmentKind};
+        use yivacy_types::{ContextScoreSnapshot, SegmentKind};
 
         #[test]
         fn corpus_priors_are_invariant_under_frequency_rescaling_including_zero_rows() {
@@ -553,7 +555,6 @@ macro_rules! yivacy_tests {
             assert!(exact_candidates_with_ranking(
                 &dictionary,
                 "shu",
-                CandidateKind::Character,
                 35,
                 |_| cancellation.store(true, std::sync::atomic::Ordering::Release),
                 Some(&cancellation),
@@ -562,7 +563,6 @@ macro_rules! yivacy_tests {
             assert!(prefix_unit_candidates_with_ranking(
                 &dictionary,
                 &analysis,
-                CandidateKind::Character,
                 35,
                 |_| cancellation.store(true, std::sync::atomic::Ordering::Release),
                 Some(&cancellation),
@@ -835,7 +835,6 @@ macro_rules! yivacy_tests {
             let selection = prefix_unit_candidates_with_analysis(
                 &dictionary,
                 &selection_analysis,
-                CandidateKind::Word,
                 8,
             )
             .into_iter()
@@ -1043,34 +1042,81 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn leading_word_and_character_candidates_report_consumed_input_scalars() {
+        fn leading_prefix_candidates_pool_mixed_text_and_report_consumed_input_scalars() {
             let dictionary = MemoryDictionary::new([
-                DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
-                DictionaryEntry::from_syllables("我", ["wo"], 90),
+                DictionaryEntry::from_syllables("我们", ["wo", "men"], 100_000),
+                DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                DictionaryEntry::from_literal_code("我", "wo", 900),
+                DictionaryEntry::from_syllables("目标", ["wo", "men"], 1),
             ]);
-            let words = prefix_unit_candidates(&dictionary, "womenni", CandidateKind::Word, 8);
-            assert!(!words.is_empty());
-            assert_eq!(words[0].text, "我们");
-            assert_eq!(words[0].kind, CandidateKind::Word);
-            assert_eq!(words[0].consumed_code_len, 5);
+            let candidates = prefix_unit_candidates(&dictionary, "womenni", 8);
+            let choices = candidates
+                .iter()
+                .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
+                .collect::<HashSet<_>>();
+            assert_eq!(choices.len(), candidates.len());
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.text.chars().count() == 1));
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.text.chars().count() > 1));
+            assert!(candidates.iter().any(|candidate| {
+                candidate.text == "我们" && candidate.consumed_code_len == 5
+            }));
+            assert!(candidates
+                .iter()
+                .any(|candidate| candidate.text == "我们" && candidate.consumed_code_len < 5));
+            assert!(candidates
+                .windows(2)
+                .all(|pair| pair[0].score_q16 >= pair[1].score_q16));
 
-            let characters =
-                prefix_unit_candidates(&dictionary, "womenni", CandidateKind::Character, 8);
-            assert_eq!(characters.len(), 1);
-            assert_eq!(characters[0].text, "我");
-            assert_eq!(characters[0].kind, CandidateKind::Character);
-            assert_eq!(characters[0].consumed_code_len, 2);
-            assert!(prefix_unit_candidates(&dictionary, "women", CandidateKind::Word, 8).is_empty());
+            let full_input = prefix_unit_candidates(&dictionary, "women", 8);
+            assert!(full_input
+                .iter()
+                .all(|candidate| candidate.consumed_code_len < 5));
+            assert!(full_input
+                .iter()
+                .any(|candidate| candidate.text == "我" && candidate.consumed_code_len == 2));
         }
 
         #[test]
-        fn full_span_single_character_results_are_character_candidates() {
+        fn exact_lookup_returns_full_span_single_character_text() {
             let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 100)]);
             let candidates = exact_candidates(&dictionary, "ni", 8);
             assert_eq!(candidates.len(), 1);
             assert_eq!(candidates[0].text, "你");
-            assert_eq!(candidates[0].kind, CandidateKind::Character);
             assert_eq!(candidates[0].consumed_code_len, 2);
+        }
+
+        #[test]
+        fn exact_lookup_pools_mixed_text_deduplicates_and_caps_in_rank_order() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("我", ["wo"], 1_000),
+                DictionaryEntry::from_literal_code("我", "wo", 900),
+                DictionaryEntry::from_syllables("我们", ["wo"], 500),
+                DictionaryEntry::from_syllables("大家", ["wo"], 10),
+            ]);
+
+            let candidates = exact_candidates(&dictionary, "wo", 2);
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["我", "我们"]
+            );
+            assert!(candidates
+                .windows(2)
+                .all(|pair| pair[0].score_q16 >= pair[1].score_q16));
+            assert_eq!(
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.id)
+                    .collect::<Vec<_>>(),
+                [1, 2]
+            );
+            assert!(!candidates.iter().any(|candidate| candidate.text == "大家"));
         }
 
         #[test]
@@ -1084,9 +1130,6 @@ macro_rules! yivacy_tests {
             }));
             let candidates = exact_candidates(&dictionary, "shufu", 64);
             assert_eq!(candidates.len(), 40);
-            assert!(candidates
-                .iter()
-                .all(|candidate| candidate.kind == CandidateKind::Word));
         }
 
         #[test]
@@ -1228,12 +1271,15 @@ macro_rules! yivacy_tests {
                 prefix_candidates(&dictionary, code, MAX_PREFIX_ENTRIES),
                 prefix_candidates_with_analysis(&dictionary, &analysis, MAX_PREFIX_ENTRIES)
             );
-            for kind in [CandidateKind::Word, CandidateKind::Character] {
-                assert_eq!(
-                    prefix_unit_candidates(&dictionary, code, kind, 8),
-                    prefix_unit_candidates_with_analysis(&dictionary, &analysis, kind, 8)
-                );
-            }
+            assert_eq!(
+                exact_candidates(&dictionary, code, 64),
+                exact_candidates_with_analysis(&dictionary, &analysis, 64, |_| {}, None)
+                    .expect("uncancelled exact analysis should complete")
+            );
+            assert_eq!(
+                prefix_unit_candidates(&dictionary, code, 8),
+                prefix_unit_candidates_with_analysis(&dictionary, &analysis, 8)
+            );
             assert_eq!(
                 correction_candidates_with_context(&dictionary, code, 64, 8, 1, None),
                 correction_candidates_with_analysis(&dictionary, &analysis, 64, 8, 1, None)

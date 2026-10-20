@@ -1785,6 +1785,20 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     }
                 });
             }
+            CandidateMessage::Anchor { anchor } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let applied = current
+                        .routing
+                        .lock()
+                        .map(|mut routing| routing.apply_anchor(&peer, anchor))
+                        .unwrap_or(false);
+                    if applied {
+                        let _ = target.emit("candidate-anchor", anchor);
+                    }
+                });
+            }
             CandidateMessage::Intent { intent } => {
                 let target = app.clone();
                 let current = state.clone();
@@ -1933,6 +1947,9 @@ fn render_candidate_snapshot(
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
     let was_visible = window.is_visible().ok();
+    if snapshot.visible && !snapshot.candidates.is_empty() {
+        state.visibility_generation.fetch_add(1, Ordering::SeqCst);
+    }
     let emit_result = window.emit("candidate-snapshot", snapshot);
     // A visible snapshot permits display, but only a measured nonempty page
     // may open the window through candidate_content_size. Empty snapshots and

@@ -1,6 +1,6 @@
 use super::UiError;
 use serde::Serialize;
-use tauri::{Monitor, PhysicalPosition, PhysicalSize, Position, WebviewWindow};
+use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 use yivacy_ipc::ScreenRect;
 
 // Keep the transparent frame padding in sync with `.candidate-frame` in style.css.
@@ -271,12 +271,8 @@ pub(super) fn candidate_physical_size(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CandidateWindowGeometryPlan {
     target_size: PhysicalSize<u32>,
-    safe_initial_size: Option<PhysicalSize<u32>>,
-    intermediate_position: PhysicalPosition<i32>,
-    final_position: PhysicalPosition<i32>,
-    resize: bool,
-    move_to_intermediate: bool,
-    move_to_final: bool,
+    target_position: PhysicalPosition<i32>,
+    update: bool,
 }
 
 fn candidate_window_geometry_plan(
@@ -293,22 +289,7 @@ fn candidate_window_geometry_plan(
         requested_size.width.min(maximum.width).max(1),
         requested_size.height.min(maximum.height).max(1),
     );
-    let safe_current_size = PhysicalSize::new(
-        current_size.width.min(maximum.width).max(1),
-        current_size.height.min(maximum.height).max(1),
-    );
-    let safe_initial_size = (current_size != safe_current_size).then_some(safe_current_size);
-    let intermediate_size = PhysicalSize::new(
-        safe_current_size.width.max(target_size.width),
-        safe_current_size.height.max(target_size.height),
-    );
-    let intermediate_position = candidate_window_position(
-        display.anchor,
-        display.work_area,
-        intermediate_size,
-        display.scale_factor,
-    );
-    let final_position = candidate_window_position(
+    let target_position = candidate_window_position(
         display.anchor,
         display.work_area,
         target_size,
@@ -317,12 +298,8 @@ fn candidate_window_geometry_plan(
 
     CandidateWindowGeometryPlan {
         target_size,
-        safe_initial_size,
-        intermediate_position,
-        final_position,
-        resize: safe_current_size != target_size,
-        move_to_intermediate: current_position != Some(intermediate_position),
-        move_to_final: intermediate_position != final_position,
+        target_position,
+        update: current_size != target_size || current_position != Some(target_position),
     }
 }
 
@@ -337,26 +314,38 @@ pub(super) fn apply_candidate_window_geometry(
         window.outer_position().ok(),
         requested_size,
     );
-    if let Some(safe_size) = plan.safe_initial_size {
-        window
-            .set_size(safe_size)
-            .map_err(|_| UiError::new("candidate_resize_failed"))?;
+    if !plan.update {
+        return Ok(());
     }
-    let mut current_position = window.outer_position().ok();
-    if plan.move_to_intermediate && current_position != Some(plan.intermediate_position) {
-        window
-            .set_position(Position::Physical(plan.intermediate_position))
-            .map_err(|_| UiError::new("candidate_position_failed"))?;
-        current_position = Some(plan.intermediate_position);
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+
+        let hwnd = window
+            .hwnd()
+            .map_err(|_| UiError::new("candidate_geometry_failed"))?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                plan.target_position.x,
+                plan.target_position.y,
+                plan.target_size.width as i32,
+                plan.target_size.height as i32,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        }
+        .map_err(|_| UiError::new("candidate_geometry_failed"))?;
     }
-    if plan.resize {
+
+    #[cfg(not(windows))]
+    {
         window
             .set_size(plan.target_size)
             .map_err(|_| UiError::new("candidate_resize_failed"))?;
-    }
-    if plan.move_to_final && current_position != Some(plan.final_position) {
         window
-            .set_position(Position::Physical(plan.final_position))
+            .set_position(tauri::Position::Physical(plan.target_position))
             .map_err(|_| UiError::new("candidate_position_failed"))?;
     }
     Ok(())

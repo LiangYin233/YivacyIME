@@ -1350,17 +1350,19 @@ macro_rules! yivacy_tests {
                 first.receive(),
                 CandidateMessage::Snapshot { snapshot } if snapshot.visible
             ));
+            let anchor = ScreenRect { left: 50, top: 60, right: 70, bottom: 80 };
+            assert!(transport.send_anchor(anchor));
+            assert_eq!(first.receive(), CandidateMessage::Anchor { anchor });
             let first_client_id = first.client_id.clone();
             let disconnected_at = Instant::now();
             drop(first);
 
-            assert!(transport.send_snapshot(snapshot()));
             let mut second = listener.accept();
             assert!(disconnected_at.elapsed() >= Duration::from_millis(100));
             assert_eq!(first_client_id, second.client_id);
             assert!(matches!(
                 second.receive(),
-                CandidateMessage::Snapshot { snapshot } if snapshot.visible
+                CandidateMessage::Snapshot { snapshot } if snapshot.visible && snapshot.anchor == anchor
             ));
         }
 
@@ -1595,6 +1597,7 @@ macro_rules! yivacy_tests {
             assert_eq!(preedit_cursor_offset(4, &text), 4);
             assert_eq!(preedit_cursor_offset(5, &text), 4);
         }
+
     };
     (windows_tsf) => {
         use super::edit_session::should_skip_edit_without_composition;

@@ -127,6 +127,8 @@ pub enum CandidateAction {
 pub enum CandidateMessage {
     /// Bridge -> window: the current composition and full candidate list.
     Snapshot { snapshot: CandidateSnapshot },
+    /// Bridge -> window: layout changed without changing candidate contents.
+    Anchor { anchor: ScreenRect },
     /// Bridge -> window: one navigation key the window must apply.
     Intent { intent: CandidateIntent },
     /// Bridge -> window: the settings surface was asked for.
@@ -177,7 +179,7 @@ impl CandidateMessage {
         match self {
             // Snapshot candidate fields are carried as supplied; frame size and
             // JSON field types are still checked by the codec.
-            Self::Snapshot { .. } => Ok(()),
+            Self::Snapshot { .. } | Self::Anchor { .. } => Ok(()),
             Self::Intent { intent } => {
                 if intent.navigation_id == 0 || !intent.nav.is_valid() {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);

@@ -104,6 +104,10 @@ Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持�
 
 成功返回完整 `SettingsState`；设置写入本地 `config.json`，重启引擎后生效。
 
+### candidate-anchor — Rust event -> WebView
+
+TSF 用当前预编辑光标范围提供锚点，并在活动 context 的布局变化时通过 `Anchor` 消息更新。UI 只接受当前候选来源的锚点，更新位置及显示器限制，保留候选页和选择。坐标暂时不可用时沿用同一组合最近成功的锚点，结束组合后清除。
+
 ### candidate_window_limits — WebView invoke -> Rust
 
 参数为当前快照锚点。返回锚点所在显示器工作区允许的最大窗口尺寸，单位为 CSS 像素；无效锚点依次使用光标所在显示器和主显示器。
@@ -126,4 +130,4 @@ Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持�
 
 配色与动画由 UI 进程独占，存放在数据目录的 `ui.json`（`schema_version` + `candidate_ui`），不写入 `config.json`，引擎既不读取也不校验它，因此新配色不会影响引擎配置的合法性。`candidate_get_ui_config` 返回当前 `candidate_ui`；`settings_set_candidate_ui` 保存配色及动画时长后返回完整 SettingsState 并广播 `candidate-ui-changed`，不推进引擎 generation。候选窗口先订阅再读取配置，保存后立即应用。配色可选 green / blue / sage / indigo / autumn / lilac / apricot / glacier / coral / dark / ocean / plum，入场和退场为 0–2000 ms，高亮过渡为 0–1000 ms。原生窗口在配置的退场时长后留出 60 ms 再隐藏，期间新候选会取消旧隐藏任务。
 
-`candidate-hide-request` 的 payload 是本次隐藏的 generation。WebView 在退场动画完成时调用 `candidate_finish_exit(generation)`；Rust 仅在 generation 仍匹配时隐藏窗口，新候选显示会使旧 generation 失效。系统减少动态效果因此可提前结束隐藏；原生退场定时器继续作为回退。
+`candidate-hide-request` 的 payload 是本次隐藏的 generation。WebView 在退场动画完成时调用 `candidate_finish_exit(generation)`；Rust 仅在 generation 仍匹配时隐藏窗口，接受新的非空可见快照时立即使旧 generation 失效。前端同时取消退场，保留已显示的完整页直到新页尺寸同步完成，直接替换内容；真正退出后再次打开才播放入场动画。刷新期间旧候选保留外观但禁止选择。系统减少动态效果因此可提前结束隐藏；原生退场定时器继续作为回退。

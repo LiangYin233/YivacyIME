@@ -178,6 +178,10 @@ pub(crate) struct CandidateVisibility {
 }
 
 impl CandidateVisibility {
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// A content refresh shows the surface only while its composition is live.
     pub(crate) fn on_view_update(&mut self, composing: bool) -> bool {
         self.visible = composing;

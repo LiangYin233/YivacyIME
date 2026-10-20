@@ -51,18 +51,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, IEnumTfDisplayAttributeInfo,
     IEnumTfDisplayAttributeInfo_Impl, ITfCategoryMgr, ITfCompartmentMgr, ITfComposition,
-    ITfContext, ITfContextComposition, ITfDisplayAttributeInfo, ITfDisplayAttributeInfo_Impl,
-    ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession,
-    ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
-    ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
-    ITfRange, ITfSource, ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+    ITfContext, ITfContextComposition, ITfContextView, ITfDisplayAttributeInfo,
+    ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
+    ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton,
+    ITfLangBarItemMgr, ITfProperty, ITfRange, ITfSource, ITfTextInputProcessor_Impl,
+    ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
+    ITfThreadMgrEventSink_Impl, TfLayoutCode, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
     GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
     TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0,
-    TF_DISPLAYATTRIBUTE, TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
-    TF_IPPMF_FORSESSION, TF_LS_SOLID, TF_SELECTION, TF_SELECTIONSTYLE,
+    TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
+    TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE, TF_IPPMF_FORSESSION, TF_LS_SOLID, TF_SELECTION,
+    TF_SELECTIONSTYLE,
 };
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, AttachRequest, EngineAction, EngineRequest,
@@ -216,6 +218,10 @@ struct ContextState {
     viewport: Option<CandidateViewport>,
     navigation: CandidateNavigation,
     composition: Rc<RefCell<CompositionSlot>>,
+    anchor: Rc<RefCell<RECT>>,
+    cursor_utf16: Rc<Cell<u32>>,
+    layout_source: ITfSource,
+    layout_sink_cookie: u32,
 }
 
 struct RefreshTarget {
@@ -275,6 +281,12 @@ fn refresh_result_is_current(
 impl ContextState {
     fn composing(&self) -> bool {
         self.view.as_ref().is_some_and(|view| view.composing)
+    }
+}
+
+impl Drop for ContextState {
+    fn drop(&mut self) {
+        let _ = unsafe { self.layout_source.UnadviseSink(self.layout_sink_cookie) };
     }
 }
 
@@ -343,7 +355,7 @@ impl SharedState {
         if let Err(error) = edit_session::request_cancellation(
             &state._context,
             self.thread_id.get(),
-            state.composition,
+            state.composition.clone(),
         ) {
             tsf_error("disabled context composition cancellation", &error);
         }
@@ -534,11 +546,13 @@ impl SharedState {
             (
                 state._context.clone(),
                 Rc::clone(&state.composition),
+                Rc::clone(&state.anchor),
+                Rc::clone(&state.cursor_utf16),
                 preedit,
                 view.cursor_utf16,
             )
         };
-        let (context, composition, preedit, cursor) = prepared;
+        let (context, composition, anchor, caret, preedit, cursor) = prepared;
         tsf_debug(&format!(
             "literal preedit commit reason={reason} context={key:#x} preedit_utf16_len={}",
             preedit.len()
@@ -549,6 +563,8 @@ impl SharedState {
             self.thread_id.get(),
             &update,
             composition,
+            anchor,
+            caret,
             true,
             self.self_weak.clone(),
             key,
@@ -582,6 +598,27 @@ impl SharedState {
     fn send_candidate_snapshot_raw(&self, snapshot: CandidateSnapshot) {
         if let Some(transport) = self.transport.borrow().as_ref() {
             let _ = transport.send_snapshot(snapshot);
+        }
+    }
+
+    fn send_candidate_anchor_if_current(&self, key: usize, anchor: RECT) {
+        let active = self.active_context.borrow();
+        if !active
+            .as_ref()
+            .is_some_and(|state| state.key == key && state.composing())
+            || !self.candidate_visibility.get().is_visible()
+        {
+            return;
+        }
+        let anchor = ScreenRect {
+            left: anchor.left,
+            top: anchor.top,
+            right: anchor.right,
+            bottom: anchor.bottom,
+        };
+        self.update_candidate_anchor(anchor);
+        if let Some(transport) = self.transport.borrow().as_ref() {
+            let _ = transport.send_anchor(anchor);
         }
     }
 
@@ -696,7 +733,10 @@ impl SharedState {
     }
 
     fn attach_context_with_budget(&self, context: &ITfContext, key: usize, key_path: bool) -> bool {
-        self.ensure_context(context, key);
+        if let Err(error) = self.ensure_context(context, key) {
+            tsf_error("AdviseSink(ITfTextLayoutSink)", &error);
+            return false;
+        }
         if self
             .active_context
             .borrow()
@@ -735,13 +775,25 @@ impl SharedState {
     }
 
     /// Replaces the prior TSF context before lazily activating a new one.
-    fn ensure_context(&self, context: &ITfContext, key: usize) {
+    fn ensure_context(&self, context: &ITfContext, key: usize) -> windows::core::Result<()> {
         if self.is_active_context(key) {
-            return;
+            return Ok(());
         }
         if self.active_context.borrow().is_some() {
             self.degrade_all("context_identity_changed", true);
         }
+        let composition = Rc::new(RefCell::new(CompositionSlot::default()));
+        let anchor = Rc::new(RefCell::new(RECT::default()));
+        let cursor_utf16 = Rc::new(Cell::new(0));
+        let (layout_source, layout_sink_cookie) = edit_session::advise_layout_sink(
+            context,
+            Rc::clone(&composition),
+            Rc::clone(&anchor),
+            Rc::clone(&cursor_utf16),
+            self.self_weak.clone(),
+            key,
+            self.thread_id.get(),
+        )?;
         let state = ContextState {
             key,
             _context: context.clone(),
@@ -750,9 +802,14 @@ impl SharedState {
             view: None,
             viewport: None,
             navigation: CandidateNavigation::default(),
-            composition: Rc::new(RefCell::new(CompositionSlot::default())),
+            composition,
+            anchor,
+            cursor_utf16,
+            layout_source,
+            layout_sink_cookie,
         };
         self.active_context.borrow_mut().replace(state);
+        Ok(())
     }
 
     fn store_view(&self, key: usize, view: SessionView) {
@@ -787,6 +844,8 @@ impl SharedState {
             (
                 state._context.clone(),
                 Rc::clone(&state.composition),
+                Rc::clone(&state.anchor),
+                Rc::clone(&state.cursor_utf16),
                 state.view.as_ref().map(|previous| {
                     (
                         previous.composing,
@@ -796,12 +855,14 @@ impl SharedState {
                 }),
             )
         };
-        let (context, composition, previous_input) = prepared;
+        let (context, composition, anchor, cursor, previous_input) = prepared;
         let anchor = match edit_session::request_update(
             &context,
             self.thread_id.get(),
             &view,
             composition,
+            anchor,
+            cursor,
             false,
             self.self_weak.clone(),
             key,
@@ -1352,17 +1413,21 @@ impl SharedState {
                     .filter(|ch| !ch.is_control() && !event.modifiers.has_host_shortcut())
                 {
                     let update = literal_commit_view(ch.encode_utf16(&mut [0; 2]).to_vec(), 0);
-                    let composition = self
-                        .active_context
-                        .borrow()
-                        .as_ref()
-                        .map(|state| Rc::clone(&state.composition));
-                    if let Some(composition) = composition {
+                    let composition = self.active_context.borrow().as_ref().map(|state| {
+                        (
+                            Rc::clone(&state.composition),
+                            Rc::clone(&state.anchor),
+                            Rc::clone(&state.cursor_utf16),
+                        )
+                    });
+                    if let Some((composition, anchor, caret)) = composition {
                         if let Err(error) = edit_session::request_update(
                             &context,
                             self.thread_id.get(),
                             &update,
                             composition,
+                            anchor,
+                            caret,
                             false,
                             self.self_weak.clone(),
                             key,

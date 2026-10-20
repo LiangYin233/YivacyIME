@@ -414,6 +414,10 @@ impl SharedState {
         self.send_candidate_snapshot_raw(snapshot);
     }
 
+    pub(super) fn update_candidate_anchor(&self, anchor: ScreenRect) {
+        self.candidate_ui.model.borrow_mut().snapshot.anchor = anchor;
+    }
+
     fn update_host_viewport(&self) {
         if self.candidate_ui.custom_ui.get() {
             return;

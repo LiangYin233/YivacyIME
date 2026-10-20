@@ -7,6 +7,114 @@ struct CompositionSink {
     context_key: usize,
 }
 
+#[implement(ITfTextLayoutSink)]
+struct TextLayoutSink {
+    composition: Rc<RefCell<CompositionSlot>>,
+    anchor: Rc<RefCell<RECT>>,
+    cursor_utf16: Rc<Cell<u32>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+    thread_id: u32,
+}
+
+impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
+    fn OnLayoutChange(
+        &self,
+        context: Ref<ITfContext>,
+        _layout_code: TfLayoutCode,
+        _view: Ref<ITfContextView>,
+    ) -> windows::core::Result<()> {
+        let context = context.ok()?;
+        let Some(composition) = self.composition.borrow().composition.clone() else {
+            return Ok(());
+        };
+        let session: ITfEditSession = AnchorEditSession {
+            context: context.clone(),
+            composition,
+            composition_slot: Rc::clone(&self.composition),
+            anchor: Rc::clone(&self.anchor),
+            cursor_utf16: Rc::clone(&self.cursor_utf16),
+            state: self.state.clone(),
+            context_key: self.context_key,
+        }
+        .into();
+        unsafe {
+            context
+                .RequestEditSession(self.thread_id, &session, TF_ES_READ | TF_ES_ASYNC)?
+                .ok()?;
+        }
+        Ok(())
+    }
+}
+
+#[implement(ITfEditSession)]
+struct AnchorEditSession {
+    context: ITfContext,
+    composition: ITfComposition,
+    composition_slot: Rc<RefCell<CompositionSlot>>,
+    anchor: Rc<RefCell<RECT>>,
+    cursor_utf16: Rc<Cell<u32>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+}
+
+impl ITfEditSession_Impl for AnchorEditSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+        if !is_current_composition(&self.composition_slot, &self.composition) {
+            return Ok(());
+        }
+        let caret_range = composition_caret_range(ec, &self.composition, self.cursor_utf16.get())?;
+        if let Ok(view) = unsafe { self.context.GetActiveView() } {
+            let mut rect = RECT::default();
+            let mut clipped = false.into();
+            if unsafe { view.GetTextExt(ec, &caret_range, &mut rect, &mut clipped) }.is_ok() {
+                if !is_current_composition(&self.composition_slot, &self.composition) {
+                    return Ok(());
+                }
+                *self.anchor.borrow_mut() = rect;
+                if let Some(state) = self.state.upgrade() {
+                    state.send_candidate_anchor_if_current(self.context_key, rect);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_current_composition(
+    slot: &Rc<RefCell<CompositionSlot>>,
+    composition: &ITfComposition,
+) -> bool {
+    slot.borrow()
+        .composition
+        .as_ref()
+        .is_some_and(|current| Interface::as_raw(current) == Interface::as_raw(composition))
+}
+
+pub(super) fn advise_layout_sink(
+    context: &ITfContext,
+    composition: Rc<RefCell<CompositionSlot>>,
+    anchor: Rc<RefCell<RECT>>,
+    cursor_utf16: Rc<Cell<u32>>,
+    state: Weak<SharedState>,
+    context_key: usize,
+    thread_id: u32,
+) -> windows::core::Result<(ITfSource, u32)> {
+    let source: ITfSource = context.cast()?;
+    let sink: ITfTextLayoutSink = TextLayoutSink {
+        composition,
+        anchor,
+        cursor_utf16,
+        state,
+        context_key,
+        thread_id,
+    }
+    .into();
+    let unknown: IUnknown = sink.cast()?;
+    let cookie = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &unknown) }?;
+    Ok((source, cookie))
+}
+
 impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSink_Impl {
     fn OnCompositionTerminated(
         &self,
@@ -70,11 +178,16 @@ pub(super) fn request_update(
     thread_id: u32,
     update: &SessionView,
     composition: Rc<RefCell<CompositionSlot>>,
+    anchor: Rc<RefCell<RECT>>,
+    cursor: Rc<Cell<u32>>,
     require_existing_composition: bool,
     state: Weak<SharedState>,
     context_key: usize,
 ) -> windows::core::Result<RECT> {
-    let anchor = Rc::new(RefCell::new(RECT::default()));
+    if composition.borrow().composition.is_none() && !update.preedit_utf16.is_empty() {
+        *anchor.borrow_mut() = RECT::default();
+    }
+    cursor.set(preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16) as u32);
     let edit_session: ITfEditSession = EditSession {
         context: context.clone(),
         update: update.clone(),
@@ -224,6 +337,7 @@ fn apply_update(
         unsafe { range.SetText(ec, 0, commit)? };
         unsafe { current.EndComposition(ec)? };
         composition.borrow_mut().composition = None;
+        *anchor.borrow_mut() = RECT::default();
         tsf_result("Range.Collapse(commit)", unsafe {
             range.Collapse(ec, TF_ANCHOR_END)
         })?;
@@ -243,6 +357,7 @@ fn apply_update(
             current.EndComposition(ec)?;
         }
         composition.borrow_mut().composition = None;
+        *anchor.borrow_mut() = RECT::default();
     } else {
         tsf_result("Range.SetText(preedit)", unsafe {
             range.SetText(ec, 0, &update.preedit_utf16)
@@ -274,7 +389,7 @@ fn apply_update(
         if let Ok(view) = unsafe { context.GetActiveView() } {
             // GetTextExt must use a range fetched after SetText; the range
             // captured before the update can be empty for the first key.
-            let text_ext_range = unsafe { current.GetRange() }?;
+            let text_ext_range = composition_caret_range(ec, &current, update.cursor_utf16)?;
             let mut rect = RECT::default();
             let mut clipped = false.into();
             if unsafe { view.GetTextExt(ec, &text_ext_range, &mut rect, &mut clipped) }.is_ok() {
@@ -283,6 +398,21 @@ fn apply_update(
         }
     }
     Ok(())
+}
+
+fn composition_caret_range(
+    ec: u32,
+    composition: &ITfComposition,
+    cursor_utf16: u32,
+) -> windows::core::Result<ITfRange> {
+    let caret_range = unsafe { composition.GetRange() }?;
+    let mut shifted = 0;
+    unsafe {
+        caret_range.Collapse(ec, TF_ANCHOR_START)?;
+        caret_range.ShiftEnd(ec, cursor_utf16 as i32, &mut shifted, std::ptr::null())?;
+        caret_range.Collapse(ec, TF_ANCHOR_END)?;
+    }
+    Ok(caret_range)
 }
 
 #[cfg(test)]

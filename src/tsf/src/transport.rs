@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, CandidateViewport, UiMessage,
+    CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage,
 };
 use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream, UI_PIPE_NAME};
 
@@ -27,6 +27,7 @@ type ActionWaker = Arc<dyn Fn() + Send + Sync>;
 
 enum OutboundMessage {
     Snapshot(Arc<CandidateSnapshot>),
+    Anchor(ScreenRect),
     Intent(CandidateIntent),
 }
 
@@ -106,6 +107,26 @@ impl OutboundQueue {
             return QueuePush::Overflow;
         }
         state.messages.push_back(OutboundMessage::Intent(intent));
+        self.changed.notify_one();
+        QueuePush::Accepted
+    }
+
+    fn push_anchor(&self, anchor: ScreenRect) -> QueuePush {
+        let Ok(mut state) = self.state.lock() else {
+            return QueuePush::Closed;
+        };
+        if state.closed || state.overflowed {
+            return QueuePush::Closed;
+        }
+        if let Some(OutboundMessage::Anchor(_)) = state.messages.back() {
+            state.messages.pop_back();
+        }
+        if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
+            state.overflowed = true;
+            self.changed.notify_all();
+            return QueuePush::Overflow;
+        }
+        state.messages.push_back(OutboundMessage::Anchor(anchor));
         self.changed.notify_one();
         QueuePush::Accepted
     }
@@ -248,6 +269,21 @@ impl CandidateTransport {
         };
         *latest = Some(Arc::clone(&snapshot));
         let result = self.shared.outbound.push_snapshot(snapshot);
+        drop(latest);
+        self.finish_outbound_push(result)
+    }
+
+    /// Queues a caret anchor update in order with candidate snapshots and intents.
+    pub fn send_anchor(&self, anchor: ScreenRect) -> bool {
+        let Ok(mut latest) = self.shared.snapshot.lock() else {
+            return false;
+        };
+        if let Some(snapshot) = latest.as_ref() {
+            let mut updated = (**snapshot).clone();
+            updated.anchor = anchor;
+            *latest = Some(Arc::new(updated));
+        }
+        let result = self.shared.outbound.push_anchor(anchor);
         drop(latest);
         self.finish_outbound_push(result)
     }
@@ -428,6 +464,7 @@ fn run_writer(mut stream: PipeStream, shared: Arc<Shared>, disconnected: Arc<Ato
                 snapshot: (*snapshot).clone(),
             },
             OutboundMessage::Intent(intent) => CandidateMessage::Intent { intent },
+            OutboundMessage::Anchor(anchor) => CandidateMessage::Anchor { anchor },
         };
         let encoded = encode_ui_message(&UiMessage::Candidate(message));
         let Ok(encoded) = encoded else {

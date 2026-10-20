@@ -156,6 +156,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn messages_round_trip_through_length_prefixed_frames() {
             let messages = [
+                CandidateMessage::Anchor { anchor: ScreenRect { left: 100, top: 200, right: 100, bottom: 220 } },
                 CandidateMessage::Snapshot {
                 snapshot: snapshot(),
                 },
@@ -705,6 +706,7 @@ macro_rules! yivacy_tests {
                         })
                     }
                     "candidate-intent" => Some(crate::CandidateMessage::Intent { intent: serde_json::from_value(example["payload"].clone()).unwrap() }),
+                    "candidate-anchor" => Some(crate::CandidateMessage::Anchor { anchor: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate-snapshot" => Some(crate::CandidateMessage::Snapshot { snapshot: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate_viewport" => Some(crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() }),
                     _ => None,

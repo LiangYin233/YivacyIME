@@ -363,6 +363,18 @@
       }
     },
     {
+      "label": "layout-anchor",
+      "channel": "ui",
+      "direction": "TSF -> UI",
+      "message": {
+        "channel": "candidate",
+        "payload": {
+          "type": "anchor",
+          "anchor": { "left": 240, "top": 360, "right": 240, "bottom": 384 }
+        }
+      }
+    },
+    {
       "label": "snapshot",
       "channel": "ui",
       "direction": "TSF -> UI",
@@ -1190,6 +1202,11 @@
         }
       },
       "result": null
+    },
+    {
+      "name": "candidate-anchor",
+      "direction": "Rust event -> WebView",
+      "payload": { "left": 240, "top": 360, "right": 240, "bottom": 384 }
     },
     {
       "name": "candidate-snapshot",

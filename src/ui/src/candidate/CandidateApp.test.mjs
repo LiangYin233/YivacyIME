@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { Window } from 'happy-dom';
+
+test('new candidates interrupt exit while delayed sizing retains the displayed page', async () => {
+  const window = new Window();
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
+    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
+  }
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    return { width: this.classList.contains('candidate-row') ? 100 : 420, height: 92, top: 0, left: 0, right: 420, bottom: 92 };
+  };
+  const handlers = {}, exits = [], pending = [], viewports = [], selections = [];
+  let delaySizing = false;
+  globalThis.candidateTest = {
+    hasTauri: true,
+    invokeSettings: async () => ({theme:'green', enter_ms:280, exit_ms:280, highlight_ms:140}),
+    getCandidateWindowLimits: async () => ({maxWindowWidth:600,maxWindowHeight:800}),
+    syncCandidateContentSize: () => delaySizing ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(true),
+    finishCandidateExit: generation => exits.push(generation),
+    sendCandidate: action => selections.push(action),
+    sendViewport: viewport => viewports.push(viewport),
+    subscribeCandidate: fn => { handlers.snapshot = fn; return () => {}; },
+    subscribeCandidateAnchor: fn => { handlers.anchor = fn; return () => {}; },
+    subscribeCandidateHide: fn => { handlers.hide = fn; return () => {}; },
+    subscribeCandidateIntent: fn => { handlers.intent = fn; return () => {}; },
+  };
+  const bundled = await build({
+    entryPoints: ['src/candidate/CandidateApp.tsx'], bundle:true, write:false,
+    format:'esm', platform:'node', jsx:'automatic', packages:'external',
+    plugins:[{name:'candidate-native',setup(builder){
+      builder.onResolve({filter:/^\.\.\/ipc$/},()=>({path:'ipc',namespace:'candidate-test'}));
+      builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
+      builder.onLoad({filter:/.*/,namespace:'candidate-test'},args=>({contents:args.path==='event'
+        ? 'export const listen=async()=>()=>{};'
+        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAnchor,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
+    }}],
+  });
+  // A temporary module in this package keeps external React imports shared with the renderer.
+  const { writeFile, unlink } = await import('node:fs/promises');
+  const modulePath = new URL(`./.candidate-test-${process.pid}.mjs`, import.meta.url);
+  await writeFile(modulePath, bundled.outputFiles[0].text);
+  const { act, createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { CandidateApp } = await import(modulePath.href);
+  const root = createRoot(window.document.body);
+  const snapshot = text => ({visible:true,selectable:true,selected_id:1,anchor:{left:10,top:20,right:10,bottom:40},candidates:[{id:1,ordinal:1,kind:'word',text,annotation:null}]});
+  const frame = () => document.querySelector('.candidate-frame:not(.candidate-stage)');
+  const endExit = () => { const event = new window.Event('animationend',{bubbles:true}); event.animationName='candidate-frame-exit'; frame().querySelector('.candidate-surface').dispatchEvent(event); };
+  try {
+    await act(async()=>root.render(createElement(CandidateApp)));
+    await act(async()=>handlers.snapshot(snapshot('旧候选')));
+    assert.match(frame().textContent,/旧候选/);
+    await act(async()=>{ handlers.snapshot({...snapshot('旧候选'),visible:false}); handlers.hide(1); });
+    const reportedPages = viewports.length;
+    delaySizing = true;
+    await act(async()=>handlers.snapshot(snapshot('过期候选')));
+    await act(async()=>handlers.snapshot(snapshot('新候选')));
+    assert.match(frame().textContent,/旧候选/);
+    assert.equal(frame().classList.contains('candidate-exiting'),false);
+    await act(async()=>endExit());
+    assert.deepEqual(exits,[]);
+    await act(async()=>pending.shift()(true));
+    assert.match(frame().textContent,/旧候选/);
+    assert.equal(viewports.length,reportedPages);
+    await act(async()=>{ for(const resolve of pending.splice(0)) resolve(true); });
+    assert.match(frame().textContent,/新候选/);
+    assert.equal(frame().classList.contains('candidate-entering'),false);
+    delaySizing = false;
+    await act(async()=>handlers.snapshot({...snapshot('新候选'),selectable:false,selected_id:null}));
+    assert.equal(frame().querySelector('li').getAttribute('aria-disabled'),'true');
+    assert.equal(frame().querySelector('li').classList.contains('selected'),true);
+    await act(async()=>frame().querySelector('li').dispatchEvent(new window.MouseEvent('mousedown',{bubbles:true})));
+    assert.deepEqual(selections,[]);
+    await act(async()=>handlers.intent({navigation_id:1,nav:{move:{delta:1}}}));
+    assert.equal(viewports.at(-1).navigation_id,1);
+    await act(async()=>handlers.anchor({left:100,top:200,right:100,bottom:220}));
+    assert.match(frame().textContent,/新候选/);
+    assert.equal(viewports.at(-1).navigation_id,1);
+    await act(async()=>{handlers.snapshot({...snapshot('新候选'),visible:false});handlers.hide(2);});
+    await act(async()=>endExit());
+    assert.equal(frame(),null);
+    assert.deepEqual(exits,[2]);
+    await act(async()=>handlers.snapshot(snapshot('再次打开')));
+    assert.equal(frame().classList.contains('candidate-entering'),true);
+  } finally {
+    await act(async()=>root.unmount());
+    await unlink(modulePath);
+    await window.happyDOM.close();
+  }
+});

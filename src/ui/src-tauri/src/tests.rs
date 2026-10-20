@@ -104,6 +104,25 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn layout_anchor_updates_only_the_current_owner_without_replacing_candidates() {
+            let (sender, _) = mpsc::sync_channel(1);
+            let owner = PeerSender { connection: 1, client_id: "owner".into(), sender: sender.clone() };
+            let other = PeerSender { connection: 2, client_id: "other".into(), sender };
+            let mut routing = CandidateRouting::default();
+            routing.connected(&owner);
+            routing.connected(&other);
+            let original = snapshot(11, true);
+            routing.apply_snapshot(&owner, original.clone()).unwrap();
+            let anchor = ScreenRect { left: 100, top: 200, right: 100, bottom: 220 };
+            assert!(!routing.apply_anchor(&other, anchor));
+            assert_eq!(routing.snapshot(), Some(&original));
+            assert!(routing.apply_anchor(&owner, anchor));
+            assert_eq!(routing.snapshot().unwrap().anchor, anchor);
+            assert_eq!(routing.snapshot().unwrap().candidates, original.candidates);
+            assert_eq!(routing.snapshot().unwrap().selected_id, original.selected_id);
+        }
+
+        #[test]
         fn two_hosts_route_in_arrival_order_to_the_current_connection_owner() {
             let name = pipe_name();
             let (event_tx, event_rx) = mpsc::channel();
@@ -638,10 +657,8 @@ macro_rules! yivacy_tests {
             let plan = candidate_window_geometry_plan(display, size, Some(position), size);
 
             assert_eq!(plan.target_size, size);
-            assert_eq!(plan.safe_initial_size, None);
-            assert!(!plan.resize);
-            assert!(!plan.move_to_intermediate);
-            assert!(!plan.move_to_final);
+            assert_eq!(plan.target_position, position);
+            assert!(!plan.update);
         }
 
         #[test]
@@ -672,11 +689,9 @@ macro_rules! yivacy_tests {
             );
 
             assert_eq!(plan.target_size, target_size);
-            assert!(plan.resize);
-            assert!(plan.move_to_intermediate);
-            assert_eq!(plan.intermediate_position, plan.final_position);
+            assert!(plan.update);
             assert_eq!(
-                (plan.final_position.x, plan.final_position.y),
+                (plan.target_position.x, plan.target_position.y),
                 (390, 402),
             );
         }

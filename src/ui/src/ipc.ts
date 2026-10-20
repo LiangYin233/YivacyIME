@@ -5,6 +5,7 @@ import type {
   CandidateSnapshot,
   CandidateViewport,
   CandidateWindowLimits,
+  ScreenRect,
 } from "./types";
 
 /** True when the page runs inside the Tauri window rather than a plain browser. */
@@ -173,6 +174,25 @@ export function subscribeCandidateHide(handler: (generation: number) => void): (
       uiDebug("candidate-hide-request listener ready");
     })
     .catch((error) => uiDebug(`candidate-hide-request listener failed: ${String(error)}`));
+
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+/** Subscribes to anchor-only updates for the current candidate snapshot. */
+export function subscribeCandidateAnchor(handler: (anchor: ScreenRect) => void): () => void {
+  if (!hasTauri) return () => {};
+
+  let unlisten: (() => void) | undefined;
+  let disposed = false;
+  void listen<ScreenRect>("candidate-anchor", (event) => handler(event.payload))
+    .then((dispose) => {
+      if (disposed) dispose();
+      else unlisten = dispose;
+    })
+    .catch((error) => uiDebug(`candidate-anchor listener failed: ${String(error)}`));
 
   return () => {
     disposed = true;

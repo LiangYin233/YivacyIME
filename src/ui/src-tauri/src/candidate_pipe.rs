@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, UiMessage,
+    CandidateSnapshot, ScreenRect, UiMessage,
 };
 use yivacy_winpipe::{read_frame, read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -115,6 +115,18 @@ impl CandidateRouting {
         self.snapshot_owner = Some(peer.connection);
         self.active_peer = None;
         Ok(true)
+    }
+
+    pub fn apply_anchor(&mut self, peer: &PeerSender, anchor: ScreenRect) -> bool {
+        if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
+            || self.active_peer.as_ref().map(|active| active.connection) != Some(peer.connection)
+        {
+            return false;
+        }
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.anchor = anchor;
+        }
+        true
     }
 
     pub fn route_intent(
@@ -352,6 +364,7 @@ fn serve_peer(
 
     while let Some(UiMessage::Candidate(
         message @ (CandidateMessage::Snapshot { .. }
+        | CandidateMessage::Anchor { .. }
         | CandidateMessage::Intent { .. }
         | CandidateMessage::SettingsOpen),
     )) = read_frame(&mut stream)

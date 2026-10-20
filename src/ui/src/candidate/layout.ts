@@ -23,6 +23,26 @@ export function initialCandidateNavigation(snapshot: CandidateSnapshot, starts: 
   };
 }
 
+/** Re-page the current highlight after an anchor-only monitor change. */
+export function candidateNavigationForLayout(
+  snapshot: CandidateSnapshot,
+  starts: number[],
+  current: CandidateNavigationState,
+  preserveCurrent: boolean,
+): CandidateNavigationState {
+  const selectedIndex = preserveCurrent
+    ? snapshot.candidates.findIndex((item) => item.id === current.selectedId)
+    : -1;
+  if (!preserveCurrent) return initialCandidateNavigation(snapshot, starts);
+  if (selectedIndex < 0) {
+    return { ...current, pageIndex: Math.min(Math.max(current.pageIndex, 0), starts.length - 2) };
+  }
+  return {
+    ...current,
+    pageIndex: Math.max(0, starts.findIndex((end) => end > selectedIndex) - 1),
+  };
+}
+
 /** Keeps the last usable display limits until a current native response arrives. */
 export function updateCandidateWindowLimits(
   current: CandidateWindowLimits,

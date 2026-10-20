@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyCandidateIntent,
+  candidateNavigationForLayout,
   candidateListBudget,
   candidateKindLabel,
   candidateKindTitle,
@@ -34,6 +35,21 @@ test("host selection maps to its measured page and stale ids clear the highlight
     pageIndex: 2, selectedId: 11, navigationId: 0,
   });
   assert.deepEqual(initialCandidateNavigation({ ...snapshot, selected_id: 999 }, starts), initial);
+});
+
+test("anchor-only layout changes keep the highlighted candidate and remap its page", () => {
+  const current = { pageIndex: 2, selectedId: 12, navigationId: 8 };
+  const sameCandidates = { ...snapshot, anchor: { left: 1_920, top: 50, right: 1_940, bottom: 70 } };
+
+  assert.deepEqual(candidateNavigationForLayout(sameCandidates, [0, 5, 10, 20], current, true), {
+    pageIndex: 2, selectedId: 12, navigationId: 8,
+  });
+  assert.deepEqual(candidateNavigationForLayout(sameCandidates, [0, 10, 20], {
+    pageIndex: 1, selectedId: null, navigationId: 9,
+  }, true), { pageIndex: 1, selectedId: null, navigationId: 9 });
+  assert.deepEqual(candidateNavigationForLayout({ ...sameCandidates, selected_id: 3 }, [0, 5, 10, 20], current, false), {
+    pageIndex: 0, selectedId: 3, navigationId: 0,
+  });
 });
 
 test("empty and hidden snapshots never produce a candidate surface", () => {
@@ -100,6 +116,13 @@ test("wide candidates still break pages before the seven-row limit", () => {
 
 test("a candidate wider than the budget gets a page of its own", () => {
   assert.deepEqual(computePageStarts([120, 20, 20], 100), [0, 1, 3]);
+});
+
+test("an over-budget candidate occupies a single page before the page indicator is laid out", () => {
+  const starts = computePageStarts([900, 24, 24], candidateListBudget(420));
+
+  assert.deepEqual(pageRange(starts, 0), [0, 1]);
+  assert.deepEqual(pageRange(starts, 1), [1, 3]);
 });
 
 test("the available work-area width reduces the candidate count per page", () => {

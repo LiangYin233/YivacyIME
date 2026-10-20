@@ -36,7 +36,6 @@ export function AppearancePage() {
       <div className="panel-heading"><div><h2>配色与动画</h2></div>
         <button className="text-button" disabled={saving} onClick={() => setDraft({ ...DEFAULT_CANDIDATE_UI })}>恢复默认值</button>
       </div>
-      <p className="panel-note">修改后可在下方预览，保存后立即应用到候选窗口。动画时间设为 0 可关闭对应动画；系统的减少动态效果设置优先生效。</p>
       <fieldset className="appearance-fields" disabled={saving}>
         <legend className="sr-only">候选框外观配置</legend>
         <div className="theme-field">

@@ -16,8 +16,7 @@ export function DecodingSettings() {
 
   return (
     <section className="panel">
-      <div className="panel-heading"><div><h2>高级评分</h2></div><span className="panel-meta">独立生效</span></div>
-      <p className="panel-note">评分设置会与词典分数和 Octagram 搭配分数共同排序。更改后重启引擎生效。</p>
+      <div className="panel-heading"><div><h2>高级评分</h2></div></div>
       <div className="setting-list decode-setting-list">
         <label className="setting-line correction-setting" htmlFor="user-context-weight">
           <span><strong>用户上下文权重</strong><small>根据已提交词序调整相邻词的路径分数；设为 0 可停用</small></span>

@@ -4,7 +4,6 @@ import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import MoreHorizOutlinedIcon from "@mui/icons-material/MoreHorizOutlined";
-import SearchOutlinedIcon from "@mui/icons-material/SearchOutlined";
 import type { DictionaryItem } from "../../types";
 import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
@@ -12,7 +11,6 @@ import { Toggle } from "../components/Toggle";
 
 export function DictionariesPage() {
   const { settings, update, showToast } = useSettings();
-  const [query, setQuery] = useState("");
   const [importing, setImporting] = useState(false);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const importOverlayRef = useRef<HTMLDivElement>(null);
@@ -22,9 +20,6 @@ export function DictionariesPage() {
   }, [importing]);
 
   const enabledCount = settings.dictionaries.filter((item) => item.enabled).length + Number(settings.default_dictionary_enabled);
-  const normalizedQuery = query.trim().toLowerCase();
-  const visible = settings.dictionaries.filter((item) => item.name.toLowerCase().includes(normalizedQuery));
-  const showDefaultDictionary = "yivacy 默认词典 内置默认词典 随应用安装".includes(normalizedQuery);
   const dictionaryCount = settings.dictionaries.length + 1;
 
   const applyImportedDictionary = async (fileName: string, path?: string) => {
@@ -114,29 +109,23 @@ export function DictionariesPage() {
         <section className="panel table-panel">
           <div className="table-toolbar">
             <div className="table-summary"><strong>{dictionaryCount}</strong> 个词库 <span>·</span> {enabledCount} 个已启用</div>
-            <div className="search-wrap">
-              <span><SearchOutlinedIcon fontSize="inherit" /></span>
-              <input placeholder="搜索词库" aria-label="搜索词库" value={query} onChange={(event) => setQuery(event.target.value)} />
-            </div>
           </div>
           <div className="dictionary-list">
-            {showDefaultDictionary ? (
-              <div className="dictionary-row">
-                <div className="dictionary-symbol">Y</div>
-                <div className="dictionary-main"><strong>Yivacy 默认词典</strong><span>随应用安装 · 内置拼音词汇</span></div>
-                <div className="dictionary-details"><span>内置词库</span><span className="license">随应用安装</span></div>
-                <Toggle
-                  className="compact-toggle"
-                  checked={settings.default_dictionary_enabled}
-                  ariaLabel="启用默认词典"
-                  onChange={(enabled) => void update("settings_set_default_dictionary_enabled", { enabled }, (draft) => {
-                    draft.default_dictionary_enabled = enabled;
-                  }, enabled ? "默认词典已启用，请重启引擎后生效" : "默认词典已停用，请重启引擎后生效")}
-                />
-                <div className="dictionary-actions" aria-hidden="true" />
-              </div>
-            ) : null}
-            {visible.map((item) => (
+            <div className="dictionary-row">
+              <div className="dictionary-symbol">Y</div>
+              <div className="dictionary-main"><strong>Yivacy 默认词典</strong><span>随应用安装 · 内置拼音词汇</span></div>
+              <div className="dictionary-details"><span>内置词库</span><span className="license">随应用安装</span></div>
+              <Toggle
+                className="compact-toggle"
+                checked={settings.default_dictionary_enabled}
+                ariaLabel="启用默认词典"
+                onChange={(enabled) => void update("settings_set_default_dictionary_enabled", { enabled }, (draft) => {
+                  draft.default_dictionary_enabled = enabled;
+                }, enabled ? "默认词典已启用，请重启引擎后生效" : "默认词典已停用，请重启引擎后生效")}
+              />
+              <div className="dictionary-actions" aria-hidden="true" />
+            </div>
+            {settings.dictionaries.map((item) => (
               <DictionaryRow
                 key={item.id}
                 item={item}
@@ -148,9 +137,6 @@ export function DictionariesPage() {
                 onRemove={() => void removeDictionary(item)}
               />
             ))}
-            {!showDefaultDictionary && visible.length === 0 ? (
-              <div className="empty-state" role="status">没有匹配的词库</div>
-            ) : null}
           </div>
         </section>
         <section className="callout">

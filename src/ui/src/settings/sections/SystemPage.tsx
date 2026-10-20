@@ -77,7 +77,7 @@ export function SystemPage() {
         <KeyMappingsView serializedMappings={settings.key_mapping_json} />
       </section>
       <section className="danger-zone">
-        <div><h2>重置用户数据</h2><p>删除当前方案的学习词条，操作前建议先导出备份。</p></div>
+        <div><h2>重置用户数据</h2></div>
         <button className="danger-button" onClick={() => void clearUserData()}>重置数据</button>
       </section>
     </div>

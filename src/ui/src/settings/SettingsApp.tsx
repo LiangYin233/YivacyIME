@@ -31,6 +31,7 @@ const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label:
 export function SettingsApp() {
   const { settings, activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
+  const description = sectionDescription(activeSection);
 
   useEffect(() => {
     document.documentElement.classList.add("settings-document");
@@ -80,7 +81,7 @@ export function SettingsApp() {
           <header className="settings-header">
             <div>
               <h1>{sectionTitle(activeSection)}</h1>
-              <p>{sectionDescription(activeSection)}</p>
+              {description ? <p>{description}</p> : null}
             </div>
             <div className="header-actions">
               <div className={`engine-pill ${engineStatus === undefined ? "engine-checking" : engineStatus ? "" : "engine-offline"}`}>

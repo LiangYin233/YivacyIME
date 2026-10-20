@@ -39,6 +39,7 @@
 .section-band, .panel, .callout, .danger-zone { border: 1px solid tokens.$soft-border; border-radius: tokens.$panel-radius; background: tokens.$surface; box-shadow: 0 2px 8px rgba(36, 93, 65, .035); }
 .section-band { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding: 21px 24px; }
 .compact-band { padding: 20px 24px; }
+.user-dictionary-actions { flex: 0 0 auto; white-space: nowrap; }
 .section-copy h2, .panel h2, .danger-zone h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
 .section-copy p, .panel-note, .danger-zone p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
 select, input { border: 1px solid #d5e6dc; border-radius: tokens.$control-radius; outline: 0; color: tokens.$text-primary; background: #fff; }
@@ -87,10 +88,6 @@ select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb
 .table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 14px 19px; border-bottom: 1px solid #e8f0eb; }
 .table-summary { display: flex; align-items: center; gap: 8px; color: tokens.$text-muted; font-size: tokens.$text-sm; }
 .table-summary strong { color: tokens.$text-primary; font-size: tokens.$text-md; }
-.search-wrap {
-  display: flex; align-items: center; gap: 6px; width: 200px; height: 32px; padding: 0 9px; border: 1px solid #dceae1; border-radius: tokens.$control-radius; color: tokens.$text-muted;
-  input { width: 100%; height: 100%; padding: 0; border: 0; font-size: tokens.$text-sm; &:focus { box-shadow: none; } }
-}
 .dictionary-row { position: relative; display: flex; align-items: center; gap: 12px; min-height: 74px; padding: 10px 19px; border-bottom: 1px solid #eef4ef; }
 .dictionary-row-menu-open { z-index: 2; }
 .dictionary-row {
@@ -169,8 +166,6 @@ td { padding: 13px 19px; color: tokens.$text-secondary; border-top: 1px solid #e
 td strong { color: tokens.$text-primary; font-weight: 600; }
 code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; background: #eef8f1; font-family: Consolas, monospace; font-size: tokens.$text-xs; }
 .empty-state { padding: 32px; color: tokens.$text-muted; text-align: center; }
-.privacy-note { display: flex; align-items: center; gap: 8px; padding: 0 3px; color: tokens.$text-secondary; font-size: tokens.$text-xs; }
-.lock-icon { color: #2b7249; font-size: 16px; }
 .setting-list { margin-top: 10px; }
 .setting-line {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 62px; border-bottom: 1px solid #eaf2ed;
@@ -183,20 +178,24 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 }
 .key-mappings-view { margin-top: 13px; }
 .key-mappings-summary { margin-bottom: 10px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
-.key-mapping-list { column-count: 2; column-gap: 10px; }
-.key-mapping-row { display: inline-grid; grid-template-columns: minmax(0, 1fr); gap: 9px; width: 100%; margin: 0 0 10px; padding: 12px; break-inside: avoid; border: 1px solid #e5efe8; border-radius: 10px; background: #f8fcf9; vertical-align: top; }
-.key-mapping-trigger { display: flex; align-items: center; justify-content: space-between; gap: 9px; min-width: 0; }
+.key-mapping-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 8px; }
+.key-mapping-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-areas: "trigger arrow result" "conditions conditions conditions";
+  align-content: space-between; align-items: center; gap: 6px 3px; min-width: 0; margin: 0; padding: 8px;
+  border: 1px solid #e5efe8; border-radius: 10px; background: #f8fcf9;
+}
+.key-mapping-trigger { grid-area: trigger; display: flex; align-items: center; justify-content: flex-start; gap: 7px; min-width: 0; }
 .key-mapping-label { flex: 0 0 auto; color: tokens.$text-muted; font-size: tokens.$text-xs; }
 .key-mapping-keys {
-  display: flex; align-items: center; gap: 5px; min-width: 0; color: tokens.$text-muted; font-size: tokens.$text-xs;
-  kbd { min-width: 26px; padding: 5px 7px; border: 1px solid #d8e8de; border-radius: 6px; color: tokens.$text-primary; background: #fff; box-shadow: 0 1px 1px rgba(36, 93, 65, .06); font-family: inherit; font-size: tokens.$text-xs; font-weight: 600; text-align: center; }
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; color: tokens.$text-muted; font-size: tokens.$text-xs;
+  kbd { flex: 0 0 auto; min-width: 24px; padding: 4px 3px; border: 1px solid #d8e8de; border-radius: 6px; color: tokens.$text-primary; background: #fff; box-shadow: 0 1px 1px rgba(36, 93, 65, .06); font-family: inherit; font-size: tokens.$text-xs; font-weight: 600; text-align: center; white-space: nowrap; }
 }
-.key-mapping-arrow { justify-self: start; margin-left: 4px; color: #4f8a6b; font-size: 14px; transform: rotate(90deg); }
-.key-mapping-result { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.key-mapping-arrow { grid-area: arrow; justify-self: center; color: #4f8a6b; font-size: 14px; }
+.key-mapping-result { grid-area: result; display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
 .key-mapping-result strong { color: tokens.$text-secondary; font-size: tokens.$text-xs; font-weight: 600; }
 .key-mapping-result code { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
-.key-mapping-conditions { display: flex; grid-column: 1 / -1; flex-wrap: wrap; gap: 5px; min-width: 0; }
-.key-mapping-conditions span { padding: 3px 7px; border-radius: 5px; color: tokens.$text-secondary; background: #edf6f0; font-size: tokens.$text-xs; }
+.key-mapping-conditions { grid-area: conditions; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.key-mapping-conditions span { padding: 2px 6px; border-radius: 5px; color: tokens.$text-secondary; background: #edf6f0; font-size: tokens.$text-xs; }
 .key-mappings-empty, .key-mapping-unavailable { padding: 20px; border: 1px dashed tokens.$soft-border; border-radius: 9px; color: tokens.$text-muted; background: #f8fcf9; font-size: tokens.$text-sm; text-align: center; }
 .key-mapping-unavailable { padding: 11px 12px; border-style: solid; text-align: left; }
 
@@ -209,7 +208,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .correction-scale { display: flex; justify-content: space-between; width: calc(100% - 63px); margin-top: 3px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
 .danger-zone {
   display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; border-color: #f0dfdc; background: #fffafa;
-  h2 { color: tokens.$text-danger; font-size: tokens.$text-lg; }
+  h2 { margin-bottom: 0; color: tokens.$text-danger; font-size: tokens.$text-lg; }
   p { color: tokens.$text-danger; }
 }
 .danger-button { border: 1px solid #e7c9c4; color: tokens.$text-danger; background: #fff; }
@@ -261,8 +260,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
  * font-size based containers keep sizing them. Only inline-text positions need
  * explicit vertical alignment; grid/flex containers center the SVG on their own.
  */
-.nav-icon > svg, .search-wrap > span > svg, .sync-callout > span > svg, .lock-icon > svg { display: block; }
-.search-wrap > span > svg { font-size: 14px; }
+.nav-icon > svg, .sync-callout > span > svg { display: block; }
 .text-button svg, .primary-button svg { vertical-align: -0.125em; }
 
 /* Reflow the overview rail while keeping the fixed sidebar layout. */
@@ -274,14 +272,13 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   }
 }
 
-/* Key mappings need three columns' worth of width before the larger keys and
-   labels still fit; below that they fold to two. */
+/* Key mapping cards use two columns by default and add a third on wide screens. */
 @media (min-width: 1360px) {
-  .key-mapping-list { column-count: 3; }
+  .key-mapping-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 760px) {
-  .key-mapping-list { column-count: 2; }
+  .key-mapping-list { grid-template-columns: minmax(0, 1fr); }
   .octagram-row { flex-wrap: wrap; gap: 9px; }
   .octagram-main { min-width: calc(100% - 48px); }
   .octagram-status { margin-left: 43px; text-align: left; }
@@ -295,16 +292,12 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   }
 }
 
-@media (max-width: 520px) {
-  .key-mapping-list { column-count: 1; }
-}
-
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .appearance-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .appearance-duration { display: flex; align-items: center; gap: 8px; }
 .setting-line .appearance-duration input[type="number"] { width: 96px; }
 .appearance-actions { display: flex; align-items: center; gap: 14px; margin-top: 20px; }
-.appearance-preview { overflow-x: auto; border-radius: 12px; background: rgba(128, 148, 138, .08); }
+.appearance-preview { margin-top: 12px; overflow-x: auto; border-radius: 12px; background: rgba(128, 148, 138, .08); }
 
 /*
  * Palette picker: a card per scheme with a three-segment band on top and the

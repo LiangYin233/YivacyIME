@@ -2,6 +2,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { DEFAULT_CANDIDATE_UI } from "../candidate/appearance";
 import { hasTauri, invokeSettings } from "../ipc";
+import {
+  getPreviewUserDictionaryPage,
+  PREVIEW_KEY_MAPPING_JSON,
+  PREVIEW_OCTAGRAM_MODELS,
+  PREVIEW_USER_DICTIONARY_COUNTS,
+} from "./previewData";
 import type {
   EngineRuntimeStatus,
   SettingsSection,
@@ -26,9 +32,9 @@ const defaultSettings: SettingsState = {
   data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [],
-  octagram_models: [],
-  user_dictionary_counts: null,
-  key_mapping_json: "[]",
+  octagram_models: hasTauri ? [] : PREVIEW_OCTAGRAM_MODELS,
+  user_dictionary_counts: hasTauri ? null : PREVIEW_USER_DICTIONARY_COUNTS,
+  key_mapping_json: hasTauri ? "[]" : PREVIEW_KEY_MAPPING_JSON,
 };
 
 function cloneDefault(): SettingsState {
@@ -49,7 +55,17 @@ function loadLocalSettings(): SettingsState {
         merged.data_dir = previewDataDirectory;
       }
       merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
-      merged.user_dictionary_counts = null;
+      if (hasTauri) {
+        merged.user_dictionary_counts = null;
+      } else {
+        if (merged.octagram_models.length === 0) {
+          merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
+        }
+        merged.user_dictionary_counts = { ...PREVIEW_USER_DICTIONARY_COUNTS };
+        if (!merged.key_mapping_json || merged.key_mapping_json === "[]") {
+          merged.key_mapping_json = PREVIEW_KEY_MAPPING_JSON;
+        }
+      }
       return merged;
     }
   } catch {
@@ -191,12 +207,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 
   const getUserDictionaryPage = useCallback(async (layer: UserDictionaryLayer, offset: number) => {
+    if (!hasTauri) return getPreviewUserDictionaryPage(layer, offset, USER_DICTIONARY_PAGE_SIZE);
     const page = await invokeSettings<UserDictionaryPage>(
       "settings_get_user_dictionary_page",
       { layer, offset, pageSize: USER_DICTIONARY_PAGE_SIZE },
       (message) => showToast(message, "error"),
     );
-    if (!page && !hasTauri) showToast("请在桌面应用中查看用户词典", "error");
     return page;
   }, [showToast]);
 

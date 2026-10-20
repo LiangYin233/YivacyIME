@@ -16,9 +16,9 @@ export function UserPage() {
     <div className="page-stack">
       <section className="section-band compact-band">
         <div className="section-copy"><h2>用户词典</h2><p>永久层保存分段合并后的最终稿；调频层记录提交频次并参与上下文排序。</p></div>
-        <div className="button-row">
-          <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>导出两层数据</button>
-          <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserData()}>清空两层</button>
+        <div className="button-row user-dictionary-actions">
+          <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>导出所有</button>
+          <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserData()}>清空所有</button>
         </div>
       </section>
 
@@ -34,7 +34,10 @@ export function UserPage() {
         </section>
       )}
 
-      <div className="privacy-note"><span className="lock-icon"><LockOutlinedIcon fontSize="inherit" /></span><span>词条保存在本机引擎数据库中；未提交的预编辑文本不会进入用户词典或日志。</span></div>
+      <section className="callout">
+        <span className="callout-icon"><LockOutlinedIcon fontSize="inherit" /></span>
+        <div><strong>数据仅保存在本机</strong><p>词条存储在本机引擎数据库中；未提交的预编辑文本不会进入用户词典或日志。</p></div>
+      </section>
     </div>
   );
 }

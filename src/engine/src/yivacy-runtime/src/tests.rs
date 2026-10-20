@@ -1,6 +1,6 @@
 use super::{
-    append_correction_candidates, candidate_order, has_annotation, merge_candidates,
-    should_run_beams_in_parallel, with_serial_beams_for_test, Engine, ENGINE_RULES,
+    append_correction_candidates, candidate_order, has_annotation, merge_candidates, Engine,
+    ENGINE_RULES,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -85,44 +85,6 @@ fn dictionary_engine() -> Engine {
         DictionaryEntry::from_syllables("书", ["shu"], 100),
         DictionaryEntry::from_syllables("数", ["shu"], 90),
     ]))
-}
-
-#[test]
-fn parallel_beam_gate_requires_a_long_non_final_query_and_multiple_cpus() {
-    assert!(!should_run_beams_in_parallel(4, false, 1));
-    assert!(!should_run_beams_in_parallel(32, true, 1));
-    assert!(!should_run_beams_in_parallel(32, false, 0));
-
-    let expected =
-        std::thread::available_parallelism().is_ok_and(|parallelism| parallelism.get() > 1);
-    assert_eq!(should_run_beams_in_parallel(5, false, 1), expected);
-}
-
-#[test]
-fn parallel_beam_candidates_match_the_serial_path() {
-    fn candidates(max_correction_edits: u8) -> Vec<Candidate> {
-        let dictionary = MemoryDictionary::new([
-            DictionaryEntry::from_syllables("长", ["chang"], 10_000),
-            DictionaryEntry::from_syllables("场", ["chang"], 9_000),
-            DictionaryEntry::from_syllables("城", ["cheng"], 10_000),
-            DictionaryEntry::from_syllables("成", ["cheng"], 9_000),
-            DictionaryEntry::from_syllables("长城", ["chang", "cheng"], 10_000),
-        ]);
-        let engine =
-            Engine::with_dictionary(dictionary).with_max_correction_edits(max_correction_edits);
-        let mut session = engine.new_session().expect("session should create");
-        type_code(&mut session, "changcheng");
-        session.snapshot().candidates.clone()
-    }
-
-    if !should_run_beams_in_parallel(10, false, 1) {
-        return;
-    }
-    for max_correction_edits in [1, 2] {
-        let serial_candidates = with_serial_beams_for_test(|| candidates(max_correction_edits));
-        let parallel_candidates = candidates(max_correction_edits);
-        assert_eq!(parallel_candidates, serial_candidates);
-    }
 }
 
 #[test]
@@ -244,18 +206,9 @@ fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     assert!(!session.candidates_current());
 }
 
-struct ActiveContextScoreCall<'a>(&'a AtomicUsize);
-
-impl Drop for ActiveContextScoreCall<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 struct CancellingContextSnapshot {
     cancellation: Arc<AtomicBool>,
     cancel_on_next_nonempty_history: AtomicBool,
-    active_calls: AtomicUsize,
     nonempty_history_calls: AtomicUsize,
 }
 
@@ -265,8 +218,6 @@ impl ContextScoreSnapshot for CancellingContextSnapshot {
     }
 
     fn score_context_q16(&self, history: &[String], _next_word: &str) -> i32 {
-        self.active_calls.fetch_add(1, Ordering::AcqRel);
-        let _active = ActiveContextScoreCall(&self.active_calls);
         if !history.is_empty() {
             self.nonempty_history_calls.fetch_add(1, Ordering::AcqRel);
             if self
@@ -281,16 +232,11 @@ impl ContextScoreSnapshot for CancellingContextSnapshot {
 }
 
 #[test]
-fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot() {
-    if !should_run_beams_in_parallel(10, false, 1) {
-        return;
-    }
-
+fn cancellation_during_shared_beam_preserves_the_snapshot() {
     let cancellation = Arc::new(AtomicBool::new(false));
     let context = Arc::new(CancellingContextSnapshot {
         cancellation: cancellation.clone(),
         cancel_on_next_nonempty_history: AtomicBool::new(false),
-        active_calls: AtomicUsize::new(0),
         nonempty_history_calls: AtomicUsize::new(0),
     });
     let dictionary = MemoryDictionary::new([
@@ -322,7 +268,6 @@ fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot()
     assert!(result.is_none());
     assert!(cancellation.load(Ordering::Acquire));
     assert!(context.nonempty_history_calls.load(Ordering::Acquire) > 0);
-    assert_eq!(context.active_calls.load(Ordering::Acquire), 0);
     assert_eq!(session.snapshot(), &before);
     assert_eq!(session.candidates_current(), current_before);
 }
@@ -588,12 +533,12 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let correction_index = candidates
         .iter()
         .position(|candidate| candidate.annotation.as_deref() == Some("纠错"))
-        .expect("the adjacent-key path should be shown");
+        .unwrap_or_else(|| panic!("the adjacent-key path should be shown: {candidates:?}"));
     assert_eq!(candidates[correction_index].text, "是");
     assert_eq!(candidates[correction_index].code, "sji");
-    assert!(candidates[correction_index + 1..]
+    assert!(candidates
         .iter()
-        .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
+        .any(|candidate| { candidate.annotation.as_deref() != Some("纠错") }));
     let correction_id = candidates[correction_index].id;
 
     let corrected = explicit
@@ -1153,7 +1098,7 @@ fn adaptive_word_frequency_ranking_is_scale_invariant_and_keeps_learning_paths()
 }
 
 #[test]
-fn full_decode_stays_first_when_its_leading_word_has_a_higher_score() {
+fn full_decode_remains_default_commit_when_prefix_scores_higher() {
     let sink = Arc::new(RecordingSink::default());
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("春风", ["chun", "feng"], 1_000_000_000),
@@ -1167,13 +1112,21 @@ fn full_decode_stays_first_when_its_leading_word_has_a_higher_score() {
 
     let candidates = &session.snapshot().candidates;
     let first = &candidates[0];
-    assert_eq!(first.text, "春风啊");
-    assert_eq!(first.consumed_code_len, 9);
+    assert_eq!(first.text, "春风");
+    assert_eq!(first.consumed_code_len, 8);
+    assert!(candidates
+        .windows(2)
+        .all(|pair| pair[0].score_q16 >= pair[1].score_q16));
     let prefix = candidates
         .iter()
         .find(|candidate| candidate.text == "春风")
         .unwrap();
-    assert!(prefix.score_q16 > first.score_q16);
+    let full_decode = candidates
+        .iter()
+        .find(|candidate| candidate.text == "春风啊")
+        .expect("full decode should remain available");
+    assert_eq!(full_decode.consumed_code_len, 9);
+    assert!(prefix.score_q16 > full_decode.score_q16);
     assert_eq!(prefix.consumed_code_len, 8);
     let commit = session
         .handle(Action::Commit)
@@ -1525,7 +1478,7 @@ fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels
 }
 
 #[test]
-fn correction_candidates_use_reserved_slots_after_existing_candidates() {
+fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
     let regular: Vec<_> = (0..64)
         .map(|index| Candidate {
             id: index + 1,
@@ -1537,40 +1490,86 @@ fn correction_candidates_use_reserved_slots_after_existing_candidates() {
             annotation: None,
         })
         .collect();
-    let corrections: Vec<_> = (0..8)
+    let corrections: Vec<_> = (0..10)
         .map(|index| Candidate {
             id: 100 + index,
             text: format!("纠正{index}"),
             consumed_code_len: 5,
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
-            score_q16: 0,
+            score_q16: 65 - index as i32,
             annotation: Some("纠错".to_owned()),
         })
         .collect();
 
     let combined = append_correction_candidates(regular.clone(), corrections.clone(), 64);
     assert_eq!(combined.len(), 64);
+    assert_eq!(combined[0].text, "纠正0");
+    assert_eq!(combined[1].text, "普通0");
     assert_eq!(
-        combined[..56],
-        regular[..56],
-        "existing candidate order should remain intact"
+        super::default_commit_candidate(&combined, 5).map(|candidate| candidate.text.as_str()),
+        Some("普通0")
     );
     assert_eq!(
-        combined[56..]
+        combined
             .iter()
-            .map(|candidate| candidate.annotation.as_deref())
-            .collect::<Vec<_>>(),
-        vec![Some("纠错"); 8]
+            .filter(|candidate| has_annotation(candidate.annotation.as_deref(), "纠错"))
+            .count(),
+        8
     );
     assert_eq!(
         append_correction_candidates(regular.clone(), Vec::new(), 64),
         regular
     );
-    let small_limit = append_correction_candidates(regular.clone(), corrections.clone(), 3);
+    let mut outside_score_window = corrections.clone();
+    outside_score_window[0].score_q16 = -100_000;
+    let filtered = append_correction_candidates(regular.clone(), outside_score_window, 64);
+    assert!(!filtered.iter().any(|candidate| candidate.text == "纠正0"));
+    let mut duplicates = corrections.clone();
+    duplicates.push(regular[0].clone());
+    let small_limit = append_correction_candidates(regular.clone(), duplicates, 3);
     assert_eq!(small_limit.len(), 3);
-    assert_eq!(&small_limit[..2], &regular[..2]);
-    assert_eq!(small_limit[2].annotation.as_deref(), Some("纠错"));
+    assert_eq!(small_limit[0].text, "纠正0");
+    assert_eq!(small_limit[1].text, "普通0");
+    assert_eq!(small_limit[2].text, "纠正1");
+}
+
+#[test]
+fn abbreviation_scores_participate_in_correction_cutoff() {
+    let ordinary = vec![
+        Candidate {
+            id: 1,
+            text: "缩写候选".to_owned(),
+            consumed_code_len: 3,
+            code: "shurufa".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 100_000,
+            annotation: Some("abbrev".to_owned()),
+        },
+        Candidate {
+            id: 2,
+            text: "普通候选".to_owned(),
+            consumed_code_len: 3,
+            code: "srf".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 50_000,
+            annotation: None,
+        },
+    ];
+    let correction = Candidate {
+        id: 3,
+        text: "纠错候选".to_owned(),
+        consumed_code_len: 3,
+        code: "srf".to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16: 60_000,
+        annotation: Some("纠错".to_owned()),
+    };
+
+    let candidates = append_correction_candidates(ordinary, vec![correction], 64);
+    assert!(!candidates
+        .iter()
+        .any(|candidate| candidate.text == "纠错候选"));
 }
 
 #[test]
@@ -3163,7 +3162,7 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
 }
 
 #[test]
-fn normal_nihao_survives_correction_competition_and_remains_default_commit() {
+fn normal_nihao_survives_correction_score_cutoff_and_remains_default_commit() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 10_000),
         DictionaryEntry::from_syllables("米", ["mi"], 9_000),
@@ -3180,7 +3179,7 @@ fn normal_nihao_survives_correction_competition_and_remains_default_commit() {
             && usize::from(candidate.consumed_code_len) == "nihao".len()
             && !has_annotation(candidate.annotation.as_deref(), "纠错")
     }));
-    assert!(candidates.iter().any(|candidate| {
+    assert!(!candidates.iter().any(|candidate| {
         candidate.text == "米好" && has_annotation(candidate.annotation.as_deref(), "纠错")
     }));
 

@@ -9,7 +9,7 @@ use yivacy_pinyin::{
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
-type PinyinGraphPending = BinaryHeap<Reverse<(Reverse<i32>, i32, u8, usize, usize)>>;
+type PinyinGraphPending = BinaryHeap<Reverse<(Reverse<i32>, i32, u8, u8, usize, usize)>>;
 type DictionaryReadingRows = BTreeMap<(Vec<String>, String), (i32, bool)>;
 type GroupedDictionaryRows = BTreeMap<String, DictionaryReadingRows>;
 
@@ -225,6 +225,8 @@ pub struct PinyinCodeMatch {
     pub syllables: Vec<String>,
     /// Keyboard and spelling corrections used by the input path.
     pub correction_edits: u8,
+    /// Number of corrected syllables in the input path.
+    pub correction_syllables: u8,
     /// Abbreviation and terminal-prefix completion penalties in Q16 units.
     pub match_penalty: i32,
     /// True when the final typed edge only prefixes the final reading syllable.
@@ -297,6 +299,7 @@ struct CompactPinyinMatch {
     end: usize,
     reading_index: usize,
     correction_edits: u8,
+    correction_syllables: u8,
     match_penalty: i32,
     is_partial: bool,
 }
@@ -304,8 +307,8 @@ struct CompactPinyinMatch {
 #[derive(Default)]
 struct PinyinGraphSearchScratch {
     pending: PinyinGraphPending,
-    best_seen: HashMap<(usize, usize), (i32, u8)>,
-    matches: HashMap<(usize, usize, bool), (i32, u8)>,
+    best_seen: HashMap<(usize, usize, u8), (i32, u8)>,
+    matches: HashMap<(usize, usize, bool), (i32, u8, u8)>,
     graph_edge_offsets: Vec<usize>,
     graph_edges: Vec<IndexedGraphEdge>,
 }
@@ -314,6 +317,7 @@ struct PinyinGraphSearchScratch {
 struct IndexedGraphEdge {
     end: usize,
     correction_edits: u8,
+    correction_syllables: u8,
     match_penalty: i32,
     is_partial: bool,
     syllable: IndexedGraphSyllable,
@@ -357,6 +361,7 @@ impl PinyinGraphSearchScratch {
                 self.graph_edges.push(IndexedGraphEdge {
                     end: edge.end,
                     correction_edits: edge.correction_edits,
+                    correction_syllables: edge.correction_syllables,
                     match_penalty: edge.match_penalty,
                     is_partial: edge.is_partial,
                     syllable,
@@ -1077,6 +1082,7 @@ impl MemoryDictionary {
                 code: head.reading.code.clone(),
                 syllables: head.reading.syllables.clone(),
                 correction_edits: head.item.correction_edits,
+                correction_syllables: head.item.correction_syllables,
                 match_penalty: head.item.match_penalty,
                 is_partial: head.item.is_partial,
             });
@@ -1118,23 +1124,26 @@ impl MemoryDictionary {
             Reverse(self.spelling_index[0].max_weight),
             0i32,
             0u8,
+            0u8,
             start,
             0usize,
         )));
         scratch.best_seen.clear();
-        scratch.best_seen.insert((start, 0usize), (0i32, 0u8));
+        scratch.best_seen.insert((start, 0usize, 0u8), (0i32, 0u8));
         let mut scheduled_states = 1usize;
         let mut visited = 0usize;
         let mut max_dependency_position = start;
         scratch.matches.clear();
 
-        while let Some(Reverse((_, penalty, edits, position, node_index))) = scratch.pending.pop() {
+        while let Some(Reverse((_, penalty, edits, corrected_syllables, position, node_index))) =
+            scratch.pending.pop()
+        {
             if is_cancelled(cancellation) {
                 return None;
             }
             if scratch
                 .best_seen
-                .get(&(position, node_index))
+                .get(&(position, node_index, corrected_syllables))
                 .is_some_and(|best| *best < (penalty, edits))
             {
                 continue;
@@ -1155,6 +1164,7 @@ impl MemoryDictionary {
                     false,
                     penalty,
                     edits,
+                    corrected_syllables,
                 );
             }
 
@@ -1165,6 +1175,8 @@ impl MemoryDictionary {
                     return None;
                 }
                 let next_edits = edits.saturating_add(edge.correction_edits);
+                let next_corrected_syllables =
+                    corrected_syllables.saturating_add(edge.correction_syllables);
                 if next_edits > max_edits {
                     continue;
                 }
@@ -1179,15 +1191,17 @@ impl MemoryDictionary {
                                 false,
                                 next_penalty,
                                 next_edits,
+                                next_corrected_syllables,
                             );
                         }
                         schedule_graph_state(
                             &mut scratch.pending,
                             &mut scratch.best_seen,
                             &mut scheduled_states,
-                            (edge.end, node_index),
+                            (edge.end, node_index, next_corrected_syllables),
                             next_penalty,
                             next_edits,
+                            next_corrected_syllables,
                             self.spelling_index[node_index].max_weight,
                             max_states_per_start,
                         );
@@ -1212,6 +1226,7 @@ impl MemoryDictionary {
                             true,
                             next_penalty,
                             next_edits,
+                            next_corrected_syllables,
                         );
                     }
                     continue;
@@ -1220,9 +1235,10 @@ impl MemoryDictionary {
                     &mut scratch.pending,
                     &mut scratch.best_seen,
                     &mut scheduled_states,
-                    (edge.end, next_node),
+                    (edge.end, next_node, next_corrected_syllables),
                     next_penalty,
                     next_edits,
+                    next_corrected_syllables,
                     self.spelling_index[next_node].max_weight,
                     max_states_per_start,
                 );
@@ -1233,11 +1249,15 @@ impl MemoryDictionary {
             .matches
             .drain()
             .map(
-                |((end, reading_index, is_partial), (match_penalty, correction_edits))| {
+                |(
+                    (end, reading_index, is_partial),
+                    (match_penalty, correction_edits, correction_syllables),
+                )| {
                     CompactPinyinMatch {
                         end,
                         reading_index,
                         correction_edits,
+                        correction_syllables,
                         match_penalty,
                         is_partial,
                     }
@@ -1501,26 +1521,30 @@ impl Ord for RankedMatchHead<'_> {
 }
 
 fn retain_graph_match(
-    matches: &mut HashMap<(usize, usize, bool), (i32, u8)>,
+    matches: &mut HashMap<(usize, usize, bool), (i32, u8, u8)>,
     end: usize,
     reading_index: usize,
     is_partial: bool,
     match_penalty: i32,
     correction_edits: u8,
+    correction_syllables: u8,
 ) {
     matches
         .entry((end, reading_index, is_partial))
-        .and_modify(|best| *best = (*best).min((match_penalty, correction_edits)))
-        .or_insert((match_penalty, correction_edits));
+        .and_modify(|best| {
+            *best = (*best).min((match_penalty, correction_edits, correction_syllables))
+        })
+        .or_insert((match_penalty, correction_edits, correction_syllables));
 }
 
 fn schedule_graph_state(
     pending: &mut PinyinGraphPending,
-    best_seen: &mut HashMap<(usize, usize), (i32, u8)>,
+    best_seen: &mut HashMap<(usize, usize, u8), (i32, u8)>,
     scheduled_states: &mut usize,
-    state: (usize, usize),
+    state: (usize, usize, u8),
     match_penalty: i32,
     edits: u8,
+    corrected_syllables: u8,
     max_weight: i32,
     max_states: usize,
 ) {
@@ -1541,6 +1565,7 @@ fn schedule_graph_state(
         Reverse(max_weight),
         match_penalty,
         edits,
+        corrected_syllables,
         state.0,
         state.1,
     )));

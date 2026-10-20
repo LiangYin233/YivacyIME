@@ -91,6 +91,7 @@ pub struct SegmentEdge {
     pub kind: SegmentKind,
     pub penalty_q16: i32,
     pub correction_edits: u8,
+    pub correction_syllables: u8,
 }
 
 fn lookup_edge_entries<'a>(
@@ -967,6 +968,7 @@ fn segment_edges_inner_with_graph(
                 kind: SegmentKind::Exact,
                 penalty_q16: 0,
                 correction_edits: 0,
+                correction_syllables: 0,
             });
         }
 
@@ -983,6 +985,7 @@ fn segment_edges_inner_with_graph(
                     kind: SegmentKind::Partial,
                     penalty_q16: 1 << 12,
                     correction_edits: 0,
+                    correction_syllables: 0,
                 });
             }
         }
@@ -996,6 +999,7 @@ fn segment_edges_inner_with_graph(
             kind: SegmentKind::Raw,
             penalty_q16: 1 << 16,
             correction_edits: 0,
+            correction_syllables: 0,
         });
     }
     let pinyin_match_cache = if let Some(graph) = graph {
@@ -1232,10 +1236,11 @@ fn pinyin_code_edges_with_graph(
                 } else {
                     SegmentKind::Exact
                 },
-                penalty_q16: i32::from(matched.correction_edits)
+                penalty_q16: i32::from(matched.correction_syllables)
                     .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
+                correction_syllables: matched.correction_syllables,
             })
             .collect(),
         cache,
@@ -1800,6 +1805,7 @@ fn add_learned_edges(
                 },
                 penalty_q16: matched.match_penalty,
                 correction_edits: matched.correction_edits,
+                correction_syllables: matched.correction_syllables,
             };
             let learned_entry = yivacy_dict::DictionaryEntry {
                 text: learned.text.clone(),
@@ -2508,7 +2514,10 @@ fn expand_beam_entry(
         edge_count: path.edge_count.saturating_add(1),
         correction_edits: path.correction_edits.saturating_add(edge.correction_edits),
         abbreviation_used: path.abbreviation_used
-            || (edge.kind == SegmentKind::Exact && edge.penalty_q16 > 0),
+            || (edge.kind == SegmentKind::Exact
+                && edge.penalty_q16
+                    > i32::from(edge.correction_syllables)
+                        .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)),
         last_word: Arc::clone(&metadata.word),
         previous_word: Arc::clone(&path.last_word),
         last_word_id: metadata.text_id,
@@ -3530,6 +3539,10 @@ fn beam_candidates_with_model_settings_cached(
     };
     let analysis = analysis.or(owned_analysis.as_ref())?;
     let chars: Vec<char> = code.chars().collect();
+    let max_correction_edits = analysis
+        .correction_graph
+        .as_ref()
+        .map_or(0, PinyinGraph::max_correction_edits);
     let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &analysis.edges);
     let mut edges_by_start: Vec<Vec<BeamEdge<'_>>> = (0..chars.len()).map(|_| Vec::new()).collect();
     for edge in analysis.edges.iter().cloned() {
@@ -3548,6 +3561,34 @@ fn beam_candidates_with_model_settings_cached(
                 && edge.end == chars.len()))
             && edge.start < chars.len()
         {
+            let shared_code = Arc::from(edge.code.as_str());
+            edges_by_start[edge.start].push(BeamEdge {
+                edge,
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::from([]),
+                shared_code,
+            });
+        }
+    }
+    if max_correction_edits > 0 {
+        let mut correction_edges = analysis
+            .correction_edges
+            .iter()
+            .filter(|edge| {
+                edge.correction_edits > 0
+                    && (edge.kind == SegmentKind::Exact
+                        || (edge.kind == SegmentKind::Partial
+                            && edge.reading.is_some()
+                            && edge.end == chars.len()))
+                    && edge.start < chars.len()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        correction_edges.sort_by(edge_order);
+        correction_edges.truncate(MAX_SEGMENT_EDGES);
+        for edge in correction_edges {
             let shared_code = Arc::from(edge.code.as_str());
             edges_by_start[edge.start].push(BeamEdge {
                 edge,
@@ -3615,6 +3656,13 @@ fn beam_candidates_with_model_settings_cached(
                 if is_cancelled(cancellation) {
                     return None;
                 }
+                if path
+                    .correction_edits
+                    .saturating_add(search_edge.edge.correction_edits)
+                    > max_correction_edits
+                {
+                    continue;
+                }
                 rank_edge_entries(
                     &scoring,
                     &path,
@@ -3658,11 +3706,19 @@ fn beam_candidates_with_model_settings_cached(
     let mut complete = beams[chars.len()].clone();
     complete.sort_by(path_order);
     let mut candidates: Vec<DecodedCandidate> = Vec::new();
+    let candidate_limit = search.limit.min(
+        MAX_CANDIDATES
+            + if max_correction_edits > 0 {
+                MAX_CORRECTION_CANDIDATES
+            } else {
+                0
+            },
+    );
     for path in complete {
         if is_cancelled(cancellation) {
             return None;
         }
-        if candidates.len() >= search.limit.min(MAX_CANDIDATES) {
+        if candidates.len() >= candidate_limit {
             break;
         }
         if candidates
@@ -3687,7 +3743,15 @@ fn beam_candidates_with_model_settings_cached(
                     path.octagram_score_q16,
                     permanent_user_entry,
                     path.abbreviation_used,
-                ),
+                )
+                .map(|annotation| {
+                    if path.correction_edits > 0 {
+                        format!("纠错 · {annotation}")
+                    } else {
+                        annotation
+                    }
+                })
+                .or_else(|| (path.correction_edits > 0).then(|| "纠错".to_owned())),
             },
             token_path,
         });
@@ -4026,7 +4090,8 @@ fn correction_candidates_inner_cached(
             edge.kind == SegmentKind::Exact
                 && edge.correction_edits > 0
                 && edge.penalty_q16
-                    == i32::from(edge.correction_edits).saturating_mul(CORRECTION_EDIT_PENALTY_Q16)
+                    == i32::from(edge.correction_syllables)
+                        .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)
         })
         .map(|edge| (edge.start, edge.end))
         .collect();
@@ -4061,7 +4126,7 @@ fn correction_candidates_inner_cached(
             continue;
         }
         let abbreviation_penalty = edge.penalty_q16.saturating_sub(
-            i32::from(edge.correction_edits).saturating_mul(CORRECTION_EDIT_PENALTY_Q16),
+            i32::from(edge.correction_syllables).saturating_mul(CORRECTION_EDIT_PENALTY_Q16),
         );
         if edge.kind == SegmentKind::Exact
             && abbreviation_penalty > 0

@@ -20,18 +20,24 @@ fn legacy_matches_reading(
         return Vec::new();
     }
 
-    let mut matches = std::collections::BTreeMap::<(usize, usize, bool), (i32, u8)>::new();
+    let mut matches = std::collections::BTreeMap::<(usize, usize, bool), (i32, u8, u8)>::new();
     for start in 0..graph.input_len {
         let mut pending = std::collections::BinaryHeap::new();
-        pending.push(std::cmp::Reverse((0i32, 0u8, start, 0usize)));
-        let mut best_seen = std::collections::BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
+        pending.push(std::cmp::Reverse((0i32, 0u8, 0u8, start, 0usize)));
+        let mut best_seen = std::collections::BTreeMap::from([((start, 0usize, 0u8), (0i32, 0u8))]);
         let mut scheduled = 1usize;
         let mut visited = 0usize;
 
-        while let Some(std::cmp::Reverse((penalty, edits, position, reading_index))) = pending.pop()
+        while let Some(std::cmp::Reverse((
+            penalty,
+            edits,
+            corrected_syllables,
+            position,
+            reading_index,
+        ))) = pending.pop()
         {
             if best_seen
-                .get(&(position, reading_index))
+                .get(&(position, reading_index, corrected_syllables))
                 .is_some_and(|best| *best < (penalty, edits))
             {
                 continue;
@@ -44,12 +50,14 @@ fn legacy_matches_reading(
             if reading_index == reading.len() {
                 matches
                     .entry((start, position, false))
-                    .and_modify(|best| *best = (*best).min((penalty, edits)))
-                    .or_insert((penalty, edits));
+                    .and_modify(|best| *best = (*best).min((penalty, edits, corrected_syllables)))
+                    .or_insert((penalty, edits, corrected_syllables));
             }
 
             for edge in graph.matching_edges_from(position) {
                 let next_edits = edits.saturating_add(edge.correction_edits);
+                let next_corrected_syllables =
+                    corrected_syllables.saturating_add(edge.correction_syllables);
                 if next_edits > max_edits {
                     continue;
                 }
@@ -58,14 +66,20 @@ fn legacy_matches_reading(
                     if reading_index == reading.len() {
                         matches
                             .entry((start, edge.end, false))
-                            .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
-                            .or_insert((next_penalty, next_edits));
+                            .and_modify(|best| {
+                                *best = (*best).min((
+                                    next_penalty,
+                                    next_edits,
+                                    next_corrected_syllables,
+                                ))
+                            })
+                            .or_insert((next_penalty, next_edits, next_corrected_syllables));
                     }
                     legacy_schedule_reading_state(
                         &mut pending,
                         &mut best_seen,
                         &mut scheduled,
-                        (edge.end, reading_index),
+                        (edge.end, reading_index, next_corrected_syllables),
                         next_penalty,
                         next_edits,
                         max_states_per_start,
@@ -80,8 +94,14 @@ fn legacy_matches_reading(
                     if reading_index + 1 == reading.len() && edge.end == graph.input_len {
                         matches
                             .entry((start, edge.end, true))
-                            .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
-                            .or_insert((next_penalty, next_edits));
+                            .and_modify(|best| {
+                                *best = (*best).min((
+                                    next_penalty,
+                                    next_edits,
+                                    next_corrected_syllables,
+                                ))
+                            })
+                            .or_insert((next_penalty, next_edits, next_corrected_syllables));
                     }
                     continue;
                 }
@@ -89,7 +109,7 @@ fn legacy_matches_reading(
                     &mut pending,
                     &mut best_seen,
                     &mut scheduled,
-                    (edge.end, reading_index + 1),
+                    (edge.end, reading_index + 1, next_corrected_syllables),
                     next_penalty,
                     next_edits,
                     max_states_per_start,
@@ -101,11 +121,15 @@ fn legacy_matches_reading(
     let mut result: Vec<_> = matches
         .into_iter()
         .map(
-            |((start, end, is_partial), (match_penalty, correction_edits))| {
+            |(
+                (start, end, is_partial),
+                (match_penalty, correction_edits, correction_syllables),
+            )| {
                 super::PinyinGraphMatch {
                     start,
                     end,
                     correction_edits,
+                    correction_syllables,
                     match_penalty,
                     is_partial,
                 }
@@ -125,10 +149,10 @@ fn legacy_matches_reading(
 }
 
 fn legacy_schedule_reading_state(
-    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, usize, usize)>>,
-    best_seen: &mut std::collections::BTreeMap<(usize, usize), (i32, u8)>,
+    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>,
+    best_seen: &mut std::collections::BTreeMap<(usize, usize, u8), (i32, u8)>,
     scheduled: &mut usize,
-    state: (usize, usize),
+    state: (usize, usize, u8),
     penalty: i32,
     edits: u8,
     max_states: usize,
@@ -146,7 +170,9 @@ fn legacy_schedule_reading_state(
         best_seen.insert(state, score);
         *scheduled += 1;
     }
-    pending.push(std::cmp::Reverse((penalty, edits, state.0, state.1)));
+    pending.push(std::cmp::Reverse((
+        penalty, edits, state.2, state.0, state.1,
+    )));
 }
 
 #[test]
@@ -400,6 +426,36 @@ fn pinyin_graph_generates_same_row_adjacent_key_substitutions() {
     assert!(two_edits.edges_from(0).iter().any(|edge| {
         edge.end == 3 && edge.syllable.as_deref() == Some("shi") && edge.correction_edits == 2
     }));
+}
+
+#[test]
+fn pinyin_graph_corrects_a_doubled_i_inside_a_valid_syllable() {
+    let graph = PinyinGraph::new("xii", 1);
+    assert!(graph.matching_edges_from(0).any(|edge| {
+        edge.end == 3 && edge.syllable.as_deref() == Some("xi") && edge.correction_edits == 1
+    }));
+    assert!(!graph.matching_edges_from(0).any(|edge| {
+        edge.end == 3 && edge.syllable.as_deref() == Some("xi") && edge.correction_edits == 0
+    }));
+}
+
+#[test]
+fn pinyin_graph_counts_corrected_syllables_separately_from_edit_depth() {
+    let two_edits_one_syllable =
+        PinyinGraph::new("dji", 2).matches_reading(&["shi".to_owned()], 2, 128, 16);
+    assert!(two_edits_one_syllable
+        .iter()
+        .any(|matched| { matched.correction_edits == 2 && matched.correction_syllables == 1 }));
+
+    let two_corrected_syllables = PinyinGraph::new("sjisji", 2).matches_reading(
+        &["shi".to_owned(), "shi".to_owned()],
+        2,
+        256,
+        16,
+    );
+    assert!(two_corrected_syllables
+        .iter()
+        .any(|matched| { matched.correction_edits == 2 && matched.correction_syllables == 2 }));
 }
 
 #[test]

@@ -32,6 +32,8 @@ pub struct PinyinGraphEdge {
     pub syllable: Option<String>,
     /// Number of spelling corrections used to produce this syllable.
     pub correction_edits: u8,
+    /// Number of syllables whose spelling was corrected.
+    pub correction_syllables: u8,
     /// Fixed abbreviation cost or terminal-prefix completion cost in Q16 units.
     pub match_penalty: i32,
     /// True only for a strict syllable prefix at the end of the input.
@@ -47,6 +49,8 @@ pub struct PinyinGraphMatch {
     pub end: usize,
     /// Number of spelling corrections used by the match.
     pub correction_edits: u8,
+    /// Number of syllables whose spelling was corrected.
+    pub correction_syllables: u8,
     /// Fixed abbreviation cost or terminal-prefix completion cost in Q16 units.
     pub match_penalty: i32,
     /// True when the final reading syllable was matched by a strict prefix.
@@ -183,7 +187,7 @@ impl PinyinGraph {
             return Vec::new();
         }
 
-        let mut matches = BTreeMap::<(usize, usize, bool), (i32, u8)>::new();
+        let mut matches = BTreeMap::<(usize, usize, bool), (i32, u8, u8)>::new();
         let mut pending = std::collections::BinaryHeap::new();
         let mut best_seen = HashMap::new();
         for start in 0..self.input_len {
@@ -202,17 +206,22 @@ impl PinyinGraph {
             }
 
             pending.clear();
-            pending.push(std::cmp::Reverse((0i32, 0u8, start, 0usize)));
+            pending.push(std::cmp::Reverse((0i32, 0u8, 0u8, start, 0usize)));
             best_seen.clear();
-            best_seen.insert((start, 0usize), (0i32, 0u8));
+            best_seen.insert((start, 0usize, 0u8), (0i32, 0u8));
             let mut scheduled = 1usize;
             let mut visited = 0usize;
 
-            while let Some(std::cmp::Reverse((penalty, edits, position, reading_index))) =
-                pending.pop()
+            while let Some(std::cmp::Reverse((
+                penalty,
+                edits,
+                corrected_syllables,
+                position,
+                reading_index,
+            ))) = pending.pop()
             {
                 if best_seen
-                    .get(&(position, reading_index))
+                    .get(&(position, reading_index, corrected_syllables))
                     .is_some_and(|best| *best < (penalty, edits))
                 {
                     continue;
@@ -225,12 +234,16 @@ impl PinyinGraph {
                 if reading_index == reading.len() {
                     matches
                         .entry((start, position, false))
-                        .and_modify(|best| *best = (*best).min((penalty, edits)))
-                        .or_insert((penalty, edits));
+                        .and_modify(|best| {
+                            *best = (*best).min((penalty, edits, corrected_syllables))
+                        })
+                        .or_insert((penalty, edits, corrected_syllables));
                 }
 
                 for edge in self.matching_edges_from(position) {
                     let next_edits = edits.saturating_add(edge.correction_edits);
+                    let next_corrected_syllables =
+                        corrected_syllables.saturating_add(edge.correction_syllables);
                     if next_edits > max_edits {
                         continue;
                     }
@@ -239,14 +252,20 @@ impl PinyinGraph {
                         if reading_index == reading.len() {
                             matches
                                 .entry((start, edge.end, false))
-                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
-                                .or_insert((next_penalty, next_edits));
+                                .and_modify(|best| {
+                                    *best = (*best).min((
+                                        next_penalty,
+                                        next_edits,
+                                        next_corrected_syllables,
+                                    ))
+                                })
+                                .or_insert((next_penalty, next_edits, next_corrected_syllables));
                         }
                         schedule_reading_state(
                             &mut pending,
                             &mut best_seen,
                             &mut scheduled,
-                            (edge.end, reading_index),
+                            (edge.end, reading_index, next_corrected_syllables),
                             next_penalty,
                             next_edits,
                             max_states_per_start,
@@ -261,8 +280,14 @@ impl PinyinGraph {
                         if reading_index + 1 == reading.len() && edge.end == self.input_len {
                             matches
                                 .entry((start, edge.end, true))
-                                .and_modify(|best| *best = (*best).min((next_penalty, next_edits)))
-                                .or_insert((next_penalty, next_edits));
+                                .and_modify(|best| {
+                                    *best = (*best).min((
+                                        next_penalty,
+                                        next_edits,
+                                        next_corrected_syllables,
+                                    ))
+                                })
+                                .or_insert((next_penalty, next_edits, next_corrected_syllables));
                         }
                         continue;
                     }
@@ -270,7 +295,7 @@ impl PinyinGraph {
                         &mut pending,
                         &mut best_seen,
                         &mut scheduled,
-                        (edge.end, reading_index + 1),
+                        (edge.end, reading_index + 1, next_corrected_syllables),
                         next_penalty,
                         next_edits,
                         max_states_per_start,
@@ -282,10 +307,14 @@ impl PinyinGraph {
         let mut result: Vec<_> = matches
             .into_iter()
             .map(
-                |((start, end, is_partial), (match_penalty, correction_edits))| PinyinGraphMatch {
+                |(
+                    (start, end, is_partial),
+                    (match_penalty, correction_edits, correction_syllables),
+                )| PinyinGraphMatch {
                     start,
                     end,
                     correction_edits,
+                    correction_syllables,
                     match_penalty,
                     is_partial,
                 },
@@ -317,6 +346,7 @@ fn build_graph_edges_for_start(
             end: start + 1,
             syllable: None,
             correction_edits: 0,
+            correction_syllables: 0,
             match_penalty: 0,
             is_partial: false,
         });
@@ -343,6 +373,7 @@ fn build_graph_edges_for_start(
                     end,
                     syllable: Some(variant.clone()),
                     correction_edits,
+                    correction_syllables: u8::from(correction_edits > 0),
                     match_penalty: 0,
                     is_partial: false,
                 });
@@ -355,6 +386,7 @@ fn build_graph_edges_for_start(
                         end,
                         syllable: Some(target.clone()),
                         correction_edits,
+                        correction_syllables: u8::from(correction_edits > 0),
                         match_penalty: SPELLING_ABBREVIATION_PENALTY_Q16,
                         is_partial: false,
                     });
@@ -369,6 +401,7 @@ fn build_graph_edges_for_start(
                             end,
                             syllable: Some(target.clone()),
                             correction_edits,
+                            correction_syllables: u8::from(correction_edits > 0),
                             match_penalty: (target.len().saturating_sub(variant.len()) as i32)
                                 .saturating_mul(SPELLING_OMISSION_PENALTY_Q16)
                                 .saturating_add(PARTIAL_PREFIX_PENALTY_Q16),
@@ -400,10 +433,10 @@ fn build_graph_edges_for_start(
 }
 
 fn schedule_reading_state(
-    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, usize, usize)>>,
-    best_seen: &mut HashMap<(usize, usize), (i32, u8)>,
+    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>,
+    best_seen: &mut HashMap<(usize, usize, u8), (i32, u8)>,
     scheduled: &mut usize,
-    state: (usize, usize),
+    state: (usize, usize, u8),
     penalty: i32,
     edits: u8,
     max_states: usize,
@@ -421,7 +454,9 @@ fn schedule_reading_state(
         best_seen.insert(state, score);
         *scheduled += 1;
     }
-    pending.push(std::cmp::Reverse((penalty, edits, state.0, state.1)));
+    pending.push(std::cmp::Reverse((
+        penalty, edits, state.2, state.0, state.1,
+    )));
 }
 
 fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
@@ -434,6 +469,15 @@ fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
         }
 
         let bytes = spelling.as_bytes();
+        for position in 1..bytes.len() {
+            if bytes[position - 1] == b'i' && bytes[position] == b'i' {
+                let mut candidate = bytes.to_vec();
+                candidate.remove(position);
+                let candidate = String::from_utf8(candidate)
+                    .expect("doubling correction preserves ASCII pinyin");
+                enqueue_spelling_variant(candidate, edits + 1, &mut best_edits, &mut pending);
+            }
+        }
         for position in 0..bytes.len() {
             let (neighbors, neighbor_count) = qwerty_row_neighbors(bytes[position]);
             for neighbor in neighbors.into_iter().take(neighbor_count) {

@@ -41,7 +41,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_prefix_codes: 64,
     max_candidates: 64,
     max_correction_candidates: 8,
-    correction_edit_penalty_q16: 32_768,
+    correction_edit_penalty_q16: 34_087,
     max_abbreviation_codes: 64,
     max_spelling_states: 4_096,
     spelling_abbreviation_penalty_q16: 1 << 12,
@@ -79,7 +79,7 @@ pub const MAX_PREFIX_CODES: usize = DECODER_RULES.max_prefix_codes;
 pub const MAX_CANDIDATES: usize = DECODER_RULES.max_candidates;
 /// Maximum number of corrected candidates retained for one input snapshot.
 pub const MAX_CORRECTION_CANDIDATES: usize = DECODER_RULES.max_correction_candidates;
-/// Fixed ranking penalty for one adjacent-key substitution.
+/// Fixed ranking penalty per corrected syllable.
 pub const CORRECTION_EDIT_PENALTY_Q16: i32 = DECODER_RULES.correction_edit_penalty_q16;
 /// Hard limit for abbreviation code keys retained by one weighted lookup.
 pub const MAX_ABBREVIATION_CODES: usize = DECODER_RULES.max_abbreviation_codes;

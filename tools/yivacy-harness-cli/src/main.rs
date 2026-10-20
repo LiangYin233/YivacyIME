@@ -94,15 +94,14 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
         );
         if let Some(stages) = &report.stage_timings {
             println!(
-                "stage_p95_ms analysis={:.3} segments={:.3} exact={:.3} direct_texts={:.3} beam={:.3} abbreviation={:.3} prefix={:.3} correction={:.3} prefix_units={:.3} other={:.3}",
+                "stage_p95_ms analysis={:.3} segments={:.3} exact={:.3} direct_texts={:.3} decode_beam={:.3} abbreviation={:.3} prefix={:.3} prefix_units={:.3} other={:.3}",
                 stages.analysis.p95_ms,
                 stages.segments.p95_ms,
                 stages.exact_candidates.p95_ms,
                 stages.direct_texts.p95_ms,
-                stages.normal_beam.p95_ms,
+                stages.decode_beam.p95_ms,
                 stages.abbreviation.p95_ms,
                 stages.prefix_recall.p95_ms,
-                stages.correction_beam.p95_ms,
                 stages.prefix_unit_candidates.p95_ms,
                 stages.other.p95_ms,
             );

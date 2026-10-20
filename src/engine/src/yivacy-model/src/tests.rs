@@ -920,7 +920,7 @@ macro_rules! yivacy_tests {
                     reading: Some(vec!["xi".to_owned()]),
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
                 super::SegmentEdge {
                     start: 2,
@@ -929,7 +929,7 @@ macro_rules! yivacy_tests {
                     reading: Some(vec!["an".to_owned()]),
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
                 super::SegmentEdge {
                     start: 4,
@@ -938,7 +938,7 @@ macro_rules! yivacy_tests {
                     reading: Some(vec!["hao".to_owned(), "jin".to_owned(), "tian".to_owned()]),
                     kind: SegmentKind::Exact,
                     penalty_q16: 3 * super::SPELLING_ABBREVIATION_PENALTY_Q16,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
             ];
             for index in 0..20 {
@@ -959,7 +959,7 @@ macro_rules! yivacy_tests {
                     reading: Some(reading),
                     kind: SegmentKind::Exact,
                     penalty_q16: penalty,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 });
             }
 
@@ -1374,7 +1374,7 @@ macro_rules! yivacy_tests {
             assert_eq!(two_edits[0].code, "dji");
             assert_eq!(
                 two_edits[0].score_q16,
-                super::entry_score_q16(&dictionary, 100, "是") - 2 * CORRECTION_EDIT_PENALTY_Q16
+                super::entry_score_q16(&dictionary, 100, "是") - CORRECTION_EDIT_PENALTY_Q16
             );
 
             let two_syllables =
@@ -1573,7 +1573,7 @@ macro_rules! yivacy_tests {
             ];
             let metadata = rows.iter().map(|row| Arc::new(PreparedEntryMetadata::new(row, &settings, None))).collect::<Vec<_>>();
             let edge = BeamEdge {
-                edge: super::SegmentEdge { start: 0, end: 2, code: "ni".into(), reading: None, kind: SegmentKind::Exact, penalty_q16: 0, correction_edits: 0 },
+                edge: super::SegmentEdge { start: 0, end: 2, code: "ni".into(), reading: None, kind: SegmentKind::Exact, penalty_q16: 0, correction_edits: 0, correction_syllables: 0 },
                 learned_entries: Vec::new(), learned_bucket: Arc::from([]), learned_metadata: Vec::new(),
                 dictionary_entries: rows.iter().zip(&metadata).map(|(entry, metadata)| super::PreparedBeamEntry { entry, metadata: Arc::clone(metadata) }).collect::<Vec<_>>().into(),
                 shared_code: Arc::from("ni"),
@@ -2125,7 +2125,7 @@ macro_rules! yivacy_tests {
                     reading: Some(reading.clone()),
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
                 learned_entries: vec![DictionaryEntry {
                     text: text.to_owned(),
@@ -2181,7 +2181,7 @@ macro_rules! yivacy_tests {
                 reading: None,
                 kind: SegmentKind::Exact,
                 penalty_q16: 0,
-                correction_edits: 0,
+                correction_edits: 0, correction_syllables: 0,
             };
             let mut prepared = PreparedEntryCache::default();
             let dictionary_entries = prepared.get_or_prepare_bucket(&dictionary, &edge, &settings, None);
@@ -2259,7 +2259,7 @@ macro_rules! yivacy_tests {
                     reading: None,
                     kind: SegmentKind::Exact,
                     penalty_q16: 123,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
                 learned_bucket: Arc::from([]),
@@ -2359,7 +2359,7 @@ macro_rules! yivacy_tests {
                     reading: None,
                     kind: SegmentKind::Exact,
                     penalty_q16: 456,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
                 learned_bucket: Arc::clone(&learned_bucket),
@@ -2455,7 +2455,7 @@ macro_rules! yivacy_tests {
                     reading: None,
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0,
+                    correction_edits: 0, correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
                 learned_bucket: Arc::from([]),

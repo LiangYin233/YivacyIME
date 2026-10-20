@@ -54,8 +54,7 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
             .stage_timings
             .as_ref()
             .expect("timings feature is enabled");
-        assert_eq!(timings.normal_beam.sample_count, report.refresh_count);
-        assert_eq!(timings.correction_beam.sample_count, 1);
+        assert_eq!(timings.decode_beam.sample_count, report.refresh_count);
     }
     let incremental = evaluate_engine(&engine, &cases[..1], true).unwrap();
     assert_eq!(incremental.refresh_count, 3);

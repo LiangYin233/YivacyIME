@@ -73,10 +73,9 @@ pub struct StageTimingReport {
     pub segments: StageTimingSummary,
     pub exact_candidates: StageTimingSummary,
     pub direct_texts: StageTimingSummary,
-    pub normal_beam: StageTimingSummary,
+    pub decode_beam: StageTimingSummary,
     pub abbreviation: StageTimingSummary,
     pub prefix_recall: StageTimingSummary,
-    pub correction_beam: StageTimingSummary,
     pub prefix_unit_candidates: StageTimingSummary,
     pub other: StageTimingSummary,
 }
@@ -88,10 +87,9 @@ struct StageTimingSamples {
     segments: Vec<f64>,
     exact_candidates: Vec<f64>,
     direct_texts: Vec<f64>,
-    normal_beam: Vec<f64>,
+    decode_beam: Vec<f64>,
     abbreviation: Vec<f64>,
     prefix_recall: Vec<f64>,
-    correction_beam: Vec<f64>,
     prefix_unit_candidates: Vec<f64>,
     other: Vec<f64>,
 }
@@ -104,17 +102,12 @@ impl StageTimingSamples {
             timings.segments_ns,
             timings.exact_candidates_ns,
             timings.direct_texts_ns,
-            timings.normal_beam_ns,
+            timings.decode_beam_ns,
             timings.abbreviation_ns,
             timings.prefix_recall_ns,
-            timings.correction_beam_ns,
             timings.prefix_unit_candidates_ns,
         ];
-        let stage_ns = values
-            .into_iter()
-            .map(u128::from)
-            .sum::<u128>()
-            .saturating_sub(u128::from(timings.beam_overlap_ns));
+        let stage_ns = values.into_iter().map(u128::from).sum::<u128>();
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
         self.analysis.push(to_ms(u128::from(timings.analysis_ns)));
         self.segments.push(to_ms(u128::from(timings.segments_ns)));
@@ -122,16 +115,12 @@ impl StageTimingSamples {
             .push(to_ms(u128::from(timings.exact_candidates_ns)));
         self.direct_texts
             .push(to_ms(u128::from(timings.direct_texts_ns)));
-        self.normal_beam
-            .push(to_ms(u128::from(timings.normal_beam_ns)));
+        self.decode_beam
+            .push(to_ms(u128::from(timings.decode_beam_ns)));
         self.abbreviation
             .push(to_ms(u128::from(timings.abbreviation_ns)));
         self.prefix_recall
             .push(to_ms(u128::from(timings.prefix_recall_ns)));
-        if timings.correction_beam_invocations > 0 {
-            self.correction_beam
-                .push(to_ms(u128::from(timings.correction_beam_ns)));
-        }
         self.prefix_unit_candidates
             .push(to_ms(u128::from(timings.prefix_unit_candidates_ns)));
         self.other.push(to_ms(elapsed_ns.saturating_sub(stage_ns)));
@@ -143,10 +132,9 @@ impl StageTimingSamples {
             segments: summarize_times(self.segments),
             exact_candidates: summarize_times(self.exact_candidates),
             direct_texts: summarize_times(self.direct_texts),
-            normal_beam: summarize_times(self.normal_beam),
+            decode_beam: summarize_times(self.decode_beam),
             abbreviation: summarize_times(self.abbreviation),
             prefix_recall: summarize_times(self.prefix_recall),
-            correction_beam: summarize_times(self.correction_beam),
             prefix_unit_candidates: summarize_times(self.prefix_unit_candidates),
             other: summarize_times(self.other),
         }

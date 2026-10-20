@@ -1,5 +1,9 @@
 //! Stable, side-effect-free values shared across the Yivacy IME workspace.
 
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 
 /// Candidate category quotas selected by the user's presentation preference.
@@ -359,6 +363,118 @@ pub struct LearnedWord {
     pub permanent: bool,
 }
 
+impl LearnedWord {
+    /// Deterministic preference order shared by learned phrase ranking.
+    pub fn preference_order(&self, other: &Self) -> Ordering {
+        other
+            .preference_q16
+            .cmp(&self.preference_q16)
+            .then_with(|| self.code.cmp(&other.code))
+            .then_with(|| self.text.cmp(&other.text))
+            .then_with(|| self.reading.cmp(&other.reading))
+    }
+}
+
+/// Learned phrases with a known reading, grouped so a decoder can select only
+/// readings reachable from the current pinyin graph.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LearnedWordIndex {
+    groups: Vec<LearnedWordGroup>,
+    unresolved_legacy: Vec<LearnedWord>,
+    permanent_phrases: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Learned phrases that share one complete canonical reading.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LearnedWordGroup {
+    pub reading: Vec<String>,
+    pub words: Vec<LearnedWord>,
+}
+
+impl LearnedWordIndex {
+    /// Groups rows by their complete reading and sorts each group using the
+    /// same deterministic preference order used by learned phrase ranking.
+    ///
+    /// Rows with a blank code or text are dropped: they can never surface as
+    /// candidates, so keeping them would only pad the decoder's search budget.
+    pub fn new(words: Vec<LearnedWord>) -> Self {
+        let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
+        let mut unresolved_legacy = Vec::new();
+        let mut permanent_phrases = BTreeMap::<String, BTreeSet<String>>::new();
+        for word in words {
+            if word.code.is_empty() || word.text.is_empty() {
+                continue;
+            }
+            if word.permanent {
+                permanent_phrases
+                    .entry(word.code.clone())
+                    .or_default()
+                    .insert(word.text.clone());
+            }
+            if word.reading.is_empty() {
+                unresolved_legacy.push(word);
+            } else {
+                grouped.entry(word.reading.clone()).or_default().push(word);
+            }
+        }
+        let groups = grouped
+            .into_iter()
+            .map(|(reading, mut words)| {
+                words.sort_by(LearnedWord::preference_order);
+                LearnedWordGroup { reading, words }
+            })
+            .collect();
+        unresolved_legacy.sort_by(LearnedWord::preference_order);
+        Self {
+            groups,
+            unresolved_legacy,
+            permanent_phrases,
+        }
+    }
+
+    /// All known-reading groups, in stable reading order.
+    pub fn groups(&self) -> &[LearnedWordGroup] {
+        &self.groups
+    }
+
+    /// Groups whose first syllable equals the supplied syllable.
+    ///
+    /// Groups are ordered by reading, so equal first syllables stay contiguous.
+    pub fn groups_for_first_syllable(
+        &self,
+        first_syllable: &str,
+    ) -> impl Iterator<Item = &LearnedWordGroup> {
+        let start = self.groups.partition_point(|group| {
+            group
+                .reading
+                .first()
+                .is_some_and(|first| first.as_str() < first_syllable)
+        });
+        let end = self.groups.partition_point(|group| {
+            group
+                .reading
+                .first()
+                .is_some_and(|first| first.as_str() <= first_syllable)
+        });
+        self.groups[start..end].iter()
+    }
+
+    /// Rows from legacy storage that require dictionary-based reading lookup.
+    pub fn unresolved_legacy(&self) -> &[LearnedWord] {
+        &self.unresolved_legacy
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty() && self.unresolved_legacy.is_empty()
+    }
+
+    pub fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
+        self.permanent_phrases
+            .get(code)
+            .is_some_and(|texts| texts.contains(text))
+    }
+}
+
 impl LearningEvent {
     /// Creates an event after the host accepts an explicit commit.
     pub fn from_commit(code: impl Into<String>, commit: &CommitResult) -> Self {
@@ -428,15 +544,14 @@ pub trait ContextScoreSnapshot: Send + Sync {
     }
 
     /// Learned phrases included in this immutable refresh snapshot.
-    fn learned_words(&self) -> &[LearnedWord] {
-        &[]
+    fn learned_word_index(&self) -> &LearnedWordIndex {
+        static EMPTY: OnceLock<LearnedWordIndex> = OnceLock::new();
+        EMPTY.get_or_init(LearnedWordIndex::default)
     }
 
     /// Whether a phrase is present in the permanent user dictionary.
     fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.learned_words()
-            .iter()
-            .any(|word| word.permanent && word.code == code && word.text == text)
+        self.learned_word_index().is_permanent_phrase(code, text)
     }
 }
 

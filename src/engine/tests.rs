@@ -165,18 +165,11 @@ fn configured_shift_mapping_toggles_mode_on_release() {
 
 #[test]
 fn configured_tap_mapping_runs_on_release_for_any_key() {
-    let mapping = ConfigKeyMapping {
-        key: ConfigKeyPattern {
-            virtual_key: 0x70,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: ConfigKeyModifiers(0),
-            input_mode: Some(ConfigInputMode::Chinese),
-        },
-        trigger: ConfigKeyMappingTrigger::Tap,
-        output: ConfigKeyOutput::ToggleInputMode,
-    };
+    let mapping = key_mapping(
+        0x70,
+        ConfigKeyMappingTrigger::Tap,
+        ConfigKeyOutput::ToggleInputMode,
+    );
     let mut session = routed_session(vec![mapping]);
     let context = routing_context();
 
@@ -191,6 +184,102 @@ fn configured_tap_mapping_runs_on_release_for_any_key() {
         .unwrap();
     assert_eq!(up.disposition, KeyDisposition::Consume);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
+}
+
+#[test]
+fn pending_navigation_suppresses_commit_and_selection_on_both_key_phases() {
+    for trigger in [ConfigKeyMappingTrigger::Down, ConfigKeyMappingTrigger::Tap] {
+        for output in [ConfigKeyOutput::Commit, ConfigKeyOutput::SelectCandidate] {
+            let mut session = routed_session(vec![key_mapping(0x70, trigger, output)]);
+            session.handle(Action::InsertText("shi".into())).unwrap();
+            let before = session.snapshot().clone();
+            let context = KeyRoutingContext {
+                navigation_pending: true,
+                ..routing_context()
+            };
+
+            let down = session
+                .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+                .unwrap();
+            assert_eq!(down.disposition, KeyDisposition::Consume);
+            assert!(down.snapshot.is_none());
+            assert_eq!(session.snapshot(), &before);
+
+            let up = session
+                .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
+                .unwrap();
+            assert_eq!(up.disposition, KeyDisposition::Consume);
+            assert!(up.snapshot.is_none());
+            assert_eq!(session.snapshot(), &before);
+        }
+    }
+}
+
+#[test]
+fn pending_navigation_keeps_empty_composition_commit_mappings_passthrough() {
+    for trigger in [ConfigKeyMappingTrigger::Down, ConfigKeyMappingTrigger::Tap] {
+        for output in [ConfigKeyOutput::Commit, ConfigKeyOutput::SelectCandidate] {
+            let mut session = routed_session(vec![key_mapping(0x70, trigger, output)]);
+            let context = KeyRoutingContext {
+                navigation_pending: true,
+                ..routing_context()
+            };
+
+            let down = session
+                .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+                .unwrap();
+            assert_eq!(down.disposition, KeyDisposition::PassThrough);
+            let up = session
+                .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
+                .unwrap();
+            assert_eq!(up.disposition, KeyDisposition::PassThrough);
+        }
+    }
+}
+
+#[test]
+fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
+    let mapping = key_mapping(
+        0x70,
+        ConfigKeyMappingTrigger::Tap,
+        ConfigKeyOutput::SelectCandidate,
+    );
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("是", ["shi"], 100),
+        DictionaryEntry::from_syllables("时", ["shi"], 90),
+    ]));
+    let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
+    session.handle(Action::InsertText("shi".into())).unwrap();
+
+    let pending_context = KeyRoutingContext {
+        navigation_pending: true,
+        ..routing_context()
+    };
+    let down = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x70, None, 0),
+            &pending_context,
+        )
+        .unwrap();
+    assert_eq!(down.disposition, KeyDisposition::Consume);
+
+    let selected = session.snapshot().candidates[1].id;
+    let acknowledged_context = KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: vec![selected],
+            selected_id: Some(selected),
+        }),
+        navigation_pending: false,
+        ..routing_context()
+    };
+    let up = session
+        .route_key_event(
+            key_event(KeyEventPhase::Up, 0x70, None, 0),
+            &acknowledged_context,
+        )
+        .unwrap();
+    assert_eq!(up.disposition, KeyDisposition::Consume);
+    assert_eq!(up.snapshot.unwrap().committed.unwrap().text, "时");
 }
 
 #[test]
@@ -541,6 +630,25 @@ fn shift_without_a_configured_mapping_does_not_toggle_mode() {
     assert_eq!(shift_up.effect, None);
 }
 
+fn key_mapping(
+    virtual_key: u16,
+    trigger: ConfigKeyMappingTrigger,
+    output: ConfigKeyOutput,
+) -> ConfigKeyMapping {
+    ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        trigger,
+        output,
+    }
+}
+
 fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
         "是",
@@ -579,18 +687,8 @@ fn key_event(
 }
 
 fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
-    let mapping = |virtual_key, output| ConfigKeyMapping {
-        key: ConfigKeyPattern {
-            virtual_key,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: ConfigKeyModifiers(0),
-            input_mode: Some(ConfigInputMode::Chinese),
-        },
-        trigger: ConfigKeyMappingTrigger::Down,
-        output,
-    };
+    let mapping =
+        |virtual_key, output| key_mapping(virtual_key, ConfigKeyMappingTrigger::Down, output);
     vec![
         mapping(0x25, ConfigKeyOutput::MoveCursor { delta: -1 }),
         mapping(0x27, ConfigKeyOutput::MoveCursor { delta: 1 }),
@@ -783,6 +881,28 @@ fn mapped_left_and_right_move_the_preedit_cursor_while_up_and_down_navigate_cand
             })
         );
     }
+}
+
+#[test]
+fn mapped_cursor_move_does_not_rank_when_the_candidate_snapshot_is_stale() {
+    let mut session = routed_session(arrow_key_mappings());
+    session.handle(Action::InsertText("shi".into())).unwrap();
+    session.edit(Action::InsertText("a".into())).unwrap();
+    let stale_candidates = session.snapshot().candidates.clone();
+    assert!(!session.candidates_current());
+
+    let left = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x25, None, 0),
+            &routing_context(),
+        )
+        .unwrap();
+    assert_eq!(left.disposition, KeyDisposition::Consume);
+    assert!(!left.candidates_current);
+    let snapshot = left.snapshot.expect("cursor move should publish the view");
+    assert_eq!(snapshot.preedit, "shia");
+    assert_eq!(snapshot.cursor_utf16, 3);
+    assert_eq!(snapshot.candidates, stale_candidates);
 }
 
 #[test]

@@ -1557,9 +1557,21 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
 
 #[test]
 fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection() {
-    let key_mappings = default_runtime_config()
+    let mut key_mappings = default_runtime_config()
         .expect("default runtime config should parse")
         .key_mappings;
+    key_mappings.push(ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: 0x71,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        trigger: ConfigKeyMappingTrigger::Tap,
+        output: ConfigKeyOutput::Commit,
+    });
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
         key_mappings,
@@ -1618,6 +1630,25 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
         enter.view.is_none(),
         "Enter must not select from an unacknowledged viewport"
     );
+
+    let mut tap_down_request =
+        routed_key_phase(0x71, None, KeyModifiers(0), None, KeyEventPhase::Down);
+    let EngineRequest::RouteKeyEvent(tap_down_route) = &mut tap_down_request else {
+        unreachable!();
+    };
+    tap_down_route.context.navigation_pending = true;
+    let tap_down = key_decision(backend.handle(1, tap_down_request));
+    assert_eq!(tap_down.disposition, KeyDisposition::Consume);
+    assert!(tap_down.view.is_none());
+
+    let mut tap_up_request = routed_key_phase(0x71, None, KeyModifiers(0), None, KeyEventPhase::Up);
+    let EngineRequest::RouteKeyEvent(tap_up_route) = &mut tap_up_request else {
+        unreachable!();
+    };
+    tap_up_route.context.navigation_pending = true;
+    let tap_up = key_decision(backend.handle(1, tap_up_request));
+    assert_eq!(tap_up.disposition, KeyDisposition::Consume);
+    assert!(tap_up.view.is_none());
 
     let _ = backend.handle(
         1,

@@ -1754,56 +1754,90 @@ fn learned_entry_reading(
     (readings.len() == 1).then(|| readings.into_iter().next().unwrap_or_default())
 }
 
+fn retain_learned_match<'a>(
+    matched_learned_words: &mut Vec<(
+        &'a yivacy_types::LearnedWord,
+        Vec<String>,
+        Vec<yivacy_pinyin::PinyinGraphMatch>,
+    )>,
+    learned: &'a yivacy_types::LearnedWord,
+    reading: Vec<String>,
+    matches: &[yivacy_pinyin::PinyinGraphMatch],
+) {
+    let insertion = matched_learned_words
+        .binary_search_by(|(left, _, _)| left.preference_order(learned))
+        .unwrap_or_else(|insertion| insertion);
+    if insertion >= MAX_LEARNED_WORDS_PER_SEARCH {
+        return;
+    }
+    matched_learned_words.insert(insertion, (learned, reading, matches.to_vec()));
+    if matched_learned_words.len() > MAX_LEARNED_WORDS_PER_SEARCH {
+        matched_learned_words.pop();
+    }
+}
+
 fn add_learned_edges(
     dictionary: &MemoryDictionary,
-    code: &str,
-    learned_words: &[yivacy_types::LearnedWord],
+    graph: &PinyinGraph,
+    learned_index: &yivacy_types::LearnedWordIndex,
     edges_by_start: &mut [Vec<BeamEdge<'_>>],
     cancellation: Option<&AtomicBool>,
 ) -> Option<()> {
-    if code.is_empty() || learned_words.is_empty() {
+    if graph.input_len() == 0 || learned_index.is_empty() {
         return Some(());
     }
-    let graph = PinyinGraph::new(code, 0);
-    let learned_order = |left: &yivacy_types::LearnedWord, right: &yivacy_types::LearnedWord| {
-        right
-            .preference_q16
-            .cmp(&left.preference_q16)
-            .then_with(|| left.code.cmp(&right.code))
-            .then_with(|| left.text.cmp(&right.text))
-            .then_with(|| left.reading.cmp(&right.reading))
-    };
-    let mut matched_learned_words: Vec<(usize, Vec<String>, Vec<yivacy_pinyin::PinyinGraphMatch>)> =
-        Vec::with_capacity(MAX_LEARNED_WORDS_PER_SEARCH);
-    for (index, learned) in learned_words.iter().enumerate() {
+    let mut possible_first_syllables = BTreeSet::new();
+    for position in 0..graph.input_len() {
         if is_cancelled(cancellation) {
             return None;
         }
-        if learned.code.is_empty() || learned.text.is_empty() {
-            continue;
+        possible_first_syllables.extend(
+            graph
+                .matching_edges_from(position)
+                .filter_map(|edge| edge.syllable.as_deref()),
+        );
+    }
+    let mut matched_learned_words = Vec::<(
+        &yivacy_types::LearnedWord,
+        Vec<String>,
+        Vec<yivacy_pinyin::PinyinGraphMatch>,
+    )>::with_capacity(MAX_LEARNED_WORDS_PER_SEARCH);
+    let mut matched_readings = HashMap::<Vec<String>, Vec<yivacy_pinyin::PinyinGraphMatch>>::new();
+    for first_syllable in &possible_first_syllables {
+        for group in learned_index.groups_for_first_syllable(first_syllable) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let matches =
+                graph.matches_reading(&group.reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4);
+            if matches.is_empty() {
+                continue;
+            }
+            for learned in group.words.iter().take(MAX_LEARNED_WORDS_PER_SEARCH) {
+                retain_learned_match(
+                    &mut matched_learned_words,
+                    learned,
+                    group.reading.clone(),
+                    &matches,
+                );
+            }
+        }
+    }
+    for learned in learned_index.unresolved_legacy() {
+        if is_cancelled(cancellation) {
+            return None;
         }
         let Some(reading) = learned_entry_reading(dictionary, learned) else {
             continue;
         };
-        let matches = graph.matches_reading(&reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4);
-        if matches.is_empty() {
-            continue;
-        }
-        let insertion = matched_learned_words
-            .binary_search_by(|(existing_index, _, _)| {
-                learned_order(&learned_words[*existing_index], learned)
-            })
-            .unwrap_or_else(|insertion| insertion);
-        if insertion >= MAX_LEARNED_WORDS_PER_SEARCH {
-            continue;
-        }
-        matched_learned_words.insert(insertion, (index, reading, matches));
-        if matched_learned_words.len() > MAX_LEARNED_WORDS_PER_SEARCH {
-            matched_learned_words.pop();
+        let matches = matched_readings.entry(reading.clone()).or_insert_with(|| {
+            graph.matches_reading(&reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4)
+        });
+        if !matches.is_empty() {
+            retain_learned_match(&mut matched_learned_words, learned, reading, matches);
         }
     }
-    for (index, reading, matches) in matched_learned_words {
-        let learned = &learned_words[index];
+    for (learned, reading, matches) in matched_learned_words {
         for matched in matches {
             if is_cancelled(cancellation) {
                 return None;
@@ -3582,15 +3616,15 @@ fn beam_candidates_with_model_settings_cached(
             });
         }
     }
-    add_learned_edges(
-        dictionary,
-        code,
-        scoring
-            .user_context
-            .map_or(&[], |model| model.learned_words()),
-        &mut edges_by_start,
-        cancellation,
-    )?;
+    if let Some(user_context) = scoring.user_context {
+        add_learned_edges(
+            dictionary,
+            &analysis.pinyin_graph,
+            user_context.learned_word_index(),
+            &mut edges_by_start,
+            cancellation,
+        )?;
+    }
     share_learned_buckets(&mut edges_by_start);
     suppress_redundant_beam_abbreviations(&mut edges_by_start);
     for edges in &mut edges_by_start {

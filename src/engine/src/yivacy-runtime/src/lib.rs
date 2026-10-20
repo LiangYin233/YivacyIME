@@ -86,8 +86,12 @@ fn elapsed_ns(started: std::time::Instant) -> u64 {
 
 const MIN_PARALLEL_BEAM_CODE_LEN: usize = 5;
 
-fn should_run_beams_in_parallel(code_len: usize, single_final_query: bool) -> bool {
-    if single_final_query || code_len < MIN_PARALLEL_BEAM_CODE_LEN {
+fn should_run_beams_in_parallel(
+    code_len: usize,
+    single_final_query: bool,
+    max_correction_edits: u8,
+) -> bool {
+    if single_final_query || code_len < MIN_PARALLEL_BEAM_CODE_LEN || max_correction_edits == 0 {
         return false;
     }
 
@@ -426,6 +430,7 @@ impl Session {
         refresh_candidates: bool,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
+        let cursor_only = matches!(&action, Action::MoveCursor { .. });
         if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
@@ -592,6 +597,13 @@ impl Session {
         let mut analysis_update = None;
         let (segments, candidates, candidates_current, candidate_paths) = if !composing {
             (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
+        } else if cursor_only {
+            (
+                self.snapshot.segments.clone(),
+                self.snapshot.candidates.clone(),
+                self.candidates_current,
+                None,
+            )
         } else if !refresh_candidates {
             // Edits arrive on the foreground key path. Keep that path bounded:
             // both segmentation and candidate ranking run once the input has
@@ -887,6 +899,7 @@ impl Session {
         let decoded_sentences = if should_run_beams_in_parallel(
             flattened_code_len,
             single_final_query,
+            self.max_correction_edits,
         ) {
             #[cfg(feature = "benchmark-timings")]
             {

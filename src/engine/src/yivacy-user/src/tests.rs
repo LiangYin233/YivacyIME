@@ -7,8 +7,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 use yivacy_types::{
-    CandidateSource, CommitResult, ContextScoreSnapshot, LearningSink, LearningToken,
+    CandidateSource, CommitResult, ContextScoreSnapshot, LearnedWord, LearningSink, LearningToken,
 };
+
+fn collect_learned_words(snapshot: &dyn ContextScoreSnapshot) -> Vec<&LearnedWord> {
+    let index = snapshot.learned_word_index();
+    index
+        .groups()
+        .iter()
+        .flat_map(|group| &group.words)
+        .chain(index.unresolved_legacy())
+        .collect()
+}
 
 fn path(label: &str) -> std::path::PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -162,9 +172,10 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
     assert_eq!(snapshot.phrase_bonus_q16("jiayi", "家一"), 0);
     assert_eq!(snapshot.phrase_bonus_q16("jy", "甲乙"), 0);
-    assert_eq!(snapshot.learned_words().len(), 1);
-    assert_eq!(snapshot.learned_words()[0].code, "jiayi");
-    assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
+    let learned_words = collect_learned_words(&snapshot);
+    assert_eq!(learned_words.len(), 1);
+    assert_eq!(learned_words[0].code, "jiayi");
+    assert_eq!(learned_words[0].reading, ["jia", "yi"]);
     let bytes = store.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export should parse");
     assert_eq!(exported.entries[0].code, "jiayi");
@@ -175,7 +186,7 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
     let imported = LearningStore::open(&imported_path).expect("target should open");
     imported.import_json(&bytes).expect("export should import");
     assert_eq!(
-        imported.overlay().context_snapshot().learned_words()[0].reading,
+        collect_learned_words(&imported.overlay().context_snapshot())[0].reading,
         ["jia", "yi"]
     );
     drop(imported);
@@ -183,10 +194,11 @@ fn authoritative_reading_keys_learned_phrase_across_abbreviations_and_restart() 
 
     let reopened = LearningStore::open(&database_path).expect("store should reopen");
     let snapshot = reopened.overlay().context_snapshot();
-    assert_eq!(snapshot.learned_words().len(), 1);
+    let learned_words = collect_learned_words(&snapshot);
+    assert_eq!(learned_words.len(), 1);
     assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
-    assert_eq!(snapshot.learned_words()[0].text, "甲乙");
-    assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
+    assert_eq!(learned_words[0].text, "甲乙");
+    assert_eq!(learned_words[0].reading, ["jia", "yi"]);
     drop(reopened);
     remove_database(&database_path);
 }
@@ -238,6 +250,10 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
         "writer should report the blocked store"
     );
     assert_eq!(adapter.stats().unwrap().pending, 1);
+    let published_while_retrying = adapter
+        .context_score_snapshot()
+        .expect("accepted event should be published while persistence retries");
+    assert!(published_while_retrying.phrase_bonus_q16("shu", "数") > 0);
 
     let (flush_sender, flush_receiver) = mpsc::channel();
     let flushing = Arc::clone(&adapter);
@@ -269,6 +285,10 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
     assert_eq!(stats.persisted, 1);
     assert_eq!(stats.pending, 0);
     assert!(adapter.is_available());
+    let recovered = adapter
+        .context_score_snapshot()
+        .expect("recovered store should retain its published event");
+    assert!(Arc::ptr_eq(&published_while_retrying, &recovered));
     drop(connection);
     drop(adapter);
     remove_database(&path);
@@ -581,9 +601,10 @@ fn permanent_dictionary_deduplicates_reopens_and_has_no_entry_limit() {
 
     let reopened = LearningStore::open(&database_path).expect("store should reopen");
     let snapshot = reopened.overlay().context_snapshot();
-    assert_eq!(snapshot.learned_words().len(), 1);
-    assert_eq!(snapshot.learned_words()[0].text, "甲乙");
-    assert_eq!(snapshot.learned_words()[0].reading, ["jia", "yi"]);
+    let learned_words = collect_learned_words(&snapshot);
+    assert_eq!(learned_words.len(), 1);
+    assert_eq!(learned_words[0].text, "甲乙");
+    assert_eq!(learned_words[0].reading, ["jia", "yi"]);
     assert_eq!(snapshot.phrase_bonus_q16("jiayi", "甲乙"), 4_096);
     assert_eq!(
         reopened
@@ -671,7 +692,10 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
             .total_count,
         0
     );
-    assert_eq!(store.overlay().context_snapshot().learned_words().len(), 2);
+    assert_eq!(
+        collect_learned_words(&store.overlay().context_snapshot()).len(),
+        2
+    );
 
     assert!(store.record(permanent.clone()));
     store.flush().expect("permanent row should return");
@@ -679,7 +703,10 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
         .clear_dictionary(UserDictionaryClearScope::Permanent)
         .expect("permanent layer should clear");
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
-    assert_eq!(store.overlay().context_snapshot().learned_words().len(), 2);
+    assert_eq!(
+        collect_learned_words(&store.overlay().context_snapshot()).len(),
+        2
+    );
 
     assert!(store.record(permanent));
     store.flush().expect("permanent row should return");
@@ -694,7 +721,10 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
             .total_count,
         1
     );
-    assert_eq!(store.overlay().context_snapshot().learned_words().len(), 1);
+    assert_eq!(
+        collect_learned_words(&store.overlay().context_snapshot()).len(),
+        1
+    );
     store
         .clear_dictionary(UserDictionaryClearScope::All)
         .expect("both layers should clear");
@@ -926,7 +956,7 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
 }
 
 #[test]
-fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
+fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
     let path = path("context-cache");
     let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
     let first = adapter
@@ -939,6 +969,15 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
         .context_score_snapshot()
         .expect("cached context snapshot should be available");
     assert!(Arc::ptr_eq(&first, &repeated));
+    let _overlay_write_guard = adapter
+        .overlay
+        .write()
+        .expect("test should hold the overlay lock");
+    let while_overlay_locked = adapter
+        .context_score_snapshot()
+        .expect("reader should clone the published Arc without reading the overlay");
+    assert!(Arc::ptr_eq(&first, &while_overlay_locked));
+    drop(_overlay_write_guard);
 
     assert!(adapter.record(event_with_path(&[("jia", "甲"), ("yi", "乙")])));
     adapter.flush().expect("learning event should flush");
@@ -947,6 +986,12 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
         .expect("updated context snapshot should be available");
     assert!(learned.has_ranking_data());
     assert!(!Arc::ptr_eq(&first, &learned));
+    assert!(!first.has_ranking_data(), "retained Arc stays immutable");
+    adapter.flush().expect("empty barrier should succeed");
+    let after_empty_flush = adapter
+        .context_score_snapshot()
+        .expect("published context snapshot should remain available");
+    assert!(Arc::ptr_eq(&learned, &after_empty_flush));
     assert!(learned.score_q16("甲", "乙") > 0);
     let one_word_history = ["甲".to_owned()];
     let longer_history = ["乙".to_owned(), "甲".to_owned()];
@@ -987,6 +1032,36 @@ fn context_snapshot_cache_reuses_and_invalidates_after_learning_changes() {
 }
 
 #[test]
+fn writer_publishes_queued_batches_before_following_flush() {
+    let path = path("snapshot-batch-barrier");
+    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let mut expected_overlay = super::UserOverlay::default();
+    let queued_event_count = super::MAX_EVENT_PUBLICATION_BATCH * 2 + 7;
+    for _ in 0..queued_event_count {
+        let event = event();
+        assert!(adapter.record(event.clone()));
+        expected_overlay.increment(&event);
+    }
+
+    adapter
+        .flush()
+        .expect("flush follows and waits for queued batches");
+    let published = adapter
+        .context_score_snapshot()
+        .expect("all queued batches should be published before flush returns");
+    assert_eq!(
+        published.phrase_bonus_q16("shu", "数"),
+        super::preference_q16(expected_overlay.ranked_frequency("shu", "数"))
+    );
+    assert_eq!(
+        adapter.stats().unwrap().persisted,
+        queued_event_count as u64
+    );
+    drop(adapter);
+    remove_database(&path);
+}
+
+#[test]
 fn current_schema_keeps_learning_data_across_reopen() {
     let database_path = path("current-schema");
     let store = LearningStore::open(&database_path).expect("current database should open");
@@ -995,9 +1070,108 @@ fn current_schema_keeps_learning_data_across_reopen() {
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
     drop(store);
 
-    let reopened = LearningStore::open(&database_path).expect("current database should reopen");
-    assert_eq!(reopened.overlay().frequency("shu", "数"), 1);
+    let reopened = LearningSinkAdapter::new(
+        LearningStore::open(&database_path).expect("current database should reopen"),
+    );
+    let startup_snapshot = reopened
+        .context_score_snapshot()
+        .expect("reopened store should publish its loaded snapshot before returning");
+    assert!(startup_snapshot.phrase_bonus_q16("shu", "数") > 0);
+    assert_eq!(collect_learned_words(startup_snapshot.as_ref()).len(), 1);
     drop(reopened);
+    remove_database(&database_path);
+}
+
+#[test]
+fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes() {
+    let database_path = path("published-sequence-management");
+    drop(LearningStore::open(&database_path).expect("database should be initialized"));
+    let connection = rusqlite::Connection::open(&database_path).expect("fixture should open");
+    connection
+        .execute_batch(
+            "UPDATE learning_state SET event_sequence = 1439 WHERE singleton = 1;\
+             INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES ('shu', '数', 1, 1.0, 0, 1, '[]');",
+        )
+        .expect("sequence fixture should be seeded");
+    drop(connection);
+
+    let adapter = LearningSinkAdapter::new(
+        LearningStore::open(&database_path).expect("seeded database should open"),
+    );
+    let loaded = adapter
+        .context_score_snapshot()
+        .expect("loaded snapshot should be present at startup");
+    let first_decay = super::decayed_effective_count(1.0, 0, 1439);
+    assert_eq!(
+        loaded.phrase_bonus_q16("shu", "数"),
+        super::preference_q16(first_decay)
+    );
+    assert!(!loaded.is_permanent_phrase("shu", "数"));
+
+    assert!(adapter.record(event()));
+    adapter
+        .flush()
+        .expect("event should persist before barrier returns");
+    let after_event = adapter
+        .context_score_snapshot()
+        .expect("event snapshot should be published");
+    let after_one_event = super::decayed_effective_count(1.0, 0, 1440) + 1.0;
+    assert_eq!(
+        after_event.phrase_bonus_q16("shu", "数"),
+        super::preference_q16(after_one_event)
+    );
+    assert!(!Arc::ptr_eq(&loaded, &after_event));
+    assert_eq!(
+        loaded.phrase_bonus_q16("shu", "数"),
+        super::preference_q16(first_decay),
+        "retained startup snapshot stays unchanged"
+    );
+
+    let permanent_export = UserDataExport {
+        event_sequence: 0,
+        entries: vec![super::UserDataEntry {
+            layer: UserDictionaryLayer::Permanent,
+            code: "other".to_owned(),
+            text: "词".to_owned(),
+            reading: Vec::new(),
+            frequency: None,
+            effective_frequency: 0.0,
+            last_sequence: None,
+            source: None,
+        }],
+        context_unigrams: Vec::new(),
+        context_bigrams: Vec::new(),
+    };
+    adapter
+        .import_json(&serde_json::to_vec(&permanent_export).expect("export should serialize"))
+        .expect("import should acknowledge after replacement publication");
+    let after_import = adapter
+        .context_score_snapshot()
+        .expect("import should publish before returning");
+    assert!(after_import.is_permanent_phrase("other", "词"));
+    assert!(!after_import.is_permanent_phrase("shu", "数"));
+
+    adapter
+        .delete_dictionary_entry(
+            UserDictionaryLayer::Permanent,
+            "other".to_owned(),
+            "词".to_owned(),
+        )
+        .expect("delete should acknowledge after publication");
+    let after_delete = adapter
+        .context_score_snapshot()
+        .expect("delete should publish before returning");
+    assert!(!after_delete.is_permanent_phrase("other", "词"));
+    assert!(after_import.is_permanent_phrase("other", "词"));
+
+    adapter
+        .clear_dictionary(UserDictionaryClearScope::All)
+        .expect("clear should acknowledge after publication");
+    let after_clear = adapter
+        .context_score_snapshot()
+        .expect("clear should publish before returning");
+    assert!(after_clear.learned_word_index().is_empty());
+    drop(adapter);
     remove_database(&database_path);
 }
 
@@ -1023,8 +1197,9 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert_eq!(store.overlay().frequency("shu", "数"), 2);
     assert!((store.overlay().ranked_frequency("shu", "数") - 1.0).abs() < 1e-9);
     let snapshot = store.overlay().context_snapshot();
-    assert_eq!(snapshot.learned_words().len(), 1);
-    assert!(snapshot.learned_words()[0].permanent);
+    let learned_words = collect_learned_words(&snapshot);
+    assert_eq!(learned_words.len(), 1);
+    assert!(learned_words[0].permanent);
     assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
     assert!((snapshot.bigram["甲"]["乙"] - 1.0).abs() < 1e-9);
     let decay = 2.0_f64.powf(-1.0 / super::LEARNING_HALF_LIFE_EVENTS as f64);

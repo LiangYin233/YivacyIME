@@ -1,4 +1,51 @@
-use super::{Action, ContextScoreSnapshot, ErrorCode, KeyStroke, Modifiers};
+use super::{
+    Action, ContextScoreSnapshot, ErrorCode, KeyStroke, LearnedWord, LearnedWordIndex, Modifiers,
+};
+
+#[test]
+fn learned_word_index_groups_readings_and_sorts_each_bucket() {
+    let index = LearnedWordIndex::new(vec![
+        LearnedWord {
+            code: "ni".to_owned(),
+            text: "你".to_owned(),
+            reading: vec!["ni".to_owned()],
+            preference_q16: 2,
+            permanent: false,
+        },
+        LearnedWord {
+            code: "nihao".to_owned(),
+            text: "你好".to_owned(),
+            reading: vec!["ni".to_owned(), "hao".to_owned()],
+            preference_q16: 1,
+            permanent: true,
+        },
+        LearnedWord {
+            code: "ni".to_owned(),
+            text: "妮".to_owned(),
+            reading: vec!["ni".to_owned()],
+            preference_q16: 3,
+            permanent: false,
+        },
+        LearnedWord {
+            code: "legacy".to_owned(),
+            text: "旧词".to_owned(),
+            reading: Vec::new(),
+            preference_q16: 4,
+            permanent: true,
+        },
+    ]);
+
+    let ni_groups = index.groups_for_first_syllable("ni").collect::<Vec<_>>();
+    assert_eq!(ni_groups.len(), 2);
+    let ni = ni_groups
+        .iter()
+        .find(|group| group.reading == ["ni"])
+        .expect("single-syllable group should exist");
+    assert_eq!(ni.words[0].text, "妮");
+    assert_eq!(ni.words[1].text, "你");
+    assert_eq!(index.unresolved_legacy().len(), 1);
+    assert!(index.is_permanent_phrase("legacy", "旧词"));
+}
 
 struct CustomContextScorer;
 

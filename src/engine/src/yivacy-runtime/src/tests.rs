@@ -90,12 +90,13 @@ fn dictionary_engine() -> Engine {
 
 #[test]
 fn parallel_beam_gate_requires_a_long_non_final_query_and_multiple_cpus() {
-    assert!(!should_run_beams_in_parallel(4, false));
-    assert!(!should_run_beams_in_parallel(32, true));
+    assert!(!should_run_beams_in_parallel(4, false, 1));
+    assert!(!should_run_beams_in_parallel(32, true, 1));
+    assert!(!should_run_beams_in_parallel(32, false, 0));
 
     let expected =
         std::thread::available_parallelism().is_ok_and(|parallelism| parallelism.get() > 1);
-    assert_eq!(should_run_beams_in_parallel(5, false), expected);
+    assert_eq!(should_run_beams_in_parallel(5, false, 1), expected);
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn parallel_beam_candidates_match_the_serial_path() {
         session.snapshot().candidates.clone()
     }
 
-    if !should_run_beams_in_parallel(10, false) {
+    if !should_run_beams_in_parallel(10, false, 1) {
         return;
     }
     for max_correction_edits in [1, 2] {
@@ -339,7 +340,7 @@ impl ContextScoreSnapshot for CancellingContextSnapshot {
 
 #[test]
 fn cancellation_during_parallel_beams_joins_workers_and_preserves_the_snapshot() {
-    if !should_run_beams_in_parallel(10, false) {
+    if !should_run_beams_in_parallel(10, false, 1) {
         return;
     }
 
@@ -501,6 +502,52 @@ fn edits_keep_previous_candidates_until_the_requested_refresh() {
         .candidates
         .iter()
         .all(|candidate| candidate.id > previous_last_id));
+}
+
+#[test]
+fn cursor_move_preserves_candidate_snapshot_and_freshness() {
+    let engine = dictionary_engine();
+    let mut empty = engine.new_session().expect("empty session should create");
+    let empty_move = empty
+        .handle(Action::MoveCursor { delta: -1 })
+        .expect("empty cursor move should apply");
+    assert!(empty.candidates_current());
+    assert!(empty_move.snapshot.candidates.is_empty());
+    assert!(empty_move.snapshot.segments.is_empty());
+
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "shu");
+
+    let fresh_candidates = session.snapshot().candidates.clone();
+    let fresh_segments = session.snapshot().segments.clone();
+    assert!(session.candidates_current());
+    session
+        .handle(Action::MoveCursor { delta: -1 })
+        .expect("fresh cursor move should apply");
+    assert!(session.candidates_current());
+    assert_eq!(session.snapshot().candidates, fresh_candidates);
+    assert_eq!(session.snapshot().segments, fresh_segments);
+
+    session
+        .edit(Action::Key(KeyStroke::text('a')))
+        .expect("edit should make candidates stale");
+    let stale_candidates = session.snapshot().candidates.clone();
+    let stale_segments = session.snapshot().segments.clone();
+    assert!(!session.candidates_current());
+    let moved = session
+        .handle(Action::MoveCursor { delta: -1 })
+        .expect("stale cursor move should apply without ranking");
+    assert!(!session.candidates_current());
+    assert_eq!(moved.snapshot.candidates, stale_candidates);
+    assert_eq!(moved.snapshot.segments, stale_segments);
+    assert_eq!(moved.snapshot.preedit, "shau");
+    assert_eq!(moved.snapshot.cursor_utf16, 2);
+
+    let refreshed = session
+        .refresh_candidates()
+        .expect("background refresh should make candidates current");
+    assert!(session.candidates_current());
+    assert_eq!(refreshed.snapshot.cursor_utf16, 2);
 }
 
 #[test]
@@ -2375,6 +2422,7 @@ impl ContextScoreSnapshot for FixedContextScore {
 #[derive(Default)]
 struct EmptyRankingSnapshot {
     calls: AtomicUsize,
+    index: yivacy_types::LearnedWordIndex,
 }
 
 impl EmptyRankingSnapshot {
@@ -2408,9 +2456,9 @@ impl ContextScoreSnapshot for EmptyRankingSnapshot {
         0
     }
 
-    fn learned_words(&self) -> &[yivacy_types::LearnedWord] {
+    fn learned_word_index(&self) -> &yivacy_types::LearnedWordIndex {
         self.record_call();
-        &[]
+        &self.index
     }
 }
 

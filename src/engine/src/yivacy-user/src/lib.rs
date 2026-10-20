@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use yivacy_types::{
-    CandidateSource, ContextScoreSnapshot, ErrorCode, LearnedWord, LearningSink, YivacyError,
+    CandidateSource, ContextScoreSnapshot, ErrorCode, LearnedWord, LearnedWordIndex, LearningSink,
+    YivacyError,
 };
 pub use yivacy_types::{LearningEvent, LearningToken};
 
@@ -29,6 +30,7 @@ use storage::{
 const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
 const MAX_CONTEXT_ENTRIES: usize = 65_536;
 const MAX_PENDING_EVENTS: u64 = 8_192;
+const MAX_EVENT_PUBLICATION_BATCH: usize = 128;
 const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
 const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
 const DEFAULT_SELECTION_WEIGHT: f64 = 1.0;
@@ -494,7 +496,7 @@ impl UserOverlay {
                 .unwrap_or(4_096);
             phrase.permanent = true;
         }
-        let learned_words = learned.into_values().collect();
+        let learned_word_index = LearnedWordIndex::new(learned.into_values().collect());
         UserContextSnapshot {
             unigram,
             bigram,
@@ -502,7 +504,7 @@ impl UserOverlay {
             total_unigrams,
             word_preference,
             phrase_preference,
-            learned_words,
+            learned_word_index,
         }
     }
 
@@ -637,7 +639,7 @@ struct UserContextSnapshot {
     total_unigrams: f64,
     word_preference: BTreeMap<String, i32>,
     phrase_preference: BTreeMap<String, BTreeMap<String, i32>>,
-    learned_words: Vec<LearnedWord>,
+    learned_word_index: LearnedWordIndex,
 }
 
 impl ContextScoreSnapshot for UserContextSnapshot {
@@ -648,7 +650,7 @@ impl ContextScoreSnapshot for UserContextSnapshot {
             || self.total_unigrams != 0.0
             || !self.word_preference.is_empty()
             || !self.phrase_preference.is_empty()
-            || !self.learned_words.is_empty()
+            || !self.learned_word_index.is_empty()
     }
 
     fn context_history_window(&self, history: &[String]) -> Option<usize> {
@@ -703,15 +705,8 @@ impl ContextScoreSnapshot for UserContextSnapshot {
             .unwrap_or_default()
     }
 
-    fn learned_words(&self) -> &[LearnedWord] {
-        &self.learned_words
-    }
-
-    fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
-        self.learned_words
-            .binary_search_by(|word| (word.code.as_str(), word.text.as_str()).cmp(&(code, text)))
-            .ok()
-            .is_some_and(|index| self.learned_words[index].permanent)
+    fn learned_word_index(&self) -> &LearnedWordIndex {
+        &self.learned_word_index
     }
 }
 
@@ -731,7 +726,7 @@ fn context_score_q16_from_counts(
     score.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32
 }
 
-type ContextSnapshotCache = Arc<Mutex<Option<Arc<UserContextSnapshot>>>>;
+type PublishedContextSnapshot = Arc<RwLock<Arc<UserContextSnapshot>>>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueStats {
@@ -743,7 +738,7 @@ pub struct QueueStats {
 /// Non-blocking learning writer with an in-memory overlay.
 pub struct LearningStore {
     overlay: Arc<RwLock<UserOverlay>>,
-    context_cache: ContextSnapshotCache,
+    context_snapshot: PublishedContextSnapshot,
     sender: SyncSender<WriterMessage>,
     writer: Option<JoinHandle<()>>,
     stats: Arc<QueueCounters>,
@@ -755,7 +750,7 @@ pub struct LearningSinkAdapter {
     store: Mutex<LearningStore>,
     sender: SyncSender<WriterMessage>,
     overlay: Arc<RwLock<UserOverlay>>,
-    context_cache: ContextSnapshotCache,
+    context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -764,14 +759,14 @@ impl LearningSinkAdapter {
     pub fn new(store: LearningStore) -> Arc<Self> {
         let sender = store.sender.clone();
         let overlay = Arc::clone(&store.overlay);
-        let context_cache = Arc::clone(&store.context_cache);
+        let context_snapshot = Arc::clone(&store.context_snapshot);
         let stats = Arc::clone(&store.stats);
         let available = Arc::clone(&store.available);
         Arc::new(Self {
             store: Mutex::new(store),
             sender,
             overlay,
-            context_cache,
+            context_snapshot,
             stats,
             available,
         })
@@ -853,14 +848,11 @@ impl LearningSink for LearningSinkAdapter {
     }
 
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
-        let mut cache = self.context_cache.try_lock().ok()?;
-        if let Some(snapshot) = cache.as_ref() {
-            let snapshot: Arc<dyn ContextScoreSnapshot> = snapshot.clone();
-            return Some(snapshot);
-        }
-        let overlay = self.overlay.try_read().ok()?;
-        let snapshot = Arc::new(overlay.context_snapshot());
-        *cache = Some(Arc::clone(&snapshot));
+        let snapshot = self
+            .context_snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         Some(snapshot)
     }
 }
@@ -876,14 +868,14 @@ impl LearningStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, YivacyError> {
         let path = path.as_ref().to_path_buf();
         let overlay = Arc::new(RwLock::new(load_overlay(&path)?));
-        let context_cache = Arc::new(Mutex::new(None));
+        let context_snapshot = Arc::new(RwLock::new(Arc::new(UserContextSnapshot::default())));
         let stats = Arc::new(QueueCounters::default());
         let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(MAX_PENDING_EVENTS as usize);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
         let writer_path = path.clone();
         let writer_overlay = Arc::clone(&overlay);
-        let writer_context_cache = Arc::clone(&context_cache);
+        let writer_context_snapshot = Arc::clone(&context_snapshot);
         let writer_stats = Arc::clone(&stats);
         let writer_available = Arc::clone(&available);
         let writer = thread::Builder::new()
@@ -894,7 +886,7 @@ impl LearningStore {
                     receiver,
                     ready_sender,
                     writer_overlay,
-                    writer_context_cache,
+                    writer_context_snapshot,
                     writer_stats,
                     writer_available,
                 )
@@ -913,7 +905,7 @@ impl LearningStore {
         }
         Ok(Self {
             overlay,
-            context_cache,
+            context_snapshot,
             sender,
             writer: Some(writer),
             stats,
@@ -1090,14 +1082,13 @@ fn writer_loop(
     receiver: mpsc::Receiver<WriterMessage>,
     ready_sender: SyncSender<Result<(), YivacyError>>,
     overlay: Arc<RwLock<UserOverlay>>,
-    context_cache: ContextSnapshotCache,
+    context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let mut connection = match open_connection(&path) {
         Ok(connection) => {
             available.store(true, Ordering::Release);
-            let _ = ready_sender.send(Ok(()));
             connection
         }
         Err(error) => {
@@ -1108,6 +1099,9 @@ fn writer_loop(
     let mut pending = VecDeque::<(LearningEvent, i64)>::new();
     let mut retry_delay = Duration::from_millis(20);
     let mut retry_at = Instant::now();
+    let mut deferred_message = None;
+    publish_context_snapshot(&overlay, &context_snapshot);
+    let _ = ready_sender.send(Ok(()));
     loop {
         if let Some((event, sequence)) = pending.front() {
             if Instant::now() >= retry_at {
@@ -1133,7 +1127,9 @@ fn writer_loop(
             }
         }
 
-        let message = if pending.is_empty() {
+        let message = if let Some(message) = deferred_message.take() {
+            message
+        } else if pending.is_empty() {
             match receiver.recv() {
                 Ok(message) => message,
                 Err(_) => break,
@@ -1149,18 +1145,28 @@ fn writer_loop(
 
         match message {
             WriterMessage::Event(event) => {
-                let sequence = {
-                    let mut cache = context_cache
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut events = Vec::with_capacity(MAX_EVENT_PUBLICATION_BATCH);
+                events.push(event);
+                while events.len() < MAX_EVENT_PUBLICATION_BATCH {
+                    match receiver.try_recv() {
+                        Ok(WriterMessage::Event(event)) => events.push(event),
+                        Ok(message) => {
+                            deferred_message = Some(message);
+                            break;
+                        }
+                        Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
+                {
                     let mut current = overlay
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    current.increment(&event);
-                    *cache = None;
-                    current.event_sequence
-                };
-                pending.push_back((event, sequence));
+                    for event in events {
+                        current.increment(&event);
+                        pending.push_back((event, current.event_sequence));
+                    }
+                }
+                publish_context_snapshot(&overlay, &context_snapshot);
             }
             WriterMessage::Flush(ack) => {
                 let result = if pending.is_empty() {
@@ -1195,14 +1201,12 @@ fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 if result.is_ok() {
-                    let mut cache = context_cache
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut current = overlay
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     current.remove_entry(layer, &code, &text);
-                    *cache = None;
+                    drop(current);
+                    publish_context_snapshot(&overlay, &context_snapshot);
                 }
                 let _ = ack.send(result);
             }
@@ -1213,9 +1217,6 @@ fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 if result.is_ok() {
-                    let mut cache = context_cache
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut current = overlay
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1224,7 +1225,8 @@ fn writer_loop(
                         UserDictionaryClearScope::Permanent => current.permanent_entries.clear(),
                         UserDictionaryClearScope::All => current.clear(),
                     }
-                    *cache = None;
+                    drop(current);
+                    publish_context_snapshot(&overlay, &context_snapshot);
                 }
                 let _ = ack.send(result);
             }
@@ -1235,13 +1237,12 @@ fn writer_loop(
                     Err(YivacyError::new(ErrorCode::Io))
                 };
                 if result.is_ok() {
-                    let mut cache = context_cache
-                        .lock()
+                    let mut current = overlay
+                        .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Ok(mut current) = overlay.write() {
-                        *current = overlay_from_export(&export);
-                        *cache = None;
-                    }
+                    *current = overlay_from_export(&export);
+                    drop(current);
+                    publish_context_snapshot(&overlay, &context_snapshot);
                 }
                 let _ = ack.send(result);
             }
@@ -1249,6 +1250,25 @@ fn writer_loop(
         }
     }
 }
+
+fn publish_context_snapshot(
+    overlay: &RwLock<UserOverlay>,
+    published: &RwLock<Arc<UserContextSnapshot>>,
+) {
+    let snapshot = {
+        let current = overlay
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::new(current.context_snapshot())
+    };
+    let mut published = published
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let old_snapshot = std::mem::replace(&mut *published, snapshot);
+    drop(published);
+    drop(old_snapshot);
+}
+
 fn enqueue_learning_event(
     sender: &SyncSender<WriterMessage>,
     stats: &QueueCounters,

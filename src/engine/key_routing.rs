@@ -196,18 +196,16 @@ impl EngineSession {
             .on_key_down(stroke, tap_mapping_index);
 
         let decision = match mapping {
-            Some((_, ConfigKeyMappingTrigger::Tap, _)) => self.pass_through(),
-            Some((mapping_index, ConfigKeyMappingTrigger::Down, mapping)) => {
-                if context.navigation_pending
-                    && matches!(
-                        mapping,
-                        ConfigKeyOutput::Commit | ConfigKeyOutput::SelectCandidate
-                    )
+            Some((_, ConfigKeyMappingTrigger::Tap, output)) => {
+                if context.navigation_pending && self.is_composing() && is_candidate_action(&output)
                 {
                     self.decision(KeyDisposition::Consume, None, None)
                 } else {
-                    self.apply_key_output(mapping_index, mapping, context, stroke)?
+                    self.pass_through()
                 }
+            }
+            Some((mapping_index, ConfigKeyMappingTrigger::Down, mapping)) => {
+                self.apply_key_output(mapping_index, mapping, context, stroke)?
             }
             None if context.navigation_pending
                 && (0x31..=0x37).contains(&stroke.virtual_key)
@@ -421,6 +419,9 @@ impl EngineSession {
         if !self.is_composing() {
             return Ok(self.pass_through());
         }
+        if context.navigation_pending {
+            return Ok(self.decision(KeyDisposition::Consume, None, None));
+        }
         if !self.session.candidates_current() {
             return Ok(self.decision(KeyDisposition::Consume, None, None));
         }
@@ -436,6 +437,9 @@ impl EngineSession {
     ) -> Result<KeyRoutingDecision, YivacyError> {
         if !self.is_composing() {
             return Ok(self.pass_through());
+        }
+        if context.navigation_pending {
+            return Ok(self.decision(KeyDisposition::Consume, None, None));
         }
         if !self.session.candidates_current() {
             return Ok(self.decision(KeyDisposition::Consume, None, None));
@@ -605,6 +609,13 @@ fn key_matches(key: &ConfigKeyPattern, stroke: PhysicalKeyStroke, mode: ConfigIn
             .is_none_or(|value| Some(value) == stroke.unicode)
         && key.modifiers.0 == stroke.modifiers
         && key.input_mode.is_none_or(|value| value == mode)
+}
+
+fn is_candidate_action(output: &ConfigKeyOutput) -> bool {
+    matches!(
+        output,
+        ConfigKeyOutput::Commit | ConfigKeyOutput::SelectCandidate
+    )
 }
 
 fn has_host_shortcut(modifiers: u16) -> bool {

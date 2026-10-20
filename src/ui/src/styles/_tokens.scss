@@ -1,8 +1,38 @@
+/* Surfaces */
 $page-background: #eef8f2;
-$page-text: #172b25;
-$brand: #168b55;
+$page-text: #223f33;
 $surface: #fbfefc;
 $soft-border: #dcece2;
 $focus-ring: #bfe9d3;
 $control-radius: 8px;
 $panel-radius: 13px;
+
+/* Brand. Filled controls that carry white text use $brand-strong so the label
+   reaches 5.3:1; the lighter $brand stays for accents, sliders and borders. */
+$brand: #168b55;
+$brand-strong: #117a49;
+
+/*
+ * Text scale. Three steps, each measured against every surface above
+ * ($surface, $page-background, #fff, #f7fbf8): primary 10.6:1, secondary
+ * 5.9:1, muted 4.8:1. Nothing in the settings UI drops below 4.5:1.
+ */
+$text-primary: #223f33;
+$text-secondary: #4a6555;
+$text-muted: #587363;
+$text-accent: #167a4a;
+$text-danger: #9b4d40;
+
+/*
+ * Type scale. 12px is the floor: at 100% display scaling 1 CSS px is 1 physical
+ * pixel, and CJK glyphs below roughly 12px lose their strokes. Metadata sits on
+ * $text-xs, descriptions on $text-sm, labels and body copy on $text-md.
+ */
+$text-xs: 12px;
+$text-sm: 13px;
+$text-md: 14px;
+$text-lg: 16px;
+$text-xl: 20px;
+
+/* Base line height for settings copy; rows that center themselves ignore it. */
+$line-body: 1.55;

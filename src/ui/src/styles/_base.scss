@@ -32,6 +32,10 @@ html.settings-document {
 }
 body.settings-body {
   min-width: 320px;
+  /* Settings-only base type. The candidate document keeps its own scale, so
+     this stays scoped to the settings body instead of `:root`. */
+  font-size: tokens.$text-md;
+  line-height: tokens.$line-body;
   background-color: transparent;
   #app-root { background-color: transparent; }
 }

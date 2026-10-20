@@ -63,7 +63,6 @@ export function OverviewPage() {
               </div>
             </label>
           </div>
-          <div className="metric-line"><span>永久层</span><strong>{dictionaryCounts?.permanent_count.toLocaleString() ?? "—"}</strong><span>调频层</span><strong>{dictionaryCounts?.frequency_count.toLocaleString() ?? "—"}</strong></div>
         </section>
         <DecodingSettings />
         <section className="panel status-panel">

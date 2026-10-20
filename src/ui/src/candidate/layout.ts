@@ -113,7 +113,11 @@ export function candidatePresentation(
   return { ...layout, navigation };
 }
 
-/** Apply and acknowledge one ordered intent, including a move at a page boundary. */
+/**
+ * Apply and acknowledge one ordered intent, including a move at a page boundary.
+ * A page turn highlights the first candidate of the new page; a clamped turn
+ * keeps the current highlight.
+ */
 export function applyCandidateIntent(
   current: CandidateNavigationState,
   starts: number[],
@@ -125,9 +129,10 @@ export function applyCandidateIntent(
   const index = Math.min(Math.max(current.pageIndex, 0), count - 1);
   const [start, end] = pageRange(starts, index);
   if ("page" in intent.nav) {
+    const pageIndex = Math.min(Math.max(index + intent.nav.page.delta, 0), count - 1);
     return {
-      pageIndex: Math.min(Math.max(index + intent.nav.page.delta, 0), count - 1),
-      selectedId: null,
+      pageIndex,
+      selectedId: pageIndex === index ? current.selectedId : candidates[starts[pageIndex]].id,
       navigationId: intent.navigation_id,
     };
   }

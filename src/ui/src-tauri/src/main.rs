@@ -2062,7 +2062,7 @@ fn main() {
                     let main_app = preview_app.clone();
                     let _ = preview_app.run_on_main_thread(move || {
                         let preview = CandidateSnapshot {
-                            selected_id: None,
+                            selected_id: Some(1),
                             visible: true,
                             selectable: true,
                             anchor: ScreenRect {

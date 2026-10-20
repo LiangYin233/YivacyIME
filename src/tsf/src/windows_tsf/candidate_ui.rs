@@ -47,10 +47,17 @@ impl CandidateModel {
         self.snapshot.candidates.len()
     }
 
+    /// The self-drawn window always shows a highlight: the model selection when
+    /// there is one, otherwise the first candidate. The host viewport is built
+    /// from `selection` directly, so this fallback never reaches it.
     fn custom_snapshot(&self, show: bool) -> CandidateSnapshot {
         let mut snapshot = self.snapshot.clone();
         snapshot.visible &= show;
-        snapshot.selected_id = self.selection.map(|index| snapshot.candidates[index].id);
+        let selected = match self.selection {
+            Some(index) => Some(snapshot.candidates[index].id),
+            None => snapshot.candidates.first().map(|item| item.id),
+        };
+        snapshot.selected_id = selected;
         snapshot
     }
 

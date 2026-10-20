@@ -1149,7 +1149,7 @@
               "annotation": null
             }
           ],
-          "selected_id": null
+          "selected_id": 1
         },
         "width": 520,
         "height": 92
@@ -1211,7 +1211,7 @@
           }
         ],
         "selectable": true,
-        "selected_id": null
+        "selected_id": 1
       }
     },
     {

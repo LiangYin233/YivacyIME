@@ -81,16 +81,38 @@ test("a complete presentation retains the current page and highlight for exit", 
 
 test("consecutive navigation is applied in order before the viewport is reported", () => {
   const starts = [0, 7, 14, 20];
-  const one = applyCandidateIntent(initial, starts, items, intent(1, { page: { delta: 1 } }));
+  const first = { ...initial, selectedId: 1 };
+  const one = applyCandidateIntent(first, starts, items, intent(1, { page: { delta: 1 } }));
   const two = applyCandidateIntent(one, starts, items, intent(2, { page: { delta: 1 } }));
-  assert.deepEqual(two, { pageIndex: 2, selectedId: null, navigationId: 2 });
+  assert.deepEqual(one, { pageIndex: 1, selectedId: 8, navigationId: 1 });
+  assert.deepEqual(two, { pageIndex: 2, selectedId: 15, navigationId: 2 });
   assert.deepEqual(items.slice(...pageRange(starts, two.pageIndex)).map((item) => item.id), [15, 16, 17, 18, 19, 20]);
   assert.equal(applyCandidateIntent(two, starts, items, intent(1, { page: { delta: -1 } })), two);
 });
 
-test("a boundary-clamped page turn still acknowledges its navigation id", () => {
-  assert.deepEqual(applyCandidateIntent(initial, [0, 7, 14, 20], items, intent(1, { page: { delta: -1 } })),
-    { pageIndex: 0, selectedId: null, navigationId: 1 });
+test("a boundary-clamped page turn acknowledges its navigation id and keeps the highlight", () => {
+  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 1 }, [0, 7, 14, 20], items,
+    intent(1, { page: { delta: -1 } })), { pageIndex: 0, selectedId: 1, navigationId: 1 });
+});
+
+test("a page turn highlights the first candidate of the shown page", () => {
+  const starts = [0, 7, 14, 20];
+  assert.deepEqual(applyCandidateIntent({ ...initial, pageIndex: 1, selectedId: 12 }, starts, items,
+    intent(1, { page: { delta: -1 } })), { pageIndex: 0, selectedId: 1, navigationId: 1 });
+  assert.deepEqual(applyCandidateIntent({ ...initial, pageIndex: 1, selectedId: 12 }, starts, items,
+    intent(1, { page: { delta: 1 } })), { pageIndex: 2, selectedId: 15, navigationId: 1 });
+});
+
+test("moving the highlight from the first candidate selects the second", () => {
+  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 1 }, [0, 7, 14, 20], items,
+    intent(1, { move: { delta: 1 } })), { pageIndex: 0, selectedId: 2, navigationId: 1 });
+});
+
+test("moving after a page turn advances from its first row", () => {
+  const starts = [0, 7, 14, 20];
+  const page = applyCandidateIntent({ ...initial, selectedId: 1 }, starts, items, intent(1, { page: { delta: 1 } }));
+  assert.deepEqual(applyCandidateIntent(page, starts, items, intent(2, { move: { delta: 1 } })),
+    { pageIndex: 1, selectedId: 9, navigationId: 2 });
 });
 
 test("moving the highlight across a page boundary reports the new page", () => {

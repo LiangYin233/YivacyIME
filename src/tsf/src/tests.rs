@@ -167,6 +167,15 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn custom_snapshot_highlights_the_first_candidate_without_changing_host_selection() {
+            let model = model();
+            assert_eq!(model.selection, None);
+            assert_eq!(model.custom_snapshot(true).selected_id, Some(100));
+            assert_eq!(model.viewport().selected_id, None);
+            assert_eq!(CandidateModel::default().custom_snapshot(true).selected_id, None);
+        }
+
+        #[test]
         fn host_pagination_uses_absolute_indices_and_stable_candidate_ids() {
             let mut model = model();
             assert_eq!(model.pages, [0, 7, 14]);

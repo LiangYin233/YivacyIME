@@ -48,8 +48,13 @@ TSF 将该导航意图发给候选 UI，并等待带相同 `navigation_id` 的 v
 
 This request uses a separate pipe connection, so the server can cancel a
 matching refresh while the main engine connection is still waiting for its
-response. The server uses the `src/engine` classifier and cancels only when the
-key appends input under the active runtime mappings.
+response. It includes the required physical key phase. The server uses the `src/engine`
+classifier and cancels only when the mapped action can invalidate the refresh
+independently of its candidates. Down mappings are checked on key-down and Tap
+mappings on key-up; built-in text and composition edits are checked on key-down.
+The refresh slot is registered by client and refresh ID, so an interrupt that
+arrives just before registration is retained for that refresh, while an older
+ID cannot cancel a newer refresh.
 
 ## 候选通道
 
@@ -57,7 +62,7 @@ TSF 候选通过 `ITfUIElementMgr` 协商显示权，并提供候选查询、分
 
 `\\.\pipe\YivacyIme.Ui` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
-Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持隐藏，非空候选在前端完成分页和尺寸同步后才显示。selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列。完整拼音码直接命中的多字词条归入“词”组，不计入拼句上限；拼句组中的全跨度多字候选（例如由多个词条组合的结果）最多 3 项，其后显示词和字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
+Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持隐藏，非空候选在前端完成分页和尺寸同步后才显示。selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列。完整拼音码直接命中的多字词条归入“词”组，不计入拼句上限；拼句组中的全跨度多字候选（例如由多个词条组合的结果）最多 3 项，其后显示词和字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。后台刷新期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。输入变化在当前 TSF 回调结束后触发后台刷新。每个 TSF 实例只运行一个刷新任务，后续输入合并为最新待刷新目标；完成通知发给当前唤醒窗口，最终只应用仍匹配当前输入的候选。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。
 
 每份 Snapshot 的初始 viewport 使用 `navigation_id=0`。TSF 给导航分配递增的 `navigation_id`，viewport 回传最后应用的编号。TSF 暂存导航之后的按键，直到匹配 `navigation_id` 的报告到达；旧编号报告不能恢复旧页缓存。即使导航被页边界夹住，UI 也必须报告其编号。等待超过 500 ms 时，下一次键回调将结束组合并保留原始预编辑及暂存的输入文本。
 

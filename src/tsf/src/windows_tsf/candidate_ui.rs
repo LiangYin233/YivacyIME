@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::VecDeque;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::UI::TextServices::{
     ITfCandidateListUIElementBehavior, ITfCandidateListUIElementBehavior_Impl,
@@ -398,7 +399,7 @@ impl SharedState {
         self.send_custom_candidate_snapshot();
         if !show {
             self.update_host_viewport();
-            if let Some(waker) = self.debounce_waker.get() {
+            if let Some(waker) = self.action_waker() {
                 let _ = waker.wake();
             }
         }
@@ -481,13 +482,9 @@ impl SharedState {
             .actions
             .borrow_mut()
             .push_back((self.candidate_ui.epoch.get(), action));
-        if let Some(waker) = self.debounce_waker.get() {
+        if let Some(waker) = self.action_waker() {
             let _ = waker.wake();
         }
-    }
-
-    pub(super) fn has_host_actions(&self) -> bool {
-        !self.candidate_ui.actions.borrow().is_empty()
     }
 
     pub(super) fn apply_host_actions(&self) {

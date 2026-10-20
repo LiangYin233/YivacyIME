@@ -28,26 +28,7 @@ impl IClassFactory_Impl for ClassFactory_Impl {
         if !outer.is_null() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let state = Rc::new_cyclic(|self_weak| SharedState {
-            candidate_ui: candidate_ui::CandidateUi::default(),
-            self_weak: self_weak.clone(),
-            client_id: SharedState::client_id(),
-            engine: RefCell::new(None),
-            generation: Cell::new(0),
-            active_context: RefCell::new(None),
-            refresh_completions: Arc::new(Mutex::new(VecDeque::new())),
-            next_refresh_id: Cell::new(0),
-            candidate_visibility: Cell::new(CandidateVisibility::default()),
-            debounce_waker: Cell::new(None),
-            thread_manager: RefCell::new(None),
-            thread_manager_event_cookie: Cell::new(None),
-            thread_id: Cell::new(0),
-            transport: RefCell::new(None),
-            mode: Rc::new(LanguageBarState::default()),
-            observed_mode_generation: Cell::new(0),
-            language_bar: RefCell::new(None),
-            busy: Cell::new(false),
-        });
+        let state = SharedState::new(SharedState::client_id());
         let service: windows::Win32::UI::TextServices::ITfTextInputProcessorEx = TextService {
             _lifetime: ObjectLifetime::new(),
             state,

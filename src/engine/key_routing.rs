@@ -554,20 +554,40 @@ impl DerefMut for EngineSession {
     }
 }
 
-/// Reports whether this key can append to a live composition during refresh.
-pub fn input_appends_to_composition(
+/// Reports whether this key's mapped action can invalidate an active refresh.
+pub fn input_invalidates_refresh(
     mappings: &[ConfigKeyMapping],
     stroke: PhysicalKeyStroke,
     mode: ConfigInputMode,
+    phase: KeyEventPhase,
 ) -> bool {
     if let Some(mapping) = mappings
         .iter()
         .find(|mapping| key_matches(&mapping.key, stroke, mode))
     {
-        return matches!(mapping.output, ConfigKeyOutput::InsertCode { .. });
+        let fires_on_phase = matches!(
+            (mapping.trigger, phase),
+            (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
+                | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
+        );
+        return fires_on_phase
+            && matches!(
+                mapping.output,
+                ConfigKeyOutput::InsertCode { .. }
+                    | ConfigKeyOutput::Backspace
+                    | ConfigKeyOutput::Delete
+                    | ConfigKeyOutput::MoveCursor { .. }
+                    | ConfigKeyOutput::Cancel
+            );
     }
-    if mode != ConfigInputMode::Chinese || has_host_shortcut(stroke.modifiers) {
+    if phase != KeyEventPhase::Down
+        || mode != ConfigInputMode::Chinese
+        || has_host_shortcut(stroke.modifiers)
+    {
         return false;
+    }
+    if matches!(stroke.virtual_key, 0x08 | 0x2e | 0x1b) {
+        return true;
     }
     let character = stroke
         .unicode

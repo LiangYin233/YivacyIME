@@ -1,10 +1,13 @@
 use super::{log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use yivacy_engine::{
-    ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger, ConfigKeyModifiers,
-    ConfigKeyOutput, ConfigKeyPattern,
+    ConfigCandidateNav, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
+    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
 };
-use yivacy_ipc::engine::{InputInterruptRequest, InputMode, KeyModifiers, KeyStrokeView};
+use yivacy_ipc::engine::{
+    InputInterruptRequest, InputMode, KeyEventPhase, KeyModifiers, KeyStrokeView,
+};
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
 
@@ -92,9 +95,10 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
         client_id: "client-a".to_owned(),
         refresh_id: 41,
         stroke: text_key('a'),
+        phase: KeyEventPhase::Down,
         input_mode: InputMode::Chinese,
     });
-    assert!(stale.appends_input);
+    assert!(stale.invalidates_refresh);
     assert!(!stale.cancellation_requested);
     assert!(client_a_old.load(Ordering::Acquire));
     assert!(!client_a_current.load(Ordering::Acquire));
@@ -103,6 +107,7 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
         client_id: "client-b".to_owned(),
         refresh_id: 41,
         stroke: text_key('b'),
+        phase: KeyEventPhase::Down,
         input_mode: InputMode::Chinese,
     });
     assert!(other_client.cancellation_requested);
@@ -112,6 +117,7 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
         client_id: "client-a".to_owned(),
         refresh_id: 42,
         stroke: text_key('c'),
+        phase: KeyEventPhase::Down,
         input_mode: InputMode::Chinese,
     });
     assert!(current.cancellation_requested);
@@ -119,9 +125,57 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
 }
 
 #[test]
-fn non_appending_keys_do_not_cancel_candidate_refreshes() {
+fn input_interrupt_before_register_is_retained_for_that_refresh() {
     let control = crate::server::RefreshControl::new(Vec::new());
-    for (index, virtual_key) in [0x08, 0x2e, 0x25, 0x0d, 0x1b].into_iter().enumerate() {
+    let previous = control.register("client-a", 41);
+    let response = control.interrupt(InputInterruptRequest {
+        client_id: "client-a".to_owned(),
+        refresh_id: 42,
+        stroke: text_key('a'),
+        phase: KeyEventPhase::Down,
+        input_mode: InputMode::Chinese,
+    });
+    assert!(response.invalidates_refresh);
+    assert!(response.cancellation_requested);
+    assert!(previous.load(Ordering::Acquire));
+
+    let token = control.register("client-a", 42);
+    assert!(token.load(Ordering::Acquire));
+    let repeated = control.register("client-a", 42);
+    assert!(Arc::ptr_eq(&token, &repeated));
+    assert!(repeated.load(Ordering::Acquire));
+}
+
+#[test]
+fn stale_interrupt_and_register_cannot_replace_a_newer_refresh() {
+    let control = crate::server::RefreshControl::new(Vec::new());
+    let current = control.register("client-a", 43);
+
+    let stale_interrupt = control.interrupt(InputInterruptRequest {
+        client_id: "client-a".to_owned(),
+        refresh_id: 42,
+        stroke: text_key('a'),
+        phase: KeyEventPhase::Down,
+        input_mode: InputMode::Chinese,
+    });
+    assert!(stale_interrupt.invalidates_refresh);
+    assert!(!stale_interrupt.cancellation_requested);
+    assert!(!current.load(Ordering::Acquire));
+
+    let stale_register = control.register("client-a", 42);
+    assert!(stale_register.load(Ordering::Acquire));
+    assert!(!current.load(Ordering::Acquire));
+
+    control.finish("client-a", 42);
+    assert!(!current.load(Ordering::Acquire));
+    let same_current = control.register("client-a", 43);
+    assert!(Arc::ptr_eq(&current, &same_current));
+}
+
+#[test]
+fn candidate_dependent_and_host_keys_do_not_cancel_candidate_refreshes() {
+    let control = crate::server::RefreshControl::new(Vec::new());
+    for (index, virtual_key) in [0x25, 0x0d, 0x31, 0x26].into_iter().enumerate() {
         let client_id = format!("client-{index}");
         let token = control.register(&client_id, 1);
         let response = control.interrupt(InputInterruptRequest {
@@ -132,40 +186,142 @@ fn non_appending_keys_do_not_cancel_candidate_refreshes() {
                 modifiers: KeyModifiers(0),
                 ..KeyStrokeView::default()
             },
+            phase: KeyEventPhase::Down,
             input_mode: InputMode::Chinese,
         });
-        assert!(!response.appends_input);
+        assert!(!response.invalidates_refresh);
         assert!(!response.cancellation_requested);
         assert!(!token.load(Ordering::Acquire));
     }
 }
 
 #[test]
-fn mapped_insert_code_is_classified_as_appended_input() {
-    let control = crate::server::RefreshControl::new(vec![ConfigKeyMapping {
+fn builtin_composition_edits_invalidate_refresh_only_on_key_down() {
+    let control = crate::server::RefreshControl::new(Vec::new());
+    for (index, virtual_key) in [0x08, 0x2e, 0x1b].into_iter().enumerate() {
+        for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+            let client_id = format!("client-{index}-{phase:?}");
+            let token = control.register(&client_id, 1);
+            let response = control.interrupt(InputInterruptRequest {
+                client_id,
+                refresh_id: 1,
+                stroke: KeyStrokeView {
+                    virtual_key,
+                    modifiers: KeyModifiers(0),
+                    ..KeyStrokeView::default()
+                },
+                phase,
+                input_mode: InputMode::Chinese,
+            });
+            assert_eq!(response.invalidates_refresh, phase == KeyEventPhase::Down);
+            assert_eq!(
+                response.cancellation_requested,
+                phase == KeyEventPhase::Down
+            );
+            assert_eq!(token.load(Ordering::Acquire), phase == KeyEventPhase::Down);
+        }
+    }
+}
+
+#[test]
+fn mapped_refresh_invalidations_follow_output_and_trigger_phase() {
+    let mapping = |virtual_key, trigger, output| ConfigKeyMapping {
         key: ConfigKeyPattern {
-            virtual_key: u16::from(b'X'),
+            virtual_key,
             scan_code: None,
             extended: None,
-            unicode: Some('x'),
+            unicode: None,
             modifiers: ConfigKeyModifiers(0),
             input_mode: Some(ConfigInputMode::Chinese),
         },
-        trigger: ConfigKeyMappingTrigger::Down,
-        output: ConfigKeyOutput::InsertCode {
-            text: "shu".to_owned(),
-        },
-    }]);
-    let token = control.register("client", 8);
-    let response = control.interrupt(InputInterruptRequest {
-        client_id: "client".to_owned(),
-        refresh_id: 8,
-        stroke: text_key('x'),
-        input_mode: InputMode::Chinese,
-    });
-    assert!(response.appends_input);
-    assert!(response.cancellation_requested);
-    assert!(token.load(Ordering::Acquire));
+        trigger,
+        output,
+    };
+    let mappings = vec![
+        mapping(
+            u16::from(b'X'),
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::InsertCode {
+                text: "shu".to_owned(),
+            },
+        ),
+        mapping(
+            0x08,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::Backspace,
+        ),
+        mapping(0x2e, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Delete),
+        mapping(
+            0x25,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::MoveCursor { delta: -1 },
+        ),
+        mapping(0x1b, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Cancel),
+        mapping(
+            u16::from(b'T'),
+            ConfigKeyMappingTrigger::Tap,
+            ConfigKeyOutput::InsertCode {
+                text: "ni".to_owned(),
+            },
+        ),
+        mapping(
+            u16::from(b'C'),
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::Commit,
+        ),
+        mapping(
+            u16::from(b'S'),
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::SelectCandidate,
+        ),
+        mapping(
+            u16::from(b'N'),
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::Navigate {
+                nav: ConfigCandidateNav::Move { delta: 1 },
+            },
+        ),
+        mapping(
+            u16::from(b'A'),
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::CommitText {
+                text: "a".to_owned(),
+            },
+        ),
+    ];
+    let control = crate::server::RefreshControl::new(mappings);
+    let cases = [
+        (u16::from(b'X'), KeyEventPhase::Down, true),
+        (0x08, KeyEventPhase::Down, true),
+        (0x2e, KeyEventPhase::Down, true),
+        (0x25, KeyEventPhase::Down, true),
+        (0x1b, KeyEventPhase::Down, true),
+        (u16::from(b'T'), KeyEventPhase::Down, false),
+        (u16::from(b'T'), KeyEventPhase::Up, true),
+        (u16::from(b'C'), KeyEventPhase::Down, false),
+        (u16::from(b'S'), KeyEventPhase::Down, false),
+        (u16::from(b'N'), KeyEventPhase::Down, false),
+        // An explicit mapping overrides the default alphabetic insertion rule.
+        (u16::from(b'A'), KeyEventPhase::Down, false),
+    ];
+    for (index, (virtual_key, phase, expected)) in cases.into_iter().enumerate() {
+        let client_id = format!("mapped-{index}");
+        let token = control.register(&client_id, 8);
+        let response = control.interrupt(InputInterruptRequest {
+            client_id,
+            refresh_id: 8,
+            stroke: KeyStrokeView {
+                virtual_key,
+                modifiers: KeyModifiers(0),
+                ..KeyStrokeView::default()
+            },
+            phase,
+            input_mode: InputMode::Chinese,
+        });
+        assert_eq!(response.invalidates_refresh, expected);
+        assert_eq!(response.cancellation_requested, expected);
+        assert_eq!(token.load(Ordering::Acquire), expected);
+    }
 }
 
 fn text_key(character: char) -> KeyStrokeView {

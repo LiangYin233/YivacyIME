@@ -5,19 +5,7 @@ macro_rules! yivacy_tests {
         use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl, ITfCandidateListUIElement};
 
         fn state() -> Rc<SharedState> {
-            Rc::new_cyclic(|self_weak| SharedState {
-                candidate_ui: CandidateUi::default(),
-                self_weak: self_weak.clone(), client_id: "uielement-test".into(),
-                engine: RefCell::new(None), generation: Cell::new(0),
-                active_context: RefCell::new(None),
-                refresh_completions: Arc::new(Mutex::new(VecDeque::new())),
-                next_refresh_id: Cell::new(0), candidate_visibility: Cell::default(),
-                debounce_waker: Cell::new(None), thread_manager: RefCell::new(None),
-                thread_manager_event_cookie: Cell::new(None), thread_id: Cell::new(0),
-                transport: RefCell::new(None), mode: Rc::new(LanguageBarState::default()),
-                observed_mode_generation: Cell::new(0), language_bar: RefCell::new(None),
-                busy: Cell::new(false),
-            })
+            SharedState::new("uielement-test".into())
         }
 
         #[implement(ITfUIElementMgr)]
@@ -117,7 +105,7 @@ macro_rules! yivacy_tests {
                 owner.end_candidate_ui();
                 assert!(unsafe { list.GetCount() }.is_err());
                 assert!(unsafe { behavior.Finalize() }.is_err());
-                assert!(!owner.has_host_actions());
+                assert!(owner.candidate_ui.actions.borrow().is_empty());
                 assert_eq!(&*events.borrow(), &["begin", "update", "update", "end"]);
             }
         }
@@ -323,12 +311,11 @@ macro_rules! yivacy_tests {
     (bridge) => {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-            letter_from_virtual_key, literal_commit_view, virtual_key, CandidateDebounce,
+            letter_from_virtual_key, literal_commit_view, virtual_key, CandidateRefresh,
             CandidateNavigation, CandidateVisibility, TsfKeyEvent,
         };
         use yivacy_ipc::engine::{KeyEventPhase, SessionView};
         use yivacy_ipc::{CandidateItem, CandidateKind, CandidateViewport, ScreenRect};
-        use std::time::{Duration, Instant};
 
         fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
             CandidateItem {
@@ -362,54 +349,51 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_refresh_debounce_resets_from_the_latest_edit() {
-            let started = Instant::now();
-            let mut debounce = CandidateDebounce::default();
-            debounce.schedule(started);
-            assert!(debounce.pending());
-            assert_eq!(
-                debounce.due_deadline(started + Duration::from_millis(149)),
-                None
-            );
-
-            let latest_edit = started + Duration::from_millis(100);
-            debounce.schedule(latest_edit);
-            assert_eq!(
-                debounce.due_deadline(latest_edit + Duration::from_millis(149)),
-                None
-            );
-            let deadline = latest_edit + Duration::from_millis(150);
-            assert_eq!(debounce.due_deadline(deadline), Some(deadline));
-            assert!(debounce.matches(deadline));
-            debounce.cancel();
-            assert!(!debounce.pending());
+        fn an_idle_refresh_starts_immediately() {
+            let mut refresh = CandidateRefresh::default();
+            assert_eq!(refresh.start(), None);
+            refresh.schedule();
+            let first = refresh.start().unwrap();
+            assert!(refresh.matches(first));
+            assert_eq!(refresh.start(), None);
+            refresh.complete(first);
+            refresh.cancel();
+            assert!(!refresh.pending());
+            refresh.schedule();
+            assert_ne!(refresh.start(), Some(first));
         }
 
         #[test]
-        fn first_and_followup_input_both_wait_for_the_trailing_debounce() {
-            let started = Instant::now();
-            let mut debounce = CandidateDebounce::default();
-            debounce.schedule(started);
-            assert_eq!(debounce.due_deadline(started), None);
-            assert_eq!(
-                debounce.due_deadline(started + Duration::from_millis(149)),
-                None
-            );
-            assert_eq!(
-                debounce.due_deadline(started + Duration::from_millis(150)),
-                Some(started + Duration::from_millis(150))
-            );
+        fn edits_coalesce_while_the_previous_worker_finishes() {
+            let mut refresh = CandidateRefresh::default();
+            refresh.schedule();
+            let first = refresh.start().unwrap();
+            refresh.schedule();
+            refresh.schedule();
+            assert!(!refresh.matches(first));
+            assert_eq!(refresh.start(), None);
+            refresh.complete(first + 10);
+            assert_eq!(refresh.running(), Some(first));
+            refresh.complete(first);
+            let latest = refresh.start().unwrap();
+            assert_eq!(latest, first + 2);
+            assert!(refresh.matches(latest));
+            refresh.complete(first);
+            assert_eq!(refresh.running(), Some(latest));
+        }
 
-            let later_edit = started + Duration::from_millis(10);
-            debounce.schedule(later_edit);
-            assert_eq!(
-                debounce.due_deadline(later_edit + Duration::from_millis(149)),
-                None
-            );
-            assert_eq!(
-                debounce.due_deadline(later_edit + Duration::from_millis(150)),
-                Some(later_edit + Duration::from_millis(150))
-            );
+        #[test]
+        fn cancelling_a_context_retains_the_running_worker_slot() {
+            let mut refresh = CandidateRefresh::default();
+            refresh.schedule();
+            let first = refresh.start().unwrap();
+            refresh.cancel();
+            assert!(!refresh.matches(first));
+            assert_eq!(refresh.running(), Some(first));
+            refresh.schedule();
+            assert_eq!(refresh.start(), None);
+            refresh.complete(first);
+            assert_eq!(refresh.start(), Some(first + 1));
         }
 
         #[test]
@@ -831,12 +815,13 @@ macro_rules! yivacy_tests {
                             ..KeyStrokeView::default()
                         },
                         input_mode: InputMode::Chinese,
+                        phase: KeyEventPhase::Down,
                     })
                 );
                 write_response(
                     &mut sideband,
                     &EngineResponse::InputInterrupt(InputInterruptResponse {
-                        appends_input: true,
+                        invalidates_refresh: true,
                         cancellation_requested: true,
                     }),
                 );
@@ -877,14 +862,25 @@ macro_rules! yivacy_tests {
                         ..KeyStrokeView::default()
                     },
                     InputMode::Chinese,
+                    KeyEventPhase::Down,
                 )
                 .expect("sideband request should bypass the refresh lock");
-            assert!(interrupted.appends_input);
+            assert!(interrupted.invalidates_refresh);
             assert!(interrupted.cancellation_requested);
             assert!(matches!(refresh.join().unwrap(), Ok(EngineResponse::Update(_))));
 
             drop(client);
             server.join().unwrap();
+        }
+
+        fn probe_until_disconnected(client: &EngineClient) {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while client.health().connected && Instant::now() < deadline {
+                // The monitor may briefly own the connection, causing probe to skip.
+                probe(&client.shared);
+                thread::yield_now();
+            }
+            assert!(!client.health().connected);
         }
 
         fn wait_for_generation(client: &EngineClient, generation: u64) -> bool {
@@ -985,8 +981,7 @@ macro_rules! yivacy_tests {
             let client = EngineClient::start_on_pipe("probe-format-test", Duration::from_secs(1), name)
                 .expect("start client");
             assert!(client.wait_connected(Duration::from_secs(2)));
-            probe(&client.shared);
-            assert!(!client.health().connected);
+            probe_until_disconnected(&client);
             drop(client);
             server.join().unwrap();
         }
@@ -1005,8 +1000,7 @@ macro_rules! yivacy_tests {
             let client = EngineClient::start_on_pipe("probe-hello-test", Duration::from_secs(1), name)
                 .expect("start client");
             assert!(client.wait_connected(Duration::from_secs(2)));
-            probe(&client.shared);
-            assert!(!client.health().connected);
+            probe_until_disconnected(&client);
             drop(client);
             server.join().unwrap();
         }
@@ -1110,31 +1104,6 @@ macro_rules! yivacy_tests {
             assert!(notifier.waker().wake());
             let deadline = Instant::now() + Duration::from_secs(5);
             while runs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-                pump_once();
-            }
-            assert_eq!(runs.load(Ordering::SeqCst), 1);
-        }
-
-        #[test]
-        fn a_debounce_timer_dispatches_once_after_it_is_cancelled() {
-            let runs = Arc::new(AtomicUsize::new(0));
-            let counter = Arc::clone(&runs);
-            let notifier = ThreadNotifier::create(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            })
-            .expect("a wake window is created on this thread");
-            let waker = notifier.waker();
-
-            assert!(waker.arm_debounce_timer(10));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while runs.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-                pump_once();
-            }
-            assert_eq!(runs.load(Ordering::SeqCst), 1);
-
-            waker.cancel_debounce_timer();
-            let quiet_period = Instant::now() + Duration::from_millis(40);
-            while Instant::now() < quiet_period {
                 pump_once();
             }
             assert_eq!(runs.load(Ordering::SeqCst), 1);
@@ -1630,10 +1599,110 @@ macro_rules! yivacy_tests {
     (windows_tsf) => {
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;
-        use super::{refresh_result_is_current, ActiveRefresh, CandidateDebounce, SessionView};
-        use super::{DllCanUnloadNow, CLSID_YIVACY_IME, GUID_YIVACY_PINYIN_PROFILE};
+        use super::*;
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::{S_FALSE, S_OK};
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
+
+        fn pump_until(done: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() && Instant::now() < deadline {
+                let mut message = MSG::default();
+                // SAFETY: dispatch only messages obtained on the owning thread.
+                if unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&message); }
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            assert!(done(), "the expected wake was not delivered");
+        }
+
+        #[test]
+        fn a_nested_wake_is_reposted_after_the_outer_callback_returns() {
+            let state = SharedState::new("refresh-test".into());
+            let runs = Rc::new(Cell::new(0));
+            let counter = Rc::clone(&runs);
+            let notifier = ThreadNotifier::create(move || counter.set(counter.get() + 1)).unwrap();
+            state.set_action_waker(Some(notifier.waker()));
+            let outer = state.enter_callback();
+            let inner = state.enter_callback();
+            state.apply_woken_candidate_actions();
+            drop(inner);
+            assert!(state.busy.get());
+            assert!(state.wake_pending.get());
+            assert_eq!(runs.get(), 0);
+            drop(outer);
+            assert!(!state.busy.get());
+            pump_until(|| runs.get() >= 1);
+            assert_eq!(runs.get(), 1);
+        }
+
+        #[test]
+        fn refresh_completion_uses_the_current_notifier_after_reactivation() {
+            let state = SharedState::new("notifier-test".into());
+            let old_runs = Rc::new(Cell::new(0));
+            let old_counter = Rc::clone(&old_runs);
+            let old = ThreadNotifier::create(move || old_counter.set(old_counter.get() + 1)).unwrap();
+            state.set_action_waker(Some(old.waker()));
+            state.set_action_waker(None);
+            drop(old);
+            let mailbox = Arc::clone(&state.refresh_mailbox);
+            std::thread::spawn(move || publish_refresh_completion(&mailbox, RefreshCompletion {
+                key: 1,
+                refresh: RefreshTarget { id: 1, preedit_utf16: vec![115], cursor_utf16: 1 },
+                result: None,
+            })).join().unwrap();
+            let runs = Rc::new(Cell::new(0));
+            let counter = Rc::clone(&runs);
+            let notifier = ThreadNotifier::create(move || counter.set(counter.get() + 1)).unwrap();
+            state.set_action_waker(Some(notifier.waker()));
+            pump_until(|| runs.get() >= 1);
+            assert_eq!(runs.get(), 1);
+            assert_eq!(old_runs.get(), 0);
+            state.refresh_mailbox.lock().unwrap().completion.take();
+            // A worker finishing after reactivation also wakes the new window.
+            let mailbox = Arc::clone(&state.refresh_mailbox);
+            std::thread::spawn(move || publish_refresh_completion(&mailbox, RefreshCompletion {
+                key: 1,
+                refresh: RefreshTarget { id: 2, preedit_utf16: vec![115], cursor_utf16: 1 },
+                result: None,
+            })).join().unwrap();
+            pump_until(|| runs.get() >= 2);
+            assert_eq!(runs.get(), 2);
+            assert_eq!(old_runs.get(), 0);
+        }
+
+        #[test]
+        fn a_detached_context_completion_releases_the_worker_for_the_latest_target() {
+            let state = SharedState::new("refresh-test".into());
+            let mut scheduler = CandidateRefresh::default();
+            scheduler.schedule();
+            let old = scheduler.start().unwrap();
+            scheduler.cancel();
+            scheduler.schedule();
+            state.candidate_refresh.set(scheduler);
+            state.refresh_mailbox.lock().unwrap().completion = Some(RefreshCompletion {
+                key: 1,
+                refresh: RefreshTarget { id: old, preedit_utf16: vec![115], cursor_utf16: 1 },
+                result: None,
+            });
+            state.apply_refresh_completion();
+            let mut scheduler = state.candidate_refresh.get();
+            assert_eq!(scheduler.running(), None);
+            assert_eq!(scheduler.start(), Some(old + 1));
+            state.candidate_refresh.set(scheduler);
+            let token = Arc::new(AtomicBool::new(false));
+            state.refresh_cancellation.replace(Some(Arc::clone(&token)));
+            publish_refresh_completion(&state.refresh_mailbox, RefreshCompletion {
+                key: 1,
+                refresh: RefreshTarget { id: old, preedit_utf16: vec![115], cursor_utf16: 1 },
+                result: None,
+            });
+            assert!(state.take_refresh_completion().is_none());
+            assert_eq!(state.candidate_refresh.get().running(), Some(old + 1));
+            assert!(Arc::ptr_eq(state.refresh_cancellation.borrow().as_ref().unwrap(), &token));
+        }
 
         #[test]
         fn clsid_and_profile_are_stable_and_empty_server_unloads() {
@@ -1657,12 +1726,11 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn late_refresh_results_are_rejected_after_new_input_or_composition_end() {
-            let started = Instant::now();
-            let mut debounce = CandidateDebounce::default();
-            debounce.schedule(started);
-            let refresh = ActiveRefresh {
-                id: 7,
-                deadline: started + Duration::from_millis(150),
+            let mut refresh_state = CandidateRefresh::default();
+            refresh_state.schedule();
+            let refresh = RefreshTarget {
+                id: refresh_state.start().unwrap(),
+                cursor_utf16: 3,
                 preedit_utf16: "shu".encode_utf16().collect(),
             };
             let view = SessionView {
@@ -1674,55 +1742,19 @@ macro_rules! yivacy_tests {
                 candidates_selectable: false,
                 candidates: Vec::new(),
             };
-            assert!(refresh_result_is_current(
-                1,
-                &refresh,
-                true,
-                1,
-                Some(&refresh),
-                &debounce,
-                Some(&view),
-            ));
-
-            let appended_view = SessionView {
-                preedit_utf16: "shua".encode_utf16().collect(),
-                cursor_utf16: 4,
-                ..view.clone()
-            };
-            assert!(!refresh_result_is_current(
-                1,
-                &refresh,
-                true,
-                1,
-                Some(&refresh),
-                &debounce,
-                Some(&appended_view),
-            ));
-            let ended_view = SessionView {
-                composing: false,
-                ..view.clone()
-            };
-            assert!(!refresh_result_is_current(
-                1,
-                &refresh,
-                true,
-                1,
-                Some(&refresh),
-                &debounce,
-                Some(&ended_view),
-            ));
-
-            // Disabled input cancels the active refresh and detaches. A late
-            // result must also stay stale after the same context is reattached.
-            debounce.cancel();
-            assert!(!refresh_result_is_current(
-                1, &refresh, false, 1, None, &debounce, Some(&view),
-            ));
-            debounce.schedule(started);
-            let restarted = ActiveRefresh { id: 8, ..refresh.clone() };
-            assert!(!refresh_result_is_current(
-                1, &refresh, true, 1, Some(&restarted), &debounce, Some(&view),
-            ));
+            assert!(refresh_result_is_current(1, &refresh, true, 1, &refresh_state, Some(&view)));
+            for stale_view in [
+                SessionView { preedit_utf16: "shua".encode_utf16().collect(), cursor_utf16: 4, ..view.clone() },
+                SessionView { cursor_utf16: 2, ..view.clone() },
+                SessionView { composing: false, ..view.clone() },
+            ] {
+                assert!(!refresh_result_is_current(1, &refresh, true, 1, &refresh_state, Some(&stale_view)));
+            }
+            refresh_state.cancel();
+            assert!(!refresh_result_is_current(1, &refresh, false, 1, &refresh_state, Some(&view)));
+            // Reattaching the same context and input still has a new refresh ID.
+            refresh_state.schedule();
+            assert!(!refresh_result_is_current(1, &refresh, true, 1, &refresh_state, Some(&view)));
         }
 
     };

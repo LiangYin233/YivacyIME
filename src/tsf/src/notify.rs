@@ -13,15 +13,13 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, PostMessageW,
-    RegisterClassW, SetTimer, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_NCDESTROY, WM_TIMER, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, PostMessageW,
+    RegisterClassW, SetWindowLongPtrW, GWLP_USERDATA, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_NCDESTROY, WNDCLASSW,
 };
 
 /// Message the candidate transport posts to wake the owning thread.
 const WAKE_MESSAGE: u32 = WM_APP + 1;
-/// Repeating timer used to dispatch debounced candidate refreshes.
-const DEBOUNCE_TIMER_ID: usize = 1;
 /// Window class of the wake window, stable across text service instances.
 const CLASS_NAME: &str = "YivacyTsfWakeV1";
 
@@ -59,22 +57,6 @@ impl ThreadWaker {
         // SAFETY: the handle belongs to this process and the message needs no
         // marshaled arguments.
         unsafe { PostMessageW(Some(self.window), WAKE_MESSAGE, WPARAM(0), LPARAM(0)) }.is_ok()
-    }
-
-    /// Arms or resets a repeating timer on the TSF owning thread.
-    pub fn arm_debounce_timer(&self, interval_ms: u32) -> bool {
-        // SAFETY: this timer is only armed by the TSF callback on the thread
-        // that created the message-only window.
-        unsafe { SetTimer(Some(self.window), DEBOUNCE_TIMER_ID, interval_ms, None) != 0 }
-    }
-
-    /// Stops the debounce timer on the TSF owning thread.
-    pub fn cancel_debounce_timer(&self) {
-        // SAFETY: this timer is only managed by the TSF callback on the thread
-        // that created the message-only window.
-        unsafe {
-            let _ = KillTimer(Some(self.window), DEBOUNCE_TIMER_ID);
-        }
     }
 }
 
@@ -149,7 +131,6 @@ impl ThreadNotifier {
         // and the box is freed only after the window can no longer call it.
         unsafe {
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
-            let _ = KillTimer(Some(self.window), DEBOUNCE_TIMER_ID);
             let _ = DestroyWindow(self.window);
             if !state.is_null() {
                 drop(Box::from_raw(state));
@@ -212,18 +193,6 @@ unsafe extern "system" fn window_proc(
     if message == WAKE_MESSAGE {
         // SAFETY: the slot holds either null or the state created for this
         // window, and this procedure runs on the owning thread.
-        let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WindowState;
-        if let Some(state) = unsafe { state.as_ref() } {
-            if state.enabled.load(Ordering::Acquire) {
-                (state.callback)();
-            }
-        }
-        return LRESULT(0);
-    }
-    if message == WM_TIMER && wparam.0 == DEBOUNCE_TIMER_ID {
-        // The timer repeats until a current candidate refresh clears it. If a
-        // nested timer arrives while a TSF callback is busy, the next tick can
-        // run the queued refresh after the callback returns.
         let state = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const WindowState;
         if let Some(state) = unsafe { state.as_ref() } {
             if state.enabled.load(Ordering::Acquire) {

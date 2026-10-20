@@ -597,6 +597,7 @@
             "unicode": "h",
             "modifiers": 0
           },
+          "phase": "down",
           "input_mode": "chinese"
         }
       }
@@ -608,7 +609,7 @@
       "message": {
         "kind": "input_interrupt",
         "payload": {
-          "appends_input": true,
+          "invalidates_refresh": true,
           "cancellation_requested": true
         }
       }

@@ -15,36 +15,51 @@ use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{KeyEventPhase, KeyModifiers, SessionView};
 use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
 
-/// Quiet interval before the latest composition input is ranked.
-pub(crate) const CANDIDATE_REFRESH_DEBOUNCE_MS: u32 = 150;
-
-/// Trailing-edge debounce state for candidate refreshes.
+/// Coalesces refresh targets while retaining ownership of a running worker.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct CandidateDebounce {
-    deadline: Option<Instant>,
+pub(crate) struct CandidateRefresh {
+    next_id: u64,
+    pending: Option<u64>,
+    running: Option<u64>,
 }
 
-impl CandidateDebounce {
-    pub(crate) fn schedule(&mut self, now: Instant) {
-        self.deadline = Some(now + Duration::from_millis(u64::from(CANDIDATE_REFRESH_DEBOUNCE_MS)));
+impl CandidateRefresh {
+    pub(crate) fn schedule(&mut self) {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.pending = Some(self.next_id);
     }
 
     pub(crate) fn cancel(&mut self) {
-        self.deadline = None;
+        self.pending = None;
     }
 
-    #[cfg(test)]
     pub(crate) fn pending(&self) -> bool {
-        self.deadline.is_some()
+        self.pending.is_some()
     }
 
-    pub(crate) fn due_deadline(&self, now: Instant) -> Option<Instant> {
-        let deadline = self.deadline?;
-        (deadline <= now).then_some(deadline)
+    pub(crate) fn start(&mut self) -> Option<u64> {
+        if self.running.is_some() {
+            return None;
+        }
+        let id = self.pending?;
+        self.running = Some(id);
+        Some(id)
     }
 
-    pub(crate) fn matches(&self, deadline: Instant) -> bool {
-        self.deadline == Some(deadline)
+    pub(crate) fn complete(&mut self, id: u64) -> bool {
+        if self.running != Some(id) {
+            return false;
+        }
+        self.running = None;
+        true
+    }
+
+    pub(crate) fn running(&self) -> Option<u64> {
+        self.running
+    }
+
+    pub(crate) fn matches(&self, id: u64) -> bool {
+        self.pending == Some(id)
     }
 }
 

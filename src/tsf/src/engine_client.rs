@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, error_code, EngineRequest, EngineResponse,
-    HelloRequest, InputInterruptRequest, InputInterruptResponse, InputMode, KeyStrokeView,
-    ENGINE_PIPE_NAME,
+    HelloRequest, InputInterruptRequest, InputInterruptResponse, InputMode, KeyEventPhase,
+    KeyStrokeView, ENGINE_PIPE_NAME,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 
@@ -202,9 +202,10 @@ impl EngineClient {
         refresh_id: u64,
         stroke: KeyStrokeView,
         input_mode: InputMode,
+        phase: KeyEventPhase,
     ) -> Result<InputInterruptResponse, EngineClientError> {
         self.request_handle()
-            .interrupt_input(refresh_id, stroke, input_mode)
+            .interrupt_input(refresh_id, stroke, input_mode, phase)
     }
 
     /// Performs another bounded engine exchange needed to resolve one key,
@@ -237,12 +238,14 @@ impl EngineRequestHandle {
         refresh_id: u64,
         stroke: KeyStrokeView,
         input_mode: InputMode,
+        phase: KeyEventPhase,
     ) -> Result<InputInterruptResponse, EngineClientError> {
         let request = EngineRequest::InputInterrupt(InputInterruptRequest {
             client_id: self.shared.client_id.clone(),
             refresh_id,
             stroke,
             input_mode,
+            phase,
         });
         let bytes = encode_engine_request(&request)
             .map_err(|error| EngineClientError::Contract(error.as_u32()))?;

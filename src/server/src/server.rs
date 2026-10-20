@@ -43,11 +43,20 @@ impl RefreshControl {
     }
 
     pub(super) fn register(&self, client_id: &str, refresh_id: u64) -> Arc<AtomicBool> {
-        let token = Arc::new(AtomicBool::new(false));
         let mut active = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((current_id, token)) = active.get(client_id) {
+            if *current_id == refresh_id {
+                return Arc::clone(token);
+            }
+            if *current_id > refresh_id {
+                // A delayed worker must not replace a newer refresh slot.
+                return Arc::new(AtomicBool::new(true));
+            }
+        }
+        let token = Arc::new(AtomicBool::new(false));
         if let Some((_, previous)) =
             active.insert(client_id.to_owned(), (refresh_id, Arc::clone(&token)))
         {
@@ -61,25 +70,42 @@ impl RefreshControl {
             .mappings
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let appends_input = engine_host::input_appends_to_composition(
+        let invalidates_refresh = engine_host::input_invalidates_refresh(
             &mappings,
             request.stroke,
             request.input_mode,
+            request.phase,
         );
         drop(mappings);
-        let cancellation_requested = appends_input
-            && self
+        let cancellation_requested = if invalidates_refresh {
+            let mut active = self
                 .active
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let current = active
                 .get(&request.client_id)
-                .filter(|(refresh_id, _)| *refresh_id == request.refresh_id)
-                .is_some_and(|(_, token)| {
+                .map(|(current_id, token)| (*current_id, Arc::clone(token)));
+            match current {
+                Some((current_id, token)) if current_id == request.refresh_id => {
                     token.store(true, Ordering::Release);
                     true
-                });
+                }
+                Some((current_id, _)) if current_id > request.refresh_id => false,
+                _ => {
+                    let token = Arc::new(AtomicBool::new(true));
+                    if let Some((_, previous)) =
+                        active.insert(request.client_id, (request.refresh_id, token))
+                    {
+                        previous.store(true, Ordering::Release);
+                    }
+                    true
+                }
+            }
+        } else {
+            false
+        };
         InputInterruptResponse {
-            appends_input,
+            invalidates_refresh,
             cancellation_requested,
         }
     }

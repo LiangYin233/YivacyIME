@@ -29,7 +29,7 @@ pub use yivacy_user::{
 
 mod key_routing;
 pub use key_routing::{
-    input_appends_to_composition, EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect,
+    input_invalidates_refresh, EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect,
     KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, PhysicalKeyStroke,
 };
 

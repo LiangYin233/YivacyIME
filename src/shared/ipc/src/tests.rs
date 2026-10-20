@@ -306,14 +306,22 @@ macro_rules! yivacy_tests {
                     client_id: "3f9a".to_owned(),
                     refresh_id: 17,
                     stroke: KeyStrokeView::text('h'),
+                    phase: KeyEventPhase::Down,
                     input_mode: InputMode::Chinese,
                 }),
             ] {
                 let encoded = encode_engine_request(&request).expect("deferred request encodes");
                 assert_eq!(decode_engine_request(&encoded).unwrap(), request);
+                if matches!(&request, EngineRequest::InputInterrupt(_)) {
+                    let mut missing_phase: serde_json::Value =
+                        serde_json::from_slice(&encoded).unwrap();
+                    missing_phase["payload"].as_object_mut().unwrap().remove("phase");
+                    let missing_phase = serde_json::to_vec(&missing_phase).unwrap();
+                    assert!(decode_engine_request(&missing_phase).is_err());
+                }
             }
             let response = EngineResponse::InputInterrupt(InputInterruptResponse {
-                appends_input: true,
+                invalidates_refresh: true,
                 cancellation_requested: true,
             });
             let encoded = encode_engine_response(&response).expect("interrupt response encodes");
@@ -648,12 +656,14 @@ macro_rules! yivacy_tests {
                     client_id: "../bad".to_owned(),
                     refresh_id: 1,
                     stroke: KeyStrokeView::text('a'),
+                    phase: KeyEventPhase::Down,
                     input_mode: InputMode::Chinese,
                 },
                 InputInterruptRequest {
                     client_id: "client".to_owned(),
                     refresh_id: 0,
                     stroke: KeyStrokeView::text('a'),
+                    phase: KeyEventPhase::Down,
                     input_mode: InputMode::Chinese,
                 },
             ] {

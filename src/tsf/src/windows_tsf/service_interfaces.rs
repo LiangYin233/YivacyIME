@@ -7,11 +7,13 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         thread_id: u32,
     ) -> windows::core::Result<()> {
         tsf_debug("Activate entered");
+        self.clear_candidate_refresh();
+        self.wake_pending.set(false);
         runtime::runtime_log(&format!("Activate entered thread_id={thread_id}"));
         self.end_candidate_ui();
         self.remove_language_bar();
         self.notifier.borrow_mut().take();
-        self.set_debounce_waker(None);
+        self.set_action_waker(None);
         self.transport.borrow_mut().take();
         self.engine.borrow_mut().take();
         self.thread_manager.borrow_mut().take();
@@ -79,7 +81,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         match ThreadNotifier::create(move || state.apply_woken_candidate_actions()) {
             Some(notifier) => {
                 let waker = notifier.waker();
-                self.set_debounce_waker(Some(waker));
+                self.set_action_waker(Some(waker));
                 if let Some(transport) = self.transport.borrow().as_ref() {
                     transport.set_action_waker(move || {
                         if !waker.wake() {
@@ -120,10 +122,12 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 
     fn Deactivate(&self) -> windows::core::Result<()> {
         tsf_debug("Deactivate entered");
+        self.clear_candidate_refresh();
+        self.wake_pending.set(false);
         // Drop the wake window first, so a message that is already queued
         // cannot apply an action while the transport is being torn down.
         self.notifier.borrow_mut().take();
-        self.set_debounce_waker(None);
+        self.set_action_waker(None);
         self.busy.set(false);
         self.detach_all();
         self.end_candidate_ui();

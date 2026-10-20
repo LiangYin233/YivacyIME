@@ -6,18 +6,19 @@ pub use backend::{Backend, BackendError, BackendOptions};
 pub use host::ConnectionId;
 
 use yivacy_engine::{
-    input_appends_to_composition as engine_input_appends_to_composition, ConfigInputMode,
-    ConfigKeyMapping, PhysicalKeyStroke,
+    input_invalidates_refresh as engine_input_invalidates_refresh, ConfigInputMode,
+    ConfigKeyMapping, KeyEventPhase as EngineKeyEventPhase, PhysicalKeyStroke,
 };
-use yivacy_ipc::engine::{InputMode, KeyStrokeView};
+use yivacy_ipc::engine::{InputMode, KeyEventPhase, KeyStrokeView};
 
 /// Adapts wire key data before asking the platform-neutral engine classifier.
-pub fn input_appends_to_composition(
+pub fn input_invalidates_refresh(
     mappings: &[ConfigKeyMapping],
     stroke: KeyStrokeView,
     mode: InputMode,
+    phase: KeyEventPhase,
 ) -> bool {
-    engine_input_appends_to_composition(
+    engine_input_invalidates_refresh(
         mappings,
         PhysicalKeyStroke {
             virtual_key: stroke.virtual_key,
@@ -31,6 +32,10 @@ pub fn input_appends_to_composition(
         match mode {
             InputMode::Chinese => ConfigInputMode::Chinese,
             InputMode::English => ConfigInputMode::English,
+        },
+        match phase {
+            KeyEventPhase::Down => EngineKeyEventPhase::Down,
+            KeyEventPhase::Up => EngineKeyEventPhase::Up,
         },
     )
 }

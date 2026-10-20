@@ -234,15 +234,17 @@ pub struct KeyRouteRequest {
     pub context: KeyContext,
 }
 
-/// A sideband notification that one key may append to the active composition.
+/// A sideband notification that one key may invalidate an active candidate refresh.
 ///
 /// The server classifies the key with the current runtime mappings and only
-/// interrupts the matching refresh when this key inserts code.
+/// interrupts the matching refresh when this key performs an edit independent
+/// of the current candidate result.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputInterruptRequest {
     pub client_id: String,
     pub refresh_id: u64,
     pub stroke: KeyStrokeView,
+    pub phase: KeyEventPhase,
     pub input_mode: InputMode,
 }
 
@@ -414,10 +416,10 @@ pub struct UserDictionaryPageResponse {
     pub entries: Vec<UserDictionaryEntry>,
 }
 
-/// Whether a key appends input and whether it interrupted the named refresh.
+/// Whether a key can invalidate the current refresh and whether it interrupted it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct InputInterruptResponse {
-    pub appends_input: bool,
+    pub invalidates_refresh: bool,
     pub cancellation_requested: bool,
 }
 

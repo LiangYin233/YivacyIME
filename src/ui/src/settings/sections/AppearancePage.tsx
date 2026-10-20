@@ -1,6 +1,8 @@
+import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
 import { useEffect, useRef, useState } from "react";
 import type { CandidateUiConfig } from "../../types";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "../../candidate/appearance";
+import { CANDIDATE_THEMES } from "../../themes";
 import { useSettings } from "../store";
 
 const durations = [
@@ -37,12 +39,30 @@ export function AppearancePage() {
       <p className="panel-note">修改后可在下方预览，保存后立即应用到候选窗口。动画时间设为 0 可关闭对应动画；系统的减少动态效果设置优先生效。</p>
       <fieldset className="appearance-fields" disabled={saving}>
         <legend className="sr-only">候选框外观配置</legend>
+        <div className="theme-field">
+          <div className="theme-heading">
+            <strong id="candidate-theme-heading">配色方案</strong>
+            <small>候选窗口背景、文字与高亮颜色</small>
+          </div>
+          <div className="theme-grid" role="radiogroup" aria-labelledby="candidate-theme-heading">
+            {CANDIDATE_THEMES.map((theme) => {
+              const selected = draft.theme === theme.id;
+              return <label className={`theme-card${selected ? " selected" : ""}`} key={theme.id} data-candidate-theme={theme.id}>
+                <input type="radio" name="candidate-theme" value={theme.id} checked={selected}
+                  onChange={() => setDraft({ ...draft, theme: theme.id })} />
+                <span className="theme-band" aria-hidden="true"><span /><span /><span /></span>
+                <span className="theme-card-footer">
+                  <span className="theme-card-label">
+                    <span className="theme-card-name">{theme.name}</span>
+                    <span className="theme-card-en">{theme.en}</span>
+                  </span>
+                  {selected ? <CheckCircleRoundedIcon className="theme-card-check" fontSize="inherit" aria-hidden="true" /> : null}
+                </span>
+              </label>;
+            })}
+          </div>
+        </div>
         <div className="setting-list">
-          <label className="setting-line"><span><strong>配色方案</strong><small>候选窗口背景、文字与高亮颜色</small></span>
-            <select value={draft.theme} onChange={(event) => setDraft({ ...draft, theme: event.target.value as CandidateUiConfig["theme"] })}>
-              <option value="green">青绿</option><option value="blue">晴蓝</option><option value="dark">深色</option>
-            </select>
-          </label>
           {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>
             <span><strong>{label}</strong><small>0–{max} 毫秒</small></span>
             <span className="appearance-duration"><input type="number" min={0} max={max} step={1} value={draft[key]}

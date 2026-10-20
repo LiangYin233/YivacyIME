@@ -63,17 +63,103 @@
   .candidate-row + .candidate-row { margin-left: 0; }
 }
 
+/*
+ * Candidate palettes. Each block declares custom properties only: the settings
+ * page hangs the same attribute on its swatch cards, so a card and the real
+ * window resolve one set of values. Never declare `color` or `background` here —
+ * a dark palette would repaint the settings card footer.
+ *
+ * `--theme-band-*` paints the card's three-segment strip and `--theme-ink` its
+ * border and check. The ink is separate because a dark palette's accent (say
+ * #92e4b5) sits at ~1.5:1 on the white card and the selected outline would
+ * disappear.
+ *
+ * Ids must match `src/ui/src/themes.ts` and `ui_preferences.rs` in
+ * `src/ui/src-tauri`.
+ */
+[data-candidate-theme="green"] {
+  --candidate-bg: #ffffff; --candidate-fg: #263f35; --candidate-border: rgba(177, 215, 193, .8);
+  --candidate-accent: #087744; --candidate-selection: #dcf4e5;
+  --candidate-muted: #89968f; --candidate-badge: #edf5f0;
+  --candidate-badge-text: #587c69; --candidate-selected-badge: #c7ead3; --candidate-disabled-badge: #f1f3f2;
+  --theme-band-1: #0fb889; --theme-band-2: #1c875e; --theme-band-3: #648375; --theme-ink: #087744;
+}
 [data-candidate-theme="blue"] {
   --candidate-bg: #ffffff; --candidate-fg: #25384f; --candidate-border: #b6cce6;
   --candidate-accent: #185aa5; --candidate-selection: #e1eeff;
   --candidate-muted: #61748b; --candidate-badge: #edf3fc;
-  --candidate-badge-text: #526e90; --candidate-selected-badge: #cbdff8;
+  --candidate-badge-text: #526e90; --candidate-selected-badge: #cbdff8; --candidate-disabled-badge: #f1f3f2;
+  --theme-band-1: #3f8fd0; --theme-band-2: #1c5f9e; --theme-band-3: #6d89a6; --theme-ink: #185aa5;
+}
+[data-candidate-theme="sage"] {
+  --candidate-bg: #f8faf5; --candidate-fg: #26382a; --candidate-border: #d3e2d5;
+  --candidate-accent: #3f6b48; --candidate-selection: #e4eee1;
+  --candidate-muted: #5b6b60; --candidate-badge: #ecf3e9;
+  --candidate-badge-text: #4a6b52; --candidate-selected-badge: #d2e7d4; --candidate-disabled-badge: #eef1ee;
+  --theme-band-1: #8fb894; --theme-band-2: #577b5e; --theme-band-3: #8fa295; --theme-ink: #3f6b48;
+}
+[data-candidate-theme="indigo"] {
+  --candidate-bg: #f8f9fd; --candidate-fg: #262d45; --candidate-border: #d2d8ec;
+  --candidate-accent: #4a5d9e; --candidate-selection: #e4e9f9;
+  --candidate-muted: #5c657b; --candidate-badge: #eceff9;
+  --candidate-badge-text: #4c5e9b; --candidate-selected-badge: #dae2f5; --candidate-disabled-badge: #eef0f5;
+  --theme-band-1: #8b9cd8; --theme-band-2: #5669ac; --theme-band-3: #7b86a3; --theme-ink: #4a5d9e;
+}
+[data-candidate-theme="autumn"] {
+  --candidate-bg: #fdfaf2; --candidate-fg: #342b22; --candidate-border: #e6d9c4;
+  --candidate-accent: #7d5f3e; --candidate-selection: #f1e9d9;
+  --candidate-muted: #6b6257; --candidate-badge: #f6efe1;
+  --candidate-badge-text: #74563a; --candidate-selected-badge: #f1e3cd; --candidate-disabled-badge: #f1efea;
+  --theme-band-1: #d9b483; --theme-band-2: #866743; --theme-band-3: #a8998a; --theme-ink: #7d5f3e;
+}
+[data-candidate-theme="lilac"] {
+  --candidate-bg: #faf8fe; --candidate-fg: #2e2740; --candidate-border: #e0d8f0;
+  --candidate-accent: #6f58ac; --candidate-selection: #eee7fa;
+  --candidate-muted: #665e78; --candidate-badge: #f3effb;
+  --candidate-badge-text: #6a539f; --candidate-selected-badge: #e8e1f8; --candidate-disabled-badge: #f2eff6;
+  --theme-band-1: #b6a2e2; --theme-band-2: #8972c5; --theme-band-3: #a79bb8; --theme-ink: #6f58ac;
+}
+[data-candidate-theme="apricot"] {
+  --candidate-bg: #fefaf5; --candidate-fg: #3a2c23; --candidate-border: #ecdcc9;
+  --candidate-accent: #8a5a2f; --candidate-selection: #fae7d5;
+  --candidate-muted: #6d6158; --candidate-badge: #fbf1e6;
+  --candidate-badge-text: #835c33; --candidate-selected-badge: #f8e3ce; --candidate-disabled-badge: #f2eeea;
+  --theme-band-1: #f0c39b; --theme-band-2: #b07d51; --theme-band-3: #c2ab99; --theme-ink: #8a5a2f;
+}
+[data-candidate-theme="glacier"] {
+  --candidate-bg: #f6fcfc; --candidate-fg: #20383b; --candidate-border: #c8e4e2;
+  --candidate-accent: #22737a; --candidate-selection: #ddf4f2;
+  --candidate-muted: #4f6869; --candidate-badge: #e6f5f4;
+  --candidate-badge-text: #2a7176; --candidate-selected-badge: #d6eeea; --candidate-disabled-badge: #eef3f3;
+  --theme-band-1: #56bcc2; --theme-band-2: #2c666b; --theme-band-3: #7d9b9d; --theme-ink: #22737a;
+}
+[data-candidate-theme="coral"] {
+  --candidate-bg: #fdf8f6; --candidate-fg: #3b2a27; --candidate-border: #efd8d1;
+  --candidate-accent: #9d4636; --candidate-selection: #fbe4df;
+  --candidate-muted: #6f5f5b; --candidate-badge: #fbeae6;
+  --candidate-badge-text: #a04f42; --candidate-selected-badge: #f9dcd4; --candidate-disabled-badge: #f2edeb;
+  --theme-band-1: #e88f82; --theme-band-2: #b05a4d; --theme-band-3: #a48b86; --theme-ink: #9d4636;
 }
 [data-candidate-theme="dark"] {
   --candidate-bg: #20262c; --candidate-fg: #edf3f0; --candidate-border: #53655e;
   --candidate-accent: #92e4b5; --candidate-selection: #304e40;
   --candidate-muted: #a7b9af; --candidate-badge: #34423b;
   --candidate-badge-text: #bdd7c9; --candidate-selected-badge: #3c624f; --candidate-disabled-badge: #2d3731;
+  --theme-band-1: #92e4b5; --theme-band-2: #304e40; --theme-band-3: #1a2025; --theme-ink: #2f7c55;
+}
+[data-candidate-theme="ocean"] {
+  --candidate-bg: #202e39; --candidate-fg: #eaf5f8; --candidate-border: #4b6675;
+  --candidate-accent: #8fd9e6; --candidate-selection: #31566a;
+  --candidate-muted: #a6bcc6; --candidate-badge: #2b3e4a;
+  --candidate-badge-text: #c0dae4; --candidate-selected-badge: #345a6e; --candidate-disabled-badge: #2a3740;
+  --theme-band-1: #7fc6dd; --theme-band-2: #31566a; --theme-band-3: #1b2833; --theme-ink: #2a7683;
+}
+[data-candidate-theme="plum"] {
+  --candidate-bg: #292633; --candidate-fg: #f0eaf5; --candidate-border: #574c66;
+  --candidate-accent: #cfa9ea; --candidate-selection: #514361;
+  --candidate-muted: #b3a8bd; --candidate-badge: #362f42;
+  --candidate-badge-text: #d8c8e6; --candidate-selected-badge: #4a3d58; --candidate-disabled-badge: #322c3c;
+  --theme-band-1: #c9a8e6; --theme-band-2: #514361; --theme-band-3: #292633; --theme-ink: #71518f;
 }
 
 @media (prefers-reduced-motion: reduce) {

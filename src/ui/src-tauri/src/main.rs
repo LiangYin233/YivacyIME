@@ -10,6 +10,7 @@ mod host_data;
 mod host_file;
 #[path = "../../../shared/log_timestamp.rs"]
 mod log_timestamp;
+mod ui_preferences;
 
 use candidate_geometry::{
     apply_candidate_window_geometry, candidate_display, candidate_physical_size,
@@ -28,6 +29,7 @@ use std::path::Path;
 #[cfg(windows)]
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use ui_preferences::CandidateUiConfig;
 
 #[cfg(windows)]
 fn configure_settings_backdrop(window: &WebviewWindow) {
@@ -128,10 +130,9 @@ fn ui_debug(message: &str) {
     }
 }
 use yivacy_data::{
-    default_runtime_config, CandidatePreference, DataError, DataRoot, MAX_DICTIONARY_IDS,
-    RUNTIME_CONFIG_VERSION,
+    default_runtime_config, CandidatePreference, DataError, DataRoot,
+    RuntimeConfig as StoredRuntimeConfig, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION,
 };
-use yivacy_data::{CandidateUiConfig, RuntimeConfig as StoredRuntimeConfig};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
     HelloRequest, RuntimeConfig, UserDataExportRequest, UserDictionaryClearRequest,
@@ -278,6 +279,26 @@ impl SettingsStateStore {
         Ok(current.clone())
     }
 
+    /// Persists a UI-owned preference without touching `config.json` or the
+    /// engine generation: appearance reaches the candidate window directly.
+    fn update_ui_preferences(
+        &self,
+        root: &DataRoot,
+        candidate_ui: CandidateUiConfig,
+    ) -> Result<SettingsState, UiError> {
+        let _operation = ENGINE_LIFECYCLE_LOCK
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        let mut preferences = ui_preferences::load(root);
+        preferences.candidate_ui = candidate_ui.clone();
+        ui_preferences::write(root, &preferences)
+            .map_err(|_| UiError::new("ui_preferences_write_failed"))?;
+        let current = state.get_or_insert_with(default_settings);
+        current.candidate_ui = candidate_ui;
+        Ok(current.clone())
+    }
+
     fn reset_key_mappings(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
         let defaults =
             default_runtime_config().map_err(|_| UiError::new("runtime_config_read_failed"))?;
@@ -322,7 +343,7 @@ fn default_settings() -> SettingsState {
     let key_mapping_json =
         serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
-        candidate_ui: config.candidate_ui,
+        candidate_ui: ui_preferences::load(&root).candidate_ui,
         learning_enabled: config.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: config.max_correction_edits,
@@ -779,7 +800,6 @@ fn restart_engine(
         user_context_weight_percent: request.user_context_weight_percent,
         boundary_penalty_units: request.boundary_penalty_units,
         log_level: request.log_level.clone(),
-        candidate_ui: existing.candidate_ui.clone(),
         key_mappings: existing.key_mappings.clone(),
     };
     root.write_runtime_config(&stored)
@@ -947,7 +967,6 @@ fn persist_runtime_settings_at(root: &DataRoot, state: &SettingsState) -> Result
         user_context_weight_percent: state.user_context_weight_percent,
         boundary_penalty_units: state.boundary_penalty_units,
         log_level: state.log_level.clone(),
-        candidate_ui: state.candidate_ui.clone(),
         key_mappings: existing.key_mappings,
     };
     root.write_runtime_config(&stored)
@@ -977,10 +996,7 @@ fn settings_set_candidate_ui(
     if !config.is_valid() {
         return Err(UiError::new("invalid_candidate_ui"));
     }
-    let next = settings.update_runtime(&default_data_root(), |state| {
-        state.candidate_ui = config;
-        Ok(())
-    })?;
+    let next = settings.update_ui_preferences(&default_data_root(), config)?;
     app.emit("candidate-ui-changed", &next.candidate_ui)
         .map_err(|_| UiError::new("candidate_ui_notify_failed"))?;
     Ok(next)
@@ -2094,4 +2110,5 @@ mod tests {
     yivacy_tests!(dictionary_management);
     yivacy_tests!(octagram_management);
     yivacy_tests!(system_settings);
+    yivacy_tests!(ui_preferences);
 }

@@ -124,6 +124,6 @@ Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持�
 
 ### 候选框外观配置
 
-`candidate_get_ui_config` 返回当前 `candidate_ui`；`settings_set_candidate_ui` 保存配色及动画时长，返回完整 SettingsState 并广播 `candidate-ui-changed`。候选窗口先订阅再读取配置，保存后立即应用。`config.json` 保持版本 1，缺少 `candidate_ui` 或其子字段时使用默认值。配色可选 green / blue / dark，入场和退场为 0–2000 ms，高亮过渡为 0–1000 ms。原生窗口在配置的退场时长后留出 60 ms 再隐藏，期间新候选会取消旧隐藏任务。
+配色与动画由 UI 进程独占，存放在数据目录的 `ui.json`（`schema_version` + `candidate_ui`），不写入 `config.json`，引擎既不读取也不校验它，因此新配色不会影响引擎配置的合法性。`candidate_get_ui_config` 返回当前 `candidate_ui`；`settings_set_candidate_ui` 保存配色及动画时长后返回完整 SettingsState 并广播 `candidate-ui-changed`，不推进引擎 generation。候选窗口先订阅再读取配置，保存后立即应用。配色可选 green / blue / sage / indigo / autumn / lilac / apricot / glacier / coral / dark / ocean / plum，入场和退场为 0–2000 ms，高亮过渡为 0–1000 ms。原生窗口在配置的退场时长后留出 60 ms 再隐藏，期间新候选会取消旧隐藏任务。
 
 `candidate-hide-request` 的 payload 是本次隐藏的 generation。WebView 在退场动画完成时调用 `candidate_finish_exit(generation)`；Rust 仅在 generation 仍匹配时隐藏窗口，新候选显示会使旧 generation 失效。系统减少动态效果因此可提前结束隐藏；原生退场定时器继续作为回退。

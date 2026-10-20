@@ -1,3 +1,5 @@
+import type { CandidateThemeId } from "./themes";
+
 export type ScreenRect = { left: number; top: number; right: number; bottom: number };
 
 export type CandidateKind = "sentence" | "word" | "character";
@@ -98,7 +100,7 @@ export type EngineRuntimeStatus = {
 };
 
 export type CandidateUiConfig = {
-  theme: "green" | "blue" | "dark";
+  theme: CandidateThemeId;
   enter_ms: number;
   exit_ms: number;
   highlight_ms: number;

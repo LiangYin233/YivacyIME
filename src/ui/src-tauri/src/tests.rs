@@ -876,7 +876,6 @@ macro_rules! yivacy_tests {
             temporary
                 .root
                 .write_runtime_config(&StoredRuntimeConfig {
-                    candidate_ui: CandidateUiConfig::default(),
                     protocol_version: RUNTIME_CONFIG_VERSION,
                     generation: 1,
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
@@ -1279,24 +1278,65 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_appearance_persists_and_survives_other_settings_updates() {
+        fn candidate_appearance_lives_in_ui_json_and_outlives_engine_settings() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();
             let appearance = CandidateUiConfig {
-                theme: "dark".into(), enter_ms: 0, exit_ms: 1200, highlight_ms: 250,
+                theme: "ocean".into(), enter_ms: 0, exit_ms: 1200, highlight_ms: 250,
             };
-            settings.update_runtime(&temporary.root, |state| {
-                state.candidate_ui = appearance.clone();
-                Ok(())
-            }).unwrap();
-            settings.update_runtime(&temporary.root, |state| {
-                state.learning_enabled = false;
-                Ok(())
-            }).unwrap();
+            settings
+                .update_ui_preferences(&temporary.root, appearance.clone())
+                .unwrap();
+            let ui_file = std::fs::read(temporary.root.ui_preferences_path()).unwrap();
+
+            // An engine-owned change rewrites config.json only.
+            settings
+                .update_runtime(&temporary.root, |state| {
+                    state.learning_enabled = false;
+                    Ok(())
+                })
+                .unwrap();
+
             let saved = temporary.root.read_runtime_config().unwrap().unwrap();
-            assert_eq!(saved.protocol_version, 1);
-            assert_eq!(saved.candidate_ui, appearance);
+            assert!(!saved.learning_enabled);
+            assert_eq!(
+                std::fs::read(temporary.root.ui_preferences_path()).unwrap(),
+                ui_file,
+                "engine settings must not rewrite the UI-owned file"
+            );
+            assert_eq!(
+                ui_preferences::load(&temporary.root).candidate_ui,
+                appearance
+            );
             assert_eq!(settings.get().unwrap().candidate_ui, appearance);
+        }
+
+        #[test]
+        fn ui_preferences_round_trip_and_reject_invalid_values() {
+            let temporary = TemporaryDataRoot::new();
+            let root = &temporary.root;
+            assert!(ui_preferences::read(root).unwrap().is_none());
+
+            let prefs = |candidate_ui| UiPreferences { candidate_ui, ..UiPreferences::default() };
+            let theme = |theme: &str| CandidateUiConfig { theme: theme.into(), ..CandidateUiConfig::default() };
+            assert!(ui_preferences::write(root, &prefs(theme("neon"))).is_err());
+            assert!(ui_preferences::write(root, &prefs(CandidateUiConfig { exit_ms: 4000, ..CandidateUiConfig::default() })).is_err());
+
+            let valid = prefs(CandidateUiConfig { theme: "plum".into(), enter_ms: 90, exit_ms: 400, highlight_ms: 90 });
+            ui_preferences::write(root, &valid).unwrap();
+            assert_eq!(ui_preferences::read(root).unwrap(), Some(valid));
+
+            // Unknown keys in ui.json are rejected like any other config file.
+            let mut raw = serde_json::to_value(UiPreferences::default()).unwrap();
+            raw.as_object_mut()
+                .unwrap()
+                .insert("window_position".to_owned(), serde_json::json!([0, 0]));
+            std::fs::write(
+                root.ui_preferences_path(),
+                serde_json::to_vec_pretty(&raw).unwrap(),
+            )
+            .unwrap();
+            assert!(ui_preferences::read(root).is_err());
         }
 
         #[test]
@@ -1354,6 +1394,31 @@ macro_rules! yivacy_tests {
                 serde_json::to_value(before).unwrap(),
             );
             assert!(temporary.root.desired_config_path().is_dir());
+        }
+
+    };
+
+    (ui_preferences) => {
+        use ui_preferences::UiPreferences;
+
+        #[test]
+        fn every_declared_candidate_theme_id_is_accepted() {
+            // Tripwire for the three lists that move together: this constant,
+            // `src/ui/src/themes.ts`, and `src/ui/src/styles/_candidate.scss`.
+            assert_eq!(ui_preferences::CANDIDATE_THEME_IDS.len(), 12);
+            let unique: std::collections::HashSet<&str> =
+                ui_preferences::CANDIDATE_THEME_IDS.iter().copied().collect();
+            assert_eq!(unique.len(), ui_preferences::CANDIDATE_THEME_IDS.len());
+
+            for id in ui_preferences::CANDIDATE_THEME_IDS {
+                let config = CandidateUiConfig {
+                    theme: (*id).into(),
+                    ..CandidateUiConfig::default()
+                };
+                assert!(config.is_valid(), "declared theme {id} must validate");
+            }
+            let unknown = CandidateUiConfig { theme: "neon".into(), ..CandidateUiConfig::default() };
+            assert!(!unknown.is_valid());
         }
 
     };

@@ -1820,10 +1820,13 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let path = temp_root("apply");
     let root = DataRoot::from_path(&path).unwrap();
     write_correction_pack(&root.dictionary_pack("custom").unwrap());
-    let mut initial = yivacy_engine::RuntimeConfig::default();
-    initial.candidate_ui.theme = "dark".into();
-    initial.candidate_ui.exit_ms = 1200;
-    root.write_runtime_config(&initial).unwrap();
+    // Seed an engine config so Apply rewrites an existing file, and put a
+    // UI-owned file beside it: applying must leave that one byte for byte
+    // untouched.
+    root.write_runtime_config(&yivacy_engine::RuntimeConfig::default())
+        .unwrap();
+    let ui_preferences = br#"{"schema_version":1,"candidate_ui":{"theme":"ocean","enter_ms":120,"exit_ms":400,"highlight_ms":90}}"#;
+    std::fs::write(root.ui_preferences_path(), ui_preferences).unwrap();
     let mut backend = Backend::open(BackendOptions {
         learning_enabled: false,
         ..BackendOptions::new(path)
@@ -1852,7 +1855,6 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
         error_code::HELLO_REQUIRED
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(stored.candidate_ui, initial.candidate_ui);
     assert_eq!(stored.generation, 1);
     assert!(!stored.learning_enabled);
     assert_eq!(stored.max_correction_edits, 2);
@@ -1879,7 +1881,10 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
     assert_eq!(stored.generation, 2);
-    assert_eq!(stored.candidate_ui, initial.candidate_ui);
+    assert_eq!(
+        std::fs::read(root.ui_preferences_path()).unwrap(),
+        ui_preferences
+    );
 }
 
 #[test]

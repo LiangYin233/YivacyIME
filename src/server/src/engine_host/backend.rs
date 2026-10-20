@@ -304,13 +304,7 @@ impl Backend {
             Err(BackendError::Octagram(code)) => return failure(code),
             Err(_) => return failure(error_code::INTERNAL),
         };
-        let candidate_ui = match self.root.read_runtime_config() {
-            Ok(Some(existing)) => existing.candidate_ui,
-            Ok(None) => StoredConfig::default().candidate_ui,
-            Err(_) => return failure(error_code::INTERNAL),
-        };
         let stored = StoredConfig {
-            candidate_ui,
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation,
             dictionary_ids: options.dictionary_ids.clone(),

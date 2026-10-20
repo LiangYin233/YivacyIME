@@ -29,7 +29,7 @@ use std::path::Path;
 #[cfg(windows)]
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
-use ui_preferences::CandidateUiConfig;
+use ui_preferences::{CandidateUiConfig, UiPreferences};
 
 #[cfg(windows)]
 fn configure_settings_backdrop(window: &WebviewWindow) {
@@ -257,6 +257,12 @@ impl SettingsStateStore {
         Ok(current.clone())
     }
 
+    fn replace(&self, next: SettingsState) -> Result<SettingsState, UiError> {
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        *state = Some(next.clone());
+        Ok(next)
+    }
+
     fn update_runtime(
         &self,
         root: &DataRoot,
@@ -334,19 +340,29 @@ fn default_settings() -> SettingsState {
     let config = read_or_create_runtime_config(&root)
         .ok()
         .unwrap_or_default();
-    let dictionaries = discover_imported_dictionaries(&root, &config.dictionary_ids);
-    let octagram_models = discover_octagram_models(&root, config.octagram_model_id.as_deref());
+    settings_from_runtime_config(&root, &config)
+}
+
+fn settings_for_root(root: &DataRoot) -> SettingsState {
+    let _ = root.ensure_layout();
+    let config = read_or_create_runtime_config(root).ok().unwrap_or_default();
+    settings_from_runtime_config(root, &config)
+}
+
+fn settings_from_runtime_config(root: &DataRoot, config: &StoredRuntimeConfig) -> SettingsState {
+    let dictionaries = discover_imported_dictionaries(root, &config.dictionary_ids);
+    let octagram_models = discover_octagram_models(root, config.octagram_model_id.as_deref());
     let key_mapping_json =
         serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
-        candidate_ui: ui_preferences::load(&root).candidate_ui,
+        candidate_ui: ui_preferences::load(root).candidate_ui,
         learning_enabled: config.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: config.max_correction_edits,
         user_context_weight_percent: config.user_context_weight_percent,
         boundary_penalty_units: config.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
-        log_level: config.log_level,
+        log_level: config.log_level.clone(),
         dictionaries,
         octagram_models,
         user_dictionary_counts: None,
@@ -823,6 +839,52 @@ fn restart_engine(
 }
 
 static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+
+fn reset_application_data_root(
+    root: &DataRoot,
+    settings: &SettingsStateStore,
+) -> Result<CandidateUiConfig, UiError> {
+    if root.clear_contents().is_err() {
+        let _ = settings.replace(settings_for_root(root));
+        return Err(UiError::new("data_reset_clear_failed"));
+    }
+
+    let defaults =
+        default_runtime_config().map_err(|_| UiError::new("runtime_config_reset_failed"))?;
+    root.ensure_layout()
+        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    root.write_runtime_config(&defaults)
+        .map_err(|_| UiError::new("runtime_config_reset_failed"))?;
+    let preferences = UiPreferences::default();
+    ui_preferences::write(root, &preferences)
+        .map_err(|_| UiError::new("ui_preferences_reset_failed"))?;
+
+    let fresh = settings_from_runtime_config(root, &defaults);
+    settings.replace(fresh)?;
+    Ok(preferences.candidate_ui)
+}
+
+fn reset_application_data(app: &AppHandle, settings: &SettingsStateStore) -> Result<(), UiError> {
+    let _operation = ENGINE_LIFECYCLE_LOCK
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    let server_path = engine_server_path()?;
+    stop_engine_for_lifecycle()?;
+
+    let root = default_data_root();
+    let candidate_ui = match reset_application_data_root(&root, settings) {
+        Ok(candidate_ui) => candidate_ui,
+        Err(error) => {
+            let _ = settings.replace(settings_for_root(&root));
+            return Err(error);
+        }
+    };
+    if let Err(error) = app.emit("candidate-ui-changed", &candidate_ui) {
+        ui_debug(&format!("candidate UI reset event failed: {error}"));
+    }
+    start_engine_for_lifecycle(&server_path, &root)?;
+    Ok(())
+}
 
 #[derive(Clone, Default)]
 struct CandidateState {
@@ -1569,7 +1631,7 @@ async fn settings_delete_user_entry(
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn settings_reset_user_data(scope: UserDictionaryClearScope) -> Result<(), UiError> {
+async fn settings_clear_user_dictionary(scope: UserDictionaryClearScope) -> Result<(), UiError> {
     tauri::async_runtime::spawn_blocking(move || {
         exchange_user_dictionary_request(
             &EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
@@ -1578,6 +1640,17 @@ async fn settings_reset_user_data(scope: UserDictionaryClearScope) -> Result<(),
     })
     .await
     .map_err(|_| UiError::new("user_dictionary_clear_task_failed"))?
+}
+
+#[tauri::command]
+async fn settings_reset_application_data(
+    app: AppHandle,
+    settings: State<'_, SettingsStateStore>,
+) -> Result<(), UiError> {
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || reset_application_data(&app, &settings))
+        .await
+        .map_err(|_| UiError::new("application_data_reset_task_failed"))?
 }
 
 #[tauri::command]
@@ -2006,7 +2079,8 @@ fn main() {
             settings_remove_octagram_model,
             settings_get_user_dictionary_page,
             settings_delete_user_entry,
-            settings_reset_user_data,
+            settings_clear_user_dictionary,
+            settings_reset_application_data,
             settings_export_user_data,
             open_settings
         ])

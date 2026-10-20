@@ -101,7 +101,8 @@ export type SettingsContextValue = {
   ) => Promise<void>;
   getUserDictionaryPage: (layer: UserDictionaryLayer, offset: number) => Promise<UserDictionaryPage | null>;
   deleteUserDictionaryEntry: (layer: UserDictionaryLayer, code: string, text: string) => Promise<boolean>;
-  clearUserData: () => Promise<void>;
+  clearUserDictionary: () => Promise<void>;
+  resetApplicationData: () => Promise<void>;
   exportUserData: () => Promise<void>;
   toast: { message: string; tone: ToastTone } | null;
   showToast: (message: string, tone?: ToastTone) => void;
@@ -231,10 +232,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     return true;
   }, [refresh, showToast]);
 
-  const clearUserData = useCallback(async () => {
+  const clearUserDictionary = useCallback(async () => {
     if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
     const cleared = await invokeSettings<void>(
-      "settings_reset_user_data",
+      "settings_clear_user_dictionary",
       { scope: "all" },
       (message) => showToast(message, "error"),
     );
@@ -242,6 +243,31 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     await refresh();
     showToast("用户词典已清空");
   }, [refresh, showToast]);
+
+  const resetApplicationData = useCallback(async () => {
+    if (!hasTauri) {
+      showToast("请在桌面应用中重置应用数据", "error");
+      return;
+    }
+    const dataDirectory = settings.data_dir || "本机数据目录";
+    const confirmed = window.confirm(
+      `将清空此数据目录中的全部内容：\n${dataDirectory}\n\n包括导入词库、搭配模型、输入与外观设置、用户词条、日志和临时文件。操作无法撤销。完成后将恢复默认设置并重启引擎。\n\n是否继续？`,
+    );
+    if (!confirmed) return;
+
+    let reset = false;
+    try {
+      reset = (await invokeSettings<void>(
+        "settings_reset_application_data",
+        undefined,
+        (message) => showToast(message, "error"),
+      )) !== null;
+    } finally {
+      await refresh();
+      await refreshEngineStatus();
+    }
+    if (reset) showToast("应用数据已重置，默认设置已恢复");
+  }, [settings.data_dir, refresh, refreshEngineStatus, showToast]);
 
   const exportUserData = useCallback(async () => {
     try {
@@ -264,8 +290,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [showToast]);
 
   const value = useMemo<SettingsContextValue>(
-    () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserData, exportUserData, toast, showToast }),
-    [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserData, exportUserData, toast, showToast],
+    () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast }),
+    [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

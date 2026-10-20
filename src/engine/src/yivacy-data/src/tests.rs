@@ -50,6 +50,32 @@ fn layout_and_config_are_idempotent() {
 }
 
 #[test]
+fn clear_contents_removes_nested_data_and_keeps_the_root() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-data-clear-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let outside = path.with_extension("outside");
+    let root = DataRoot::from_path(&path).unwrap();
+    std::fs::create_dir_all(root.logs_dir().join("nested")).unwrap();
+    std::fs::write(root.desired_config_path(), b"config").unwrap();
+    std::fs::write(root.logs_dir().join("nested").join("ui.log"), b"log").unwrap();
+    std::fs::write(&outside, b"keep").unwrap();
+
+    root.clear_contents().unwrap();
+
+    assert!(root.path().is_dir());
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+    let _ = std::fs::remove_dir_all(path);
+    let _ = std::fs::remove_file(outside);
+}
+
+#[test]
 fn first_runtime_config_creation_writes_struct_defaults_once() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-first-config-test-{}-{}",

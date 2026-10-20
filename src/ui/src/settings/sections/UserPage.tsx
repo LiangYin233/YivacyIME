@@ -7,7 +7,7 @@ import { USER_DICTIONARY_PAGE_SIZE, useSettings } from "../store";
 import type { UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
 
 export function UserPage() {
-  const { settings, clearUserData, exportUserData, refresh } = useSettings();
+  const { settings, clearUserDictionary, exportUserData, refresh } = useSettings();
   const counts = settings.user_dictionary_counts;
 
   useEffect(() => { void refresh(); }, [refresh]);
@@ -18,7 +18,7 @@ export function UserPage() {
         <div className="section-copy"><h2>用户词典</h2><p>永久层保存分段合并后的最终稿；调频层记录提交频次并参与上下文排序。</p></div>
         <div className="button-row user-dictionary-actions">
           <button className="primary-button" id="user-export" disabled={!counts} onClick={() => void exportUserData()}>导出所有</button>
-          <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserData()}>清空所有</button>
+          <button className="text-danger" id="user-clear" disabled={!counts} onClick={() => void clearUserDictionary()}>清空所有</button>
         </div>
       </section>
 

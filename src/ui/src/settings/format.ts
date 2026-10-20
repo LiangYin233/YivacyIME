@@ -9,9 +9,7 @@ const TITLES: Record<SettingsSection, string> = {
   system: "系统设置",
 };
 
-const DESCRIPTIONS: Partial<Record<SettingsSection, string>> = {
-  system: "管理隐私选项与本机数据。",
-};
+const DESCRIPTIONS: Partial<Record<SettingsSection, string>> = {};
 
 export function sectionTitle(section: SettingsSection): string {
   return TITLES[section];

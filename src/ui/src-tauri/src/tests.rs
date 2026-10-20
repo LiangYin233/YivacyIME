@@ -1188,6 +1188,76 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn application_data_reset_clears_imports_and_restores_defaults() {
+            let temporary = TemporaryDataRoot::new();
+            let dictionary_dir = temporary.root.dictionaries_dir().join("import-old");
+            let model_dir = temporary.root.octagram_models_dir().join("import-old");
+            std::fs::create_dir_all(&dictionary_dir).unwrap();
+            std::fs::create_dir_all(&model_dir).unwrap();
+            std::fs::create_dir_all(temporary.root.logs_dir().join("nested")).unwrap();
+            std::fs::create_dir_all(temporary.root.tmp_dir()).unwrap();
+            std::fs::write(dictionary_dir.join("pack.yvp"), b"old dictionary").unwrap();
+            std::fs::write(model_dir.join("model.gram"), b"old model").unwrap();
+            std::fs::write(temporary.root.logs_dir().join("nested").join("server.log"), b"old log").unwrap();
+            std::fs::write(temporary.root.tmp_dir().join("work.tmp"), b"temporary").unwrap();
+            std::fs::write(temporary.root.user_db(), b"old database").unwrap();
+            let mut config = StoredRuntimeConfig::default();
+            config.learning_enabled = false;
+            config.log_level = "debug".to_owned();
+            config.dictionary_ids = vec!["import-old".to_owned()];
+            config.octagram_model_id = Some("import-old".to_owned());
+            temporary.root.write_runtime_config(&config).unwrap();
+            ui_preferences::write(
+                &temporary.root,
+                &UiPreferences {
+                    candidate_ui: CandidateUiConfig { theme: "ocean".into(), ..CandidateUiConfig::default() },
+                    ..UiPreferences::default()
+                },
+            )
+            .unwrap();
+
+            let settings = dictionary_settings();
+            settings
+                .update(|state| {
+                    state.learning_enabled = false;
+                    state.data_dir = temporary.path.to_string_lossy().into_owned();
+                    state.log_level = "debug".to_owned();
+                    state.candidate_ui.theme = "ocean".to_owned();
+                    state.dictionaries.push(DictionaryItem {
+                        id: "import-old".to_owned(),
+                        name: "old".to_owned(),
+                        entries: 1,
+                        hash: "sha256: old".to_owned(),
+                        license: "test".to_owned(),
+                        enabled: true,
+                        source: "test".to_owned(),
+                    });
+                })
+                .unwrap();
+
+            let candidate_ui = reset_application_data_root(&temporary.root, &settings)
+                .expect("the data directory should reset");
+            let defaults = default_runtime_config().unwrap();
+            let refreshed = settings.get().unwrap();
+
+            assert_eq!(candidate_ui, CandidateUiConfig::default());
+            assert_eq!(temporary.root.read_runtime_config().unwrap(), Some(defaults.clone()));
+            assert_eq!(ui_preferences::load(&temporary.root), UiPreferences::default());
+            assert_eq!(refreshed.candidate_ui, CandidateUiConfig::default());
+            assert!(refreshed.learning_enabled);
+            assert_eq!(refreshed.log_level, defaults.log_level);
+            assert_eq!(refreshed.data_dir, temporary.path.to_string_lossy());
+            assert!(refreshed.dictionaries.is_empty());
+            assert!(refreshed.octagram_models.is_empty());
+            assert!(refreshed.user_dictionary_counts.is_none());
+            assert!(!temporary.root.user_db().exists());
+            assert!(!dictionary_dir.exists());
+            assert!(!model_dir.exists());
+            assert!(temporary.root.logs_dir().is_dir());
+            assert!(temporary.root.tmp_dir().is_dir());
+        }
+
+        #[test]
         fn ordinary_settings_apply_preserves_expert_key_mappings() {
             let temporary = TemporaryDataRoot::new();
             let mut stored = StoredRuntimeConfig::default();

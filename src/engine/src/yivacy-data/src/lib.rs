@@ -439,6 +439,21 @@ impl DataRoot {
         Ok(())
     }
 
+    /// Removes every entry below this data root while keeping the root itself.
+    pub fn clear_contents(&self) -> Result<(), DataError> {
+        std::fs::create_dir_all(&self.path).map_err(|_| DataError::Io)?;
+        for entry in std::fs::read_dir(&self.path).map_err(|_| DataError::Io)? {
+            let entry = entry.map_err(|_| DataError::Io)?;
+            let path = entry.path();
+            if entry.file_type().map_err(|_| DataError::Io)?.is_dir() {
+                std::fs::remove_dir_all(path).map_err(|_| DataError::Io)?;
+            } else {
+                std::fs::remove_file(path).map_err(|_| DataError::Io)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn dictionaries_dir(&self) -> PathBuf {
         self.path.join("dictionaries")
     }

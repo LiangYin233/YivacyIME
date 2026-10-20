@@ -49,8 +49,17 @@ fn candidate_item(candidate: &Candidate, index: usize) -> yivacy_ipc::CandidateI
             EngineCandidateKind::Character => yivacy_ipc::CandidateKind::Character,
         },
         text: candidate.text.clone(),
-        annotation: candidate.annotation.clone(),
+        annotation: display_annotation(candidate.annotation.as_deref()),
     }
+}
+
+/// Hides the engine-internal abbreviation label from the candidate window.
+fn display_annotation(annotation: Option<&str>) -> Option<String> {
+    let labels: Vec<&str> = annotation?
+        .split(" · ")
+        .filter(|label| *label != "abbrev")
+        .collect();
+    (!labels.is_empty()).then(|| labels.join(" · "))
 }
 
 /// Maps one wire action onto the internal action model.

@@ -21,6 +21,7 @@ import {
   candidatePresentation,
   CANDIDATE_FRAME_PADDING_X,
   computePageStarts,
+  initialCandidateNavigation,
   DEFAULT_WINDOW_MAX_WIDTH,
   measureRowWidths,
   pageRange,
@@ -36,6 +37,7 @@ import type { CandidateUiConfig, CandidateIntent, CandidateSnapshot, CandidateWi
 // `visible` permits presentation. The native window opens only after this
 // surface has measured a nonempty page and synchronized its content size.
 const INITIAL_SNAPSHOT: CandidateSnapshot = {
+  selected_id: null,
   visible: false,
   selectable: false,
   anchor: { left: 0, top: 0, right: 0, bottom: 0 },
@@ -219,7 +221,7 @@ export function CandidateApp() {
       candidateListBudget(windowLimits.maxWindowWidth),
     );
     setPageLayout({ snapshot, limits: windowLimits, starts });
-    setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
+    setNavigation(initialCandidateNavigation(snapshot, starts));
   }, [snapshot, windowLimits, limitsReady]);
 
   // Resize from the current page so both dimensions track changed content.
@@ -283,6 +285,7 @@ export function CandidateApp() {
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
     sendViewport({
+      page_starts: pageStarts.slice(0, -1),
       navigation_id: navigationId,
       page_index: pageIndex,
       page_count: pageCount,

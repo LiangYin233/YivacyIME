@@ -4,6 +4,7 @@ macro_rules! yivacy_tests {
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
+                selected_id: None,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect {
@@ -90,8 +91,28 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn candidate_fields_are_required_even_when_the_selection_is_null() {
+            let mut value = serde_json::to_value(snapshot()).unwrap();
+            assert!(value["selected_id"].is_null());
+            value.as_object_mut().unwrap().remove("selected_id");
+            assert!(decode_candidate_snapshot(&serde_json::to_vec(&value).unwrap()).is_err());
+
+            let mut value = serde_json::json!({
+                "type": "viewport", "viewport": {
+                    "page_starts": [0], "navigation_id": 0,
+                    "page_index": 0, "page_count": 1,
+                    "visible_ids": [42], "selected_id": null
+                }
+            });
+            assert!(decode_candidate_message(&serde_json::to_vec(&value).unwrap()).is_ok());
+            value["viewport"].as_object_mut().unwrap().remove("page_starts");
+            assert!(decode_candidate_message(&serde_json::to_vec(&value).unwrap()).is_err());
+        }
+
+        #[test]
         fn viewport_requires_a_numbered_page_and_a_visible_selection() {
             let good = CandidateViewport {
+                page_starts: vec![0],
                 navigation_id: 0,
                 page_index: 0,
                 page_count: 1,
@@ -99,6 +120,15 @@ macro_rules! yivacy_tests {
                 selected_id: Some(5),
             };
             assert_eq!(good.validate(), Ok(()));
+
+            let mut bad_pages = good.clone();
+            bad_pages.page_starts.clear();
+            assert_eq!(bad_pages.validate(), Err(ProtocolErrorCode::InvalidCandidateViewport));
+            bad_pages.page_starts = vec![1];
+            assert_eq!(bad_pages.validate(), Err(ProtocolErrorCode::InvalidCandidateViewport));
+            bad_pages.page_starts = vec![0, 0];
+            bad_pages.page_count = 2;
+            assert_eq!(bad_pages.validate(), Err(ProtocolErrorCode::InvalidCandidateViewport));
 
             let mut empty_page = good.clone();
             empty_page.visible_ids.clear();
@@ -138,6 +168,7 @@ macro_rules! yivacy_tests {
                 },
                 CandidateMessage::Viewport {
                     viewport: CandidateViewport {
+                        page_starts: vec![0],
                         navigation_id: 0,
                         page_index: 0,
                         page_count: 1,

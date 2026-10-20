@@ -4,9 +4,9 @@
 //! The window owns pagination and the highlight. The bridge publishes the full
 //! ordered candidate list plus the live composition and anchor; the window
 //! measures each row, decides the page breaks, and reports back the viewport it
-//! shows (`page_index`, `visible_ids`, `selected_id`). The bridge only relays
-//! navigation intents to the window and resolves commits against the reported
-//! viewport, so the host key path never blocks on the window.
+//! shows (`page_index`, `page_starts`, `visible_ids`, `selected_id`). When the
+//! TSF host draws the list, the bridge supplies its viewport locally instead.
+//! The host key path never blocks on the custom window.
 //!
 //! Transport: one long-lived loopback connection carrying length-prefixed JSON
 //! frames. The single-instance window listens; each bridge text service connects.
@@ -58,8 +58,11 @@ pub struct CandidateItem {
 ///
 /// `candidates` is the full ordered result set, not a page: the window decides
 /// how many of them share a row and which one is highlighted.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
+    /// Initial highlight requested by the TSF UIElement host.
+    #[serde(deserialize_with = "Option::<u32>::deserialize")]
+    pub selected_id: Option<u32>,
     /// Permits the window to show a nonempty, measured candidate page.
     ///
     /// Content updates set this from composition state, so a composing session
@@ -98,6 +101,8 @@ pub struct CandidateIntent {
 /// The viewport the window currently shows, reported back for key resolution.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateViewport {
+    /// Start index of each measured page (the final end index is omitted).
+    pub page_starts: Vec<u32>,
     /// Last navigation applied to this candidate state, or zero for its initial page.
     pub navigation_id: u32,
     pub page_index: u16,
@@ -152,6 +157,9 @@ impl CandidateNav {
 impl CandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         if self.visible_ids.len() > MAX_CANDIDATES
+            || self.page_starts.len() != usize::from(self.page_count)
+            || self.page_starts.first().is_some_and(|start| *start != 0)
+            || self.page_starts.windows(2).any(|pair| pair[0] >= pair[1])
             || (self.page_count == 0) != self.visible_ids.is_empty()
             || (self.page_count != 0 && self.page_index >= self.page_count)
             || self

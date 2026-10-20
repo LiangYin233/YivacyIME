@@ -1,4 +1,223 @@
 macro_rules! yivacy_tests {
+    (candidate_ui) => {
+        use super::*;
+        use yivacy_ipc::{CandidateItem, CandidateKind};
+        use windows::Win32::UI::TextServices::{IEnumTfUIElements, ITfUIElement, ITfUIElementMgr_Impl, ITfCandidateListUIElement};
+
+        fn state() -> Rc<SharedState> {
+            Rc::new_cyclic(|self_weak| SharedState {
+                candidate_ui: CandidateUi::default(),
+                self_weak: self_weak.clone(), client_id: "uielement-test".into(),
+                engine: RefCell::new(None), generation: Cell::new(0),
+                active_context: RefCell::new(None),
+                refresh_completions: Arc::new(Mutex::new(VecDeque::new())),
+                next_refresh_id: Cell::new(0), candidate_visibility: Cell::default(),
+                debounce_waker: Cell::new(None), thread_manager: RefCell::new(None),
+                thread_manager_event_cookie: Cell::new(None), thread_id: Cell::new(0),
+                transport: RefCell::new(None), mode: Rc::new(LanguageBarState::default()),
+                observed_mode_generation: Cell::new(0), language_bar: RefCell::new(None),
+                busy: Cell::new(false),
+            })
+        }
+
+        #[implement(ITfUIElementMgr)]
+        struct Host {
+            draw: bool,
+            element: RefCell<Option<ITfUIElement>>,
+            events: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl ITfUIElementMgr_Impl for Host_Impl {
+            fn BeginUIElement(&self, element: Ref<ITfUIElement>, show: *mut windows::core::BOOL, id: *mut u32) -> windows::core::Result<()> {
+                let element = element.ok()?.clone();
+                let list: ITfCandidateListUIElement = element.cast()?;
+                assert_eq!(unsafe { list.GetCount()? }, 16);
+                self.element.replace(Some(element));
+                self.events.borrow_mut().push("begin");
+                unsafe { *show = (!self.draw).into(); *id = 42; }
+                Ok(())
+            }
+            fn UpdateUIElement(&self, _: u32) -> windows::core::Result<()> {
+                self.events.borrow_mut().push("update");
+                Ok(())
+            }
+            fn EndUIElement(&self, _: u32) -> windows::core::Result<()> {
+                self.events.borrow_mut().push("end");
+                self.element.borrow_mut().take();
+                Ok(())
+            }
+            fn GetUIElement(&self, _: u32) -> windows::core::Result<ITfUIElement> {
+                self.element.borrow().clone().ok_or_else(|| E_FAIL.into())
+            }
+            fn EnumUIElements(&self) -> windows::core::Result<IEnumTfUIElements> { Err(E_FAIL.into()) }
+        }
+
+        #[test]
+        fn host_negotiates_queries_selects_and_releases_the_candidate_element() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            for draw in [true, false] {
+                let owner = state();
+                *owner.candidate_ui.model.borrow_mut() = model();
+                let events = Rc::new(RefCell::new(Vec::new()));
+                let manager: ITfUIElementMgr = Host { draw, element: RefCell::new(None), events: events.clone() }.into();
+                owner.begin_candidate_ui(manager.clone());
+                assert_eq!(owner.custom_candidate_ui(), !draw);
+                let element = unsafe { manager.GetUIElement(42).unwrap() };
+                let behavior: ITfCandidateListUIElementBehavior = element.cast().unwrap();
+                let list: ITfCandidateListUIElement = element.cast().unwrap();
+                assert_eq!(unsafe { list.GetUpdatedFlags().unwrap() }, UPDATED);
+                let mut selection = u32::MAX;
+                let result = unsafe { (Interface::vtable(&list).GetSelection)(Interface::as_raw(&list), &mut selection) };
+                assert_eq!(result, S_FALSE);
+                assert_eq!(selection, u32::MAX);
+                unsafe {
+                    element.Show(false).unwrap();
+                    assert!(!element.IsShown().unwrap().as_bool());
+                    list.SetPageIndex(&[0, 4, 10]).unwrap();
+                    behavior.SetSelection(8).unwrap();
+                    assert_eq!(list.GetSelection().unwrap(), 8);
+                    assert_eq!(list.GetString(8).unwrap().to_string(), "candidate 8");
+                    assert_eq!(list.GetCurrentPage().unwrap(), 1);
+                    let mut pages = [0; 3];
+                    let mut count = 0;
+                    list.GetPageIndex(&mut pages, &mut count).unwrap();
+                    assert_eq!(pages, [0, 4, 10]);
+                    assert_eq!(count, 3);
+                    behavior.Finalize().unwrap();
+                }
+                assert!(matches!(owner.candidate_ui.actions.borrow().front(), Some((_, CandidateAction::Select { candidate_id: 108 }))));
+                owner.candidate_ui.actions.borrow_mut().clear();
+                owner.candidate_ui.model.borrow_mut().snapshot.selectable = false;
+                assert!(unsafe { behavior.Finalize() }.is_err());
+                unsafe { behavior.Abort().unwrap(); }
+                assert!(matches!(owner.candidate_ui.actions.borrow().front(), Some((_, CandidateAction::Cancel))));
+                owner.notify_candidate_ui(UPDATED);
+                assert!(owner.navigate_host_candidates(CandidateNav::Move { delta: 1 }));
+                unsafe {
+                    assert_eq!(list.GetUpdatedFlags().unwrap() & TF_CLUIE_STRING, 0);
+                    assert_eq!(list.GetSelection().unwrap(), 9);
+                    let shown = owner.candidate_ui.model.borrow().custom_snapshot(true);
+                    assert_eq!(shown.selected_id, Some(109));
+                    assert!(shown.visible);
+                    assert!(!owner.candidate_ui.model.borrow().custom_snapshot(false).visible);
+                    assert_eq!(list.GetCurrentPage().unwrap(), 1);
+                    let mut pages = [0; 3];
+                    let mut count = 0;
+                    list.GetPageIndex(&mut pages, &mut count).unwrap();
+                    assert_eq!(pages, [0, 4, 10]);
+                }
+                unsafe {
+                    element.Show(true).unwrap();
+                    assert!(owner.custom_candidate_ui());
+                    assert!(list.SetPageIndex(&[0, 4, 10]).is_err());
+                    element.Show(false).unwrap();
+                    assert!(!owner.custom_candidate_ui());
+                }
+                owner.end_candidate_ui();
+                owner.end_candidate_ui();
+                assert!(unsafe { list.GetCount() }.is_err());
+                assert!(unsafe { behavior.Finalize() }.is_err());
+                assert!(!owner.has_host_actions());
+                assert_eq!(&*events.borrow(), &["begin", "update", "update", "end"]);
+            }
+        }
+
+        #[test]
+        fn text_service_exposes_extended_and_ordinary_activation_interfaces() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            use windows::Win32::UI::TextServices::{ITfTextInputProcessorEx, ITfTextInputProcessor};
+            let service: ITfTextInputProcessorEx = TextService { _lifetime: ObjectLifetime::new(), state: state(), notifier: RefCell::new(None) }.into();
+            assert!(service.cast::<ITfTextInputProcessor>().is_ok());
+        }
+
+        fn model() -> CandidateModel {
+            let mut model = CandidateModel::default();
+            model.update(CandidateSnapshot {
+                selected_id: None,
+                visible: true,
+                selectable: true,
+                anchor: ScreenRect::default(),
+                candidates: (0..16).map(|index| CandidateItem {
+                    id: 100 + index,
+                    ordinal: index as u16 + 1,
+                    kind: CandidateKind::Word,
+                    text: format!("candidate {index}"),
+                    annotation: None,
+                }).collect(),
+            });
+            model
+        }
+
+        #[test]
+        fn custom_viewport_requires_complete_pages_before_marking_the_ui_shown() {
+            let owner = state();
+            *owner.candidate_ui.model.borrow_mut() = model();
+            let mut viewport = owner.candidate_ui.model.borrow().viewport();
+            viewport.page_starts.clear();
+            assert!(!owner.accept_custom_viewport(&viewport));
+            assert!(!owner.candidate_ui.shown.get());
+            assert_eq!(owner.candidate_ui.model.borrow().pages, [0, 7, 14]);
+            viewport.page_starts = vec![0, 7, 14];
+            viewport.visible_ids.reverse();
+            assert!(!owner.accept_custom_viewport(&viewport));
+            assert!(!owner.candidate_ui.shown.get());
+            viewport.page_index = 2;
+            viewport.visible_ids = vec![114, 115];
+            viewport.selected_id = Some(115);
+            assert!(owner.accept_custom_viewport(&viewport));
+            assert!(owner.candidate_ui.shown.get());
+            let model = owner.candidate_ui.model.borrow();
+            assert_eq!((model.page, model.selection), (2, Some(15)));
+        }
+
+        #[test]
+        fn snapshot_selection_restores_its_page() {
+            let mut model = model();
+            let mut snapshot = model.snapshot.clone();
+            snapshot.selected_id = Some(115);
+            model.update(snapshot);
+            assert_eq!((model.page, model.selection), (2, Some(15)));
+        }
+
+        #[test]
+        fn host_pagination_uses_absolute_indices_and_stable_candidate_ids() {
+            let mut model = model();
+            assert_eq!(model.pages, [0, 7, 14]);
+            model.set_pages(&[0, 3, 8]).unwrap();
+            model.select(9).unwrap();
+            let viewport = model.viewport();
+            assert_eq!(viewport.page_index, 2);
+            assert_eq!(viewport.selected_id, Some(109));
+            assert_eq!(viewport.visible_ids, (108..116).collect::<Vec<_>>());
+            assert_eq!(viewport.page_starts, [0, 3, 8]);
+        }
+
+        #[test]
+        fn host_navigation_crosses_pages_and_clamps_at_list_boundaries() {
+            let mut model = model();
+            model.select(6).unwrap();
+            model.navigate(CandidateNav::Move { delta: 1 });
+            assert_eq!((model.page, model.selection), (1, Some(7)));
+            model.navigate(CandidateNav::Page { delta: 1 });
+            assert_eq!((model.page, model.selection), (2, None));
+            model.navigate(CandidateNav::Move { delta: -1 });
+            assert_eq!((model.page, model.selection), (1, Some(13)));
+            model.select(15).unwrap();
+            model.navigate(CandidateNav::Move { delta: 1 });
+            assert_eq!(model.selection, Some(15));
+        }
+
+        #[test]
+        fn host_rejects_invalid_pages_and_selection_without_changing_state() {
+            let mut model = model();
+            for pages in [&[][..], &[1][..], &[0, 0][..], &[0, 8, 4][..], &[0, 16][..]] {
+                assert!(model.set_pages(pages).is_err());
+                assert_eq!(model.pages, [0, 7, 14]);
+            }
+            assert!(model.select(16).is_err());
+            assert_eq!(model.selection, None);
+        }
+    };
     (input_context) => {
         use super::*;
         use windows::Win32::System::Com::IEnumGUID;
@@ -196,6 +415,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn navigation_waits_for_the_new_page_before_resolving_enter_or_digits() {
             let old = CandidateViewport {
+                page_starts: vec![0, 2],
                 navigation_id: 0, page_index: 0, page_count: 2,
                 visible_ids: vec![1, 2], selected_id: Some(2),
             };
@@ -230,6 +450,7 @@ macro_rules! yivacy_tests {
             assert!(navigation.take_ready_keys().is_empty());
 
             let new = CandidateViewport {
+                page_starts: vec![0, 2],
                 navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
                 selected_id: Some(11), ..old.clone()
             };
@@ -1052,6 +1273,7 @@ macro_rules! yivacy_tests {
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
+                selected_id: None,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect {
@@ -1122,6 +1344,7 @@ macro_rules! yivacy_tests {
             assert!(transport.drain_actions().is_empty());
 
             let viewport = CandidateViewport {
+                page_starts: vec![0],
                 navigation_id: 0,
                 page_index: 0,
                 page_count: 1,
@@ -1264,6 +1487,7 @@ macro_rules! yivacy_tests {
             for navigation_id in 0..=2 {
                 ui.send(CandidateMessage::Viewport {
                     viewport: CandidateViewport {
+                        page_starts: vec![0],
                         navigation_id,
                         page_index: 0,
                         page_count: 1,
@@ -1277,6 +1501,7 @@ macro_rules! yivacy_tests {
             // must replace a delayed viewport from the previous view.
             ui.send(CandidateMessage::Viewport {
                 viewport: CandidateViewport {
+                    page_starts: vec![0],
                     navigation_id: 0,
                     page_index: 0,
                     page_count: 1,
@@ -1412,6 +1637,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn clsid_and_profile_are_stable_and_empty_server_unloads() {
+            let _guard = super::COM_TEST_LOCK.lock().unwrap();
             assert_eq!(CLSID_YIVACY_IME.data1, 0x81071ad1);
             assert_eq!(GUID_YIVACY_PINYIN_PROFILE.data1, 0xd2a68c89);
             assert_eq!(

@@ -7,6 +7,7 @@ import {
   candidateKindTitle,
   candidatePresentation,
   computePageStarts,
+  initialCandidateNavigation,
   pageRange,
   sameCandidateWindowGeometry,
   updateCandidateWindowLimits,
@@ -16,12 +17,24 @@ const items = Array.from({ length: 20 }, (_, index) => ({ id: index + 1 }));
 const initial = { pageIndex: 0, selectedId: null, navigationId: 0 };
 const intent = (navigation_id, nav) => ({ navigation_id, nav });
 const snapshot = {
+  selected_id: null,
   visible: true,
   selectable: true,
   anchor: { left: 100, top: 200, right: 120, bottom: 220 },
   candidates: items,
 };
 const limits = { maxWindowWidth: 1_200, maxWindowHeight: 800 };
+
+test("host selection maps to its measured page and stale ids clear the highlight", () => {
+  const starts = [0, 3, 10, 20];
+  assert.deepEqual(initialCandidateNavigation({ ...snapshot, selected_id: 9 }, starts), {
+    pageIndex: 1, selectedId: 9, navigationId: 0,
+  });
+  assert.deepEqual(initialCandidateNavigation({ ...snapshot, selected_id: 11 }, starts), {
+    pageIndex: 2, selectedId: 11, navigationId: 0,
+  });
+  assert.deepEqual(initialCandidateNavigation({ ...snapshot, selected_id: 999 }, starts), initial);
+});
 
 test("empty and hidden snapshots never produce a candidate surface", () => {
   for (const pending of [

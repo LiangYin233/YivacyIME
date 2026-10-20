@@ -13,6 +13,16 @@ import type {
   ScreenRect,
 } from "../types";
 
+/** Maps a host-requested candidate id onto the measured page containing it. */
+export function initialCandidateNavigation(snapshot: CandidateSnapshot, starts: number[]): CandidateNavigationState {
+  const index = snapshot.candidates.findIndex((item) => item.id === snapshot.selected_id);
+  return {
+    pageIndex: index < 0 ? 0 : Math.max(0, starts.findIndex((end) => end > index) - 1),
+    selectedId: index < 0 ? null : snapshot.candidates[index].id,
+    navigationId: 0,
+  };
+}
+
 /** Keeps the last usable display limits until a current native response arrives. */
 export function updateCandidateWindowLimits(
   current: CandidateWindowLimits,

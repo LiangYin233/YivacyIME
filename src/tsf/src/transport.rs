@@ -285,6 +285,13 @@ impl CandidateTransport {
             .unwrap_or_default()
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.shared
+            .active
+            .lock()
+            .is_ok_and(|stream| stream.is_some())
+    }
+
     pub fn drain_viewports(&self) -> Vec<CandidateViewport> {
         self.shared
             .viewports

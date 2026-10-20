@@ -8,6 +8,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
     ) -> windows::core::Result<()> {
         tsf_debug("Activate entered");
         runtime::runtime_log(&format!("Activate entered thread_id={thread_id}"));
+        self.end_candidate_ui();
         self.remove_language_bar();
         self.notifier.borrow_mut().take();
         self.set_debounce_waker(None);
@@ -125,6 +126,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.set_debounce_waker(None);
         self.busy.set(false);
         self.detach_all();
+        self.end_candidate_ui();
         self.remove_language_bar();
         self.transport.borrow_mut().take();
         self.engine.borrow_mut().take();
@@ -149,6 +151,18 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
             key_unadvise?;
         }
         Ok(())
+    }
+}
+
+impl windows::Win32::UI::TextServices::ITfTextInputProcessorEx_Impl for TextService_Impl {
+    fn ActivateEx(
+        &self,
+        manager: Ref<ITfThreadMgr>,
+        client_id: u32,
+        flags: u32,
+    ) -> windows::core::Result<()> {
+        tsf_debug(&format!("ActivateEx flags={flags:#x}"));
+        ITfTextInputProcessor_Impl::Activate(self, manager, client_id)
     }
 }
 

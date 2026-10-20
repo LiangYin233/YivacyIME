@@ -341,6 +341,7 @@ pub fn ended_view() -> SessionView {
 /// changing the cached view.
 pub fn candidate_snapshot(view: &SessionView, anchor: ScreenRect) -> CandidateSnapshot {
     CandidateSnapshot {
+        selected_id: None,
         visible: view.composing,
         selectable: view.candidates_selectable,
         anchor,

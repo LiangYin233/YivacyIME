@@ -53,6 +53,8 @@ key appends input under the active runtime mappings.
 
 ## 候选通道
 
+TSF 候选通过 `ITfUIElementMgr` 协商显示权，并提供候选查询、分页、选择、Finalize 和 Abort。允许自绘时 WebView 回报完整 `page_starts`（各页首项的全局索引，不含末尾边界）；`page_starts` 数量必须等于 `page_count`；Snapshot 的 `selected_id` 字段必须提供，以候选 ID 指定初始高亮，无高亮时为 `null`。宿主接管时 Snapshot 隐藏自绘窗口，TSF 根据宿主的 `SetPageIndex` 和选择生成 viewport，在本地处理导航，不等待 WebView 确认。宿主尚未设置分页时每页默认七项。`Show` 支持动态切换，UIElement 在候选结束、失焦、禁用输入和停用时结束；保留的旧接口不能控制后续候选。
+
 `\\.\pipe\YivacyIme.Ui` 由单实例 UI 监听，每个 TSF text service 主动连接。UI Hello 没有单独回复，随后直接交换 Candidate 消息。
 
 Snapshot 的 visible 允许显示或要求隐藏；候选为空时窗口保持隐藏，非空候选在前端完成分页和尺寸同步后才显示。selectable 表示当前候选是否对应最新预编辑。每项的 `kind` 标识整句、词或字；列表按此顺序排列。完整拼音码直接命中的多字词条归入“词”组，不计入拼句上限；拼句组中的全跨度多字候选（例如由多个词条组合的结果）最多 3 项，其后显示词和字候选。文本只有一个 Unicode 字符的候选始终标为字，即使它覆盖全部剩余输入。防抖期间保留旧候选供查看，但窗口禁用点击，UI 路由、TSF 和引擎也拒绝不在当前可选列表中的候选 ID。UI 将 Action 和 Viewport 发送给当前快照来源连接；`candidates` 是完整结果，`visible_ids` 是当前页。有效连接上的迟到取消或导航操作作用于当前状态，快照按连接到达顺序应用。

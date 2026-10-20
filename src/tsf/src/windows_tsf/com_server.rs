@@ -29,6 +29,7 @@ impl IClassFactory_Impl for ClassFactory_Impl {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
         let state = Rc::new_cyclic(|self_weak| SharedState {
+            candidate_ui: candidate_ui::CandidateUi::default(),
             self_weak: self_weak.clone(),
             client_id: SharedState::client_id(),
             engine: RefCell::new(None),
@@ -47,7 +48,7 @@ impl IClassFactory_Impl for ClassFactory_Impl {
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
         });
-        let service: ITfTextInputProcessor = TextService {
+        let service: windows::Win32::UI::TextServices::ITfTextInputProcessorEx = TextService {
             _lifetime: ObjectLifetime::new(),
             state,
             notifier: RefCell::new(None),

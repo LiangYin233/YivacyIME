@@ -1,3 +1,4 @@
+mod candidate_ui;
 mod com_server;
 mod display_attributes;
 mod edit_session;
@@ -55,11 +56,10 @@ use windows::Win32::UI::TextServices::{
     ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl, ITfDocumentMgr, ITfEditSession,
     ITfEditSession_Impl, ITfInputProcessorProfileMgr, ITfKeyEventSink, ITfKeyEventSink_Impl,
     ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
-    ITfRange, ITfSource, ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfThreadMgr,
-    ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
-    GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
-    GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    ITfRange, ITfSource, ITfTextInputProcessor_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
+    ITfThreadMgrEventSink_Impl, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+    GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
     TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0,
     TF_DISPLAYATTRIBUTE, TF_ES_READWRITE, TF_ES_SYNC, TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE,
@@ -110,6 +110,8 @@ fn tsf_result<T>(stage: &str, result: windows::core::Result<T>) -> windows::core
 static LIVE_COM_OBJECTS: AtomicU32 = AtomicU32::new(0);
 static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
 static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
+#[cfg(test)]
+static COM_TEST_LOCK: Mutex<()> = Mutex::new(());
 /// Keeps the cross-process runtime supervisor mutex alive after the first
 /// activation, preventing concurrent TSF hosts from starting duplicate
 /// engine and UI processes.
@@ -138,7 +140,7 @@ struct CompositionSlot {
 }
 
 #[implement(
-    ITfTextInputProcessor,
+    windows::Win32::UI::TextServices::ITfTextInputProcessorEx,
     ITfKeyEventSink,
     ITfDisplayAttributeProvider,
     ITfThreadMgrEventSink
@@ -161,6 +163,7 @@ impl core::ops::Deref for TextService {
 
 /// Everything one text service owns on its TSF thread.
 struct SharedState {
+    candidate_ui: candidate_ui::CandidateUi,
     self_weak: Weak<SharedState>,
     client_id: String,
     engine: RefCell<Option<EngineClient>>,
@@ -202,8 +205,8 @@ struct ContextState {
     view: Option<SessionView>,
     /// Last viewport the candidate window reported for the current view.
     ///
-    /// The window owns the page and the highlight; this is only the cached
-    /// copy the key path resolves numbered and Enter commits against.
+    /// Supplied by the custom window or the TSF host's candidate model; the
+    /// key path resolves numbered and Enter commits against this copy.
     viewport: Option<CandidateViewport>,
     navigation: CandidateNavigation,
     candidate_refresh: CandidateDebounce,
@@ -507,6 +510,11 @@ impl SharedState {
     }
 
     fn send_candidate_snapshot(&self, snapshot: CandidateSnapshot) {
+        self.update_candidate_ui(snapshot);
+        self.send_custom_candidate_snapshot();
+    }
+
+    fn send_candidate_snapshot_raw(&self, snapshot: CandidateSnapshot) {
         if let Some(transport) = self.transport.borrow().as_ref() {
             let _ = transport.send_snapshot(snapshot);
         }
@@ -548,6 +556,9 @@ impl SharedState {
 
     /// Pushes one navigation intent to the candidate window.
     fn forward_intent(&self, key: usize, nav: CandidateNav) {
+        if self.navigate_host_candidates(nav) {
+            return;
+        }
         let navigation_id = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
@@ -808,6 +819,7 @@ impl SharedState {
     /// Runs both from the key callbacks and from the wake window, so a click
     /// lands immediately instead of waiting for the next key press.
     fn apply_pending_candidate_actions(&self) {
+        self.apply_host_actions();
         self.apply_refresh_completions();
         let (actions, viewports) = {
             let transport = self.transport.borrow();
@@ -816,11 +828,13 @@ impl SharedState {
                 None => (Vec::new(), Vec::new()),
             }
         };
-        for action in actions {
-            self.apply_candidate_action(action);
-        }
-        for viewport in viewports {
-            self.apply_viewport(viewport);
+        if self.custom_candidate_ui() {
+            for action in actions {
+                self.apply_candidate_action(action);
+            }
+            for viewport in viewports {
+                self.apply_viewport(viewport);
+            }
         }
         self.apply_deferred_keys();
         self.apply_debounced_candidate_refresh();
@@ -1018,19 +1032,19 @@ impl SharedState {
     /// A viewport with an old navigation id or candidate id is dropped: the
     /// window reports the page it shows, and only that page can resolve a key.
     fn apply_viewport(&self, viewport: CandidateViewport) {
+        let mut accepted = false;
         if let Some(state) = self.active_context.borrow_mut().as_mut() {
-            let ids_are_current = state.view.as_ref().is_some_and(|view| {
-                viewport
-                    .visible_ids
-                    .iter()
-                    .all(|id| view.candidates.iter().any(|candidate| candidate.id == *id))
-                    && viewport
-                        .selected_id
-                        .is_none_or(|id| viewport.visible_ids.contains(&id))
-            });
-            if ids_are_current && state.navigation.acknowledge(viewport.navigation_id) {
+            if state.view.is_some()
+                && state.navigation.navigation_id == viewport.navigation_id
+                && self.accept_custom_viewport(&viewport)
+            {
+                state.navigation.acknowledge(viewport.navigation_id);
                 state.viewport = Some(viewport);
+                accepted = true;
             }
+        }
+        if accepted {
+            self.notify_candidate_ui(candidate_ui::VIEWPORT_UPDATED);
         }
     }
 
@@ -1362,7 +1376,7 @@ impl SharedState {
                 .refresh_completions
                 .lock()
                 .is_ok_and(|queue| !queue.is_empty());
-            if has_refresh_completion {
+            if has_refresh_completion || self.has_host_actions() {
                 if let Some(waker) = self.debounce_waker.get() {
                     let _ = waker.arm_debounce_timer(CANDIDATE_REFRESH_DEBOUNCE_MS);
                 }

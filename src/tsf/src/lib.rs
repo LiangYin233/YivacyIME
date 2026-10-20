@@ -3,8 +3,9 @@
 //! This boundary implements TSF profile registration, COM class activation,
 //! apartment-threaded service lifetime, key routing, and UTF-16 composition
 //! updates. It owns no algorithm state: every session lives in the backend
-//! process reached over the engine channel, and candidate-window rendering lives
-//! in the separate Tauri/WebView2 process. This crate therefore compiles against
+//! process reached over the engine channel. Candidate rendering is negotiated
+//! with the TSF host; the custom surface lives in the Tauri/WebView2 process.
+//! This crate therefore compiles against
 //! `yivacy-ipc` only, which is what keeps a backend change from forcing a TSF
 //! host restart.
 

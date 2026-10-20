@@ -36,6 +36,7 @@ macro_rules! yivacy_tests {
 
         fn snapshot(candidate_id: u32, visible: bool) -> CandidateSnapshot {
             CandidateSnapshot {
+                selected_id: None,
                 visible,
                 selectable: visible,
                 anchor: ScreenRect {
@@ -273,6 +274,7 @@ macro_rules! yivacy_tests {
             routing
                 .send_candidate_message(CandidateMessage::Viewport {
                     viewport: yivacy_ipc::CandidateViewport {
+                        page_starts: vec![0],
                         navigation_id: 4,
                         page_index: 0,
                         page_count: 1,
@@ -686,6 +688,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn content_size_only_opens_the_current_nonempty_visible_snapshot() {
             let measured = CandidateSnapshot {
+                selected_id: None,
                 visible: true,
                 selectable: true,
                 anchor: ScreenRect::default(),

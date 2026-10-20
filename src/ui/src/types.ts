@@ -15,6 +15,7 @@ export type CandidateItem = {
  * window measures the rows and decides the page breaks and the highlight.
  */
 export type CandidateSnapshot = {
+  selected_id: number | null;
   visible: boolean;
   selectable: boolean;
   anchor: ScreenRect;
@@ -37,6 +38,7 @@ export type CandidateIntent = {
 
 /** The page and highlight the window currently shows, reported for key routing. */
 export type CandidateViewport = {
+  page_starts: number[];
   navigation_id: number;
   page_index: number;
   page_count: number;

@@ -1725,6 +1725,7 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
     );
     let _ = backend.handle(1, refresh());
     let viewport = yivacy_ipc::CandidateViewport {
+        page_starts: vec![0, 1],
         navigation_id: 4,
         page_index: 1,
         page_count: 2,

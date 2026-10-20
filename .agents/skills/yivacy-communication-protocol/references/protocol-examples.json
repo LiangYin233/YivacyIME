@@ -371,6 +371,7 @@
         "payload": {
           "type": "snapshot",
           "snapshot": {
+            "selected_id": 1,
             "visible": true,
             "anchor": {
               "left": 240,
@@ -409,7 +410,8 @@
               "bottom": 0
             },
             "candidates": [],
-            "selectable": false
+            "selectable": false,
+            "selected_id": null
           }
         }
       }
@@ -507,7 +509,10 @@
               1
             ],
             "selected_id": 1,
-            "navigation_id": 1
+            "navigation_id": 1,
+            "page_starts": [
+              0
+            ]
           }
         }
       }
@@ -664,7 +669,8 @@
                 "text": "书",
                 "annotation": null
               }
-            ]
+            ],
+            "selected_id": null
           }
         }
       }
@@ -696,7 +702,11 @@
                 2,
                 3
               ],
-              "selected_id": 2
+              "selected_id": 2,
+              "page_starts": [
+                0,
+                2
+              ]
             },
             "navigation_pending": false
           }
@@ -730,7 +740,11 @@
                 2,
                 3
               ],
-              "selected_id": 2
+              "selected_id": 2,
+              "page_starts": [
+                0,
+                2
+              ]
             },
             "navigation_pending": false
           }
@@ -1138,7 +1152,8 @@
               "text": "你好",
               "annotation": null
             }
-          ]
+          ],
+          "selected_id": null
         },
         "width": 520,
         "height": 92
@@ -1167,7 +1182,10 @@
             1
           ],
           "selected_id": 1,
-          "navigation_id": 1
+          "navigation_id": 1,
+          "page_starts": [
+            0
+          ]
         }
       },
       "result": null
@@ -1192,7 +1210,8 @@
             "annotation": null
           }
         ],
-        "selectable": true
+        "selectable": true,
+        "selected_id": null
       }
     },
     {

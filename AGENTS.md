@@ -6,6 +6,10 @@ Do not modify code, configuration, documentation, tests, or packaged files when 
 
 Only edit files when the user explicitly asks to modify, implement, fix, add, remove, or execute a change (修改、实施、执行、修复、添加、删除). If the intent is ambiguous, finish the read-only analysis and ask whether to make the change.
 
+## No speculative compatibility or defensive code
+
+Unless the user explicitly asks for it, do not add compatibility layers, legacy or migration shims, fallback paths, or defensive guards for inputs and states the current code cannot produce. Implement the requested behavior directly and keep the change to what was asked. If a real caller, stored format, or platform constraint genuinely requires handling, report it and ask before writing that code.
+
 ## Required artifact refresh
 
 After completing a round of repository changes in one conversation, update the corresponding files under `artifacts/` before considering that round complete. This includes source code, Rust or frontend code, configuration, packaging scripts, icons, manifests, and documentation changes that affect the shipped product.

@@ -1,5 +1,11 @@
 # YivacyIME Agent Instructions
 
+## Read-only by default
+
+Do not modify code, configuration, documentation, tests, or packaged files when the user is asking a question, requesting an explanation, or explicitly asking for investigation, research, or an audit. Those requests are read-only: inspect and report, then stop.
+
+Only edit files when the user explicitly asks to modify, implement, fix, add, remove, or execute a change (修改、实施、执行、修复、添加、删除). If the intent is ambiguous, finish the read-only analysis and ask whether to make the change.
+
 ## Required artifact refresh
 
 After completing a round of repository changes in one conversation, update the corresponding files under `artifacts/` before considering that round complete. This includes source code, Rust or frontend code, configuration, packaging scripts, icons, manifests, and documentation changes that affect the shipped product.

@@ -43,14 +43,12 @@ export function SystemPage() {
   return (
     <div className="page-stack">
       <section className="panel">
-        <div className="panel-heading"><div><h2>数据与隐私</h2></div></div>
-        <p className="panel-note">引擎设置保存在本机，重启引擎后生效。</p>
         <div className="setting-list">
           <div className="setting-line">
             <span><strong>数据目录</strong><small>{settings.data_dir || "正在获取本机目录…"}</small></span>
             <button className="row-menu" title="打开数据目录" aria-label="打开数据目录" onClick={() => void openDataDirectory()}><FolderOpenOutlinedIcon fontSize="inherit" /></button>
           </div>
-          <label className="setting-line">
+          <label className="setting-line log-level-setting">
             <span><strong>日志级别</strong></span>
             <select id="log-level" value={settings.log_level} onChange={(event) => {
               const level = event.target.value;

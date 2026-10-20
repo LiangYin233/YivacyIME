@@ -176,6 +176,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   select { width: 100px; height: 32px; padding: 0 8px; font-size: tokens.$text-sm; }
   input[type="number"] { width: 72px; height: 32px; padding: 0 8px; font-size: tokens.$text-sm; }
 }
+.setting-line.log-level-setting > span { flex: 0 0 auto; white-space: nowrap; }
 .key-mappings-view { margin-top: 13px; }
 .key-mappings-summary { margin-bottom: 10px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
 .key-mapping-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 8px; }

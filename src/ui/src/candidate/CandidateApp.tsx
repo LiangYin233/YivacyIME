@@ -56,34 +56,62 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
 
 
 /** Shared markup keeps the measured page identical to the displayed page. */
-function CandidateSurface({ presentation, selectable }: {
+function CandidateSurface({ presentation, selectable, animateHighlight = false }: {
   presentation: CandidatePresentation;
   selectable: boolean;
+  animateHighlight?: boolean;
 }) {
   const { snapshot, starts, navigation, limits } = presentation;
   const page = snapshot.candidates.slice(...pageRange(starts, navigation.pageIndex));
   const maxWidth = Math.max(1, limits.maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
+  const listRef = useRef<HTMLDivElement>(null);
+  const highlightRef = useRef<HTMLSpanElement>(null);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const highlight = highlightRef.current;
+    const selectedRow = navigation.selectedId === null
+      ? null
+      : Array.from(list?.querySelectorAll<HTMLElement>(".candidate-row") ?? [])
+        .find((row) => Number(row.dataset.candidateId) === navigation.selectedId) ?? null;
+    if (!selectedRow || !highlight) {
+      if (highlight) highlight.style.opacity = "0";
+      return;
+    }
+
+    // The list wrapper is the positioned offset parent. Offset metrics stay in
+    // local CSS pixels while the whole surface plays its entrance scale animation.
+    highlight.style.transform = `translate3d(${selectedRow.offsetLeft}px, ${selectedRow.offsetTop}px, 0)`;
+    highlight.style.width = `${selectedRow.offsetWidth}px`;
+    highlight.style.height = `${selectedRow.offsetHeight}px`;
+    highlight.style.opacity = "1";
+  }, [presentation, navigation.selectedId]);
+
   return (
     <section className="candidate-surface" aria-label="候选窗口" style={{ minWidth: Math.min(280, maxWidth), maxWidth }}>
       <div className="candidate-toolbar">
-        <ol className="candidate-list">
-          {page.map((item, index) => (
-            <li
-              key={item.id}
-              className={`candidate-row${item.id === navigation.selectedId ? " selected" : ""}${selectable ? "" : " disabled"}`}
-              style={page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
-              aria-disabled={!selectable}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                if (selectable) sendCandidate({ type: "select", candidate_id: item.id });
-              }}
-            >
-              <span className="ordinal">{index + 1}.</span>
-              <span className="text" title={item.text}>{item.text}</span>
-              {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
-            </li>
-          ))}
-        </ol>
+        <div ref={listRef} className={`candidate-list-wrap${animateHighlight ? " is-animating-highlight" : ""}`}>
+          <span ref={highlightRef} className="candidate-highlight" aria-hidden="true" />
+          <ol className="candidate-list">
+            {page.map((item, index) => (
+              <li
+                key={item.id}
+                data-candidate-id={item.id}
+                className={`candidate-row${item.id === navigation.selectedId ? " selected" : ""}${selectable ? "" : " disabled"}`}
+                style={page.length === 1 ? { maxWidth: candidateListBudget(limits.maxWindowWidth) } : undefined}
+                aria-disabled={!selectable}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  if (selectable) sendCandidate({ type: "select", candidate_id: item.id });
+                }}
+              >
+                <span className="ordinal">{index + 1}.</span>
+                <span className="text" title={item.text}>{item.text}</span>
+                {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
+              </li>
+            ))}
+          </ol>
+        </div>
         <div className="page-indicator" aria-label="候选分页">{`${navigation.pageIndex + 1} / ${starts.length - 1}`}</div>
       </div>
     </section>
@@ -121,6 +149,7 @@ export function CandidateApp() {
   const [limitsSnapshot, setLimitsSnapshot] = useState<CandidateSnapshot | null>(null);
   const [pageLayout, setPageLayout] = useState<CandidatePageLayout | null>(null);
   const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
+  const [animatedHighlightNavigationId, setAnimatedHighlightNavigationId] = useState<number | null>(null);
   const { pageIndex, selectedId, navigationId } = navigation;
   const pendingIntents = useRef<CandidateIntent[]>([]);
   const [intentEpoch, setIntentEpoch] = useState(0);
@@ -175,6 +204,7 @@ export function CandidateApp() {
     const applySnapshot = (next: CandidateSnapshot) => {
       latestLimitsRequest.current += 1;
       pendingIntents.current = [];
+      setAnimatedHighlightNavigationId(null);
       setNavigation((current) => ({ ...current, navigationId: 0 }));
       const hasContent = next.visible && next.candidates.length > 0;
       if (hasContent && !next.selectable && shownRef.current) preservedNavigationSnapshot.current = next;
@@ -184,7 +214,6 @@ export function CandidateApp() {
         ++visibilityTransition.current;
         exitActiveRef.current = false;
         setExiting(false);
-        setEntering(false);
       }
       const currentGeometry = geometrySync.current;
       geometrySync.current = {
@@ -216,6 +245,7 @@ export function CandidateApp() {
       if (!current.visible || current.candidates.length === 0) return;
       latestLimitsRequest.current += 1;
       const next = { ...current, anchor };
+      setAnimatedHighlightNavigationId(null);
       preservedNavigationSnapshot.current = next;
       snapshotRef.current = next;
       setSnapshot(next);
@@ -250,6 +280,7 @@ export function CandidateApp() {
 
   // Measure every row and break pages to fit the anchor display's work area.
   useLayoutEffect(() => {
+    setAnimatedHighlightNavigationId(null);
     if (!snapshot.visible || snapshot.candidates.length === 0) {
       setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
@@ -366,10 +397,24 @@ export function CandidateApp() {
     if (!snapshot.visible || pageStarts.length < 2) return;
     const intents = pendingIntents.current.splice(0);
     if (intents.length === 0) return;
-    setNavigation((current) => intents.reduce(
-      (next, intent) => applyCandidateIntent(next, pageStarts, snapshot.candidates, intent), current,
-    ));
-  }, [intentEpoch, snapshot, pageStarts]);
+    let next = navigation;
+    let crossedPage = false;
+    let movedOnPage = false;
+    for (const intent of intents) {
+      const before = next;
+      next = applyCandidateIntent(next, pageStarts, snapshot.candidates, intent);
+      if (next !== before) {
+        if (next.pageIndex !== before.pageIndex) crossedPage = true;
+        movedOnPage ||= "move" in intent.nav
+          && next.pageIndex === before.pageIndex
+          && next.selectedId !== before.selectedId;
+      }
+    }
+    setAnimatedHighlightNavigationId(
+      !crossedPage && movedOnPage ? next.navigationId : null,
+    );
+    setNavigation(next);
+  }, [intentEpoch, snapshot, pageStarts, navigation]);
 
   return (
     <>
@@ -383,7 +428,14 @@ export function CandidateApp() {
             if (event.animationName === "candidate-frame-exit") finishExit();
           }}
         >
-          <CandidateSurface presentation={activePresentation} selectable={displayedSelectable} />
+          <CandidateSurface
+            presentation={activePresentation}
+            selectable={displayedSelectable}
+            animateHighlight={surfaceShown
+              && !exiting
+              && activePresentation === presentation
+              && animatedHighlightNavigationId === activePresentation.navigation.navigationId}
+          />
         </div>
       ) : null}
       {presentation ? (

@@ -24,8 +24,28 @@
 }
 .candidate-surface { display: inline-block; width: max-content; max-width: 100%; min-width: 0; min-height: 45px; padding: 5px 8px 6px; border: 1px solid var(--candidate-border, rgba(177, 215, 193, .8)); border-radius: 12px; color: var(--candidate-fg, #263f35); background: var(--candidate-bg, #fff); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
 .candidate-toolbar { display: flex; align-items: center; gap: 7px; width: 100%; max-width: 100%; }
+.candidate-list-wrap { position: relative; flex: 1 1 auto; min-width: 0; isolation: isolate; }
+.candidate-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  opacity: 0;
+  border-radius: tokens.$control-radius;
+  background: var(--candidate-selection, #dcf4e5);
+  pointer-events: none;
+  will-change: transform, width, height;
+}
+.candidate-list-wrap.is-animating-highlight .candidate-highlight {
+  transition:
+    transform var(--candidate-highlight, 140ms) cubic-bezier(.2, .75, .25, 1),
+    width var(--candidate-highlight, 140ms) cubic-bezier(.2, .75, .25, 1),
+    height var(--candidate-highlight, 140ms) cubic-bezier(.2, .75, .25, 1);
+}
 .candidate-list { display: flex; align-items: stretch; flex: 1 1 auto; list-style: none; margin: 0; padding: 0; min-width: 0; overflow: hidden; }
 .candidate-row {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -36,12 +56,15 @@
   cursor: pointer;
   white-space: nowrap;
   transition: background var(--candidate-highlight, 140ms), color var(--candidate-highlight, 140ms);
+  background: transparent;
 
   & + & { margin-left: 2px; }
   &:hover, &.selected { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
   &.disabled { cursor: default; }
   &.selected .ordinal { color: var(--candidate-accent, #087744); }
 }
+.candidate-list-wrap .candidate-row.selected,
+.candidate-list-wrap .candidate-row.selected:hover { background: transparent; }
 .ordinal { color: var(--candidate-muted, #84958d); font-size: 11px; font-variant-numeric: tabular-nums; }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }
 .annotation { color: var(--candidate-muted, #89a096); font-size: 10px; }
@@ -147,4 +170,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .candidate-row { transition-duration: 0ms; }
+  .candidate-list-wrap.is-animating-highlight .candidate-highlight { transition-duration: 0ms; }
 }

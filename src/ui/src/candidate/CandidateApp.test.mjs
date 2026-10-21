@@ -56,14 +56,23 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   window.HTMLElement.prototype.getBoundingClientRect = function () {
-    return { width: this.classList.contains('candidate-row') ? 100 : 420, height: 92, top: 0, left: 0, right: 420, bottom: 92 };
+    return { width: this.classList.contains('candidate-row') ? 70 : 420, height: 92, top: 0, left: 0, right: 420, bottom: 92 };
   };
+  Object.defineProperties(window.HTMLElement.prototype, {
+    offsetLeft: { configurable: true, get() {
+      if (!this.classList.contains('candidate-row')) return 0;
+      return [...this.parentElement.querySelectorAll('.candidate-row')].indexOf(this) * 72;
+    } },
+    offsetTop: { configurable: true, get() { return 0; } },
+    offsetWidth: { configurable: true, get() { return this.classList.contains('candidate-row') ? 70 : 0; } },
+    offsetHeight: { configurable: true, get() { return this.classList.contains('candidate-row') ? 32 : 0; } },
+  });
   const handlers = {}, exits = [], pending = [], viewports = [], selections = [];
   let delaySizing = false;
   globalThis.candidateTest = {
     hasTauri: true,
     invokeSettings: async () => ({theme:'green', enter_ms:280, exit_ms:280, highlight_ms:140}),
-    getCandidateWindowLimits: async () => ({maxWindowWidth:600,maxWindowHeight:800}),
+    getCandidateWindowLimits: async () => ({maxWindowWidth:260,maxWindowHeight:800}),
     syncCandidateContentSize: () => delaySizing ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(true),
     finishCandidateExit: generation => exits.push(generation),
     sendCandidate: action => selections.push(action),
@@ -92,26 +101,36 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   const { createRoot } = await import('react-dom/client');
   const { CandidateApp } = await import(modulePath.href);
   const root = createRoot(window.document.body);
-  const snapshot = text => ({visible:true,selectable:true,selected_id:1,anchor:{left:10,top:20,right:10,bottom:40},candidates:[{id:1,ordinal:1,text,annotation:null}]});
+  const snapshot = text => ({visible:true,selectable:true,selected_id:1,anchor:{left:10,top:20,right:10,bottom:40},candidates:[
+    {id:1,ordinal:1,text,annotation:null},
+    {id:2,ordinal:2,text:'第二项',annotation:null},
+    {id:3,ordinal:3,text:'第三项',annotation:null},
+  ]});
   const frame = () => document.querySelector('.candidate-frame:not(.candidate-stage)');
   const endExit = () => { const event = new window.Event('animationend',{bubbles:true}); event.animationName='candidate-frame-exit'; frame().querySelector('.candidate-surface').dispatchEvent(event); };
   try {
     await act(async()=>root.render(createElement(CandidateApp)));
     await act(async()=>handlers.snapshot(snapshot('旧候选')));
     assert.match(frame().textContent,/旧候选/);
+    assert.equal(frame().classList.contains('candidate-entering'),true);
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
+    assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(0px, 0px, 0)');
     assert.equal(frame().querySelector('.candidate-kind'), null);
     assert.equal(document.querySelector('.candidate-measure .candidate-kind'), null);
+    await act(async()=>handlers.snapshot(snapshot('入场期间更新')));
+    assert.match(frame().textContent,/入场期间更新/);
+    assert.equal(frame().classList.contains('candidate-entering'),true);
     await act(async()=>{ handlers.snapshot({...snapshot('旧候选'),visible:false}); handlers.hide(1); });
     const reportedPages = viewports.length;
     delaySizing = true;
     await act(async()=>handlers.snapshot(snapshot('过期候选')));
     await act(async()=>handlers.snapshot(snapshot('新候选')));
-    assert.match(frame().textContent,/旧候选/);
+    assert.match(frame().textContent,/入场期间更新/);
     assert.equal(frame().classList.contains('candidate-exiting'),false);
     await act(async()=>endExit());
     assert.deepEqual(exits,[]);
     await act(async()=>pending.shift()(true));
-    assert.match(frame().textContent,/旧候选/);
+    assert.match(frame().textContent,/入场期间更新/);
     assert.equal(viewports.length,reportedPages);
     await act(async()=>{ for(const resolve of pending.splice(0)) resolve(true); });
     assert.match(frame().textContent,/新候选/);
@@ -124,9 +143,35 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.deepEqual(selections,[]);
     await act(async()=>handlers.intent({navigation_id:1,nav:{move:{delta:1}}}));
     assert.equal(viewports.at(-1).navigation_id,1);
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
+    assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
     await act(async()=>handlers.anchor({left:100,top:200,right:100,bottom:220}));
     assert.match(frame().textContent,/新候选/);
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
+    assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
     assert.equal(viewports.at(-1).navigation_id,1);
+    await act(async()=>handlers.snapshot({...snapshot('刷新候选'),selected_id:1}));
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
+    assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(0px, 0px, 0)');
+    await act(async()=>handlers.intent({navigation_id:1,nav:{move:{delta:1}}}));
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
+    await act(async()=>handlers.intent({navigation_id:2,nav:{move:{delta:1}}}));
+    assert.equal(viewports.at(-1).navigation_id,2);
+    assert.equal(viewports.at(-1).page_index,1);
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
+    assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(0px, 0px, 0)');
+    await act(async()=>handlers.snapshot({
+      ...snapshot('批量导航'), candidates:snapshot('批量导航').candidates.slice(0,2),
+    }));
+    await act(async()=>{
+      handlers.intent({navigation_id:1,nav:{move:{delta:1}}});
+      handlers.intent({navigation_id:2,nav:{move:{delta:1}}});
+    });
+    assert.equal(viewports.at(-1).navigation_id,2);
+    assert.equal(viewports.at(-1).selected_id,2);
+    assert.equal(viewports.at(-1).page_index,0);
+    assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
+    assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
     await act(async()=>{handlers.snapshot({...snapshot('新候选'),visible:false});handlers.hide(2);});
     await act(async()=>endExit());
     assert.equal(frame(),null);

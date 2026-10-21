@@ -1,7 +1,7 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
@@ -25,60 +25,6 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
 
-/// Optional immutable Katz-style context model.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ContextModel {
-    unigram: BTreeMap<String, i32>,
-    bigram: BTreeMap<(String, String), i32>,
-    trigram: BTreeMap<(String, String, String), i32>,
-}
-
-impl ContextModel {
-    /// Builds a bounded deterministic model from quantized Q16 scores.
-    pub fn new(
-        unigram: impl IntoIterator<Item = (String, i32)>,
-        bigram: impl IntoIterator<Item = ((String, String), i32)>,
-        trigram: impl IntoIterator<Item = ((String, String, String), i32)>,
-    ) -> Self {
-        let mut model = Self::default();
-        for (word, score) in unigram.into_iter().take(MAX_CONTEXT_ENTRIES) {
-            model
-                .unigram
-                .entry(word)
-                .and_modify(|current| *current = (*current).max(score))
-                .or_insert(score);
-        }
-        for ((previous, word), score) in bigram.into_iter().take(MAX_CONTEXT_ENTRIES) {
-            model
-                .bigram
-                .entry((previous, word))
-                .and_modify(|current| *current = (*current).max(score))
-                .or_insert(score);
-        }
-        for ((previous2, previous1, word), score) in trigram.into_iter().take(MAX_CONTEXT_ENTRIES) {
-            model
-                .trigram
-                .entry((previous2, previous1, word))
-                .and_modify(|current| *current = (*current).max(score))
-                .or_insert(score);
-        }
-        model
-    }
-
-    /// Returns trigram -> bigram -> unigram -> unknown penalty.
-    pub fn score_q16(&self, previous2: &str, previous1: &str, word: &str) -> i32 {
-        self.trigram
-            .get(&(previous2.to_owned(), previous1.to_owned(), word.to_owned()))
-            .copied()
-            .or_else(|| {
-                self.bigram
-                    .get(&(previous1.to_owned(), word.to_owned()))
-                    .copied()
-            })
-            .or_else(|| self.unigram.get(word).copied())
-            .unwrap_or(UNKNOWN_CONTEXT_PENALTY_Q16)
-    }
-}
 /// One bounded edge in the input segmentation DAG.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SegmentEdge {
@@ -105,31 +51,6 @@ fn lookup_edge_entries<'a>(
         // through graph edges so homophonic spellings stay distinct.
         .filter(|entry| edge.reading.is_some() || !entry.reading_is_authoritative)
         .take(limit)
-}
-
-fn suppress_redundant_abbreviation_edges(edges_by_start: &mut [Vec<SegmentEdge>]) {
-    for edges in edges_by_start {
-        let has_full_spelling = edges.iter().any(|edge| {
-            edge.kind == SegmentKind::Exact
-                && edge.correction_edits == 0
-                && edge.penalty_q16 == 0
-                && edge
-                    .reading
-                    .as_ref()
-                    .is_some_and(|reading| reading.len() == 1)
-        });
-        if has_full_spelling {
-            edges.retain(|edge| {
-                !(edge.kind == SegmentKind::Exact
-                    && edge.correction_edits == 0
-                    && edge.penalty_q16 > 0
-                    && edge
-                        .reading
-                        .as_ref()
-                        .is_some_and(|reading| reading.len() == 1))
-            });
-        }
-    }
 }
 
 fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
@@ -252,7 +173,7 @@ impl SegmentationAnalysis {
         let (edges, pinyin_match_cache) = segment_edges_inner_with_graph(
             dictionary,
             code,
-            Some(&graph),
+            &graph,
             cancellation,
             previous.map(|analysis| &analysis.pinyin_match_cache),
         )?;
@@ -373,23 +294,6 @@ impl SegmentationAnalysis {
     }
 }
 
-/// Converts one code query to immutable, deterministically sorted candidates.
-pub fn exact_candidates(dictionary: &MemoryDictionary, code: &str, limit: usize) -> Vec<Candidate> {
-    exact_candidates_inner(dictionary, code, limit, &mut |_| {}, None)
-        .expect("non-cancellable model path must complete")
-}
-
-/// Scores all exact entries before retaining the best choices.
-pub fn exact_candidates_with_ranking(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-    mut rank: impl FnMut(&mut Candidate),
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
-    exact_candidates_inner(dictionary, code, limit, &mut rank, cancellation)
-}
-
 /// Scores exact whole-input rows from the refresh graph, retaining authoritative
 /// syllable distinctions and each row's spelling penalty.
 pub fn exact_candidates_with_analysis(
@@ -436,7 +340,7 @@ pub fn exact_candidates_with_analysis(
     for (index, candidate) in candidates.iter_mut().enumerate() {
         candidate.id = (index as u32).saturating_add(1);
     }
-    Some(candidates)
+    (!is_cancelled(cancellation)).then_some(candidates)
 }
 
 /// Returns all exact dictionary texts that cover the complete analyzed input.
@@ -454,68 +358,8 @@ pub fn exact_texts_with_analysis(
         .collect()
 }
 
-fn exact_candidates_inner(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-    rank: &mut impl FnMut(&mut Candidate),
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
-    if is_cancelled(cancellation) {
-        return None;
-    }
-    let limit = limit.min(MAX_CANDIDATES);
-    let mut candidates = Vec::with_capacity(limit);
-    if limit == 0 {
-        return Some(candidates);
-    }
-    let consumed_code_len = u16::try_from(code.chars().count()).unwrap_or(u16::MAX);
-    for entry in dictionary.lookup(code, usize::MAX) {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        let mut candidate = Candidate {
-            id: 0,
-            text: entry.text.clone(),
-            consumed_code_len,
-            code: entry.code.clone(),
-            source: CandidateSource::Dictionary,
-            score_q16: entry_score_q16(dictionary, entry.weight, &entry.text),
-            annotation: None,
-        };
-        rank(&mut candidate);
-        retain_ranked_candidate(&mut candidates, candidate, limit);
-    }
-    if is_cancelled(cancellation) {
-        return None;
-    }
-    for (index, candidate) in candidates.iter_mut().enumerate() {
-        candidate.id = (index as u32).saturating_add(1);
-    }
-    Some(candidates)
-}
-
-/// Recalls complete dictionary entries through bounded mixed spelling paths.
+/// Recalls complete entries through bounded mixed spelling paths.
 pub fn abbreviation_candidates(
-    dictionary: &MemoryDictionary,
-    abbreviation: &str,
-    limit: usize,
-) -> Vec<Candidate> {
-    abbreviation_candidates_inner(dictionary, abbreviation, limit, None)
-        .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`abbreviation_candidates`].
-pub fn abbreviation_candidates_cancellable(
-    dictionary: &MemoryDictionary,
-    abbreviation: &str,
-    limit: usize,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    abbreviation_candidates_inner(dictionary, abbreviation, limit, Some(cancellation))
-}
-
-fn abbreviation_candidates_inner(
     dictionary: &MemoryDictionary,
     abbreviation: &str,
     limit: usize,
@@ -617,49 +461,8 @@ fn abbreviation_candidates_inner(
     Some(candidates)
 }
 
-/// Recalls dictionary entries whose complete code begins with an unfinished input.
-/// The query is only intended for a final partial segment and is never a complete
-/// commit path by itself.
+/// Recalls entries whose code begins with an unfinished query.
 pub fn prefix_candidates(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-) -> Vec<Candidate> {
-    prefix_candidates_inner(dictionary, code, limit, None)
-        .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`prefix_candidates`].
-pub fn prefix_candidates_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    prefix_candidates_inner(dictionary, code, limit, Some(cancellation))
-}
-
-/// Recalls unfinished-syllable entries using a refresh's shared query analysis.
-pub fn prefix_candidates_with_analysis(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    limit: usize,
-) -> Vec<Candidate> {
-    prefix_candidates_inner(dictionary, analysis.code(), limit, None)
-        .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`prefix_candidates_with_analysis`].
-pub fn prefix_candidates_with_analysis_cancellable(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    limit: usize,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    prefix_candidates_inner(dictionary, analysis.code(), limit, Some(cancellation))
-}
-
-fn prefix_candidates_inner(
     dictionary: &MemoryDictionary,
     code: &str,
     limit: usize,
@@ -734,72 +537,7 @@ fn prefix_candidates_inner(
     Some(candidates)
 }
 
-/// Returns dictionary entries that can consume a leading part of the input.
-///
-/// Only exact edges that stop before the end of the residual input are partial
-/// choices. Whole-input candidates are supplied by exact and beam retrieval,
-/// and unfinished syllable recall remains handled by [`prefix_candidates`].
-pub fn prefix_unit_candidates(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-) -> Vec<Candidate> {
-    prefix_unit_candidates_inner(dictionary, code, limit, None, &mut |_| {}, None)
-        .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`prefix_unit_candidates`].
-pub fn prefix_unit_candidates_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    prefix_unit_candidates_inner(
-        dictionary,
-        code,
-        limit,
-        None,
-        &mut |_| {},
-        Some(cancellation),
-    )
-}
-
-/// Returns leading choices from a refresh's shared analysis.
-pub fn prefix_unit_candidates_with_analysis(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    limit: usize,
-) -> Vec<Candidate> {
-    prefix_unit_candidates_inner(
-        dictionary,
-        analysis.code(),
-        limit,
-        Some(analysis),
-        &mut |_| {},
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`prefix_unit_candidates_with_analysis`].
-pub fn prefix_unit_candidates_with_analysis_cancellable(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    limit: usize,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    prefix_unit_candidates_inner(
-        dictionary,
-        analysis.code(),
-        limit,
-        Some(analysis),
-        &mut |_| {},
-        Some(cancellation),
-    )
-}
-
-/// Applies runtime scoring before pruning leading choices.
+/// Scores leading choices from the refresh's shared analysis before pruning.
 pub fn prefix_unit_candidates_with_ranking(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
@@ -807,24 +545,7 @@ pub fn prefix_unit_candidates_with_ranking(
     mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
-    prefix_unit_candidates_inner(
-        dictionary,
-        analysis.code(),
-        limit,
-        Some(analysis),
-        &mut rank,
-        cancellation,
-    )
-}
-
-fn prefix_unit_candidates_inner(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    limit: usize,
-    analysis: Option<&SegmentationAnalysis>,
-    rank: &mut impl FnMut(&mut Candidate),
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
+    let code = analysis.code();
     if code.is_empty() || limit == 0 {
         return Some(Vec::new());
     }
@@ -834,17 +555,6 @@ fn prefix_unit_candidates_inner(
     let code_len = code.chars().count();
     let limit = limit.min(MAX_CANDIDATES);
     let mut candidates = Vec::with_capacity(limit);
-    let owned_analysis = if analysis.is_none() {
-        Some(SegmentationAnalysis::new_inner(
-            dictionary,
-            code,
-            0,
-            cancellation,
-        )?)
-    } else {
-        None
-    };
-    let analysis = analysis.or(owned_analysis.as_ref())?;
     let edges = &analysis.edges;
     for edge in edges
         .iter()
@@ -897,36 +607,10 @@ fn retain_ranked_candidate(candidates: &mut Vec<Candidate>, candidate: Candidate
     }
 }
 
-/// Generates exact, final-partial, and raw edges with a deterministic cap.
-/// Dictionary keys are used as a compact pinyin syllable trie for now; the
-/// scan remains bounded in retained memory and never guesses polyphone readings.
-pub fn segment_edges(dictionary: &MemoryDictionary, code: &str) -> Vec<SegmentEdge> {
-    segment_edges_inner(dictionary, code, None).expect("non-cancellable model path must complete")
-}
-
-/// Returns segmentation edges unless cancellation is requested while scanning.
-pub fn segment_edges_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    cancellation: &AtomicBool,
-) -> Option<Vec<SegmentEdge>> {
-    segment_edges_inner(dictionary, code, Some(cancellation))
-}
-
-fn segment_edges_inner(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<SegmentEdge>> {
-    let graph = Some(PinyinGraph::new(code, 0));
-    segment_edges_inner_with_graph(dictionary, code, graph.as_ref(), cancellation, None)
-        .map(|(edges, _)| edges)
-}
-
 fn segment_edges_inner_with_graph(
     dictionary: &MemoryDictionary,
     code: &str,
-    graph: Option<&PinyinGraph>,
+    graph: &PinyinGraph,
     cancellation: Option<&AtomicBool>,
     previous_match_cache: Option<&yivacy_dict::PinyinGraphMatchCache>,
 ) -> Option<(Vec<SegmentEdge>, yivacy_dict::PinyinGraphMatchCache)> {
@@ -1001,14 +685,9 @@ fn segment_edges_inner_with_graph(
             correction_syllables: 0,
         });
     }
-    let pinyin_match_cache = if let Some(graph) = graph {
-        let (pinyin_edges, cache) =
-            pinyin_code_edges_with_graph(dictionary, graph, 0, cancellation, previous_match_cache)?;
-        edges.extend(pinyin_edges);
-        cache
-    } else {
-        yivacy_dict::PinyinGraphMatchCache::default()
-    };
+    let (pinyin_edges, pinyin_match_cache) =
+        pinyin_code_edges_with_graph(dictionary, graph, 0, cancellation, previous_match_cache)?;
+    edges.extend(pinyin_edges);
     if is_cancelled(cancellation) {
         return None;
     }
@@ -1244,70 +923,6 @@ fn pinyin_code_edges_with_graph(
             .collect(),
         cache,
     ))
-}
-
-/// Chooses one stable full-coverage view of the DAG for a snapshot.
-pub fn best_segments(
-    dictionary: &MemoryDictionary,
-    code: &str,
-) -> Result<Vec<Segment>, YivacyError> {
-    best_segments_inner(dictionary, code, None)?
-        .ok_or_else(|| YivacyError::new(yivacy_types::ErrorCode::Internal))
-}
-
-/// Chooses segments while allowing a refresh to stop cooperatively.
-pub fn best_segments_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    cancellation: &AtomicBool,
-) -> Result<Option<Vec<Segment>>, YivacyError> {
-    best_segments_inner(dictionary, code, Some(cancellation))
-}
-
-fn best_segments_inner(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    cancellation: Option<&AtomicBool>,
-) -> Result<Option<Vec<Segment>>, YivacyError> {
-    if code.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
-    if is_cancelled(cancellation) {
-        return Ok(None);
-    }
-    let Some(edges) = segment_edges_inner(dictionary, code, cancellation) else {
-        return Ok(None);
-    };
-    let Some(scores) = score_segmentation_edges(dictionary, &edges, cancellation) else {
-        return Ok(None);
-    };
-    best_segments_from_edges(
-        code,
-        &edges,
-        &scores,
-        SEGMENT_BOUNDARY_PENALTY_Q16,
-        cancellation,
-    )
-}
-
-/// Chooses segments from a candidate refresh's shared analysis.
-pub fn best_segments_with_analysis_cancellable(
-    analysis: &SegmentationAnalysis,
-    cancellation: &AtomicBool,
-) -> Result<Option<Vec<Segment>>, YivacyError> {
-    best_segments_with_analysis_settings(
-        analysis,
-        DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
-        Some(cancellation),
-    )
-}
-
-/// Chooses segments from an already-built analysis without cancellation.
-pub fn best_segments_with_analysis(
-    analysis: &SegmentationAnalysis,
-) -> Result<Vec<Segment>, YivacyError> {
-    best_segments_with_analysis_settings(analysis, DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS, None)?
-        .ok_or_else(|| YivacyError::new(yivacy_types::ErrorCode::Internal))
 }
 
 /// Selects spelling-valid segments using the same corpus prior and boundary cost
@@ -1923,7 +1538,6 @@ impl BeamSearchSettings {
 
 #[derive(Clone, Copy, Default)]
 struct BeamScoringContext<'a> {
-    context_model: Option<&'a ContextModel>,
     octagram: Option<&'a OctagramModel>,
     initial_context: &'a [LearningToken],
     user_context: Option<&'a dyn ContextScoreSnapshot>,
@@ -2049,13 +1663,9 @@ impl Default for PreparedEntryCache<'_> {
 
 const MAX_CACHED_BEAM_USER_SCORES: usize = 16_384;
 
-/// Scores reused between ordinary and correction beams in one candidate refresh.
-///
-/// Keep this cache scoped to one immutable user-context snapshot and scoring
-/// model. Serial searches share it within a refresh; parallel searches each
-/// own a cache.
+/// Scores reused across paths in one beam decode with immutable scoring models.
 #[derive(Default)]
-pub struct BeamScoreCache {
+struct BeamScoreCache {
     octagram_scores: OctagramScoreCache,
     user_scores: HashMap<u64, Vec<CachedUserScore>>,
     user_static_scores: HashMap<u64, Vec<CachedUserStaticScore>>,
@@ -2471,9 +2081,6 @@ impl BeamScoringContext<'_> {
                 },
                 |metadata| metadata.score_q16,
             ),
-            context: self.context_model.map_or(0, |model| {
-                model.score_q16(&path.previous_word, &path.last_word, &entry.text)
-            }),
             user: user_score_q16,
             octagram: octagram_score,
             boundary_penalty: segment_boundary_penalty_q16(path.edge_count, settings),
@@ -2539,7 +2146,6 @@ fn expand_beam_entry(
 #[derive(Clone, Copy)]
 struct EntryScoreParts {
     base: i32,
-    context: i32,
     user: i32,
     octagram: i32,
     boundary_penalty: i32,
@@ -2551,7 +2157,6 @@ impl EntryScoreParts {
         let score = path
             .score_q16
             .saturating_add(self.base)
-            .saturating_add(self.context)
             .saturating_add(self.user)
             .saturating_add(self.octagram)
             .saturating_sub(self.boundary_penalty)
@@ -2564,16 +2169,12 @@ impl EntryScoreParts {
     }
 
     fn relative_delta(self) -> i64 {
-        i64::from(self.base)
-            + i64::from(self.context)
-            + i64::from(self.user)
-            + i64::from(self.octagram)
+        i64::from(self.base) + i64::from(self.user) + i64::from(self.octagram)
     }
 
     fn relative_prefix_bounds(self) -> (i64, i64, i64) {
         let increments = [
             i64::from(self.base),
-            i64::from(self.context),
             i64::from(self.user),
             i64::from(self.octagram),
         ];
@@ -2609,8 +2210,6 @@ struct BeamRankCacheKey {
     dictionary_bucket_identity: usize,
     learned_bucket_identity: Option<usize>,
     ends_input: bool,
-    context_previous: Option<Arc<str>>,
-    context_last: Option<Arc<str>>,
     octagram_suffix: Option<OctagramScoringContextKey>,
     user_history_window: Option<usize>,
     user_history: Vec<String>,
@@ -2863,10 +2462,6 @@ fn beam_rank_cache_key(
         learned_bucket_identity: (!edge.learned_bucket.is_empty())
             .then_some(Arc::as_ptr(&edge.learned_bucket) as *const () as usize),
         ends_input,
-        context_previous: scoring
-            .context_model
-            .map(|_| Arc::clone(&path.previous_word)),
-        context_last: scoring.context_model.map(|_| Arc::clone(&path.last_word)),
         octagram_suffix: prepared_context.map(PreparedOctagramContext::scoring_suffix_key),
         user_history_window,
         user_history,
@@ -3171,7 +2766,6 @@ pub fn score_dictionary_entry_with_context(
     user_context: Option<&dyn ContextScoreSnapshot>,
 ) -> (i32, Option<String>) {
     let scoring = BeamScoringContext {
-        context_model: None,
         octagram,
         initial_context,
         user_context,
@@ -3197,346 +2791,33 @@ pub fn score_dictionary_entry_with_context(
     )
 }
 
-/// Finds complete multi-entry paths through a code string with a fixed beam.
-/// Partial edges are intentionally excluded from final paths.
-/// Finds complete paths with the deterministic no-model fallback scorer.
-pub fn beam_candidates(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-) -> Vec<Candidate> {
-    beam_candidates_with_context(dictionary, code, beam_width, limit, None)
-}
-
-/// Finds complete paths with optional trigram/bigram/unigram context scores.
-pub fn beam_candidates_with_context(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-    context: Option<&ContextModel>,
-) -> Vec<Candidate> {
-    beam_candidates_with_defaults(
-        dictionary,
-        code,
-        BeamSearchSettings::new(beam_width, limit),
-        BeamScoringContext {
-            context_model: context,
-            octagram: None,
-            initial_context: &[],
-            user_context: None,
-        },
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-    .into_iter()
-    .map(|decoded| decoded.candidate)
-    .collect()
-}
-
-/// Finds complete paths with Octagram collocation scores added during path expansion.
-/// A prior selection in this composition gives even a single residual edge context.
-pub fn beam_candidates_with_octagram(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-    octagram: Option<&OctagramModel>,
-) -> Vec<Candidate> {
-    beam_candidates_with_defaults(
-        dictionary,
-        code,
-        BeamSearchSettings::new(beam_width, limit),
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context: &[],
-            user_context: None,
-        },
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-    .into_iter()
-    .map(|decoded| decoded.candidate)
-    .collect()
-}
-
-/// Finds complete paths with Octagram and immutable user-context scores.
-pub fn beam_candidates_with_user_context(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-) -> Vec<DecodedCandidate> {
-    beam_candidates_with_user_context_settings(
-        dictionary,
-        code,
-        BeamSearchSettings::new(beam_width, limit),
-        octagram,
-        initial_context,
-        user_context,
-    )
-}
-
-/// Finds complete paths with configurable context weight, boundary penalty and
-/// per-context path diversity.
-pub fn beam_candidates_with_user_context_settings(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    settings: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-) -> Vec<DecodedCandidate> {
-    beam_candidates_with_model_settings(
-        dictionary,
-        code,
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        BeamModelSettings::new(settings),
-        None,
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`beam_candidates_with_user_context`].
-pub fn beam_candidates_with_user_context_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    settings: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    cancellation: &AtomicBool,
-) -> Option<Vec<DecodedCandidate>> {
-    beam_candidates_with_model_settings(
-        dictionary,
-        code,
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        BeamModelSettings::new(settings),
-        None,
-        Some(cancellation),
-    )
-}
-
-/// Finds complete paths from an analysis shared by the current refresh.
-pub fn beam_candidates_with_user_context_analysis(
+/// Decodes complete paths from one refresh analysis.
+pub fn beam_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
-    settings: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-) -> Vec<DecodedCandidate> {
-    beam_candidates_with_model_settings(
-        dictionary,
-        analysis.code(),
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        BeamModelSettings::new(settings),
-        Some(analysis),
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-}
-
-/// Cached variant of [`beam_candidates_with_user_context_analysis`].
-///
-/// The caller may reuse `score_cache` for the correction beam in the same
-/// refresh, while passing the same scoring model and user-context snapshot.
-#[allow(clippy::too_many_arguments)]
-pub fn beam_candidates_with_user_context_analysis_cached(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    settings: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    score_cache: &mut BeamScoreCache,
-) -> Vec<DecodedCandidate> {
-    beam_candidates_with_model_settings_cached(
-        dictionary,
-        analysis.code(),
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        BeamModelSettings::new(settings),
-        Some(analysis),
-        None,
-        score_cache,
-    )
-    .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`beam_candidates_with_user_context_analysis`].
-pub fn beam_candidates_with_user_context_analysis_cancellable(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    settings: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    cancellation: &AtomicBool,
-) -> Option<Vec<DecodedCandidate>> {
-    beam_candidates_with_model_settings(
-        dictionary,
-        analysis.code(),
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        BeamModelSettings::new(settings),
-        Some(analysis),
-        Some(cancellation),
-    )
-}
-
-/// Cancellable cached variant of [`beam_candidates_with_user_context_analysis`].
-#[allow(clippy::too_many_arguments)]
-pub fn beam_candidates_with_user_context_analysis_cancellable_cached(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    settings: BeamSearchSettings,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    cancellation: &AtomicBool,
-    score_cache: &mut BeamScoreCache,
-) -> Option<Vec<DecodedCandidate>> {
-    beam_candidates_with_model_settings_cached(
-        dictionary,
-        analysis.code(),
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        BeamModelSettings::new(settings),
-        Some(analysis),
-        Some(cancellation),
-        score_cache,
-    )
-}
-
-/// Cancellable variant of [`beam_candidates_with_octagram`].
-pub fn beam_candidates_with_octagram_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-    octagram: Option<&OctagramModel>,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    beam_candidates_with_defaults(
-        dictionary,
-        code,
-        BeamSearchSettings::new(beam_width, limit),
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context: &[],
-            user_context: None,
-        },
-        Some(cancellation),
-    )
-    .map(|decoded| {
-        decoded
-            .into_iter()
-            .map(|decoded| decoded.candidate)
-            .collect()
-    })
-}
-
-fn beam_candidates_with_defaults(
-    dictionary: &MemoryDictionary,
-    code: &str,
     search: BeamSearchSettings,
-    scoring: BeamScoringContext<'_>,
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<DecodedCandidate>> {
-    beam_candidates_with_model_settings(
-        dictionary,
-        code,
-        scoring,
-        BeamModelSettings::new(search),
-        None,
-        cancellation,
-    )
-}
-
-fn beam_candidates_with_model_settings(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    scoring: BeamScoringContext<'_>,
-    settings: BeamModelSettings,
-    analysis: Option<&SegmentationAnalysis>,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<DecodedCandidate>> {
     let mut score_cache = BeamScoreCache::default();
-    beam_candidates_with_model_settings_cached(
-        dictionary,
-        code,
-        scoring,
-        settings,
-        analysis,
-        cancellation,
-        &mut score_cache,
-    )
-}
-
-fn beam_candidates_with_model_settings_cached(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    scoring: BeamScoringContext<'_>,
-    mut settings: BeamModelSettings,
-    analysis: Option<&SegmentationAnalysis>,
-    cancellation: Option<&AtomicBool>,
-    score_cache: &mut BeamScoreCache,
-) -> Option<Vec<DecodedCandidate>> {
-    settings.weight_scale = DictionaryWeightScale::new(dictionary);
+    let code = analysis.code();
+    let scoring = BeamScoringContext {
+        octagram,
+        initial_context,
+        user_context,
+    };
+    let settings = BeamModelSettings {
+        weight_scale: DictionaryWeightScale::new(dictionary),
+        ..BeamModelSettings::new(search)
+    };
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
         return Some(Vec::new());
     }
     if is_cancelled(cancellation) {
         return None;
     }
-    let initial_context = scoring.initial_context;
-    let search = settings.search;
-    let owned_analysis = if analysis.is_none() {
-        Some(SegmentationAnalysis::new_inner(
-            dictionary,
-            code,
-            0,
-            cancellation,
-        )?)
-    } else {
-        None
-    };
-    let analysis = analysis.or(owned_analysis.as_ref())?;
     let chars: Vec<char> = code.chars().collect();
     let max_correction_edits = analysis
         .correction_graph
@@ -3648,8 +2929,7 @@ fn beam_candidates_with_model_settings_cached(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let prepared_context =
-                scoring.prepare_octagram_context_cached(&path, &mut *score_cache);
+            let prepared_context = scoring.prepare_octagram_context_cached(&path, &mut score_cache);
             for search_edge in &edges_by_start[position] {
                 if is_cancelled(cancellation) {
                     return None;
@@ -3667,7 +2947,7 @@ fn beam_candidates_with_model_settings_cached(
                     search_edge,
                     search_edge.edge.end == chars.len(),
                     &settings,
-                    &mut *score_cache,
+                    &mut score_cache,
                     &mut rank_cache,
                     prepared_context.as_ref(),
                     &mut rank_scratch,
@@ -3851,518 +3131,6 @@ fn candidate_has_permanent_user_entry(
                 && model.is_permanent_phrase(&canonical_reading_code, candidate_text))
             || path_has_permanent_user_entry(Some(model), token_path)
     })
-}
-
-/// Finds dictionary paths that use at least one configured adjacent-key correction.
-///
-/// The edit budget is tracked independently at each raw input position, keeping
-/// corrected paths from reducing the beam available to exact candidates.
-pub fn correction_candidates_with_context(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-    max_correction_edits: u8,
-    context: Option<&ContextModel>,
-) -> Vec<Candidate> {
-    correction_candidates_inner(
-        dictionary,
-        code,
-        BeamSearchSettings::new(beam_width, limit),
-        max_correction_edits,
-        BeamScoringContext {
-            context_model: context,
-            ..Default::default()
-        },
-        None,
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`correction_candidates_with_context`].
-pub fn correction_candidates_with_context_cancellable(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    beam_width: usize,
-    limit: usize,
-    max_correction_edits: u8,
-    context: Option<&ContextModel>,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    correction_candidates_inner(
-        dictionary,
-        code,
-        BeamSearchSettings::new(beam_width, limit),
-        max_correction_edits,
-        BeamScoringContext {
-            context_model: context,
-            ..Default::default()
-        },
-        None,
-        Some(cancellation),
-    )
-}
-
-/// Finds corrected paths using a refresh's shared pinyin analysis.
-pub fn correction_candidates_with_analysis(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    beam_width: usize,
-    limit: usize,
-    max_correction_edits: u8,
-    context: Option<&ContextModel>,
-) -> Vec<Candidate> {
-    correction_candidates_inner(
-        dictionary,
-        analysis.code(),
-        BeamSearchSettings::new(beam_width, limit),
-        max_correction_edits,
-        BeamScoringContext {
-            context_model: context,
-            ..Default::default()
-        },
-        Some(analysis),
-        None,
-    )
-    .expect("non-cancellable model path must complete")
-}
-
-/// Cancellable variant of [`correction_candidates_with_analysis`].
-pub fn correction_candidates_with_analysis_cancellable(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    beam_width: usize,
-    limit: usize,
-    max_correction_edits: u8,
-    context: Option<&ContextModel>,
-    cancellation: &AtomicBool,
-) -> Option<Vec<Candidate>> {
-    correction_candidates_inner(
-        dictionary,
-        analysis.code(),
-        BeamSearchSettings::new(beam_width, limit),
-        max_correction_edits,
-        BeamScoringContext {
-            context_model: context,
-            ..Default::default()
-        },
-        Some(analysis),
-        Some(cancellation),
-    )
-}
-
-/// Corrected paths using the current refresh's ranking settings and context.
-#[allow(clippy::too_many_arguments)]
-pub fn correction_candidates_with_user_context_analysis(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    settings: BeamSearchSettings,
-    max_correction_edits: u8,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
-    correction_candidates_inner(
-        dictionary,
-        analysis.code(),
-        settings,
-        max_correction_edits,
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        Some(analysis),
-        cancellation,
-    )
-}
-
-/// Cached variant of [`correction_candidates_with_user_context_analysis`].
-///
-/// A `BeamScoreCache` may be shared with the ordinary beam from the same
-/// refresh and immutable scoring snapshot.
-#[allow(clippy::too_many_arguments)]
-pub fn correction_candidates_with_user_context_analysis_cached(
-    dictionary: &MemoryDictionary,
-    analysis: &SegmentationAnalysis,
-    settings: BeamSearchSettings,
-    max_correction_edits: u8,
-    octagram: Option<&OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    cancellation: Option<&AtomicBool>,
-    score_cache: &mut BeamScoreCache,
-) -> Option<Vec<Candidate>> {
-    correction_candidates_inner_cached(
-        dictionary,
-        analysis.code(),
-        settings,
-        max_correction_edits,
-        BeamScoringContext {
-            context_model: None,
-            octagram,
-            initial_context,
-            user_context,
-        },
-        Some(analysis),
-        cancellation,
-        score_cache,
-    )
-}
-
-fn correction_candidates_inner(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    search: BeamSearchSettings,
-    max_correction_edits: u8,
-    scoring: BeamScoringContext<'_>,
-    analysis: Option<&SegmentationAnalysis>,
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
-    let mut score_cache = BeamScoreCache::default();
-    correction_candidates_inner_cached(
-        dictionary,
-        code,
-        search,
-        max_correction_edits,
-        scoring,
-        analysis,
-        cancellation,
-        &mut score_cache,
-    )
-}
-
-fn correction_candidates_inner_cached(
-    dictionary: &MemoryDictionary,
-    code: &str,
-    search: BeamSearchSettings,
-    max_correction_edits: u8,
-    scoring: BeamScoringContext<'_>,
-    analysis: Option<&SegmentationAnalysis>,
-    cancellation: Option<&AtomicBool>,
-    score_cache: &mut BeamScoreCache,
-) -> Option<Vec<Candidate>> {
-    if code.is_empty()
-        || search.beam_width == 0
-        || search.limit == 0
-        || max_correction_edits == 0
-        || max_correction_edits > yivacy_rules::ENGINE_RULES.pinyin.max_correction_edits
-    {
-        return Some(Vec::new());
-    }
-    if is_cancelled(cancellation) {
-        return None;
-    }
-
-    let search = BeamSearchSettings {
-        beam_width: search
-            .beam_width
-            .min(MAX_CORRECTION_CANDIDATES.saturating_mul(2)),
-        limit: search.limit.min(MAX_CORRECTION_CANDIDATES),
-        ..search
-    };
-    let chars: Vec<char> = code.chars().collect();
-    let mut settings = BeamModelSettings::new(search);
-    settings.weight_scale = DictionaryWeightScale::new(dictionary);
-    let edit_levels = usize::from(max_correction_edits) + 1;
-    let mut edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
-    let mut correction_edges_by_start: Vec<Vec<SegmentEdge>> = vec![Vec::new(); chars.len()];
-    let owned_analysis = if analysis.is_none() {
-        Some(SegmentationAnalysis::new_inner(
-            dictionary,
-            code,
-            max_correction_edits,
-            cancellation,
-        )?)
-    } else {
-        None
-    };
-    let analysis = analysis.or(owned_analysis.as_ref())?;
-    let full_correction_spans: HashSet<_> = analysis
-        .correction_edges
-        .iter()
-        .filter(|edge| {
-            edge.kind == SegmentKind::Exact
-                && edge.penalty_q16
-                    == i32::from(edge.correction_syllables)
-                        .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)
-        })
-        .map(|edge| (edge.start, edge.end))
-        .collect();
-    for edge in analysis
-        .edges
-        .iter()
-        .filter(|edge| {
-            edge.kind == SegmentKind::Exact
-                || (edge.kind == SegmentKind::Partial
-                    && edge.reading.is_some()
-                    && edge.end == chars.len())
-        })
-        .cloned()
-    {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        if edge.start < chars.len() {
-            edges_by_start[edge.start].push(edge);
-        }
-    }
-    for edge in analysis
-        .correction_edges
-        .iter()
-        .cloned()
-    {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        if edge.start >= chars.len() {
-            continue;
-        }
-        let abbreviation_penalty = edge.penalty_q16.saturating_sub(
-            i32::from(edge.correction_syllables).saturating_mul(CORRECTION_EDIT_PENALTY_Q16),
-        );
-        if edge.kind == SegmentKind::Exact
-            && abbreviation_penalty > 0
-            && full_correction_spans.contains(&(edge.start, edge.end))
-        {
-            continue;
-        }
-        correction_edges_by_start[edge.start].push(edge);
-    }
-    for edges in &mut correction_edges_by_start {
-        edges.sort_by(edge_order);
-    }
-    let mut next_correction_edge = vec![0usize; chars.len()];
-    let mut remaining_correction_edges = MAX_SEGMENT_EDGES;
-    while remaining_correction_edges > 0 {
-        let mut selected_any = false;
-        for start in 0..chars.len() {
-            let next = next_correction_edge[start];
-            let Some(edge) = correction_edges_by_start[start].get(next) else {
-                continue;
-            };
-            edges_by_start[start].push(edge.clone());
-            next_correction_edge[start] += 1;
-            remaining_correction_edges -= 1;
-            selected_any = true;
-            if remaining_correction_edges == 0 {
-                break;
-            }
-        }
-        if !selected_any {
-            break;
-        }
-    }
-    for edges in &mut edges_by_start {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        edges.sort_by(edge_order);
-    }
-    suppress_redundant_abbreviation_edges(&mut edges_by_start);
-
-    let mut prepared_entries = PreparedEntryCache::default();
-    let mut prepared_edges_by_start: Vec<Vec<BeamEdge<'_>>> =
-        Vec::with_capacity(edges_by_start.len());
-    for edges in edges_by_start {
-        let mut prepared_edges = Vec::with_capacity(edges.len());
-        for edge in edges {
-            let dictionary_entries = prepared_entries.get_or_prepare_bucket(
-                dictionary,
-                &edge,
-                &settings,
-                scoring.octagram,
-            );
-            let shared_code = Arc::from(edge.code.as_str());
-            prepared_edges.push(BeamEdge {
-                edge,
-                learned_entries: Vec::new(),
-                learned_bucket: Arc::from([]),
-                learned_metadata: Vec::new(),
-                dictionary_entries,
-                shared_code,
-            });
-        }
-        prepared_edges_by_start.push(prepared_edges);
-    }
-
-    let mut beams: Vec<Vec<Vec<PartialPath>>> =
-        vec![vec![Vec::new(); edit_levels]; chars.len() + 1];
-    let mut rank_scratch = RankEdgeScratch::new();
-    let mut rank_cache = BeamRankCache::default();
-    let mut prune_scratch = PruneScratch::default();
-    beams[0][0].push(prepared_entries.root_path(scoring.initial_context));
-    for position in 0..chars.len() {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        rank_cache.begin_position();
-        for edits_used in 0..edit_levels {
-            if is_cancelled(cancellation) {
-                return None;
-            }
-            let current = std::mem::take(&mut beams[position][edits_used]);
-            if current.is_empty() {
-                continue;
-            }
-            for edge in &prepared_edges_by_start[position] {
-                if is_cancelled(cancellation) {
-                    return None;
-                }
-                for path in &current {
-                    if is_cancelled(cancellation) {
-                        return None;
-                    }
-                    let next_edits = path
-                        .correction_edits
-                        .saturating_add(edge.edge.correction_edits);
-                    let next_edit_level = usize::from(next_edits);
-                    if next_edit_level >= edit_levels {
-                        continue;
-                    }
-
-                    // Score the whole pronunciation-filtered bucket before
-                    // retaining its context-best entries. This bounds text
-                    // construction and path expansion without restoring a
-                    // static source-order cap.
-                    let prepared_context =
-                        scoring.prepare_octagram_context_cached(path, &mut *score_cache);
-                    rank_edge_entries(
-                        &scoring,
-                        path,
-                        edge,
-                        edge.edge.end == chars.len(),
-                        &settings,
-                        &mut *score_cache,
-                        &mut rank_cache,
-                        prepared_context.as_ref(),
-                        &mut rank_scratch,
-                        cancellation,
-                    )?;
-                    if rank_scratch.ranked_entries.is_empty() {
-                        continue;
-                    }
-
-                    let mut last_push_pruned = false;
-                    for scored in rank_scratch.ranked_entries.drain(..) {
-                        if is_cancelled(cancellation) {
-                            return None;
-                        }
-                        let shared = SharedPathNode::extend(
-                            &path.shared,
-                            Arc::clone(&scored.metadata.word),
-                            None,
-                        );
-                        let target = &mut beams[edge.edge.end][next_edit_level];
-                        target.push(PartialPath {
-                            shared,
-                            score_q16: scored.scores.0,
-                            octagram_score_q16: scored.scores.1,
-                            user_score_q16: scored.scores.2,
-                            edge_count: path.edge_count.saturating_add(1),
-                            correction_edits: next_edits,
-                            abbreviation_used: path.abbreviation_used
-                                || (edge.edge.kind == SegmentKind::Exact
-                                    && edge.edge.correction_edits == 0
-                                    && edge.edge.penalty_q16 > 0),
-                            last_word: Arc::clone(&scored.metadata.word),
-                            previous_word: Arc::clone(&path.last_word),
-                            last_word_id: scored.metadata.text_id,
-                            previous_word_id: path.last_word_id,
-                        });
-                        last_push_pruned =
-                            if target.len() >= search.beam_width.saturating_mul(2).max(32) {
-                                prune_paths(
-                                    target,
-                                    search.beam_width,
-                                    search.paths_per_context,
-                                    &mut prune_scratch,
-                                );
-                                true
-                            } else {
-                                false
-                            };
-                    }
-                    if !last_push_pruned {
-                        prune_paths(
-                            &mut beams[edge.edge.end][next_edit_level],
-                            search.beam_width,
-                            search.paths_per_context,
-                            &mut prune_scratch,
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    let complete: Vec<_> = beams[chars.len()]
-        .iter()
-        .skip(1)
-        .flat_map(|paths| paths.iter().cloned())
-        .collect();
-    correction_candidates_from_paths(
-        complete,
-        code,
-        search.limit,
-        scoring.user_context,
-        cancellation,
-    )
-}
-
-fn correction_candidates_from_paths(
-    mut paths: Vec<PartialPath>,
-    code: &str,
-    limit: usize,
-    user_context: Option<&dyn ContextScoreSnapshot>,
-    cancellation: Option<&AtomicBool>,
-) -> Option<Vec<Candidate>> {
-    let limit = limit.min(MAX_CORRECTION_CANDIDATES);
-    paths.sort_by(path_order);
-    let mut candidates = Vec::with_capacity(limit);
-    for path in paths {
-        if candidates.len() == limit {
-            break;
-        }
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        if candidates
-            .iter()
-            .any(|candidate: &Candidate| candidate.text == path.shared.full_text())
-        {
-            continue;
-        }
-        let text = path.shared.full_text().to_owned();
-        let permanent_user_entry = candidate_has_permanent_user_entry(
-            user_context,
-            code,
-            &text,
-            &path.shared.learning_tokens(),
-        );
-        candidates.push(Candidate {
-            id: (candidates.len() as u32).saturating_add(1),
-            text,
-            consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
-            code: code.to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: path.score_q16,
-            annotation: Some(
-                match candidate_annotations(
-                    path.octagram_score_q16,
-                    permanent_user_entry,
-                    path.abbreviation_used,
-                ) {
-                    Some(labels) => format!("纠错 · {labels}"),
-                    None => "纠错".to_owned(),
-                },
-            ),
-        });
-    }
-    Some(candidates)
 }
 
 fn kind_rank(kind: SegmentKind) -> u8 {

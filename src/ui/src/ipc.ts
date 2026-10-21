@@ -71,15 +71,19 @@ export function sendViewport(viewport: CandidateViewport) {
  * function.
  */
 export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => void): () => void {
+  return subscribeEvent("candidate-intent", handler);
+}
+
+function subscribeEvent<T>(name: string, handler: (payload: T) => void): () => void {
   if (!hasTauri) return () => {};
   let unlisten: (() => void) | undefined;
   let disposed = false;
-  void listen<CandidateIntent>("candidate-intent", (event) => handler(event.payload))
+  void listen<T>(name, (event) => handler(event.payload))
     .then((dispose) => {
       if (disposed) dispose();
       else unlisten = dispose;
     })
-    .catch((error) => uiDebug(`candidate-intent listener failed: ${String(error)}`));
+    .catch((error) => uiDebug(`${name} listener failed: ${String(error)}`));
   return () => {
     disposed = true;
     unlisten?.();
@@ -163,41 +167,12 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
 
 /** Notifies the candidate surface when the native window must close without a snapshot. */
 export function subscribeCandidateHide(handler: (generation: number) => void): () => void {
-  if (!hasTauri) return () => {};
-
-  let unlisten: (() => void) | undefined;
-  let disposed = false;
-  void listen<number>("candidate-hide-request", (event) => handler(event.payload))
-    .then((dispose) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-      uiDebug("candidate-hide-request listener ready");
-    })
-    .catch((error) => uiDebug(`candidate-hide-request listener failed: ${String(error)}`));
-
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return subscribeEvent("candidate-hide-request", handler);
 }
 
 /** Subscribes to anchor-only updates for the current candidate snapshot. */
 export function subscribeCandidateAnchor(handler: (anchor: ScreenRect) => void): () => void {
-  if (!hasTauri) return () => {};
-
-  let unlisten: (() => void) | undefined;
-  let disposed = false;
-  void listen<ScreenRect>("candidate-anchor", (event) => handler(event.payload))
-    .then((dispose) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    })
-    .catch((error) => uiDebug(`candidate-anchor listener failed: ${String(error)}`));
-
-  return () => {
-    disposed = true;
-    unlisten?.();
-  };
+  return subscribeEvent("candidate-anchor", handler);
 }
 
 /** Finish only the native hide transition that produced this event. */

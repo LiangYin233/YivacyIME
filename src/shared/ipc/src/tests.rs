@@ -26,12 +26,15 @@ macro_rules! yivacy_tests {
         fn candidate_snapshot_and_action_round_trip_without_semantic_candidate_validation() {
             let mut waiting = snapshot();
             waiting.selectable = false;
-            let encoded = encode_candidate_snapshot(&waiting).expect("stale rows should encode");
-            assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), waiting);
+            let waiting = CandidateMessage::Snapshot { snapshot: waiting };
+            let encoded = encode_candidate_message(&waiting).expect("stale rows should encode");
+            assert_eq!(decode_candidate_message(&encoded).unwrap(), waiting);
 
-            let action = CandidateAction::Select { candidate_id: 42 };
-            let encoded = encode_candidate_action(&action).expect("action should encode");
-            assert_eq!(decode_candidate_action(&encoded).unwrap(), action);
+            let action = CandidateMessage::Action {
+                action: CandidateAction::Select { candidate_id: 42 },
+            };
+            let encoded = encode_candidate_message(&action).expect("action should encode");
+            assert_eq!(decode_candidate_message(&encoded).unwrap(), action);
 
             let mut unrestricted = snapshot();
             unrestricted.candidates = vec![
@@ -60,18 +63,14 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 },
             ];
-            unrestricted.candidates.extend((4..=MAX_CANDIDATES).map(|index| {
-                CandidateItem {
+            unrestricted
+                .candidates
+                .extend((4..=MAX_CANDIDATES).map(|index| CandidateItem {
                     id: 0,
                     ordinal: 0,
                     text: format!("句子{index}"),
                     annotation: None,
-                }
-            }));
-
-            let encoded =
-                encode_candidate_snapshot(&unrestricted).expect("snapshot should encode");
-            assert_eq!(decode_candidate_snapshot(&encoded).unwrap(), unrestricted);
+                }));
 
             let message = CandidateMessage::Snapshot {
                 snapshot: unrestricted,
@@ -79,8 +78,8 @@ macro_rules! yivacy_tests {
             let encoded = encode_candidate_message(&message).expect("message should encode");
             assert_eq!(decode_candidate_message(&encoded).unwrap(), message);
             assert_eq!(
-                decode_candidate_snapshot(b"{}"),
-                Err(ProtocolErrorCode::InvalidCandidateSnapshot)
+                decode_candidate_message(b"{}"),
+                Err(ProtocolErrorCode::InvalidJson)
             );
 
             let item = serde_json::to_value(&snapshot().candidates[0]).unwrap();
@@ -100,7 +99,8 @@ macro_rules! yivacy_tests {
             let mut value = serde_json::to_value(snapshot()).unwrap();
             assert!(value["selected_id"].is_null());
             value.as_object_mut().unwrap().remove("selected_id");
-            assert!(decode_candidate_snapshot(&serde_json::to_vec(&value).unwrap()).is_err());
+            let message = serde_json::json!({"type": "snapshot", "snapshot": value});
+            assert!(decode_candidate_message(&serde_json::to_vec(&message).unwrap()).is_err());
 
             let mut value = serde_json::json!({
                 "type": "viewport", "viewport": {
@@ -110,7 +110,10 @@ macro_rules! yivacy_tests {
                 }
             });
             assert!(decode_candidate_message(&serde_json::to_vec(&value).unwrap()).is_ok());
-            value["viewport"].as_object_mut().unwrap().remove("page_starts");
+            value["viewport"]
+                .as_object_mut()
+                .unwrap()
+                .remove("page_starts");
             assert!(decode_candidate_message(&serde_json::to_vec(&value).unwrap()).is_err());
         }
 
@@ -159,11 +162,18 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn messages_round_trip_through_length_prefixed_frames() {
+        fn candidate_messages_round_trip() {
             let messages = [
-                CandidateMessage::Anchor { anchor: ScreenRect { left: 100, top: 200, right: 100, bottom: 220 } },
+                CandidateMessage::Anchor {
+                    anchor: ScreenRect {
+                        left: 100,
+                        top: 200,
+                        right: 100,
+                        bottom: 220,
+                    },
+                },
                 CandidateMessage::Snapshot {
-                snapshot: snapshot(),
+                    snapshot: snapshot(),
                 },
                 CandidateMessage::Intent {
                     intent: CandidateIntent::new(1, CandidateNav::Move { delta: 1 }),
@@ -183,18 +193,10 @@ macro_rules! yivacy_tests {
                     },
                 },
             ];
-            let mut buffer = Vec::new();
             for message in &messages {
-                write_candidate_frame(&mut buffer, message).expect("frame writes");
+                let encoded = encode_candidate_message(message).expect("message should encode");
+                assert_eq!(decode_candidate_message(&encoded).unwrap(), *message);
             }
-            let mut reader = std::io::Cursor::new(buffer);
-            for message in &messages {
-                assert_eq!(
-                    read_candidate_frame(&mut reader).unwrap().as_ref(),
-                    Some(message)
-                );
-            }
-            assert_eq!(read_candidate_frame(&mut reader).unwrap(), None);
         }
 
         #[test]

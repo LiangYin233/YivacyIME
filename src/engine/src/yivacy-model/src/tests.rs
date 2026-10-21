@@ -1,37 +1,34 @@
 macro_rules! yivacy_tests {
     (model) => {
         use super::{
-            abbreviation_candidates, beam_candidates, best_segments,
-            beam_candidates_with_octagram_cancellable,
-            beam_candidates_with_user_context_analysis,
-            beam_candidates_with_user_context_analysis_cached,
-            beam_candidates_with_user_context_settings, best_segments_cancellable,
-            best_segments_with_analysis_cancellable, correction_candidates_with_analysis,
-            correction_candidates_with_context, correction_candidates_with_context_cancellable,
-            correction_candidates_with_user_context_analysis,
-            correction_candidates_with_user_context_analysis_cached,
-            exact_candidates, exact_candidates_with_analysis, exact_candidates_with_ranking,
-            prefix_candidates, prefix_candidates_with_analysis,
-            prefix_unit_candidates, prefix_unit_candidates_with_analysis,
             prefix_unit_candidates_with_ranking, BeamSearchSettings,
             BeamEdge, BeamModelSettings, BeamRankCache, BeamScoringContext, EntryScoreParts,
-            cached_bucket_prefix_bounds,
-            HistorySnapshot, PreparedEntryCache, PreparedEntryMetadata,
-            RelativeScoredBeamEntry, SegmentationAnalysis, segment_edges,
-            segment_edges_cancellable, retain_scored_entry, rank_scored_entries,
+            cached_bucket_prefix_bounds, HistorySnapshot, PreparedEntryCache, PreparedEntryMetadata,
+            RelativeScoredBeamEntry, SegmentationAnalysis, retain_scored_entry, rank_scored_entries,
             retain_relative_scored_entry, rank_relative_scored_entries, rank_edge_entries,
-            beam_rank_cache_key,
-            relative_rank_is_exact,
-            correction_candidates_from_paths, prune_mixed_segment_edges, BeamScoreCache,
-            CandidateMatchKind, ContextModel, PartialPath, SharedPathNode,
-            CORRECTION_EDIT_PENALTY_Q16, MAX_CORRECTION_CANDIDATES, MAX_EDGE_ENTRIES,
-            MAX_PREFIX_ENTRIES,
+            beam_rank_cache_key, relative_rank_is_exact, prune_mixed_segment_edges, BeamScoreCache,
+            CandidateMatchKind, SharedPathNode, MAX_EDGE_ENTRIES,
         };
         use std::collections::{HashMap, HashSet};
         use std::sync::atomic::AtomicBool;
         use std::sync::Arc;
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{ContextScoreSnapshot, SegmentKind};
+
+        fn decode_candidates(
+            dictionary: &MemoryDictionary,
+            code: &str,
+            settings: BeamSearchSettings,
+        ) -> Vec<yivacy_types::Candidate> {
+            let analysis = SegmentationAnalysis::new(dictionary, code, 0);
+            crate::beam_candidates_with_analysis(
+                dictionary, &analysis, settings, None, &[], None, None,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|decoded| decoded.candidate)
+            .collect()
+        }
 
         #[test]
         fn corpus_priors_are_invariant_under_frequency_rescaling_including_zero_rows() {
@@ -56,8 +53,12 @@ macro_rules! yivacy_tests {
                     );
                 }
                 assert_eq!(
-                    beam_candidates(&baseline, "qingchu", 64, 8),
-                    beam_candidates(&dictionary, "qingchu", 64, 8)
+                    decode_candidates(&baseline, "qingchu", crate::BeamSearchSettings::new(64, 8)),
+                    decode_candidates(
+                        &dictionary,
+                        "qingchu",
+                        crate::BeamSearchSettings::new(64, 8)
+                    )
                 );
             }
         }
@@ -69,7 +70,14 @@ macro_rules! yivacy_tests {
                     DictionaryEntry::from_syllables("清", ["qing"], weight),
                     DictionaryEntry::from_syllables("请", ["qing"], weight),
                 ]);
-                let candidates = exact_candidates(&dictionary, "qing", 8);
+                let candidates = crate::exact_candidates_with_analysis(
+                    &dictionary,
+                    &crate::SegmentationAnalysis::new(&dictionary, "qing", 0),
+                    8,
+                    |_| {},
+                    None,
+                )
+                .unwrap();
                 assert_eq!(candidates.len(), 2);
                 assert_eq!(candidates[0].score_q16, -super::Q16_SCORE_UNIT);
                 assert_eq!(candidates[0].score_q16, candidates[1].score_q16);
@@ -105,16 +113,18 @@ macro_rules! yivacy_tests {
                 ["chunfeng"]
             );
             assert_eq!(
-                beam_candidates_with_user_context_settings(
+                crate::beam_candidates_with_analysis(
                     &dictionary,
-                    "chunfeng",
+                    &crate::SegmentationAnalysis::new(&dictionary, "chunfeng", 0),
                     BeamSearchSettings::new(64, 8).with_context_settings(0, 0, 4),
                     None,
                     &[],
                     None,
-                )[0]
-                .token_path
-                .len(),
+                    None
+                )
+                .unwrap()[0]
+                    .token_path
+                    .len(),
                 loose.len()
             );
         }
@@ -154,14 +164,16 @@ macro_rules! yivacy_tests {
                 },
             ]));
 
-            let candidates = beam_candidates_with_user_context_settings(
+            let candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(8, 8).with_context_settings(0, 0, 4),
                 None,
                 &[],
                 Some(&snapshot),
-            );
+                None,
+            )
+            .unwrap();
 
             let learned = candidates
                 .iter()
@@ -208,14 +220,16 @@ macro_rules! yivacy_tests {
                             permanent,
                         }]),
                     ));
-                    let candidates = beam_candidates_with_user_context_settings(
+                    let candidates = crate::beam_candidates_with_analysis(
                         &dictionary,
-                        input_code,
+                        &crate::SegmentationAnalysis::new(&dictionary, input_code, 0),
                         BeamSearchSettings::new(16, 8).with_context_settings(100, 0, 4),
                         None,
                         &[],
                         Some(&snapshot),
-                    );
+                        None,
+                    )
+                    .unwrap();
                     let phrase = candidates
                         .iter()
                         .find(|candidate| candidate.candidate.text == "你好")
@@ -241,14 +255,16 @@ macro_rules! yivacy_tests {
                 },
             ]));
 
-            let candidates = beam_candidates_with_user_context_settings(
+            let candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(8, 8).with_context_settings(0, 0, 4),
                 None,
                 &[],
                 Some(&snapshot),
-            );
+                None,
+            )
+            .unwrap();
             let learned = candidates
                 .iter()
                 .find(|candidate| candidate.candidate.text == "你好")
@@ -264,14 +280,16 @@ macro_rules! yivacy_tests {
                     permanent: false,
                 },
             ]));
-            let neutral = beam_candidates_with_user_context_settings(
+            let neutral = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(8, 8).with_context_settings(0, 0, 4),
                 None,
                 &[],
                 Some(&neutral_snapshot),
-            );
+                None,
+            )
+            .unwrap();
             let neutral = neutral
                 .iter()
                 .find(|candidate| candidate.candidate.text == "你好")
@@ -300,14 +318,16 @@ macro_rules! yivacy_tests {
             });
             let snapshot = LearnedWordSnapshot(yivacy_types::LearnedWordIndex::new(learned_words));
 
-            let candidates = beam_candidates_with_user_context_settings(
+            let candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(8, 8),
                 None,
                 &[],
                 Some(&snapshot),
-            );
+                None,
+            )
+            .unwrap();
 
             assert!(candidates
                 .iter()
@@ -500,14 +520,13 @@ macro_rules! yivacy_tests {
             ]);
             let cancellation = AtomicBool::new(true);
 
-            let learned_index =
-                yivacy_types::LearnedWordIndex::new(vec![yivacy_types::LearnedWord {
-                    code: "zhongguo".to_owned(),
-                    text: "中国".to_owned(),
-                    reading: vec!["zhong".to_owned(), "guo".to_owned()],
-                    preference_q16: 1,
-                    permanent: false,
-                }]);
+            let learned_index = yivacy_types::LearnedWordIndex::new(vec![yivacy_types::LearnedWord {
+                code: "zhongguo".to_owned(),
+                text: "中国".to_owned(),
+                reading: vec!["zhong".to_owned(), "guo".to_owned()],
+                preference_q16: 1,
+                permanent: false,
+            }]);
             let mut learned_edges: Vec<Vec<super::BeamEdge<'_>>> = (0.."zhongguo".chars().count())
                 .map(|_| Vec::new())
                 .collect();
@@ -520,28 +539,48 @@ macro_rules! yivacy_tests {
             )
             .is_none());
 
-            assert!(segment_edges_cancellable(&dictionary, "zhongguo", &cancellation).is_none());
-            assert!(best_segments_cancellable(&dictionary, "zhongguo", &cancellation)
-                .unwrap()
-                .is_none());
-            assert!(beam_candidates_with_octagram_cancellable(
+            assert!(crate::SegmentationAnalysis::new_cancellable(
                 &dictionary,
                 "zhongguo",
-                64,
-                64,
-                None,
-                &cancellation,
+                0,
+                &cancellation
             )
+            .map(|analysis| analysis.edges)
             .is_none());
-            assert!(correction_candidates_with_context_cancellable(
-                &dictionary,
-                "zhongguo",
-                64,
-                8,
-                1,
-                None,
-                &cancellation,
+            assert!(crate::best_segments_with_analysis_settings(
+                &crate::SegmentationAnalysis::new(&dictionary, "zhongguo", 0),
+                crate::DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+                Some(&cancellation)
             )
+            .unwrap()
+            .is_none());
+            assert!(crate::beam_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "zhongguo", 0),
+                crate::BeamSearchSettings::new(64, 64),
+                None,
+                &[],
+                None,
+                Some(&cancellation)
+            )
+            .map(|decoded| decoded
+                .into_iter()
+                .map(|decoded| decoded.candidate)
+                .collect::<Vec<_>>())
+            .is_none());
+            assert!(crate::beam_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "zhongguo", 1),
+                crate::BeamSearchSettings::new(64, 8),
+                None,
+                &[],
+                None,
+                Some(&cancellation)
+            )
+            .map(|decoded| decoded
+                .into_iter()
+                .map(|decoded| decoded.candidate)
+                .collect::<Vec<_>>())
             .is_none());
         }
 
@@ -549,16 +588,18 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn ranked_recall_discards_choices_when_cancelled_during_scoring() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
             let analysis = SegmentationAnalysis::new(&dictionary, "shufu", 0);
             let cancellation = AtomicBool::new(false);
-            assert!(exact_candidates_with_ranking(
+            assert!(crate::exact_candidates_with_analysis(
                 &dictionary,
-                "shu",
+                &crate::SegmentationAnalysis::new(&dictionary, "shu", 0),
                 35,
                 |_| cancellation.store(true, std::sync::atomic::Ordering::Release),
-                Some(&cancellation),
-            ).is_none());
+                Some(&cancellation)
+            )
+            .is_none());
             cancellation.store(false, std::sync::atomic::Ordering::Release);
             assert!(prefix_unit_candidates_with_ranking(
                 &dictionary,
@@ -566,7 +607,8 @@ macro_rules! yivacy_tests {
                 35,
                 |_| cancellation.store(true, std::sync::atomic::Ordering::Release),
                 Some(&cancellation),
-            ).is_none());
+            )
+            .is_none());
         }
 
         impl ContextScoreSnapshot for PairContextScore {
@@ -586,24 +628,28 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("好", ["hao"], 100),
             ]);
             let context = PairContextScore(50_000);
-            let score_at_zero = beam_candidates_with_user_context_settings(
+            let score_at_zero = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(64, 8).with_context_settings(0, 32, 3),
                 None,
                 &[],
                 Some(&context),
-            )[0]
+                None,
+            )
+            .unwrap()[0]
                 .candidate
                 .score_q16;
-            let score_at_twenty = beam_candidates_with_user_context_settings(
+            let score_at_twenty = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(64, 8).with_context_settings(20, 32, 3),
                 None,
                 &[],
                 Some(&context),
-            )[0]
+                None,
+            )
+            .unwrap()[0]
                 .candidate
                 .score_q16;
             assert_eq!(score_at_twenty - score_at_zero, 10_000);
@@ -616,22 +662,26 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("甲", ["ni"], 10_000),
                 DictionaryEntry::from_syllables("乙", ["hao"], 10_000),
             ]);
-            let without_penalty = beam_candidates_with_user_context_settings(
+            let without_penalty = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(64, 8).with_context_settings(20, 0, 3),
                 None,
                 &[],
                 None,
-            );
-            let with_high_penalty = beam_candidates_with_user_context_settings(
+                None,
+            )
+            .unwrap();
+            let with_high_penalty = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihao",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihao", 0),
                 BeamSearchSettings::new(64, 8).with_context_settings(20, 64, 3),
                 None,
                 &[],
                 None,
-            );
+                None,
+            )
+            .unwrap();
             assert_eq!(without_penalty[0].candidate.text, "甲乙");
             assert_eq!(without_penalty[0].token_path.len(), 2);
             assert_eq!(with_high_penalty[0].candidate.text, "甲乙");
@@ -647,14 +697,16 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("中", ["zhong"], 100),
                 DictionaryEntry::from_syllables("国", ["guo"], 100),
             ]);
-            let candidates = beam_candidates_with_user_context_settings(
+            let candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "nihaozhongguo",
+                &crate::SegmentationAnalysis::new(&dictionary, "nihaozhongguo", 0),
                 BeamSearchSettings::new(64, 64).with_context_settings(20, 32, 2),
                 None,
                 &[],
                 None,
-            );
+                None,
+            )
+            .unwrap();
             let texts = candidates
                 .iter()
                 .map(|candidate| candidate.candidate.text.as_str())
@@ -670,7 +722,14 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("书", ["shu"], 10),
                 DictionaryEntry::from_syllables("树", ["shu"], 20),
             ]);
-            let candidates = exact_candidates(&dictionary, "shu", 9);
+            let candidates = crate::exact_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "shu", 0),
+                9,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 candidates
                     .iter()
@@ -689,7 +748,7 @@ macro_rules! yivacy_tests {
                 ["ni", "hao"],
                 332_885,
             )]);
-            let candidates = abbreviation_candidates(&dictionary, "nh", 16);
+            let candidates = crate::abbreviation_candidates(&dictionary, "nh", 16, None).unwrap();
             assert_eq!(candidates[0].text, "你好");
             assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
             assert!(candidates[0].score_q16 < i32::MAX);
@@ -703,14 +762,10 @@ macro_rules! yivacy_tests {
                     ["jin", "tian", "chi", "shen", "me"],
                     100_000,
                 ),
-                DictionaryEntry::from_syllables(
-                    "当年也是",
-                    ["dang", "nian", "ye", "shi"],
-                    100_000,
-                ),
+                DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 100_000),
             ]);
 
-            let mixed = abbreviation_candidates(&dictionary, "jtchishenme", 16);
+            let mixed = crate::abbreviation_candidates(&dictionary, "jtchishenme", 16, None).unwrap();
             let mixed_candidate = mixed
                 .iter()
                 .find(|candidate| candidate.text == "今天吃什么")
@@ -722,7 +777,8 @@ macro_rules! yivacy_tests {
                 super::entry_score_q16(&dictionary, 100_000, "今天吃什么")
                     - 2 * super::SPELLING_ABBREVIATION_PENALTY_Q16
             );
-            let mixed_edge = segment_edges(&dictionary, "jtchishenme")
+            let mixed_edge = crate::SegmentationAnalysis::new(&dictionary, "jtchishenme", 0)
+                .edges
                 .into_iter()
                 .find(|edge| {
                     edge.start == 0
@@ -735,7 +791,7 @@ macro_rules! yivacy_tests {
                 super::entry_score_q16(&dictionary, 100_000, "今天吃什么") - mixed_edge.penalty_q16
             );
 
-            let initials = abbreviation_candidates(&dictionary, "dnys", 16);
+            let initials = crate::abbreviation_candidates(&dictionary, "dnys", 16, None).unwrap();
             assert_eq!(initials[0].text, "当年也是");
             assert_eq!(initials[0].code, "dangnianyeshi");
             assert_eq!(
@@ -754,14 +810,16 @@ macro_rules! yivacy_tests {
             ]);
 
             let full_analysis = SegmentationAnalysis::new(&dictionary, "xi'an", 0);
-            let full_candidates = beam_candidates_with_user_context_analysis(
+            let full_candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
                 &full_analysis,
                 BeamSearchSettings::new(32, 8),
                 None,
                 &[],
                 None,
-            );
+                None,
+            )
+            .unwrap();
             let full = full_candidates
                 .iter()
                 .find(|candidate| candidate.candidate.text == "西安")
@@ -776,7 +834,8 @@ macro_rules! yivacy_tests {
             );
 
             let abbreviation_analysis = SegmentationAnalysis::new(&dictionary, "nh", 0);
-            let direct = abbreviation_candidates(&dictionary, "nh", 8)
+            let direct = crate::abbreviation_candidates(&dictionary, "nh", 8, None)
+                .unwrap()
                 .into_iter()
                 .find(|candidate| candidate.text == "你好")
                 .expect("legal initials should recall the complete entry");
@@ -786,16 +845,17 @@ macro_rules! yivacy_tests {
                 CandidateMatchKind::Abbreviation
             );
 
-            let separated_abbreviation_analysis =
-                SegmentationAnalysis::new(&dictionary, "ni'h", 0);
-            let separated_candidates = beam_candidates_with_user_context_analysis(
+            let separated_abbreviation_analysis = SegmentationAnalysis::new(&dictionary, "ni'h", 0);
+            let separated_candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
                 &separated_abbreviation_analysis,
                 BeamSearchSettings::new(32, 8),
                 None,
                 &[],
                 None,
-            );
+                None,
+            )
+            .unwrap();
             let separated = separated_candidates
                 .iter()
                 .find(|candidate| candidate.candidate.text == "你好")
@@ -810,14 +870,16 @@ macro_rules! yivacy_tests {
             );
 
             let completion_analysis = SegmentationAnalysis::new(&dictionary, "niha", 0);
-            let completion_candidates = beam_candidates_with_user_context_analysis(
+            let completion_candidates = crate::beam_candidates_with_analysis(
                 &dictionary,
                 &completion_analysis,
                 BeamSearchSettings::new(32, 8),
                 None,
                 &[],
                 None,
-            );
+                None,
+            )
+            .unwrap();
             let completion = completion_candidates
                 .iter()
                 .find(|candidate| candidate.candidate.text == "你好")
@@ -832,11 +894,14 @@ macro_rules! yivacy_tests {
             );
 
             let selection_analysis = SegmentationAnalysis::new(&dictionary, "nihaox", 0);
-            let selection = prefix_unit_candidates_with_analysis(
+            let selection = crate::prefix_unit_candidates_with_ranking(
                 &dictionary,
                 &selection_analysis,
                 8,
+                |_| {},
+                None,
             )
+            .unwrap()
             .into_iter()
             .find(|candidate| candidate.text == "你好")
             .expect("the leading complete word should remain selectable");
@@ -853,18 +918,26 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("书", ["shu"], 10),
                 DictionaryEntry::from_syllables("数", ["shua"], 1_000),
             ]);
-            let candidates = prefix_candidates(&dictionary, "sh", 16);
+            let candidates = crate::prefix_candidates(&dictionary, "sh", 16, None).unwrap();
             assert_eq!(candidates[0].text, "数");
-            assert!(segment_edges(&dictionary, "sh").iter().any(|edge| {
-                edge.kind == SegmentKind::Partial && edge.start == 0 && edge.end == 2
-            }));
+            assert!(crate::SegmentationAnalysis::new(&dictionary, "sh", 0)
+                .edges
+                .iter()
+                .any(|edge| { edge.kind == SegmentKind::Partial && edge.start == 0 && edge.end == 2 }));
             let partial_dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables(
                 "中国",
                 ["zhong", "guo"],
                 9_000,
             )]);
             assert_eq!(
-                best_segments(&partial_dictionary, "zhonggu").unwrap()[0].kind,
+                crate::best_segments_with_analysis_settings(
+                    &crate::SegmentationAnalysis::new(&partial_dictionary, "zhonggu", 0),
+                    crate::DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+                    None
+                )
+                .map(Option::unwrap)
+                .unwrap()[0]
+                    .kind,
                 SegmentKind::Partial
             );
         }
@@ -881,26 +954,33 @@ macro_rules! yivacy_tests {
                 ),
                 DictionaryEntry::from_literal_code("直挂云帆济沧海", "zgyfjch", 1_000),
             ]);
-            assert_eq!(abbreviation_candidates(&dictionary, "zg", 16)[0].text, "中国");
-            assert_eq!(prefix_candidates(&dictionary, "zhongg", 16)[0].text, "中国");
+            assert_eq!(
+                crate::abbreviation_candidates(&dictionary, "zg", 16, None).unwrap()[0].text,
+                "中国"
+            );
+            assert_eq!(
+                crate::prefix_candidates(&dictionary, "zhongg", 16, None).unwrap()[0].text,
+                "中国"
+            );
         }
 
         #[test]
         fn edge_limit_preserves_a_complete_path_at_maximum_input_length() {
-            let mut entries = (1..=8).map(|length| {
-                DictionaryEntry::from_literal_code(
-                    "啊".repeat(length),
-                    "a".repeat(length),
-                    100,
-                )
-            }).collect::<Vec<_>>();
+            let mut entries = (1..=8)
+                .map(|length| {
+                    DictionaryEntry::from_literal_code("啊".repeat(length), "a".repeat(length), 100)
+                })
+                .collect::<Vec<_>>();
             entries.push(DictionaryEntry::from_literal_code("吧", "ba", 100));
             let dictionary = MemoryDictionary::new(entries);
             let code = format!("{}ba", "a".repeat(62));
-            let edges = segment_edges(&dictionary, &code);
+            let edges = crate::SegmentationAnalysis::new(&dictionary, &code, 0).edges;
             assert!(edges.len() <= super::MAX_SEGMENT_EDGES);
             assert!(edges.iter().any(|edge| edge.code == "ba" && edge.end == 64));
-            assert_eq!(beam_candidates(&dictionary, &code, 64, 3)[0].text, format!("{}吧", "啊".repeat(62)));
+            assert_eq!(
+                decode_candidates(&dictionary, &code, crate::BeamSearchSettings::new(64, 3))[0].text,
+                format!("{}吧", "啊".repeat(62))
+            );
         }
 
         #[test]
@@ -920,7 +1000,8 @@ macro_rules! yivacy_tests {
                     reading: Some(vec!["xi".to_owned()]),
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
                 super::SegmentEdge {
                     start: 2,
@@ -929,7 +1010,8 @@ macro_rules! yivacy_tests {
                     reading: Some(vec!["an".to_owned()]),
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
                 super::SegmentEdge {
                     start: 4,
@@ -938,7 +1020,8 @@ macro_rules! yivacy_tests {
                     reading: Some(vec!["hao".to_owned(), "jin".to_owned(), "tian".to_owned()]),
                     kind: SegmentKind::Exact,
                     penalty_q16: 3 * super::SPELLING_ABBREVIATION_PENALTY_Q16,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
             ];
             for index in 0..20 {
@@ -959,7 +1042,8 @@ macro_rules! yivacy_tests {
                     reading: Some(reading),
                     kind: SegmentKind::Exact,
                     penalty_q16: penalty,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 });
             }
 
@@ -979,19 +1063,17 @@ macro_rules! yivacy_tests {
             assert!(retained
                 .iter()
                 .any(|edge| edge.code == "an" && edge.start == 2));
-            assert!(beam_candidates(&dictionary, input, 64, 8)
-                .iter()
-                .any(|candidate| candidate.text == "西安好今天"));
+            assert!(
+                decode_candidates(&dictionary, input, crate::BeamSearchSettings::new(64, 8))
+                    .iter()
+                    .any(|candidate| candidate.text == "西安好今天")
+            );
 
             let cancelled = AtomicBool::new(true);
-            assert!(prune_mixed_segment_edges(
-                &dictionary,
-                retained,
-                input.len(),
-                3,
-                Some(&cancelled),
-            )
-            .is_none());
+            assert!(
+                prune_mixed_segment_edges(&dictionary, retained, input.len(), 3, Some(&cancelled),)
+                    .is_none()
+            );
         }
 
         #[test]
@@ -1004,7 +1086,7 @@ macro_rules! yivacy_tests {
                 )
             }));
             let code = "a".repeat(64);
-            let edges = segment_edges(&dictionary, &code);
+            let edges = crate::SegmentationAnalysis::new(&dictionary, &code, 0).edges;
 
             assert_eq!(edges.len(), super::MAX_SEGMENT_EDGES);
             let mut reachable = vec![false; code.len() + 1];
@@ -1012,18 +1094,21 @@ macro_rules! yivacy_tests {
             for start in 0..code.len() {
                 if reachable[start] {
                     for edge in edges.iter().filter(|edge| {
-                        edge.kind == SegmentKind::Exact
-                            && edge.penalty_q16 == 0
-                            && edge.start == start
+                        edge.kind == SegmentKind::Exact && edge.penalty_q16 == 0 && edge.start == start
                     }) {
                         reachable[edge.end] = true;
                     }
                 }
             }
-            assert!(reachable[code.len()], "a complete zero-cost spelling path was pruned");
-            assert!(beam_candidates(&dictionary, &code, 64, 8)
-                .iter()
-                .any(|candidate| candidate.text == "啊".repeat(64)));
+            assert!(
+                reachable[code.len()],
+                "a complete zero-cost spelling path was pruned"
+            );
+            assert!(
+                decode_candidates(&dictionary, &code, crate::BeamSearchSettings::new(64, 8))
+                    .iter()
+                    .any(|candidate| candidate.text == "啊".repeat(64))
+            );
         }
 
         #[test]
@@ -1032,13 +1117,13 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("甲", "abc", 10),
                 DictionaryEntry::from_literal_code("乙", "uvwxyz", 9),
             ]);
-            let edges = segment_edges(&dictionary, "abcxyz");
-            assert!(edges.iter().any(|edge| {
-                edge.kind == SegmentKind::Exact && edge.start == 0 && edge.end == 3
-            }));
-            assert!(edges.iter().any(|edge| {
-                edge.kind == SegmentKind::Raw && edge.start == 3 && edge.end == 4
-            }));
+            let edges = crate::SegmentationAnalysis::new(&dictionary, "abcxyz", 0).edges;
+            assert!(edges
+                .iter()
+                .any(|edge| { edge.kind == SegmentKind::Exact && edge.start == 0 && edge.end == 3 }));
+            assert!(edges
+                .iter()
+                .any(|edge| { edge.kind == SegmentKind::Raw && edge.start == 3 && edge.end == 4 }));
         }
 
         #[test]
@@ -1049,7 +1134,14 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("我", "wo", 900),
                 DictionaryEntry::from_syllables("目标", ["wo", "men"], 1),
             ]);
-            let candidates = prefix_unit_candidates(&dictionary, "womenni", 8);
+            let candidates = crate::prefix_unit_candidates_with_ranking(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "womenni", 0),
+                8,
+                |_| {},
+                None,
+            )
+            .unwrap();
             let choices = candidates
                 .iter()
                 .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
@@ -1061,9 +1153,9 @@ macro_rules! yivacy_tests {
             assert!(candidates
                 .iter()
                 .any(|candidate| candidate.text.chars().count() > 1));
-            assert!(candidates.iter().any(|candidate| {
-                candidate.text == "我们" && candidate.consumed_code_len == 5
-            }));
+            assert!(candidates
+                .iter()
+                .any(|candidate| { candidate.text == "我们" && candidate.consumed_code_len == 5 }));
             assert!(candidates
                 .iter()
                 .any(|candidate| candidate.text == "我们" && candidate.consumed_code_len < 5));
@@ -1071,7 +1163,14 @@ macro_rules! yivacy_tests {
                 .windows(2)
                 .all(|pair| pair[0].score_q16 >= pair[1].score_q16));
 
-            let full_input = prefix_unit_candidates(&dictionary, "women", 8);
+            let full_input = crate::prefix_unit_candidates_with_ranking(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "women", 0),
+                8,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert!(full_input
                 .iter()
                 .all(|candidate| candidate.consumed_code_len < 5));
@@ -1082,8 +1181,16 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn exact_lookup_returns_full_span_single_character_text() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 100)]);
-            let candidates = exact_candidates(&dictionary, "ni", 8);
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 100)]);
+            let candidates = crate::exact_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "ni", 0),
+                8,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert_eq!(candidates.len(), 1);
             assert_eq!(candidates[0].text, "你");
             assert_eq!(candidates[0].consumed_code_len, 2);
@@ -1098,7 +1205,14 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("大家", ["wo"], 10),
             ]);
 
-            let candidates = exact_candidates(&dictionary, "wo", 2);
+            let candidates = crate::exact_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "wo", 0),
+                2,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert_eq!(
                 candidates
                     .iter()
@@ -1122,13 +1236,16 @@ macro_rules! yivacy_tests {
         #[test]
         fn exact_lookup_can_return_more_than_one_edge_expansion() {
             let dictionary = MemoryDictionary::new((0..40).map(|index| {
-                DictionaryEntry::from_syllables(
-                    format!("匹配项{index}"),
-                    ["shu", "fu"],
-                    100 - index,
-                )
+                DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
             }));
-            let candidates = exact_candidates(&dictionary, "shufu", 64);
+            let candidates = crate::exact_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "shufu", 0),
+                64,
+                |_| {},
+                None,
+            )
+            .unwrap();
             assert_eq!(candidates.len(), 40);
         }
 
@@ -1139,12 +1256,16 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("界", ["jie"], 20),
                 DictionaryEntry::from_syllables("借", ["jie"], 5),
             ]);
-            let candidates = beam_candidates(&dictionary, "cijie", 8, 8);
+            let candidates =
+                decode_candidates(&dictionary, "cijie", crate::BeamSearchSettings::new(8, 8));
             assert_eq!(candidates[0].text, "词界");
             assert!(candidates[0].score_q16 < i32::MAX);
             assert!(candidates[0].score_q16 > i32::MIN);
             assert_eq!(candidates[0].code, "cijie");
-            assert_eq!(beam_candidates(&dictionary, "cij", 8, 8)[0].text, "词界");
+            assert_eq!(
+                decode_candidates(&dictionary, "cij", crate::BeamSearchSettings::new(8, 8))[0].text,
+                "词界"
+            );
         }
 
         #[test]
@@ -1157,17 +1278,31 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("想去", ["xiang", "qu"], 9_500),
                 DictionaryEntry::from_syllables("北京", ["bei", "jing"], 9_500),
             ]);
-            let full = beam_candidates(&dictionary, "wojintianxiangqubeijing", 64, 8);
-            assert_eq!(full.first().map(|candidate| candidate.text.as_str()), Some("我今天想去北京"));
+            let full = decode_candidates(
+                &dictionary,
+                "wojintianxiangqubeijing",
+                crate::BeamSearchSettings::new(64, 8),
+            );
+            assert_eq!(
+                full.first().map(|candidate| candidate.text.as_str()),
+                Some("我今天想去北京")
+            );
 
             let abbreviation_dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9_500),
                 DictionaryEntry::from_syllables("世界", ["shi", "jie"], 9_500),
             ]);
             for input in ["nhsj", "nihaoshij"] {
-                assert!(beam_candidates(&abbreviation_dictionary, input, 64, 8)
+                assert!(
+                    decode_candidates(
+                        &abbreviation_dictionary,
+                        input,
+                        crate::BeamSearchSettings::new(64, 8)
+                    )
                     .iter()
-                    .any(|candidate| candidate.text == "你好世界"), "{input}");
+                    .any(|candidate| candidate.text == "你好世界"),
+                    "{input}"
+                );
             }
         }
 
@@ -1189,24 +1324,12 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("进", ["jin"], 10_000),
                 DictionaryEntry::from_syllables("天", ["tian"], 1_000),
             ]);
-            let candidates = beam_candidates(&dictionary, "jintianshinide", 64, 8);
-            assert_eq!(candidates[0].text, "今天是你的");
-        }
-
-        #[test]
-        fn context_model_falls_back_from_trigram_to_unknown() {
-            let model = ContextModel::new(
-                [("的".to_owned(), 12_000)],
-                [(("是".to_owned(), "你的".to_owned()), 24_000)],
-                [(
-                    ("今天".to_owned(), "是".to_owned(), "你的".to_owned()),
-                    48_000,
-                )],
+            let candidates = decode_candidates(
+                &dictionary,
+                "jintianshinide",
+                crate::BeamSearchSettings::new(64, 8),
             );
-            assert_eq!(model.score_q16("今天", "是", "你的"), 48_000);
-            assert_eq!(model.score_q16("别的", "是", "你的"), 24_000);
-            assert_eq!(model.score_q16("别的", "别的", "的"), 12_000);
-            assert!(model.score_q16("别的", "别的", "未知") < 0);
+            assert_eq!(candidates[0].text, "今天是你的");
         }
 
         #[test]
@@ -1215,7 +1338,13 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("词", ["ci"], 10),
                 DictionaryEntry::from_syllables("界", ["jie"], 10),
             ]);
-            let segments = best_segments(&dictionary, "cijiex").unwrap();
+            let segments = crate::best_segments_with_analysis_settings(
+                &crate::SegmentationAnalysis::new(&dictionary, "cijiex", 0),
+                crate::DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+                None,
+            )
+            .map(Option::unwrap)
+            .unwrap();
             assert_eq!(
                 segments
                     .iter()
@@ -1230,64 +1359,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn shared_refresh_analysis_matches_independent_model_apis() {
-            let dictionary = MemoryDictionary::new([
-                DictionaryEntry::from_syllables("书", ["shu"], 100),
-                DictionaryEntry::from_syllables("输", ["shu"], 90),
-                DictionaryEntry::from_syllables("入", ["ru"], 80),
-                DictionaryEntry::from_syllables("法", ["fa"], 70),
-                DictionaryEntry::from_syllables("输入", ["shu", "ru"], 110),
-                DictionaryEntry::from_syllables("输入法", ["shu", "ru", "fa"], 130),
-            ]);
-            let code = "shurufa";
-            let analysis = SegmentationAnalysis::new(&dictionary, code, 1);
-            let cancellation = AtomicBool::new(false);
-            assert_eq!(
-                best_segments(&dictionary, code).unwrap(),
-                best_segments_with_analysis_cancellable(&analysis, &cancellation)
-                    .unwrap()
-                    .unwrap()
-            );
-            let settings = BeamSearchSettings::new(64, 16);
-            assert_eq!(
-                beam_candidates_with_user_context_settings(
-                    &dictionary,
-                    code,
-                    settings,
-                    None,
-                    &[],
-                    None,
-                ),
-                beam_candidates_with_user_context_analysis(
-                    &dictionary,
-                    &analysis,
-                    settings,
-                    None,
-                    &[],
-                    None,
-                )
-            );
-            assert_eq!(
-                prefix_candidates(&dictionary, code, MAX_PREFIX_ENTRIES),
-                prefix_candidates_with_analysis(&dictionary, &analysis, MAX_PREFIX_ENTRIES)
-            );
-            assert_eq!(
-                exact_candidates(&dictionary, code, 64),
-                exact_candidates_with_analysis(&dictionary, &analysis, 64, |_| {}, None)
-                    .expect("uncancelled exact analysis should complete")
-            );
-            assert_eq!(
-                prefix_unit_candidates(&dictionary, code, 8),
-                prefix_unit_candidates_with_analysis(&dictionary, &analysis, 8)
-            );
-            assert_eq!(
-                correction_candidates_with_context(&dictionary, code, 64, 8, 1, None),
-                correction_candidates_with_analysis(&dictionary, &analysis, 64, 8, 1, None)
-            );
-        }
-
-        #[test]
-        fn incremental_analysis_and_shared_score_cache_match_cold_paths() {
+        fn incremental_analysis_and_decoding_match_cold_paths() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("书", ["shu"], 100),
                 DictionaryEntry::from_syllables("输", ["shu"], 90),
@@ -1297,142 +1369,28 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("输入", ["shu", "ru"], 110),
                 DictionaryEntry::from_syllables("输入法", ["shu", "ru", "fa"], 130),
             ]);
-            let edits = ["shurufa", "shurufashi", "shurufash", "shurufaxh"];
+            let context = PairContextScore(32_000);
             let mut previous = None;
-            for code in edits {
+            for code in ["shurufa", "shurufashi", "shurufash", "shurufaxh"] {
                 let incremental =
                     SegmentationAnalysis::new_incremental(&dictionary, code, 1, previous.as_ref());
                 let cold = SegmentationAnalysis::new(&dictionary, code, 1);
                 assert_eq!(incremental, cold, "{code}");
+                let decode = |analysis: &SegmentationAnalysis| {
+                    crate::beam_candidates_with_analysis(
+                        &dictionary,
+                        analysis,
+                        BeamSearchSettings::new(64, 16),
+                        None,
+                        &[],
+                        Some(&context),
+                        None,
+                    )
+                    .unwrap()
+                };
+                assert_eq!(decode(&incremental), decode(&cold), "{code}");
                 previous = Some(incremental);
             }
-
-            let code = "shurufa";
-            let analysis = SegmentationAnalysis::new(&dictionary, code, 1);
-            let settings = BeamSearchSettings::new(64, 16);
-            let context = PairContextScore(32_000);
-            let ordinary = beam_candidates_with_user_context_analysis(
-                &dictionary,
-                &analysis,
-                settings,
-                None,
-                &[],
-                Some(&context),
-            );
-            let mut score_cache = BeamScoreCache::default();
-            let ordinary_cached = beam_candidates_with_user_context_analysis_cached(
-                &dictionary,
-                &analysis,
-                settings,
-                None,
-                &[],
-                Some(&context),
-                &mut score_cache,
-            );
-            assert_eq!(ordinary_cached, ordinary);
-
-            let correction = correction_candidates_with_user_context_analysis(
-                &dictionary,
-                &analysis,
-                settings,
-                1,
-                None,
-                &[],
-                Some(&context),
-                None,
-            )
-            .unwrap();
-            let correction_cached = correction_candidates_with_user_context_analysis_cached(
-                &dictionary,
-                &analysis,
-                settings,
-                1,
-                None,
-                &[],
-                Some(&context),
-                None,
-                &mut score_cache,
-            )
-            .unwrap();
-            assert_eq!(correction_cached, correction);
-        }
-
-        #[test]
-        fn correction_paths_obey_the_whole_input_edit_budget_and_fixed_penalty() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
-
-            assert!(
-                correction_candidates_with_context(&dictionary, "dji", 64, 8, 0, None).is_empty()
-            );
-            assert!(
-                correction_candidates_with_context(&dictionary, "dji", 64, 8, 1, None).is_empty()
-            );
-            let two_edits = correction_candidates_with_context(&dictionary, "dji", 64, 8, 2, None);
-            assert_eq!(two_edits.len(), 1);
-            assert_eq!(two_edits[0].text, "是");
-            assert_eq!(two_edits[0].annotation.as_deref(), Some("纠错"));
-            assert_eq!(two_edits[0].code, "dji");
-            assert_eq!(
-                two_edits[0].score_q16,
-                super::entry_score_q16(&dictionary, 100, "是") - CORRECTION_EDIT_PENALTY_Q16
-            );
-
-            let two_syllables =
-                correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 2, None);
-            assert!(two_syllables
-                .iter()
-                .any(|candidate| candidate.text == "是是"));
-            assert!(
-                !correction_candidates_with_context(&dictionary, "sjidhi", 64, 8, 1, None)
-                    .iter()
-                    .any(|candidate| candidate.text == "是是")
-            );
-        }
-
-        #[test]
-        fn correction_candidate_limit_is_eight_and_exact_beam_order_stays_separate() {
-            let dictionary = MemoryDictionary::new((0..12).map(|index| {
-                DictionaryEntry::from_syllables(format!("候选{index}"), ["shi"], 100 - index)
-            }));
-            let exact = beam_candidates(&dictionary, "shi", 64, 64);
-            let corrected = correction_candidates_with_context(&dictionary, "sji", 64, 64, 1, None);
-            assert_eq!(exact[0].code, "shi");
-            assert_eq!(corrected.len(), MAX_CORRECTION_CANDIDATES);
-            assert!(corrected
-                .iter()
-                .all(|candidate| candidate.annotation.as_deref() == Some("纠错")));
-        }
-
-        #[test]
-        fn correction_candidate_limit_counts_unique_texts() {
-            let root = SharedPathNode::root();
-            let make_path = |text: &str, score_q16| PartialPath {
-                shared: SharedPathNode::extend(&root, Arc::from(text), None),
-                score_q16,
-                octagram_score_q16: 0,
-                user_score_q16: 0,
-                edge_count: 1,
-                correction_edits: 1,
-                abbreviation_used: false,
-                last_word: Arc::from(text),
-                previous_word: Arc::from(""),
-                last_word_id: 1,
-                previous_word_id: 0,
-            };
-            let paths = (0..8)
-                .map(|index| make_path("重复", 100 - index))
-                .chain([make_path("后续", 92)])
-                .collect();
-
-            let candidates =
-                correction_candidates_from_paths(paths, "sji", 8, None, None).unwrap();
-            assert_eq!(
-                candidates
-                    .iter()
-                    .map(|candidate| candidate.text.as_str())
-                    .collect::<Vec<_>>(),
-                ["重复", "后续"]
-            );
         }
 
         #[test]
@@ -1565,22 +1523,51 @@ macro_rules! yivacy_tests {
                 }
             }
             let scorer = Scorer(AtomicUsize::new(0));
-            let scoring = BeamScoringContext { context_model: None, octagram: None, initial_context: &[], user_context: Some(&scorer) };
+            let scoring = BeamScoringContext {
+                octagram: None,
+                initial_context: &[],
+                user_context: Some(&scorer),
+            };
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let rows = [
                 DictionaryEntry::from_syllables("甲", ["ni"], 100),
                 DictionaryEntry::from_syllables("乙", ["ni"], 50),
             ];
-            let metadata = rows.iter().map(|row| Arc::new(PreparedEntryMetadata::new(row, &settings, None))).collect::<Vec<_>>();
+            let metadata = rows
+                .iter()
+                .map(|row| Arc::new(PreparedEntryMetadata::new(row, &settings, None)))
+                .collect::<Vec<_>>();
             let edge = BeamEdge {
-                edge: super::SegmentEdge { start: 0, end: 2, code: "ni".into(), reading: None, kind: SegmentKind::Exact, penalty_q16: 0, correction_edits: 0, correction_syllables: 0 },
-                learned_entries: Vec::new(), learned_bucket: Arc::from([]), learned_metadata: Vec::new(),
-                dictionary_entries: rows.iter().zip(&metadata).map(|(entry, metadata)| super::PreparedBeamEntry { entry, metadata: Arc::clone(metadata) }).collect::<Vec<_>>().into(),
+                edge: super::SegmentEdge {
+                    start: 0,
+                    end: 2,
+                    code: "ni".into(),
+                    reading: None,
+                    kind: SegmentKind::Exact,
+                    penalty_q16: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
+                },
+                learned_entries: Vec::new(),
+                learned_bucket: Arc::from([]),
+                learned_metadata: Vec::new(),
+                dictionary_entries: rows
+                    .iter()
+                    .zip(&metadata)
+                    .map(|(entry, metadata)| super::PreparedBeamEntry {
+                        entry,
+                        metadata: Arc::clone(metadata),
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
                 shared_code: Arc::from("ni"),
             };
             let path = |prefix: &str, last: &str| {
                 let path = super::PartialPath::root(&[]);
-                path.shared.history_cache.set(HistorySnapshot::new(vec![prefix.into(), last.into()])).expect("new history");
+                path.shared
+                    .history_cache
+                    .set(HistorySnapshot::new(vec![prefix.into(), last.into()]))
+                    .expect("new history");
                 path
             };
             let first_path = path("第一段", "尾");
@@ -1588,17 +1575,52 @@ macro_rules! yivacy_tests {
             let different_path = path("另一段", "尾词");
             let mut cache = BeamScoreCache::default();
             let mut buckets = BeamRankCache::default();
-            let first = buckets.user_bucket_scores(&scoring, &first_path, &edge, &settings, &mut cache, None).unwrap().unwrap();
-            let same = buckets.user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None).unwrap().unwrap();
+            let first = buckets
+                .user_bucket_scores(&scoring, &first_path, &edge, &settings, &mut cache, None)
+                .unwrap()
+                .unwrap();
+            let same = buckets
+                .user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None)
+                .unwrap()
+                .unwrap();
             assert!(Arc::ptr_eq(&first, &same));
             assert_eq!(scorer.0.load(Ordering::Relaxed), rows.len());
             buckets.user_bucket_rows = super::MAX_CACHED_USER_BUCKET_ROWS;
-            assert!(buckets.user_bucket_scores(&scoring, &different_path, &edge, &settings, &mut cache, None).unwrap().is_none());
-            assert!(Arc::ptr_eq(&first, &buckets.user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None).unwrap().unwrap()));
+            assert!(buckets
+                .user_bucket_scores(
+                    &scoring,
+                    &different_path,
+                    &edge,
+                    &settings,
+                    &mut cache,
+                    None
+                )
+                .unwrap()
+                .is_none());
+            assert!(Arc::ptr_eq(
+                &first,
+                &buckets
+                    .user_bucket_scores(&scoring, &same_path, &edge, &settings, &mut cache, None)
+                    .unwrap()
+                    .unwrap()
+            ));
             buckets.begin_position();
             assert_eq!(buckets.user_bucket_rows, 0);
-            let different = buckets.user_bucket_scores(&scoring, &different_path, &edge, &settings, &mut cache, None).unwrap().unwrap();
-            assert!(different.iter().zip(first.iter()).all(|(different, first)| different > first));
+            let different = buckets
+                .user_bucket_scores(
+                    &scoring,
+                    &different_path,
+                    &edge,
+                    &settings,
+                    &mut cache,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            assert!(different
+                .iter()
+                .zip(first.iter())
+                .all(|(different, first)| different > first));
             assert_eq!(scorer.0.load(Ordering::Relaxed), rows.len() * 2);
         }
 
@@ -1610,7 +1632,8 @@ macro_rules! yivacy_tests {
                 })
                 .collect::<Vec<_>>();
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let metadata = rows.iter()
+            let metadata = rows
+                .iter()
                 .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
                 .collect::<Vec<_>>();
             let parts = rows
@@ -1623,7 +1646,6 @@ macro_rules! yivacy_tests {
                         metadata,
                         parts: EntryScoreParts {
                             base: (index as i32 % 23) * 100 - 1_100,
-                            context: if index % 3 == 0 { -1_800 } else { 1_700 },
                             user: index as i32 % 7 * 90,
                             octagram: -(index as i32 % 5 * 60),
                             boundary_penalty: 40,
@@ -1642,7 +1664,13 @@ macro_rules! yivacy_tests {
                 let mut expected = Vec::new();
                 indices.clear();
                 for row in &parts {
-                    retain_scored_entry(&mut expected, &mut indices, row.entry, row.metadata, row.parts.scores(&path));
+                    retain_scored_entry(
+                        &mut expected,
+                        &mut indices,
+                        row.entry,
+                        row.metadata,
+                        row.parts.scores(&path),
+                    );
                 }
                 rank_scored_entries(&mut expected);
                 let mut actual = Vec::new();
@@ -1658,7 +1686,13 @@ macro_rules! yivacy_tests {
             let mut expected = Vec::new();
             indices.clear();
             for row in &parts {
-                retain_relative_scored_entry(&mut expected, &mut indices, row.entry, row.metadata, row.parts);
+                retain_relative_scored_entry(
+                    &mut expected,
+                    &mut indices,
+                    row.entry,
+                    row.metadata,
+                    row.parts,
+                );
             }
             rank_relative_scored_entries(&mut expected);
             let mut actual = Vec::new();
@@ -1767,7 +1801,6 @@ macro_rules! yivacy_tests {
             let parts = [
                 EntryScoreParts {
                     base: 1_000,
-                    context: -100,
                     user: 20,
                     octagram: 0,
                     boundary_penalty: 10,
@@ -1775,7 +1808,6 @@ macro_rules! yivacy_tests {
                 },
                 EntryScoreParts {
                     base: 900,
-                    context: 0,
                     user: 20,
                     octagram: 0,
                     boundary_penalty: 10,
@@ -1783,7 +1815,6 @@ macro_rules! yivacy_tests {
                 },
                 EntryScoreParts {
                     base: 1_100,
-                    context: -100,
                     user: 20,
                     octagram: 0,
                     boundary_penalty: 10,
@@ -1791,7 +1822,6 @@ macro_rules! yivacy_tests {
                 },
                 EntryScoreParts {
                     base: 700,
-                    context: 0,
                     user: 20,
                     octagram: 0,
                     boundary_penalty: 10,
@@ -1871,8 +1901,7 @@ macro_rules! yivacy_tests {
 
             let saturating_parts = EntryScoreParts {
                 base: 100,
-                context: -100,
-                user: 0,
+                user: -100,
                 octagram: 0,
                 boundary_penalty: 0,
                 edge_penalty: 0,
@@ -2167,11 +2196,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn beam_bucket_rank_cache_reuses_relative_top_rows_for_a_new_path_score() {
             let dictionary = MemoryDictionary::new((0..96).map(|index| {
-                DictionaryEntry::from_literal_code(
-                    format!("词{index}"),
-                    "a",
-                    10_000 - index,
-                )
+                DictionaryEntry::from_literal_code(format!("词{index}"), "a", 10_000 - index)
             }));
             let settings = BeamModelSettings::new(BeamSearchSettings::new(64, 32));
             let edge = super::SegmentEdge {
@@ -2181,10 +2206,12 @@ macro_rules! yivacy_tests {
                 reading: None,
                 kind: SegmentKind::Exact,
                 penalty_q16: 0,
-                correction_edits: 0, correction_syllables: 0,
+                correction_edits: 0,
+                correction_syllables: 0,
             };
             let mut prepared = PreparedEntryCache::default();
-            let dictionary_entries = prepared.get_or_prepare_bucket(&dictionary, &edge, &settings, None);
+            let dictionary_entries =
+                prepared.get_or_prepare_bucket(&dictionary, &edge, &settings, None);
             let shared_dictionary_entries = Arc::clone(&dictionary_entries);
             let beam_edge = BeamEdge {
                 edge,
@@ -2195,7 +2222,6 @@ macro_rules! yivacy_tests {
                 shared_code: Arc::from("a"),
             };
             let scoring = BeamScoringContext {
-                context_model: None,
                 octagram: None,
                 initial_context: &[],
                 user_context: None,
@@ -2221,7 +2247,8 @@ macro_rules! yivacy_tests {
             assert!(first_status.cache_eligible);
             assert!(!first_status.cache_hit);
             assert_eq!(first_status.scanned_rows, 96);
-            let first_order = scratch.ranked_entries
+            let first_order = scratch
+                .ranked_entries
                 .iter()
                 .map(|entry| (entry.entry.text.clone(), entry.scores))
                 .collect::<Vec<_>>();
@@ -2259,7 +2286,8 @@ macro_rules! yivacy_tests {
                     reading: None,
                     kind: SegmentKind::Exact,
                     penalty_q16: 123,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
                 learned_bucket: Arc::from([]),
@@ -2346,7 +2374,8 @@ macro_rules! yivacy_tests {
             .expect("learned bucket ranking succeeds");
             assert!(!learned_status.cache_hit);
             assert_eq!(learned_status.scanned_rows, 97);
-            let learned_order = scratch.ranked_entries
+            let learned_order = scratch
+                .ranked_entries
                 .iter()
                 .map(|entry| (entry.entry.text.clone(), entry.scores))
                 .collect::<Vec<_>>();
@@ -2359,7 +2388,8 @@ macro_rules! yivacy_tests {
                     reading: None,
                     kind: SegmentKind::Exact,
                     penalty_q16: 456,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
                 learned_bucket: Arc::clone(&learned_bucket),
@@ -2387,7 +2417,7 @@ macro_rules! yivacy_tests {
                     .iter()
                     .find(|(text, _)| text == &scored.entry.text)
                     .expect("shared row was ranked before");
-                assert_eq!(scored.scores.0, previous.1.0 - (456 - 123));
+                assert_eq!(scored.scores.0, previous.1 .0 - (456 - 123));
             }
 
             let distinct_entry = DictionaryEntry::from_syllables("另一个学习词", ["a"], 0);
@@ -2442,7 +2472,6 @@ macro_rules! yivacy_tests {
 
             let scorer = DynamicWindowScorer;
             let scoring = BeamScoringContext {
-                context_model: None,
                 octagram: None,
                 initial_context: &[],
                 user_context: Some(&scorer),
@@ -2455,7 +2484,8 @@ macro_rules! yivacy_tests {
                     reading: None,
                     kind: SegmentKind::Exact,
                     penalty_q16: 0,
-                    correction_edits: 0, correction_syllables: 0,
+                    correction_edits: 0,
+                    correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
                 learned_bucket: Arc::from([]),
@@ -2519,12 +2549,10 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn apostrophe_pinyin_paths_reach_the_canonical_dictionary_code() {
-            let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables(
-                "西安",
-                ["xi", "an"],
-                100,
-            )]);
-            let candidates = beam_candidates(&dictionary, "xi'an", 64, 8);
+            let dictionary =
+                MemoryDictionary::new([DictionaryEntry::from_syllables("西安", ["xi", "an"], 100)]);
+            let candidates =
+                decode_candidates(&dictionary, "xi'an", crate::BeamSearchSettings::new(64, 8));
             assert_eq!(candidates[0].text, "西安");
         }
 
@@ -2534,7 +2562,8 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("泥哈", ["ni", "ha"], 9_000),
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9_000),
             ]);
-            let candidates = beam_candidates(&dictionary, "niha", 64, 8);
+            let candidates =
+                decode_candidates(&dictionary, "niha", crate::BeamSearchSettings::new(64, 8));
 
             assert!(candidates.iter().any(|candidate| candidate.text == "泥哈"));
             assert!(candidates.iter().any(|candidate| candidate.text == "你好"));
@@ -2543,7 +2572,7 @@ macro_rules! yivacy_tests {
     (octagram) => {
         use super::super::octagram::OctagramScoreCache;
         use super::super::{
-            beam_candidates_with_user_context, validate_octagram_file, BeamSearchSettings,
+            validate_octagram_file, BeamSearchSettings,
             OctagramModel,
         };
         use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -2600,10 +2629,22 @@ macro_rules! yivacy_tests {
             ]);
             let (_file, model) = fixture_model(&[("乙", "丙", 1_000_000)]);
             let analysis = super::super::SegmentationAnalysis::new(&dictionary, "mihao", 1);
-            let corrected = super::super::correction_candidates_with_user_context_analysis(
-                &dictionary, &analysis, BeamSearchSettings::new(64, 8), 1,
-                Some(&model), &[], None, None,
-            ).unwrap();
+            let corrected = crate::beam_candidates_with_analysis(
+                &dictionary,
+                &analysis,
+                BeamSearchSettings::new(64, 8),
+                Some(&model),
+                &[],
+                None,
+                None,
+            )
+            .map(|decoded| {
+                decoded
+                    .into_iter()
+                    .map(|decoded| decoded.candidate)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap();
             assert_eq!(corrected[0].text, "乙丙");
             assert_eq!(corrected[0].annotation.as_deref(), Some("纠错 · gram"));
         }
@@ -2930,14 +2971,32 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("丁", "d", 100),
             ]);
             let (_file, model) = fixture_model(&[("乙丙", "丁", 520_000)]);
-            let baseline = super::super::beam_candidates(&dictionary, "abcd", 8, 8);
-            let scored = super::super::beam_candidates_with_octagram(
+            let baseline = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "abcd",
-                8,
-                8,
+                &crate::SegmentationAnalysis::new(&dictionary, "abcd", 0),
+                BeamSearchSettings::new(8, 8),
+                None,
+                &[],
+                None,
+                None,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|decoded| decoded.candidate)
+            .collect::<Vec<_>>();
+            let scored = crate::beam_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "abcd", 0),
+                crate::BeamSearchSettings::new(8, 8),
                 Some(&model),
-            );
+                &[],
+                None,
+                None,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|decoded| decoded.candidate)
+            .collect::<Vec<_>>();
             let expected_octagram_delta = [
                 model.score("甲", "乙", false),
                 model.score("甲乙", "丙", false),
@@ -2954,7 +3013,9 @@ macro_rules! yivacy_tests {
             assert_eq!(scored[0].text, "甲乙丙丁");
             assert_eq!(
                 scored[0].score_q16,
-                baseline[0].score_q16.saturating_add(expected_octagram_delta),
+                baseline[0]
+                    .score_q16
+                    .saturating_add(expected_octagram_delta),
                 "the beam adds the model's three applicable edge scores"
             );
             assert_eq!(scored[0].annotation.as_deref(), Some("gram"));
@@ -2980,24 +3041,26 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("丁", "b", 100),
             ]);
             let (_file, octagram) = fixture_model(&[("甲", "乙", 300_000)]);
-            let octagram_only = beam_candidates_with_user_context(
+            let octagram_only = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "ab",
-                8,
-                8,
+                &crate::SegmentationAnalysis::new(&dictionary, "ab", 0),
+                crate::BeamSearchSettings::new(8, 8),
                 Some(&octagram),
                 &[],
                 None,
-            );
-            let combined = beam_candidates_with_user_context(
+                None,
+            )
+            .unwrap();
+            let combined = crate::beam_candidates_with_analysis(
                 &dictionary,
-                "ab",
-                8,
-                8,
+                &crate::SegmentationAnalysis::new(&dictionary, "ab", 0),
+                crate::BeamSearchSettings::new(8, 8),
                 Some(&octagram),
                 &[],
                 Some(&PreferredContext),
-            );
+                None,
+            )
+            .unwrap();
             let gram_score = octagram_only
                 .iter()
                 .find(|candidate| candidate.candidate.text == "甲乙")
@@ -3027,8 +3090,19 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("乙", "b", 100),
             ]);
             let (_file, model) = fixture_model(&[("丙", "丁", 300_000)]);
-            let candidates =
-                super::super::beam_candidates_with_octagram(&dictionary, "ab", 8, 8, Some(&model));
+            let candidates = crate::beam_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "ab", 0),
+                crate::BeamSearchSettings::new(8, 8),
+                Some(&model),
+                &[],
+                None,
+                None,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|decoded| decoded.candidate)
+            .collect::<Vec<_>>();
             assert_eq!(candidates[0].text, "甲乙");
             assert_eq!(candidates[0].annotation, None);
         }

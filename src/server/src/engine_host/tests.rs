@@ -25,7 +25,7 @@ use yivacy_ipc::engine::{
 
 use super::backend::{Backend, BackendError, BackendOptions, LearningDrain};
 use super::host::EngineHost;
-use super::view::{action, candidate_id, session_view};
+use super::view::session_view;
 
 // ---------------------------------------------------------------------------
 // Backend composition
@@ -2113,21 +2113,15 @@ fn emoji_preedit_uses_utf16_code_units() {
 #[test]
 fn wire_actions_map_onto_internal_actions() {
     assert_eq!(
-        action(EngineAction::Cancel).expect("cancel maps"),
-        Action::Cancel
+        super::view::edit_action(EditAction::Backspace),
+        Action::Backspace
     );
     let stroke = KeyStrokeView::text('a');
-    match action(EngineAction::Key(stroke)).expect("key maps") {
+    match super::view::edit_action(EditAction::Key(stroke)) {
         Action::Key(mapped) => {
             assert_eq!(mapped.unicode, Some('a'));
             assert_eq!(mapped.modifiers, Modifiers(0));
         }
         other => panic!("unexpected action {other:?}"),
     }
-    assert!(action(EngineAction::CommitCandidateId { candidate_id: 4 }).is_err());
-    assert_eq!(
-        candidate_id(EngineAction::CommitCandidateId { candidate_id: 4 }),
-        Some(4)
-    );
-    assert_eq!(candidate_id(EngineAction::Commit), None);
 }

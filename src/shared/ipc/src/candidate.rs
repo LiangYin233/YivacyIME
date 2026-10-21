@@ -13,15 +13,12 @@
 
 use crate::ProtocolErrorCode;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
 
 /// Maximum number of candidate ids in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
 pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
 /// Default candidate surface width for preview clients. Native windows use display work-area limits.
 pub const CANDIDATE_SURFACE_MAX_WIDTH_PX: u16 = 1024;
-/// Bytes of the big-endian length prefix in front of every frame payload.
-pub const CANDIDATE_FRAME_HEADER_BYTES: usize = 4;
 
 /// Screen-space anchor supplied by the bridge to the candidate window.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -179,39 +176,6 @@ impl CandidateMessage {
     }
 }
 
-pub fn encode_candidate_snapshot(
-    snapshot: &CandidateSnapshot,
-) -> Result<Vec<u8>, ProtocolErrorCode> {
-    let bytes =
-        serde_json::to_vec(snapshot).map_err(|_| ProtocolErrorCode::InvalidCandidateSnapshot)?;
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    Ok(bytes)
-}
-
-pub fn decode_candidate_snapshot(bytes: &[u8]) -> Result<CandidateSnapshot, ProtocolErrorCode> {
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    let snapshot: CandidateSnapshot =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateSnapshot)?;
-    Ok(snapshot)
-}
-
-pub fn encode_candidate_action(action: &CandidateAction) -> Result<Vec<u8>, ProtocolErrorCode> {
-    serde_json::to_vec(action).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)
-}
-
-pub fn decode_candidate_action(bytes: &[u8]) -> Result<CandidateAction, ProtocolErrorCode> {
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    let action: CandidateAction =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidCandidateAction)?;
-    Ok(action)
-}
-
 /// Serializes and validates one frame payload.
 pub fn encode_candidate_message(message: &CandidateMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
     message.validate()?;
@@ -231,58 +195,6 @@ pub fn decode_candidate_message(bytes: &[u8]) -> Result<CandidateMessage, Protoc
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidJson)?;
     message.validate()?;
     Ok(message)
-}
-
-/// Writes one length-prefixed frame.
-pub fn write_candidate_frame<W: Write>(
-    writer: &mut W,
-    message: &CandidateMessage,
-) -> Result<(), ProtocolErrorCode> {
-    let payload = encode_candidate_message(message)?;
-    let length =
-        u32::try_from(payload.len()).map_err(|_| ProtocolErrorCode::CandidatePayloadTooLarge)?;
-    writer
-        .write_all(&length.to_be_bytes())
-        .and_then(|()| writer.write_all(&payload))
-        .and_then(|()| writer.flush())
-        .map_err(|_| ProtocolErrorCode::InvalidCandidateMessage)
-}
-
-/// Reads one length-prefixed frame. `Ok(None)` means the peer closed cleanly.
-pub fn read_candidate_frame<R: Read>(
-    reader: &mut R,
-) -> Result<Option<CandidateMessage>, ProtocolErrorCode> {
-    let mut header = [0u8; CANDIDATE_FRAME_HEADER_BYTES];
-    if !read_exact_or_eof(reader, &mut header)? {
-        return Ok(None);
-    }
-    let length = u32::from_be_bytes(header) as usize;
-    if length == 0 || length > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    let mut payload = vec![0u8; length];
-    if !read_exact_or_eof(reader, &mut payload)? {
-        return Ok(None);
-    }
-    Ok(Some(decode_candidate_message(&payload)?))
-}
-
-/// Fills `buffer`, reporting `false` when the peer closed before the first byte.
-fn read_exact_or_eof<R: Read>(
-    reader: &mut R,
-    buffer: &mut [u8],
-) -> Result<bool, ProtocolErrorCode> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match reader.read(&mut buffer[filled..]) {
-            Ok(0) if filled == 0 => return Ok(false),
-            Ok(0) => return Err(ProtocolErrorCode::InvalidCandidateMessage),
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(ProtocolErrorCode::InvalidCandidateMessage),
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]

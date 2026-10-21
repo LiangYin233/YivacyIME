@@ -28,11 +28,9 @@ pub mod transport;
 pub mod ui;
 
 pub use candidate::{
-    decode_candidate_action, decode_candidate_message, decode_candidate_snapshot,
-    encode_candidate_action, encode_candidate_message, encode_candidate_snapshot,
-    read_candidate_frame, write_candidate_frame, CandidateAction, CandidateIntent, CandidateItem,
-    CandidateMessage, CandidateNav, CandidateSnapshot, CandidateViewport, ScreenRect,
-    CANDIDATE_FRAME_HEADER_BYTES, CANDIDATE_SURFACE_MAX_WIDTH_PX, MAX_CANDIDATES, UI_PIPE_NAME,
+    decode_candidate_message, encode_candidate_message, CandidateAction, CandidateIntent,
+    CandidateItem, CandidateMessage, CandidateNav, CandidateSnapshot, CandidateViewport,
+    ScreenRect, CANDIDATE_SURFACE_MAX_WIDTH_PX, MAX_CANDIDATES, UI_PIPE_NAME,
 };
 pub use ui::{decode_ui_message, encode_ui_message, UiMessage};
 
@@ -48,9 +46,7 @@ pub enum ProtocolErrorCode {
     InvalidJson = 4101,
     InvalidRequest = 4103,
     RequestTooLarge = 4104,
-    InvalidCandidateSnapshot = 4107,
     CandidatePayloadTooLarge = 4108,
-    InvalidCandidateAction = 4109,
     InvalidEngineMessage = 4110,
     InvalidCandidateViewport = 4111,
     InvalidCandidateMessage = 4112,

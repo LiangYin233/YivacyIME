@@ -60,17 +60,9 @@ impl RimeImportReport {
             .any(|diagnostic| strict || diagnostic.severity == DiagnosticSeverity::Error)
     }
 
-    /// Returns the SHA-256 of the stable manifest JSON representation.
-    /// The bytes are also the exact sidecar contents written by the CLI.
+    /// Returns the stable manifest JSON bytes written to the sidecar.
     pub fn manifest_bytes(&self) -> Result<Vec<u8>, YivacyError> {
         serde_json::to_vec_pretty(&self.manifest).map_err(|_| YivacyError::new(ErrorCode::Internal))
-    }
-
-    /// Returns the manifest hash embedded into a compiled pack header.
-    pub fn manifest_hash(&self) -> Result<[u8; 32], YivacyError> {
-        let bytes = self.manifest_bytes()?;
-        use sha2::{Digest, Sha256};
-        Ok(Sha256::digest(bytes).into())
     }
 }
 
@@ -91,7 +83,7 @@ pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
     for file in files {
         let bytes = std::fs::read(&file).map_err(|_| YivacyError::new(ErrorCode::Io))?;
         let contents =
-            String::from_utf8(bytes.clone()).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+            std::str::from_utf8(&bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
         sources.push(ManifestSource {
             path: file
                 .file_name()
@@ -103,7 +95,7 @@ pub fn import_rime_path(path: &Path) -> Result<RimeImportReport, YivacyError> {
         });
         parse_rime_file(
             &file,
-            &contents,
+            contents,
             &mut all_entries,
             &mut diagnostics,
             &mut seen,

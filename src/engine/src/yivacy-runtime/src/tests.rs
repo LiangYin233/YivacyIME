@@ -951,9 +951,9 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
         ));
         let dictionary = MemoryDictionary::new(entries);
         let mut base_score = None;
-        yivacy_model::exact_candidates_with_ranking(
+        yivacy_model::exact_candidates_with_analysis(
             &dictionary,
-            code,
+            &yivacy_model::SegmentationAnalysis::new(&dictionary, code, 0),
             64,
             |candidate| {
                 if candidate.text == target {
@@ -2007,7 +2007,15 @@ fn canonical_spellings_keep_learning_from_legacy_aliases() {
 fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
     let dictionary =
         MemoryDictionary::new([DictionaryEntry::from_syllables("西安", ["xi", "an"], 100)]);
-    let unadjusted = yivacy_model::exact_candidates(&dictionary, "xian", 8)[0].score_q16;
+    let unadjusted = yivacy_model::exact_candidates_with_analysis(
+        &dictionary,
+        &yivacy_model::SegmentationAnalysis::new(&dictionary, "xian", 0),
+        8,
+        |_| {},
+        None,
+    )
+    .unwrap()[0]
+        .score_q16;
     let engine = Engine::with_dictionary(dictionary);
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "xian");

@@ -1494,18 +1494,21 @@ macro_rules! yivacy_tests {
             let queue = OutboundQueue::new();
             let first = snapshot();
             assert_eq!(
-                queue.push_snapshot(Arc::new(first.clone())),
+                queue.push(OutboundMessage::Snapshot(Arc::new(first.clone()))),
                 QueuePush::Accepted
             );
 
             let intent = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
-            assert_eq!(queue.push_intent(intent.clone()), QueuePush::Accepted);
+            assert_eq!(
+                queue.push(OutboundMessage::Intent(intent.clone())),
+                QueuePush::Accepted
+            );
 
             // Geometry changes after an intent must remain after it.
             let mut geometry_update = first.clone();
             geometry_update.anchor.left = 99;
             assert_eq!(
-                queue.push_snapshot(Arc::new(geometry_update.clone())),
+                queue.push(OutboundMessage::Snapshot(Arc::new(geometry_update.clone()))),
                 QueuePush::Accepted
             );
 
@@ -1530,15 +1533,15 @@ macro_rules! yivacy_tests {
             hidden.visible = false;
             let resumed = snapshot();
             assert_eq!(
-                queue.push_snapshot(Arc::new(snapshot())),
+                queue.push(OutboundMessage::Snapshot(Arc::new(snapshot()))),
                 QueuePush::Accepted
             );
             assert_eq!(
-                queue.push_snapshot(Arc::new(hidden.clone())),
+                queue.push(OutboundMessage::Snapshot(Arc::new(hidden.clone()))),
                 QueuePush::Accepted
             );
             assert_eq!(
-                queue.push_snapshot(Arc::new(resumed.clone())),
+                queue.push(OutboundMessage::Snapshot(Arc::new(resumed.clone()))),
                 QueuePush::Accepted
             );
             assert!(matches!(
@@ -1560,15 +1563,15 @@ macro_rules! yivacy_tests {
             let queue = OutboundQueue::new();
             for navigation_id in 1..=32 {
                 assert_eq!(
-                    queue.push_intent(CandidateIntent::new(
+                    queue.push(OutboundMessage::Intent(CandidateIntent::new(
                         navigation_id,
                         CandidateNav::Move { delta: 1 },
-                    )),
+                    ))),
                     QueuePush::Accepted
                 );
             }
             assert_eq!(
-                queue.push_snapshot(Arc::new(snapshot())),
+                queue.push(OutboundMessage::Snapshot(Arc::new(snapshot()))),
                 QueuePush::Overflow
             );
             assert_eq!(queue.state.lock().unwrap().messages.len(), 32);

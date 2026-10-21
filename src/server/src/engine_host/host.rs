@@ -12,15 +12,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
-    ConfigKeyMapping, Engine, EngineSession, KeyCandidateViewport,
+    Action, ConfigKeyMapping, Engine, EngineSession, KeyCandidateViewport,
     KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect,
     KeyEventPhase as EngineKeyEventPhase, KeyInputEvent, KeyRoutingContext, PhysicalKeyStroke,
 };
 use yivacy_ipc::engine::{
-    error_code, AttachRequest, ClientStatus, EditRequest, EngineRequest, EngineResponse,
-    EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest, KeyDecisionResponse,
-    KeyDisposition, KeyEffect, KeyEventPhase as IpcKeyEventPhase, KeyRouteRequest, StatusResponse,
-    UpdateResponse,
+    error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
+    EngineResponse, EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest,
+    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyEventPhase as IpcKeyEventPhase,
+    KeyRouteRequest, StatusResponse, UpdateResponse,
 };
 
 use super::view;
@@ -203,52 +203,50 @@ impl EngineHost {
         EngineResponse::Ack
     }
 
-    fn input(&mut self, connection: ConnectionId, input: InputRequest) -> EngineResponse {
-        let Some(active) = self
-            .session
+    fn active_session(&mut self, connection: ConnectionId) -> Option<&mut EngineSession> {
+        self.session
             .as_mut()
             .filter(|active| active.owner == connection)
-        else {
+            .map(|active| &mut active.session)
+    }
+
+    fn input(&mut self, connection: ConnectionId, input: InputRequest) -> EngineResponse {
+        let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
-        let result = match view::candidate_id(input.action) {
-            Some(candidate_id) => active.session.commit_candidate(candidate_id),
-            None => match view::action(input.action) {
-                Ok(action) => active.session.handle(action),
-                Err(failure) => Err(failure),
-            },
+        let result = match input.action {
+            EngineAction::Key(stroke) => session.handle(Action::Key(view::key_stroke(stroke))),
+            EngineAction::Backspace => session.handle(Action::Backspace),
+            EngineAction::Delete => session.handle(Action::Delete),
+            EngineAction::Cancel => session.handle(Action::Cancel),
+            EngineAction::Commit => session.handle(Action::Commit),
+            EngineAction::CommitCandidateId { candidate_id } => {
+                session.commit_candidate(candidate_id)
+            }
         };
         match result {
             Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, active.session.candidates_current()),
+                view: view::session_view(&result.snapshot, session.candidates_current()),
             }),
             Err(failure) => error(failure.code().as_u32()),
         }
     }
 
     fn edit(&mut self, connection: ConnectionId, edit: EditRequest) -> EngineResponse {
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
+        let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
         let action = view::edit_action(edit.action);
-        match active.session.edit(action) {
+        match session.edit(action) {
             Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, active.session.candidates_current()),
+                view: view::session_view(&result.snapshot, session.candidates_current()),
             }),
             Err(failure) => error(failure.code().as_u32()),
         }
     }
 
     fn route_key(&mut self, connection: ConnectionId, route: KeyRouteRequest) -> EngineResponse {
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
+        let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
         let event = KeyInputEvent {
@@ -277,7 +275,7 @@ impl EngineHost {
             }),
             navigation_pending: route.context.navigation_pending,
         };
-        match active.session.route_key_event(event, &context) {
+        match session.route_key_event(event, &context) {
             Ok(decision) => {
                 let disposition = match decision.disposition {
                     EngineKeyDisposition::Consume => KeyDisposition::Consume,
@@ -314,29 +312,25 @@ impl EngineHost {
         connection: ConnectionId,
         cancellation: Option<&AtomicBool>,
     ) -> EngineResponse {
-        let Some(active) = self
-            .session
-            .as_mut()
-            .filter(|active| active.owner == connection)
-        else {
+        let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
         let refreshed = match cancellation {
-            Some(token) => match active.session.refresh_candidates_cancellable(token) {
+            Some(token) => match session.refresh_candidates_cancellable(token) {
                 Ok(result) => result,
                 Err(failure) => return error(failure.code().as_u32()),
             },
-            None => match active.session.refresh_candidates() {
+            None => match session.refresh_candidates() {
                 Ok(result) => Some(result),
                 Err(failure) => return error(failure.code().as_u32()),
             },
         };
         match refreshed {
             Some(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, active.session.candidates_current()),
+                view: view::session_view(&result.snapshot, session.candidates_current()),
             }),
             None => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(active.session.snapshot(), false),
+                view: view::session_view(session.snapshot(), false),
             }),
         }
     }

@@ -124,6 +124,35 @@ macro_rules! tests {
         use sha2::Digest;
         tests!(support);
     #[test]
+    fn jsonl_check_and_import_share_read_and_parse_errors() {
+        let root = temporary_root("jsonl");
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("dictionary.jsonl");
+        let output = root.join("dictionary.yvp");
+        assert_eq!(check_jsonl(&source), 4);
+        assert_eq!(import_jsonl(&source, &output), 4);
+        assert!(!output.exists());
+
+        std::fs::write(&source, "{invalid").unwrap();
+        assert_eq!(check_jsonl(&source), 3);
+        assert_eq!(import_jsonl(&source, &output), 3);
+        assert!(!output.exists());
+
+        let dictionary = MemoryDictionary::new([yivacy_dict::DictionaryEntry::from_syllables(
+            "书",
+            ["shu"],
+            100,
+        )]);
+        std::fs::write(&source, dictionary.to_jsonl()).unwrap();
+        assert_eq!(check_jsonl(&source), 0);
+        assert_eq!(import_jsonl(&source, &output), 0);
+        let entries = yivacy_pack::load_file(&output).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].text, "书");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rime_import_writes_a_single_version_yvp_pack() {
         let root = temporary_root("rime-import");
         std::fs::create_dir_all(&root).expect("test root should be created");

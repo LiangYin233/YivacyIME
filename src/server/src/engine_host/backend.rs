@@ -222,24 +222,17 @@ impl Backend {
         offset: u64,
         page_size: u8,
     ) -> EngineResponse {
-        let layer = match layer {
+        let engine_layer = match layer {
             yivacy_ipc::engine::UserDictionaryLayer::Frequency => UserDictionaryLayer::Frequency,
             yivacy_ipc::engine::UserDictionaryLayer::Permanent => UserDictionaryLayer::Permanent,
         };
         match self
             .learning
             .as_ref()
-            .map(|store| store.dictionary_page(layer, offset, page_size))
+            .map(|store| store.dictionary_page(engine_layer, offset, page_size))
         {
             Some(Ok(page)) => EngineResponse::UserDictionaryPage(UserDictionaryPageResponse {
-                layer: match layer {
-                    UserDictionaryLayer::Frequency => {
-                        yivacy_ipc::engine::UserDictionaryLayer::Frequency
-                    }
-                    UserDictionaryLayer::Permanent => {
-                        yivacy_ipc::engine::UserDictionaryLayer::Permanent
-                    }
-                },
+                layer,
                 offset,
                 total_count: page.total_count,
                 entries: page

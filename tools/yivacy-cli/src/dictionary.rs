@@ -1,4 +1,5 @@
 use crate::host_file;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rime_import::{import_rime_path, RimeImportReport};
@@ -89,13 +90,7 @@ fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
             return 10;
         }
     };
-    let manifest_hash = match report.manifest_hash() {
-        Ok(hash) => hash,
-        Err(error) => {
-            eprintln!("manifest hashing failed ({})", error.code().as_u32());
-            return 10;
-        }
-    };
+    let manifest_hash = Sha256::digest(&manifest).into();
     let pack = match yivacy_compile::compile_with_manifest(manifest_hash, &report.dictionary) {
         Ok(pack) => pack,
         Err(error) => {
@@ -122,40 +117,31 @@ fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
     0
 }
 
+fn load_jsonl(path: &Path) -> Result<MemoryDictionary, i32> {
+    let contents = std::fs::read_to_string(path).map_err(|_| {
+        eprintln!("dictionary input could not be read");
+        4
+    })?;
+    MemoryDictionary::from_jsonl(&contents).map_err(|error| {
+        eprintln!("dictionary input is malformed ({})", error.code().as_u32());
+        3
+    })
+}
+
 pub(super) fn check_jsonl(path: &Path) -> i32 {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(_) => {
-            eprintln!("dictionary input could not be read");
-            return 4;
-        }
-    };
-    match MemoryDictionary::from_jsonl(&contents) {
+    match load_jsonl(path) {
         Ok(dictionary) => {
             println!("checked {} candidate rows", dictionary.candidate_count());
             0
         }
-        Err(error) => {
-            eprintln!("dictionary input is malformed ({})", error.code().as_u32());
-            3
-        }
+        Err(code) => code,
     }
 }
 
 pub(super) fn import_jsonl(input: &Path, output: &Path) -> i32 {
-    let contents = match std::fs::read_to_string(input) {
-        Ok(contents) => contents,
-        Err(_) => {
-            eprintln!("dictionary input could not be read");
-            return 4;
-        }
-    };
-    let dictionary = match MemoryDictionary::from_jsonl(&contents) {
+    let dictionary = match load_jsonl(input) {
         Ok(dictionary) => dictionary,
-        Err(error) => {
-            eprintln!("dictionary input is malformed ({})", error.code().as_u32());
-            return 3;
-        }
+        Err(code) => return code,
     };
     let bytes = match yivacy_compile::compile(&dictionary) {
         Ok(bytes) => bytes,

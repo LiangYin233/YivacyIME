@@ -61,64 +61,22 @@ impl OutboundQueue {
         }
     }
 
-    fn push_snapshot(&self, snapshot: Arc<CandidateSnapshot>) -> QueuePush {
-        let Ok(mut state) = self.state.lock() else {
-            return QueuePush::Closed;
-        };
-        if state.closed {
-            return QueuePush::Closed;
-        }
-        if state.overflowed {
-            return QueuePush::Closed;
-        }
-
-        // A trailing intent separates snapshots, and visibility changes are
-        // state boundaries too, so only replace a same-visibility tail.
-        if let Some(OutboundMessage::Snapshot(queued)) = state.messages.back() {
-            if queued.visible == snapshot.visible {
-                state.messages.pop_back();
-            }
-        }
-        if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
-            state.overflowed = true;
-            self.changed.notify_all();
-            return QueuePush::Overflow;
-        }
-        state
-            .messages
-            .push_back(OutboundMessage::Snapshot(snapshot));
-        self.changed.notify_one();
-        QueuePush::Accepted
-    }
-
-    fn push_intent(&self, intent: CandidateIntent) -> QueuePush {
-        let Ok(mut state) = self.state.lock() else {
-            return QueuePush::Closed;
-        };
-        if state.closed {
-            return QueuePush::Closed;
-        }
-        if state.overflowed {
-            return QueuePush::Closed;
-        }
-        if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
-            state.overflowed = true;
-            self.changed.notify_all();
-            return QueuePush::Overflow;
-        }
-        state.messages.push_back(OutboundMessage::Intent(intent));
-        self.changed.notify_one();
-        QueuePush::Accepted
-    }
-
-    fn push_anchor(&self, anchor: ScreenRect) -> QueuePush {
+    fn push(&self, message: OutboundMessage) -> QueuePush {
         let Ok(mut state) = self.state.lock() else {
             return QueuePush::Closed;
         };
         if state.closed || state.overflowed {
             return QueuePush::Closed;
         }
-        if let Some(OutboundMessage::Anchor(_)) = state.messages.back() {
+        // Intents and visibility transitions keep their ordering boundaries.
+        let replace_tail = match (state.messages.back(), &message) {
+            (Some(OutboundMessage::Snapshot(queued)), OutboundMessage::Snapshot(snapshot)) => {
+                queued.visible == snapshot.visible
+            }
+            (Some(OutboundMessage::Anchor(_)), OutboundMessage::Anchor(_)) => true,
+            _ => false,
+        };
+        if replace_tail {
             state.messages.pop_back();
         }
         if state.messages.len() == OUTBOUND_QUEUE_CAPACITY {
@@ -126,7 +84,7 @@ impl OutboundQueue {
             self.changed.notify_all();
             return QueuePush::Overflow;
         }
-        state.messages.push_back(OutboundMessage::Anchor(anchor));
+        state.messages.push_back(message);
         self.changed.notify_one();
         QueuePush::Accepted
     }
@@ -268,7 +226,10 @@ impl CandidateTransport {
             return false;
         };
         *latest = Some(Arc::clone(&snapshot));
-        let result = self.shared.outbound.push_snapshot(snapshot);
+        let result = self
+            .shared
+            .outbound
+            .push(OutboundMessage::Snapshot(snapshot));
         drop(latest);
         self.finish_outbound_push(result)
     }
@@ -283,14 +244,14 @@ impl CandidateTransport {
             updated.anchor = anchor;
             *latest = Some(Arc::new(updated));
         }
-        let result = self.shared.outbound.push_anchor(anchor);
+        let result = self.shared.outbound.push(OutboundMessage::Anchor(anchor));
         drop(latest);
         self.finish_outbound_push(result)
     }
 
     /// Queues a navigation intent without waiting for the UI pipe.
     pub fn send_intent(&self, intent: CandidateIntent) -> bool {
-        let result = self.shared.outbound.push_intent(intent);
+        let result = self.shared.outbound.push(OutboundMessage::Intent(intent));
         self.finish_outbound_push(result)
     }
 

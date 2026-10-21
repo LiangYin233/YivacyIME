@@ -20,7 +20,6 @@ pub struct DecoderRules {
     pub max_segment_boundary_penalty_units: u8,
     pub max_pinyin_graph_states_per_start: usize,
     pub max_pinyin_code_matches: usize,
-    pub max_context_entries: usize,
     pub max_learned_words_per_search: usize,
     pub default_paths_per_context: usize,
     pub max_paths_per_context: usize,
@@ -53,7 +52,6 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_segment_boundary_penalty_units: 64,
     max_pinyin_graph_states_per_start: 4_096,
     max_pinyin_code_matches: 4_096,
-    max_context_entries: 65_536,
     max_learned_words_per_search: 256,
     default_paths_per_context: 3,
     max_paths_per_context: 4,
@@ -105,8 +103,6 @@ pub const MAX_PINYIN_GRAPH_STATES_PER_START: usize =
     DECODER_RULES.max_pinyin_graph_states_per_start;
 pub const MAX_PINYIN_CODE_MATCHES: usize = DECODER_RULES.max_pinyin_code_matches;
 
-/// Maximum number of context entries retained by one immutable model snapshot.
-pub const MAX_CONTEXT_ENTRIES: usize = DECODER_RULES.max_context_entries;
 /// Maximum learned phrase rows matched against the spelling graph per refresh.
 pub const MAX_LEARNED_WORDS_PER_SEARCH: usize = DECODER_RULES.max_learned_words_per_search;
 /// Maximum beam paths retained for any two-word history.

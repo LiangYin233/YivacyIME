@@ -61,6 +61,13 @@ macro_rules! measure_stage {
     }};
 }
 
+fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
+    !code.contains('\'')
+        && split_pinyin(canonical_code).is_some_and(|syllables| {
+            syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
+        })
+}
+
 fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
 }
@@ -284,10 +291,7 @@ impl Session {
             )
         } else {
             let canonical_code = canonicalize_code(&code);
-            let single_final_query = !code.contains('\'')
-                && split_pinyin(&canonical_code).is_some_and(|syllables| {
-                    syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
-                });
+            let single_final_query = is_single_final_query(&code, &canonical_code);
             let correction_edits = if single_final_query {
                 0
             } else {
@@ -310,7 +314,7 @@ impl Session {
                 &code,
                 self.next_candidate_id,
                 &self.selection_history,
-                Some(&analysis),
+                &analysis,
                 Some(cancellation),
                 timings,
             )?
@@ -647,10 +651,7 @@ impl Session {
         previous_analysis: Option<&yivacy_model::SegmentationAnalysis>,
     ) -> Result<(RankedCandidates, yivacy_model::SegmentationAnalysis), YivacyError> {
         let canonical_code = canonicalize_code(code);
-        let correction_edits = if !code.contains('\'')
-            && split_pinyin(&canonical_code).is_some_and(|syllables| {
-                syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
-            }) {
+        let correction_edits = if is_single_final_query(code, &canonical_code) {
             0
         } else {
             self.max_correction_edits
@@ -670,7 +671,7 @@ impl Session {
                 code,
                 next_candidate_id,
                 prior_selections,
-                Some(&analysis),
+                &analysis,
                 None,
                 timings,
             )?
@@ -683,7 +684,7 @@ impl Session {
         code: &str,
         mut next_candidate_id: u32,
         prior_selections: &[PartialSelection],
-        analysis: Option<&yivacy_model::SegmentationAnalysis>,
+        analysis: &yivacy_model::SegmentationAnalysis,
         cancellation: Option<&AtomicBool>,
         #[cfg_attr(
             not(feature = "benchmark-timings"),
@@ -695,37 +696,7 @@ impl Session {
             return Ok(None);
         }
         let canonical_code = canonicalize_code(code);
-        let single_final_query = !code.contains('\'')
-            && split_pinyin(&canonical_code).is_some_and(|syllables| {
-                syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
-            });
-        let owned_analysis = if analysis.is_none() {
-            let correction_edits = if single_final_query {
-                0
-            } else {
-                self.max_correction_edits
-            };
-            measure_stage!(&mut timings, analysis_ns, {
-                match cancellation {
-                    Some(token) => yivacy_model::SegmentationAnalysis::new_cancellable(
-                        &self.dictionary,
-                        code,
-                        correction_edits,
-                        token,
-                    ),
-                    None => Some(yivacy_model::SegmentationAnalysis::new(
-                        &self.dictionary,
-                        code,
-                        correction_edits,
-                    )),
-                }
-            })
-        } else {
-            None
-        };
-        let Some(analysis) = analysis.or(owned_analysis.as_ref()) else {
-            return Ok(None);
-        };
+        let single_final_query = is_single_final_query(code, &canonical_code);
         let Some(segments) = measure_stage!(&mut timings, segments_ns, {
             yivacy_model::best_segments_with_analysis_settings(
                 analysis,
@@ -822,33 +793,16 @@ impl Session {
             flattened_code_len,
             best_complete_score,
         };
-        let mut beam_score_cache = yivacy_model::BeamScoreCache::default();
         let decoded_sentences = measure_stage!(&mut timings, decode_beam_ns, {
-            match cancellation {
-                Some(token) => {
-                    yivacy_model::beam_candidates_with_user_context_analysis_cancellable_cached(
-                        &self.dictionary,
-                        analysis,
-                        beam_settings,
-                        self.octagram_model.as_deref(),
-                        &initial_context,
-                        user_context_for_ranking,
-                        token,
-                        &mut beam_score_cache,
-                    )
-                }
-                None => Some(
-                    yivacy_model::beam_candidates_with_user_context_analysis_cached(
-                        &self.dictionary,
-                        analysis,
-                        beam_settings,
-                        self.octagram_model.as_deref(),
-                        &initial_context,
-                        user_context_for_ranking,
-                        &mut beam_score_cache,
-                    ),
-                ),
-            }
+            yivacy_model::beam_candidates_with_analysis(
+                &self.dictionary,
+                analysis,
+                beam_settings,
+                self.octagram_model.as_deref(),
+                &initial_context,
+                user_context_for_ranking,
+                cancellation,
+            )
         });
         let Some(decoded_sentences) = decoded_sentences else {
             return Ok(None);
@@ -856,19 +810,12 @@ impl Session {
         let (mut decoded_paths, mut supplemental_candidates) =
             merge_decoded_beam_results(decoded_sentences, &ranking_context, &mut exact_candidates);
         let Some(abbreviations) = measure_stage!(&mut timings, abbreviation_ns, {
-            match cancellation {
-                Some(token) => yivacy_model::abbreviation_candidates_cancellable(
-                    &self.dictionary,
-                    code,
-                    yivacy_model::MAX_PREFIX_ENTRIES,
-                    token,
-                ),
-                None => Some(yivacy_model::abbreviation_candidates(
-                    &self.dictionary,
-                    code,
-                    yivacy_model::MAX_PREFIX_ENTRIES,
-                )),
-            }
+            yivacy_model::abbreviation_candidates(
+                &self.dictionary,
+                code,
+                yivacy_model::MAX_PREFIX_ENTRIES,
+                cancellation,
+            )
         }) else {
             return Ok(None);
         };
@@ -881,19 +828,12 @@ impl Session {
         }
         supplemental_candidates.extend(abbreviations);
         let Some(mut prefixes) = measure_stage!(&mut timings, prefix_recall_ns, {
-            match cancellation {
-                Some(token) => yivacy_model::prefix_candidates_with_analysis_cancellable(
-                    &self.dictionary,
-                    analysis,
-                    yivacy_model::MAX_PREFIX_ENTRIES,
-                    token,
-                ),
-                None => Some(yivacy_model::prefix_candidates_with_analysis(
-                    &self.dictionary,
-                    analysis,
-                    yivacy_model::MAX_PREFIX_ENTRIES,
-                )),
-            }
+            yivacy_model::prefix_candidates(
+                &self.dictionary,
+                analysis.code(),
+                yivacy_model::MAX_PREFIX_ENTRIES,
+                cancellation,
+            )
         }) else {
             return Ok(None);
         };

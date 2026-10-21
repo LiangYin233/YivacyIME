@@ -3,10 +3,8 @@
 //! The bridge consumes `SessionView` directly: it never re-derives UTF-16
 //! lengths, candidate ordinals, or visibility from internal structures.
 
-use yivacy_engine::{
-    Action, Candidate, ErrorCode, KeyStroke, Modifiers, Snapshot, SnapshotStatus, YivacyError,
-};
-use yivacy_ipc::engine::{EditAction, EngineAction, KeyStrokeView, SessionView};
+use yivacy_engine::{Action, Candidate, KeyStroke, Modifiers, Snapshot, SnapshotStatus};
+use yivacy_ipc::engine::{EditAction, KeyStrokeView, SessionView};
 
 /// Immutable view of one internal snapshot.
 pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
@@ -56,32 +54,7 @@ fn display_annotation(annotation: Option<&str>) -> Option<String> {
     (!labels.is_empty()).then(|| labels.join(" · "))
 }
 
-/// Maps one wire action onto the internal action model.
-pub fn action(action: EngineAction) -> Result<Action, YivacyError> {
-    let mapped = match action {
-        EngineAction::Key(stroke) => Action::Key(key_stroke(stroke)),
-        EngineAction::Backspace => Action::Backspace,
-        EngineAction::Delete => Action::Delete,
-        EngineAction::Cancel => Action::Cancel,
-        EngineAction::Commit => Action::Commit,
-        // Candidate-id commits go through `Session::commit_candidate` so the
-        // candidate-list check stays in one place.
-        EngineAction::CommitCandidateId { .. } => {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-    };
-    Ok(mapped)
-}
-
-/// Returns the candidate id of a candidate-id commit action, if any.
-pub const fn candidate_id(action: EngineAction) -> Option<u32> {
-    match action {
-        EngineAction::CommitCandidateId { candidate_id } => Some(candidate_id),
-        _ => None,
-    }
-}
-
-fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
+pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
     KeyStroke {
         virtual_key: stroke.virtual_key,
         unicode: stroke.unicode,

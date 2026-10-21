@@ -3,6 +3,51 @@ import test from 'node:test';
 import { build } from 'esbuild';
 import { Window } from 'happy-dom';
 
+test('candidate event subscriptions release listeners before or after setup completes', async () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { __TAURI_INTERNALS__: {} } });
+  const pending = [];
+  globalThis.ipcTest = {
+    listen: (name, handler) => new Promise(resolve => pending.push({ name, handler, resolve })),
+  };
+  try {
+    const bundled = await build({
+      entryPoints: ['src/ipc.ts'], bundle: true, write: false, format: 'esm', platform: 'node',
+      plugins: [{ name: 'ipc-native', setup(builder) {
+        builder.onResolve({ filter: /^@tauri-apps\/api\// }, args => ({ path: args.path, namespace: 'ipc-test' }));
+        builder.onLoad({ filter: /.*/, namespace: 'ipc-test' }, args => ({ contents: args.path.endsWith('/event')
+          ? 'export const listen=globalThis.ipcTest.listen;'
+          : 'export const invoke=async()=>null;' }));
+      } }],
+    });
+    const ipc = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
+    for (const [name, subscribe] of [
+      ['candidate-intent', ipc.subscribeCandidateIntent],
+      ['candidate-hide-request', ipc.subscribeCandidateHide],
+      ['candidate-anchor', ipc.subscribeCandidateAnchor],
+    ]) {
+      for (const closeBeforeSetup of [false, true]) {
+        let released = 0;
+        const received = [];
+        const unsubscribe = subscribe(payload => received.push(payload));
+        const listener = pending.shift();
+        assert.equal(listener.name, name);
+        listener.handler({ payload: 42 });
+        assert.deepEqual(received, [42]);
+        if (closeBeforeSetup) unsubscribe();
+        listener.resolve(() => released++);
+        await new Promise(setImmediate);
+        if (!closeBeforeSetup) unsubscribe();
+        assert.equal(released, 1);
+      }
+    }
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else delete globalThis.window;
+    delete globalThis.ipcTest;
+  }
+});
+
 test('new candidates interrupt exit while delayed sizing retains the displayed page', async () => {
   const window = new Window();
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {

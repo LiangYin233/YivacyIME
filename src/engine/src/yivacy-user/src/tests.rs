@@ -1250,3 +1250,19 @@ fn current_effective_counts_reselection_persists_across_restart() {
     drop(reopened);
     remove_database(&database_path);
 }
+
+#[test]
+fn overlay_context_snapshot_preserves_captured_ranking_state() {
+    let mut overlay = UserOverlay::default();
+    overlay.increment(&event_with_path(&[("jia", "甲"), ("yi", "乙")]));
+    let snapshot = overlay.context_score_snapshot();
+    let history = ["甲".to_owned()];
+    let score = snapshot.score_context_q16(&history, "乙");
+    assert!(snapshot.has_ranking_data());
+    assert!(score > 0);
+
+    overlay.clear();
+    assert!(!overlay.context_score_snapshot().has_ranking_data());
+    assert!(snapshot.has_ranking_data());
+    assert_eq!(snapshot.score_context_q16(&history, "乙"), score);
+}

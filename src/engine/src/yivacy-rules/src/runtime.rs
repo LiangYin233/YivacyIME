@@ -12,5 +12,5 @@ pub const RUNTIME_RULES: RuntimeRules = RuntimeRules {
     correction_annotation: "纠错",
     multi_syllable_length_discount_q16: 4_096,
     incomplete_code_penalty_q16: 131_072,
-    beam_width: 64,
+    beam_width: 48,
 };

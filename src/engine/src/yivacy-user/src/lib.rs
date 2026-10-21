@@ -508,6 +508,11 @@ impl UserOverlay {
         }
     }
 
+    /// Captures immutable ranking state from this in-memory overlay.
+    pub fn context_score_snapshot(&self) -> Arc<dyn ContextScoreSnapshot> {
+        Arc::new(self.context_snapshot())
+    }
+
     fn clear(&mut self) {
         self.event_sequence = 0;
         self.counts.clear();

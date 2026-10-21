@@ -22,7 +22,7 @@ pub use yivacy_types::{
     LearningSelectionSignal, LearningSink, LearningToken, Modifiers, Segment, SegmentKind,
     Snapshot, SnapshotStatus, YivacyError,
 };
-pub use yivacy_user::{LearningSinkAdapter, LearningStore};
+pub use yivacy_user::{LearningSinkAdapter, LearningStore, UserOverlay};
 pub use yivacy_user::{
     UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };

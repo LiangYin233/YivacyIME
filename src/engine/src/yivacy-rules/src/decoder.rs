@@ -35,7 +35,7 @@ pub struct DecoderRules {
 
 pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_segment_edges: 256,
-    max_edge_entries: 32,
+    max_edge_entries: 16,
     max_prefix_entries: 16,
     max_prefix_codes: 64,
     max_candidates: 64,
@@ -43,7 +43,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     correction_edit_penalty_q16: 34_087,
     max_abbreviation_codes: 64,
     max_spelling_states: 4_096,
-    spelling_abbreviation_penalty_q16: 1 << 12,
+    spelling_abbreviation_penalty_q16: 2_048,
     spelling_omission_penalty_q16: 1 << 12,
     partial_prefix_penalty_q16: 1 << 12,
     prefix_completion_penalty_per_letter_q16: 1 << 8,
@@ -53,8 +53,8 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_pinyin_graph_states_per_start: 4_096,
     max_pinyin_code_matches: 4_096,
     max_learned_words_per_search: 256,
-    default_paths_per_context: 3,
-    max_paths_per_context: 4,
+    default_paths_per_context: 2,
+    max_paths_per_context: 2,
     octagram_q16_per_score_point: 1_024.0,
     segment_boundary_q16_per_unit: 1_024,
     default_length_bonus_per_character_q16: 2_048,

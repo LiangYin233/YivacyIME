@@ -18,24 +18,28 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
             code: "shu".into(),
             expected: "书".into(),
             tag: "homophone".into(),
+            learning_events: Vec::new(),
         },
         EvaluationCase {
             id: "missing".into(),
             code: "shu".into(),
             expected: "不存在".into(),
             tag: "recall".into(),
+            learning_events: Vec::new(),
         },
         EvaluationCase {
             id: "single-final".into(),
             code: "a".into(),
             expected: "啊".into(),
             tag: "single-final".into(),
+            learning_events: Vec::new(),
         },
         EvaluationCase {
             id: "multisyllable".into(),
             code: "nihao".into(),
             expected: "你好".into(),
             tag: "multisyllable".into(),
+            learning_events: Vec::new(),
         },
     ];
     let report = evaluate_engine(&engine, &cases, false).unwrap();
@@ -59,6 +63,91 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
     let incremental = evaluate_engine(&engine, &cases[..1], true).unwrap();
     assert_eq!(incremental.refresh_count, 3);
     assert_eq!(incremental.results[0].expected_rank, Some(1));
+}
+
+#[test]
+fn case_learning_events_use_an_isolated_user_overlay_snapshot() {
+    use super::evaluation::{
+        evaluate_engine, EvaluationCase, EvaluationLearningEvent, EvaluationLearningToken,
+    };
+    use yivacy_engine::{DictionaryEntry, Engine, MemoryDictionary};
+
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("泥", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+        DictionaryEntry::from_syllables("号", ["hao"], 100),
+    ]))
+    .with_max_correction_edits(0);
+    let baseline = EvaluationCase {
+        id: "baseline".into(),
+        code: "nihao".into(),
+        expected: "你好".into(),
+        tag: "clean".into(),
+        learning_events: Vec::new(),
+    };
+    let trained = EvaluationCase {
+        id: "trained".into(),
+        code: "nihao".into(),
+        expected: "你好".into(),
+        tag: "learned".into(),
+        learning_events: vec![EvaluationLearningEvent {
+            code: "nihao".into(),
+            text: "你好".into(),
+            token_path: vec![
+                EvaluationLearningToken {
+                    code: "ni".into(),
+                    text: "你".into(),
+                    reading: vec!["ni".into()],
+                },
+                EvaluationLearningToken {
+                    code: "hao".into(),
+                    text: "好".into(),
+                    reading: vec!["hao".into()],
+                },
+            ],
+            repeat: 3,
+            changed_default: true,
+        }],
+    };
+    let baseline_after_training = EvaluationCase {
+        id: "baseline-after-training".into(),
+        ..baseline.clone()
+    };
+    let cases = [baseline, trained, baseline_after_training];
+
+    for incremental in [false, true] {
+        let report = evaluate_engine(&engine, &cases, incremental).unwrap();
+        let expected_score = |index: usize| {
+            report.results[index]
+                .candidates
+                .iter()
+                .find(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
+                .expect("the complete expected candidate should be present")
+                .score_q16
+        };
+        let baseline_rank = report.results[0]
+            .expected_rank
+            .expect("the expected output should be recalled");
+        let learned_rank = report.results[1]
+            .expected_rank
+            .expect("the learned expected output should be recalled");
+        assert!(learned_rank < baseline_rank);
+        assert!(expected_score(1) > expected_score(0));
+        assert_eq!(report.results[2].expected_rank, Some(baseline_rank));
+        assert_eq!(expected_score(2), expected_score(0));
+    }
+}
+
+#[test]
+fn evaluation_case_defaults_optional_fields() {
+    use super::evaluation::EvaluationCase;
+
+    let case: EvaluationCase =
+        serde_json::from_str(r#"{"id":"minimal","code":"shi","expected":"是"}"#)
+            .expect("required case fields should parse");
+    assert!(case.tag.is_empty());
+    assert!(case.learning_events.is_empty());
 }
 
 fn key(ch: char) -> ScriptedAction {

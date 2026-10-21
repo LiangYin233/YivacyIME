@@ -1,4 +1,4 @@
-//! Repeatable cold-session evaluation against a real dictionary and optional grammar.
+//! Repeatable per-case evaluation against a real dictionary and optional grammar.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -7,7 +7,9 @@ use std::time::Instant;
 #[cfg(feature = "benchmark-timings")]
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
-    load_dictionary_pack, Action, Candidate, Engine, MemoryDictionary, OctagramModel,
+    load_dictionary_pack, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
+    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, MemoryDictionary,
+    OctagramModel, UserOverlay,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -17,6 +19,45 @@ pub struct EvaluationCase {
     pub expected: String,
     #[serde(default)]
     pub tag: String,
+    #[serde(default)]
+    pub learning_events: Vec<EvaluationLearningEvent>,
+}
+
+/// A committed phrase used to build an isolated user-learning snapshot for one case.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct EvaluationLearningEvent {
+    pub code: String,
+    pub text: String,
+    #[serde(default)]
+    pub token_path: Vec<EvaluationLearningToken>,
+    #[serde(default = "one_repeat")]
+    pub repeat: u16,
+    #[serde(default)]
+    pub changed_default: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct EvaluationLearningToken {
+    pub code: String,
+    pub text: String,
+    #[serde(default)]
+    pub reading: Vec<String>,
+}
+
+fn one_repeat() -> u16 {
+    1
+}
+
+struct EvaluationLearningSink(Arc<dyn ContextScoreSnapshot>);
+
+impl LearningSink for EvaluationLearningSink {
+    fn record(&self, _event: LearningEvent) -> bool {
+        false
+    }
+
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(Arc::clone(&self.0))
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -184,7 +225,42 @@ pub fn evaluate_engine(
         if case.code.is_empty() || case.expected.is_empty() {
             return Err(format!("case {} has empty input or expected text", case.id).into());
         }
-        let mut session = engine.new_session()?;
+        let case_engine = if case.learning_events.is_empty() {
+            engine.clone()
+        } else {
+            let mut overlay = UserOverlay::default();
+            for event in &case.learning_events {
+                let token_path = event
+                    .token_path
+                    .iter()
+                    .map(|token| LearningToken {
+                        code: token.code.clone(),
+                        text: token.text.clone(),
+                        reading: token.reading.clone(),
+                    })
+                    .collect();
+                let learning_event = LearningEvent {
+                    code: event.code.clone(),
+                    text: event.text.clone(),
+                    source: CandidateSource::Dictionary,
+                    token_path,
+                    selection_signals: vec![LearningSelectionSignal {
+                        rank: if event.changed_default { 2 } else { 1 },
+                        changed_default: event.changed_default,
+                    }],
+                    permanent: false,
+                };
+                for _ in 0..event.repeat {
+                    overlay.increment(&learning_event);
+                }
+            }
+            engine
+                .clone()
+                .with_learning_sink(Arc::new(EvaluationLearningSink(
+                    overlay.context_score_snapshot(),
+                )))
+        };
+        let mut session = case_engine.new_session()?;
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
         if incremental {

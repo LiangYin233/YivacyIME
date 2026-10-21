@@ -1607,7 +1607,7 @@ async fn settings_delete_user_entry(
     layer: UserDictionaryLayer,
     code: String,
     text: String,
-) -> Result<(), UiError> {
+) -> Result<bool, UiError> {
     tauri::async_runtime::spawn_blocking(move || {
         exchange_user_dictionary_request(
             &EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
@@ -1615,11 +1615,12 @@ async fn settings_delete_user_entry(
         )
     })
     .await
-    .map_err(|_| UiError::new("user_dictionary_delete_task_failed"))?
+    .map_err(|_| UiError::new("user_dictionary_delete_task_failed"))??;
+    Ok(true)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-async fn settings_clear_user_dictionary(scope: UserDictionaryClearScope) -> Result<(), UiError> {
+async fn settings_clear_user_dictionary(scope: UserDictionaryClearScope) -> Result<bool, UiError> {
     tauri::async_runtime::spawn_blocking(move || {
         exchange_user_dictionary_request(
             &EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
@@ -1627,18 +1628,20 @@ async fn settings_clear_user_dictionary(scope: UserDictionaryClearScope) -> Resu
         )
     })
     .await
-    .map_err(|_| UiError::new("user_dictionary_clear_task_failed"))?
+    .map_err(|_| UiError::new("user_dictionary_clear_task_failed"))??;
+    Ok(true)
 }
 
 #[tauri::command]
 async fn settings_reset_application_data(
     app: AppHandle,
     settings: State<'_, SettingsStateStore>,
-) -> Result<(), UiError> {
+) -> Result<bool, UiError> {
     let settings = settings.inner().clone();
     tauri::async_runtime::spawn_blocking(move || reset_application_data(&app, &settings))
         .await
-        .map_err(|_| UiError::new("application_data_reset_task_failed"))?
+        .map_err(|_| UiError::new("application_data_reset_task_failed"))??;
+    Ok(true)
 }
 
 #[tauri::command]

@@ -222,24 +222,24 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     code: string,
     text: string,
   ) => {
-    const deleted = await invokeSettings<void>(
+    const deleted = await invokeSettings<boolean>(
       "settings_delete_user_entry",
       { layer, code, text },
       (message) => showToast(message, "error"),
     );
-    if (deleted === null) return false;
+    if (!deleted) return false;
     await refresh();
     return true;
   }, [refresh, showToast]);
 
   const clearUserDictionary = useCallback(async () => {
     if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
-    const cleared = await invokeSettings<void>(
+    const cleared = await invokeSettings<boolean>(
       "settings_clear_user_dictionary",
       { scope: "all" },
       (message) => showToast(message, "error"),
     );
-    if (cleared === null) return;
+    if (!cleared) return;
     await refresh();
     showToast("用户词典已清空");
   }, [refresh, showToast]);
@@ -257,11 +257,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
     let reset = false;
     try {
-      reset = (await invokeSettings<void>(
+      reset = (await invokeSettings<boolean>(
         "settings_reset_application_data",
         undefined,
         (message) => showToast(message, "error"),
-      )) !== null;
+      )) === true;
     } finally {
       await refresh();
       await refreshEngineStatus();

@@ -44,10 +44,22 @@ test("anchor-only layout changes keep the highlighted candidate and remap its pa
   });
   assert.deepEqual(candidateNavigationForLayout(sameCandidates, [0, 10, 20], {
     pageIndex: 1, selectedId: null, navigationId: 9,
-  }, true), { pageIndex: 1, selectedId: null, navigationId: 9 });
+  }, true), { pageIndex: 0, selectedId: null, navigationId: 9 });
   assert.deepEqual(candidateNavigationForLayout({ ...sameCandidates, selected_id: 3 }, [0, 5, 10, 20], current, false), {
     pageIndex: 0, selectedId: 3, navigationId: 0,
   });
+});
+
+test("a layout whose candidates lost the highlight restores the snapshot's default one", () => {
+  const firstOpen = { pageIndex: 0, selectedId: null, navigationId: 0 };
+  assert.deepEqual(candidateNavigationForLayout({ ...snapshot, selected_id: 1 }, [0, 7, 14, 20], firstOpen, true), {
+    pageIndex: 0, selectedId: 1, navigationId: 0,
+  });
+
+  const refreshed = { ...snapshot, selected_id: 15, candidates: items.slice(14) };
+  assert.deepEqual(candidateNavigationForLayout(refreshed, [0, 2], {
+    pageIndex: 1, selectedId: 9, navigationId: 4,
+  }, true), { pageIndex: 0, selectedId: 15, navigationId: 4 });
 });
 
 test("empty and hidden snapshots never produce a candidate surface", () => {

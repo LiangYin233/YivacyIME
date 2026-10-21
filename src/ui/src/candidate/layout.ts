@@ -22,7 +22,13 @@ export function initialCandidateNavigation(snapshot: CandidateSnapshot, starts: 
   };
 }
 
-/** Re-page the current highlight after an anchor-only monitor change. */
+/**
+ * Re-page the current highlight after an anchor-only monitor change.
+ *
+ * A highlight that the supplied candidates no longer contain cannot survive the
+ * layout: the candidates were replaced, not merely re-measured. Return the
+ * default highlight instead of keeping an id that matches no row.
+ */
 export function candidateNavigationForLayout(
   snapshot: CandidateSnapshot,
   starts: number[],
@@ -34,7 +40,7 @@ export function candidateNavigationForLayout(
     : -1;
   if (!preserveCurrent) return initialCandidateNavigation(snapshot, starts);
   if (selectedIndex < 0) {
-    return { ...current, pageIndex: Math.min(Math.max(current.pageIndex, 0), starts.length - 2) };
+    return { ...initialCandidateNavigation(snapshot, starts), navigationId: current.navigationId };
   }
   return {
     ...current,

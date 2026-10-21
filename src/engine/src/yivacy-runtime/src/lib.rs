@@ -721,9 +721,9 @@ impl Session {
         let beam_settings = yivacy_model::BeamSearchSettings::new(
             ENGINE_RULES.runtime.beam_width,
             if single_final_query || self.max_correction_edits == 0 {
-                yivacy_model::MAX_CANDIDATES
+                yivacy_model::MAX_WORD_CANDIDATES
             } else {
-                yivacy_model::MAX_CANDIDATES + yivacy_model::MAX_CORRECTION_CANDIDATES
+                yivacy_model::MAX_WORD_CANDIDATES + yivacy_model::MAX_CORRECTION_CANDIDATES
             },
         )
         .with_context_settings(
@@ -761,7 +761,7 @@ impl Session {
             yivacy_model::exact_candidates_with_analysis(
                 &self.dictionary,
                 analysis,
-                yivacy_model::MAX_CANDIDATES,
+                yivacy_model::MAX_WORD_CANDIDATES,
                 &mut rank_dictionary_candidate,
                 cancellation,
             )
@@ -949,7 +949,7 @@ impl Session {
                 yivacy_model::prefix_unit_candidates_with_ranking(
                     &self.dictionary,
                     analysis,
-                    yivacy_model::MAX_CANDIDATES,
+                    yivacy_model::MAX_WORD_CANDIDATES,
                     &mut rank_dictionary_candidate,
                     cancellation,
                 )
@@ -971,7 +971,7 @@ impl Session {
         let regular = merge_candidates(
             regular_candidates,
             &canonical_code,
-            yivacy_model::MAX_CANDIDATES,
+            yivacy_model::MAX_WORD_CANDIDATES,
         );
         let corrections = merge_candidates(
             ranked_corrections,
@@ -979,7 +979,7 @@ impl Session {
             yivacy_model::MAX_CORRECTION_CANDIDATES,
         );
         let mut ranked =
-            append_correction_candidates(regular, corrections, yivacy_model::MAX_CANDIDATES);
+            append_correction_candidates(regular, corrections, yivacy_model::MAX_WORD_CANDIDATES);
         let mut candidate_paths = BTreeMap::new();
         for candidate in &mut ranked {
             if is_cancelled(cancellation) {
@@ -1379,7 +1379,7 @@ fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) 
         })
         .collect();
     result.sort_by(candidate_order);
-    result.truncate(limit);
+    yivacy_model::retain_candidate_budget(&mut result, limit);
     result
 }
 
@@ -1659,6 +1659,7 @@ fn append_correction_candidates(
     let ordinary_floor = ordinary_scores.iter().copied().min();
     let ordinary_best = ordinary_scores.iter().copied().max();
     let mut corrected = Vec::new();
+    let mut corrected_words = 0;
     for candidate in corrections {
         let correction_can_compete = ordinary_best.is_none_or(|best| {
             candidate
@@ -1680,15 +1681,17 @@ fn append_correction_candidates(
         {
             continue;
         }
-        corrected.push(candidate);
-        if corrected.len() == yivacy_model::MAX_CORRECTION_CANDIDATES {
-            break;
+        if candidate.text.chars().count() > 1
+            && corrected_words == yivacy_model::MAX_CORRECTION_CANDIDATES
+        {
+            continue;
         }
+        corrected_words += usize::from(candidate.text.chars().count() > 1);
+        corrected.push(candidate);
     }
     ranked.extend(corrected);
     ranked.sort_by(candidate_order);
-    ranked.dedup_by(|right, left| candidate_path_key(left) == candidate_path_key(right));
-    ranked.truncate(limit);
+    yivacy_model::retain_candidate_budget(&mut ranked, limit);
     ranked
 }
 

@@ -19,12 +19,13 @@ use engine_host::ConnectionId;
 pub use engine_host::{Backend, BackendError, BackendOptions};
 use yivacy_engine::ConfigKeyMapping;
 use yivacy_ipc::engine::{
-    decode_engine_request, encode_engine_response, error_code, EngineRequest, EngineResponse,
-    InputInterruptRequest, InputInterruptResponse,
+    decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
+    EngineRequest, EngineResponse, InputInterruptRequest, InputInterruptResponse,
 };
 use yivacy_ipc::transport::{
     read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
 };
+use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
 
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -435,8 +436,15 @@ fn serve_connection(
         if let (Some(client_id), Some(refresh_id)) = (client_id.as_deref(), refresh_id) {
             refresh_control.finish(client_id, refresh_id);
         }
-        let payload = match encode_engine_response(&response) {
-            Ok(payload) => payload,
+        let close_after_response = matches!(
+            &response,
+            EngineResponse::Shutdown
+                | EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                    code: error_code::HELLO_REQUIRED,
+                })
+        );
+        let payloads = match encode_response_frames(response) {
+            Ok(payloads) => payloads,
             Err(error) => {
                 logger.log(
                     LogSeverity::Warn,
@@ -448,7 +456,9 @@ fn serve_connection(
                 break;
             }
         };
-        if let Err(error) = write_frame_timeout(&mut stream, &payload, Duration::from_secs(1)) {
+        if let Err(error) = payloads.iter().try_for_each(|payload| {
+            write_frame_timeout(&mut stream, payload, Duration::from_secs(1))
+        }) {
             logger.log(
                 LogSeverity::Warn,
                 &format!("connection {connection} frame write failed ({error})"),
@@ -458,13 +468,7 @@ fn serve_connection(
         if let Some(written) = written_tx {
             let _ = written.send(());
         }
-        if matches!(
-            &response,
-            EngineResponse::Shutdown
-                | EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                    code: error_code::HELLO_REQUIRED,
-                })
-        ) {
+        if close_after_response {
             break;
         }
     }
@@ -472,6 +476,32 @@ fn serve_connection(
         refresh_control.disconnect(client_id);
     }
     let _ = tx.send(HostMessage::Disconnect { connection });
+}
+
+fn encode_response_frames(
+    mut response: EngineResponse,
+) -> Result<Vec<Vec<u8>>, yivacy_ipc::ProtocolErrorCode> {
+    let mut frames = Vec::new();
+    let candidates = match &mut response {
+        EngineResponse::Update(update) => Some(&mut update.view.candidates),
+        EngineResponse::KeyDecision(decision) => {
+            decision.view.as_mut().map(|view| &mut view.candidates)
+        }
+        _ => None,
+    };
+    if let Some(candidates) = candidates {
+        let mut rows = std::mem::take(candidates).into_iter();
+        while rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
+            frames.push(encode_engine_response(&EngineResponse::CandidatePage(
+                CandidatePageResponse {
+                    candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
+                },
+            ))?);
+        }
+        *candidates = rows.collect();
+    }
+    frames.push(encode_engine_response(&response)?);
+    Ok(frames)
 }
 
 fn run_backend(

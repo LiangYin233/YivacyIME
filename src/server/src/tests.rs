@@ -1,4 +1,4 @@
-use super::{log_level_value, LogSeverity, Logger};
+use super::{encode_response_frames, log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use yivacy_engine::{
@@ -6,10 +6,56 @@ use yivacy_engine::{
     ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
 };
 use yivacy_ipc::engine::{
-    InputInterruptRequest, InputMode, KeyEventPhase, KeyModifiers, KeyStrokeView,
+    EngineResponse, InputInterruptRequest, InputMode, KeyEventPhase, KeyModifiers, KeyStrokeView,
+    SessionView, UpdateResponse,
 };
+use yivacy_ipc::CandidateItem;
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
+
+#[test]
+fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
+    let candidates = (1..=5_422)
+        .map(|id| CandidateItem {
+            id,
+            ordinal: id as u16,
+            text: format!("候选词条{id:05}内容扩展"),
+            annotation: Some("shufupack".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let frames = encode_response_frames(EngineResponse::Update(UpdateResponse {
+        view: SessionView {
+            composing: true,
+            preedit_utf16: vec![115, 104, 117],
+            cursor_utf16: 3,
+            commit_utf16: None,
+            end_composition: false,
+            candidates_selectable: true,
+            candidates,
+        },
+    }))
+    .unwrap();
+
+    assert!(frames.len() > 1);
+    assert!(frames
+        .iter()
+        .all(|frame| frame.len() <= yivacy_ipc::MAX_REQUEST_BYTES));
+    let decoded = frames
+        .iter()
+        .map(|frame| yivacy_ipc::engine::decode_engine_response(frame).unwrap())
+        .collect::<Vec<_>>();
+    assert!(decoded[..decoded.len() - 1].iter().all(
+        |response| matches!(response, EngineResponse::CandidatePage(page)
+            if page.candidates.len() == yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE)
+    ));
+    let EngineResponse::Update(update) = decoded.last().unwrap() else {
+        panic!("last frame must be the logical response");
+    };
+    assert_eq!(
+        update.view.candidates.len(),
+        5_422 % yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
+    );
+}
 
 fn temporary_log_path() -> std::path::PathBuf {
     std::env::temp_dir().join(format!(

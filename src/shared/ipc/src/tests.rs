@@ -95,6 +95,56 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn single_character_rows_can_extend_the_snapshot_beyond_the_word_budget() {
+            let mut state = snapshot();
+            state.candidates = (0..4_096)
+                .map(|index| CandidateItem {
+                    id: index + 1,
+                    ordinal: (index + 1) as u16,
+                    text: if index < 32 {
+                        format!("词语{index}")
+                    } else {
+                        char::from_u32(0x4e00 + index).unwrap().to_string()
+                    },
+                    annotation: None,
+                })
+                .collect();
+            let expected = state.clone();
+            let mut received = Vec::new();
+            let mut transferred_bytes = 0;
+            for message in state.into_messages() {
+                let message = crate::ui::UiMessage::Candidate(message);
+                let encoded = crate::ui::encode_ui_message(&message).unwrap();
+                assert!(encoded.len() <= crate::MAX_REQUEST_BYTES);
+                transferred_bytes += encoded.len();
+                match crate::ui::decode_ui_message(&encoded).unwrap() {
+                    crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                        candidates,
+                    }) => received.extend(candidates),
+                    crate::ui::UiMessage::Candidate(CandidateMessage::Snapshot {
+                        mut snapshot,
+                    }) => {
+                        received.append(&mut snapshot.candidates);
+                        snapshot.candidates = std::mem::take(&mut received);
+                        assert_eq!(snapshot, expected);
+                    }
+                    _ => panic!("unexpected candidate transfer message"),
+                }
+            }
+            assert!(transferred_bytes > crate::MAX_REQUEST_BYTES);
+
+            let viewport = CandidateViewport {
+                page_starts: (0..4_096).step_by(7).collect(),
+                navigation_id: 1,
+                page_index: 585,
+                page_count: 586,
+                visible_ids: vec![4_096],
+                selected_id: Some(4_096),
+            };
+            assert_eq!(viewport.validate(), Ok(()));
+        }
+
+        #[test]
         fn candidate_fields_are_required_even_when_the_selection_is_null() {
             let mut value = serde_json::to_value(snapshot()).unwrap();
             assert!(value["selected_id"].is_null());
@@ -710,6 +760,34 @@ macro_rules! yivacy_tests {
             ] {
                 assert!(encode_engine_request(&EngineRequest::InputInterrupt(request)).is_err());
             }
+        }
+
+        #[test]
+        fn candidate_page_response_is_bounded_and_round_trips() {
+            let item = |id| CandidateItem {
+                id,
+                ordinal: id as u16,
+                text: format!("词{id}"),
+                annotation: None,
+            };
+            let response = EngineResponse::CandidatePage(CandidatePageResponse {
+                candidates: (0..crate::CANDIDATES_PER_TRANSFER_PAGE as u32)
+                    .map(item)
+                    .collect(),
+            });
+            let bytes = encode_engine_response(&response).unwrap();
+            assert_eq!(decode_engine_response(&bytes).unwrap(), response);
+
+            let too_many = EngineResponse::CandidatePage(CandidatePageResponse {
+                candidates: (0..=crate::CANDIDATES_PER_TRANSFER_PAGE as u32)
+                    .map(item)
+                    .collect(),
+            });
+            let bytes = serde_json::to_vec(&too_many).unwrap();
+            assert_eq!(
+                decode_engine_response(&bytes),
+                Err(ProtocolErrorCode::InvalidEngineMessage)
+            );
         }
     };
     (ui) => {

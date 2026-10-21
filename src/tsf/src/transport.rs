@@ -420,24 +420,24 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
 
 fn run_writer(mut stream: PipeStream, shared: Arc<Shared>, disconnected: Arc<AtomicBool>) {
     while let Some(message) = shared.outbound.pop(&shared.stop, &disconnected) {
-        let message = match message {
-            OutboundMessage::Snapshot(snapshot) => CandidateMessage::Snapshot {
-                snapshot: (*snapshot).clone(),
-            },
-            OutboundMessage::Intent(intent) => CandidateMessage::Intent { intent },
-            OutboundMessage::Anchor(anchor) => CandidateMessage::Anchor { anchor },
+        let messages = match message {
+            OutboundMessage::Snapshot(snapshot) => (*snapshot).clone().into_messages(),
+            OutboundMessage::Intent(intent) => vec![CandidateMessage::Intent { intent }],
+            OutboundMessage::Anchor(anchor) => vec![CandidateMessage::Anchor { anchor }],
         };
-        let encoded = encode_ui_message(&UiMessage::Candidate(message));
-        let Ok(encoded) = encoded else {
-            stream.shutdown();
-            disconnected.store(true, Ordering::Release);
-            shared.outbound.wake();
-            return;
-        };
-        if write_frame_timeout(&mut stream, &encoded, WRITE_TIMEOUT).is_err() {
-            disconnected.store(true, Ordering::Release);
-            shared.outbound.wake();
-            return;
+        for message in messages {
+            let encoded = encode_ui_message(&UiMessage::Candidate(message));
+            let Ok(encoded) = encoded else {
+                stream.shutdown();
+                disconnected.store(true, Ordering::Release);
+                shared.outbound.wake();
+                return;
+            };
+            if write_frame_timeout(&mut stream, &encoded, WRITE_TIMEOUT).is_err() {
+                disconnected.store(true, Ordering::Release);
+                shared.outbound.wake();
+                return;
+            }
         }
     }
 }

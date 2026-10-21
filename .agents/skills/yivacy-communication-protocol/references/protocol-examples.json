@@ -908,6 +908,35 @@
       "message": {
         "kind": "ack"
       }
+    },
+    {
+      "label": "candidate-page",
+      "channel": "engine",
+      "direction": "server -> client",
+      "message": {
+        "kind": "candidate_page",
+        "payload": {
+          "candidates": [
+            { "id": 1, "ordinal": 1, "text": "书", "annotation": null },
+            { "id": 2, "ordinal": 2, "text": "数", "annotation": null }
+          ]
+        }
+      }
+    },
+    {
+      "label": "candidate-page",
+      "channel": "ui",
+      "direction": "TSF -> UI",
+      "message": {
+        "channel": "candidate",
+        "payload": {
+          "type": "candidate_page",
+          "candidates": [
+            { "id": 1, "ordinal": 1, "text": "书", "annotation": null },
+            { "id": 2, "ordinal": 2, "text": "数", "annotation": null }
+          ]
+        }
+      }
     }
   ],
   "tauri_examples": [

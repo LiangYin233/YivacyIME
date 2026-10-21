@@ -16,6 +16,8 @@
 
 ## 引擎通道
 
+候选结果按传输页发送，每页最多 64 条，单帧上限仍为 65,536 字节。词句候选总计最多 32 项，匹配单字额外保留；传输页大小与候选预算、显示页大小分别独立。超过一页时，server 先连续发送 `candidate-page` 示例所示的 `candidate_page` 响应，最后发送带剩余候选及会话状态的 Update 或 KeyDecision。TSF 在同一次请求的连接锁和超时预算内读取整组帧，按顺序合并后应用视图；其他请求不会插入页序列。断线或终止响应错误会丢弃未完成结果。
+
 `\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down 和 key-up（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKeyEvent；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。`src/engine` 中的 `EngineSession` 根据阶段和映射决定消费或交还宿主、提交视图、模式切换或候选导航；server 只适配 IPC 请求与响应。key-up 不匹配 JSON 映射也不生成文本输出。候选排序仍由 RefreshCandidates 更新。
 
 Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
@@ -62,6 +64,8 @@ client and refresh ID, so an interrupt that arrives just before registration is
 retained for that refresh, while an older ID cannot cancel a newer refresh.
 
 ## 候选通道
+
+TSF 向窗口传输超过一页的候选结果时，先发送 `candidate-page` 示例中的候选页消息，最后发送带剩余候选和元数据的 Snapshot。每个连接独立合并候选页，只把完整 Snapshot 发布给 WebView；断线丢弃未完成候选页。传输页最多 64 条，显示分页仍由窗口按可用宽度计算、每页最多 7 项。候选页与最终 Snapshot 连续发送，Anchor 和 Intent 不插入其中。
 
 TSF 候选通过 `ITfUIElementMgr` 协商显示权，并提供候选查询、分页、选择、Finalize 和 Abort。允许自绘时 WebView 回报完整 `page_starts`（各页首项的全局索引，不含末尾边界）；`page_starts` 数量必须等于 `page_count`；Snapshot 的 `selected_id` 字段必须提供，以候选 ID 指定初始高亮，无高亮时为 `null`。自绘窗口在该字段为 `null` 且候选非空时默认高亮第一个候选；宿主自绘模式维持无选中，直到用户导航或宿主设置选择。宿主接管时 Snapshot 隐藏自绘窗口，TSF 根据宿主的 `SetPageIndex` 和选择生成 viewport，在本地处理导航，不等待 WebView 确认。宿主尚未设置分页时每页默认七项。`Show` 支持动态切换，UIElement 在候选结束、失焦、禁用输入和停用时结束；保留的旧接口不能控制后续候选。
 

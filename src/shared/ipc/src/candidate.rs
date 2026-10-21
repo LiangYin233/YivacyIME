@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum number of candidate ids in one viewport.
 pub const MAX_CANDIDATES: usize = 64;
+/// Candidate rows carried by one transfer page, independent of display pagination.
+pub const CANDIDATES_PER_TRANSFER_PAGE: usize = 64;
 pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
 /// Default candidate surface width for preview clients. Native windows use display work-area limits.
 pub const CANDIDATE_SURFACE_MAX_WIDTH_PX: u16 = 1024;
@@ -59,6 +61,25 @@ pub struct CandidateSnapshot {
     pub selectable: bool,
     pub anchor: ScreenRect,
     pub candidates: Vec<CandidateItem>,
+}
+
+impl CandidateSnapshot {
+    /// Sends preceding candidate pages before the snapshot's final page and metadata.
+    pub fn into_messages(mut self) -> Vec<CandidateMessage> {
+        let mut candidates = std::mem::take(&mut self.candidates).into_iter();
+        let mut messages = Vec::new();
+        while candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
+            messages.push(CandidateMessage::CandidatePage {
+                candidates: candidates
+                    .by_ref()
+                    .take(CANDIDATES_PER_TRANSFER_PAGE)
+                    .collect(),
+            });
+        }
+        self.candidates = candidates.collect();
+        messages.push(CandidateMessage::Snapshot { snapshot: self });
+        messages
+    }
 }
 
 /// One navigation intent the bridge forwards to the window.
@@ -109,6 +130,8 @@ pub enum CandidateAction {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CandidateMessage {
+    /// Bridge -> window: one preceding page of the next snapshot's candidates.
+    CandidatePage { candidates: Vec<CandidateItem> },
     /// Bridge -> window: the current composition and full candidate list.
     Snapshot { snapshot: CandidateSnapshot },
     /// Bridge -> window: layout changed without changing candidate contents.
@@ -164,6 +187,12 @@ impl CandidateMessage {
             // Snapshot candidate fields are carried as supplied; frame size and
             // JSON field types are still checked by the codec.
             Self::Snapshot { .. } | Self::Anchor { .. } => Ok(()),
+            Self::CandidatePage { candidates } => {
+                if candidates.is_empty() || candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
+                    return Err(ProtocolErrorCode::InvalidCandidateMessage);
+                }
+                Ok(())
+            }
             Self::Intent { intent } => {
                 if intent.navigation_id == 0 || !intent.nav.is_valid() {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);

@@ -80,6 +80,16 @@ fn assert_incremental_refresh_matches_cold(
     assert_eq!(incremental_snapshot, cold_snapshot);
 }
 
+fn assert_word_candidate_budget(candidates: &[Candidate]) {
+    assert!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() > 1)
+            .count()
+            <= yivacy_model::MAX_WORD_CANDIDATES
+    );
+}
+
 fn dictionary_engine() -> Engine {
     Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("书", ["shu"], 100),
@@ -88,19 +98,19 @@ fn dictionary_engine() -> Engine {
 }
 
 #[test]
-fn candidate_pool_uses_one_global_order_and_the_64_candidate_cap() {
+fn candidate_pool_keeps_all_single_characters_and_caps_words_at_32() {
     let mut entries = (0..80)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("词语{index}"), ["shu", "fu"], 80_000 - index)
         })
         .collect::<Vec<_>>();
-    entries.extend((0..40).map(|index| {
+    entries.extend((0..80).map(|index| {
         DictionaryEntry::from_syllables(
             char::from_u32(0x4e00 + index)
                 .expect("fixture codepoint is valid")
                 .to_string(),
             ["shu", "fu"],
-            70_000 - i32::try_from(index).expect("fixture index fits i32"),
+            40 - i32::try_from(index).expect("fixture index fits i32"),
         )
     }));
     entries.extend([
@@ -114,7 +124,20 @@ fn candidate_pool_uses_one_global_order_and_the_64_candidate_cap() {
     type_code(&mut session, "shufu");
     let candidates = &session.snapshot().candidates;
 
-    assert_eq!(candidates.len(), yivacy_model::MAX_CANDIDATES);
+    assert!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() == 1)
+            .count()
+            >= 80
+    );
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() > 1)
+            .count(),
+        yivacy_model::MAX_WORD_CANDIDATES
+    );
     assert!(candidates
         .windows(2)
         .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
@@ -124,6 +147,62 @@ fn candidate_pool_uses_one_global_order_and_the_64_candidate_cap() {
         .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
         .collect::<BTreeSet<_>>();
     assert_eq!(identities.len(), candidates.len());
+}
+
+#[test]
+fn candidate_budget_keeps_low_ranked_characters_and_distinct_consumed_lengths() {
+    let mut candidates = (0..40)
+        .map(|index| Candidate {
+            id: index + 1,
+            text: format!("词语{index}"),
+            consumed_code_len: 5,
+            code: "abcde".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 10_000 - index as i32,
+            annotation: None,
+        })
+        .collect::<Vec<_>>();
+    candidates.extend((0..70).map(|index| Candidate {
+        id: 100 + index,
+        text: char::from_u32(0x4e00 + index).unwrap().to_string(),
+        consumed_code_len: 5,
+        code: "abcde".to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16: 100 - index as i32,
+        annotation: None,
+    }));
+    candidates.extend([1, 2].into_iter().map(|consumed_code_len| Candidate {
+        id: 200 + u32::from(consumed_code_len),
+        text: "同".to_owned(),
+        consumed_code_len,
+        code: "abcde".to_owned(),
+        source: CandidateSource::Dictionary,
+        score_q16: -(consumed_code_len as i32),
+        annotation: None,
+    }));
+
+    let merged = merge_candidates(candidates, "abcde", yivacy_model::MAX_WORD_CANDIDATES);
+
+    assert_eq!(
+        merged
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() == 1)
+            .count(),
+        72
+    );
+    assert_eq!(
+        merged
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() > 1)
+            .count(),
+        yivacy_model::MAX_WORD_CANDIDATES
+    );
+    assert!(merged
+        .iter()
+        .any(|candidate| { candidate.text == "同" && candidate.consumed_code_len == 1 }));
+    assert!(merged
+        .iter()
+        .any(|candidate| { candidate.text == "同" && candidate.consumed_code_len == 2 }));
 }
 
 #[test]
@@ -894,7 +973,7 @@ fn recall_keeps_common_words_visible_ahead_of_long_completions() {
 }
 
 #[test]
-fn recalled_dictionary_candidates_use_their_global_limit() {
+fn recalled_dictionary_candidates_obey_the_word_budget() {
     let mut entries = (0..10)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("问候{index}"), ["ni", "hao"], 200 - index)
@@ -907,7 +986,7 @@ fn recalled_dictionary_candidates_use_their_global_limit() {
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, code);
         let candidates = &session.snapshot().candidates;
-        assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+        assert_word_candidate_budget(candidates);
         let distinct = candidates
             .iter()
             .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
@@ -1146,7 +1225,7 @@ fn full_decode_remains_default_commit_when_prefix_scores_higher() {
 }
 
 #[test]
-fn longer_prefix_choices_are_scored_before_the_global_candidate_limit() {
+fn longer_prefix_choices_are_scored_before_the_word_budget() {
     let mut entries = (0..32)
         .map(|index| {
             DictionaryEntry::from_syllables(
@@ -1177,7 +1256,7 @@ fn longer_prefix_choices_are_scored_before_the_global_candidate_limit() {
 }
 
 #[test]
-fn partial_candidates_share_the_global_candidate_limit() {
+fn partial_candidates_share_the_word_candidate_budget() {
     let dictionary = MemoryDictionary::new((0..40).map(|index| {
         DictionaryEntry::from_syllables(
             char::from_u32(0x4e00 + index).unwrap().to_string(),
@@ -1189,7 +1268,7 @@ fn partial_candidates_share_the_global_candidate_limit() {
     let mut session = engine.new_session().unwrap();
     session.edit(Action::InsertText("nina".to_owned())).unwrap();
     let snapshot = session.refresh_candidates().unwrap().snapshot;
-    assert!(snapshot.candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert_word_candidate_budget(&snapshot.candidates);
     assert!(snapshot
         .candidates
         .windows(2)
@@ -1390,7 +1469,13 @@ fn candidate_merge_deduplicates_text_and_consumption_length_and_keeps_the_best_p
             );
             assert_eq!(
                 merge_candidates(merged, "shu", 1),
-                vec![other_prefix.clone()]
+                vec![
+                    other_prefix.clone(),
+                    Candidate {
+                        code: "shu".to_owned(),
+                        ..prefix.clone()
+                    },
+                ]
             );
         }
     }
@@ -1419,7 +1504,7 @@ fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
         .expect("the full-span selection should remain available")
         .id;
     assert_ne!(partial_id, full_id);
-    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert_word_candidate_budget(candidates);
 
     let partial_result = partial
         .commit_candidate(partial_id)
@@ -1535,6 +1620,58 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
 }
 
 #[test]
+fn correction_word_limit_does_not_discard_single_character_candidates() {
+    let regular = vec![
+        Candidate {
+            id: 1,
+            text: "普通甲词".to_owned(),
+            consumed_code_len: 5,
+            code: "input".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 100,
+            annotation: None,
+        },
+        Candidate {
+            id: 2,
+            text: "普通乙词".to_owned(),
+            consumed_code_len: 5,
+            code: "input".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 0,
+            annotation: None,
+        },
+    ];
+    let corrections = (0..12)
+        .map(|index| Candidate {
+            id: 10 + index,
+            text: char::from_u32(0x4e00 + index).unwrap().to_string(),
+            consumed_code_len: 5,
+            code: "input".to_owned(),
+            source: CandidateSource::Dictionary,
+            score_q16: 12 - index as i32,
+            annotation: Some("纠错".to_owned()),
+        })
+        .collect();
+
+    let candidates = append_correction_candidates(regular, corrections, 1);
+
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() == 1)
+            .count(),
+        12
+    );
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() > 1)
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn abbreviation_scores_participate_in_correction_cutoff() {
     let ordinary = vec![
         Candidate {
@@ -1598,7 +1735,7 @@ fn candidate_ids_are_monotonic_across_state_updates() {
 }
 
 #[test]
-fn exact_full_code_matches_compete_in_the_global_candidate_pool() {
+fn exact_full_code_matches_fill_the_word_candidate_budget() {
     let mut entries: Vec<_> = (0..40)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
@@ -1622,9 +1759,8 @@ fn exact_full_code_matches_compete_in_the_global_candidate_pool() {
                 && candidate.text != "书服"
         })
         .collect();
-    assert_eq!(direct_matches.len(), 40);
-    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
-    assert!(candidates.iter().any(|candidate| candidate.text == "书服"));
+    assert_eq!(direct_matches.len(), yivacy_model::MAX_WORD_CANDIDATES);
+    assert_word_candidate_budget(candidates);
     assert!(candidates
         .get(1..)
         .unwrap_or_default()
@@ -1657,14 +1793,20 @@ fn exact_full_code_matches_can_fill_the_snapshot_limit() {
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
-    assert_eq!(candidates.len(), yivacy_model::MAX_CANDIDATES);
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() > 1)
+            .count(),
+        yivacy_model::MAX_WORD_CANDIDATES
+    );
     assert!(candidates
         .iter()
         .all(|candidate| candidate.code == "shufu" && candidate.consumed_code_len == 5));
 }
 
 #[test]
-fn composed_candidates_share_the_global_cap_and_score_order() {
+fn composed_candidates_share_the_word_budget_and_score_order() {
     let mut entries = Vec::new();
     entries.extend((0..8).map(|index| {
         DictionaryEntry::from_syllables(format!("左词{index}"), ["shu"], 100 - index)
@@ -1683,7 +1825,7 @@ fn composed_candidates_share_the_global_cap_and_score_order() {
         .iter()
         .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
         .collect::<Vec<_>>();
-    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert_word_candidate_budget(candidates);
     assert!(regular
         .get(1..)
         .unwrap_or_default()
@@ -1800,7 +1942,7 @@ fn high_scoring_short_combinations_compete_in_the_global_order() {
         partial_words < 32,
         "short combinations should displace lower-scoring partial words"
     );
-    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert_word_candidate_budget(candidates);
     assert!(candidates
         .get(1..)
         .unwrap_or_default()
@@ -2090,7 +2232,7 @@ fn cascade_keeps_partial_candidates_until_the_suffix_is_filled() {
     type_code(&mut session, "womenquni");
 
     let candidates = &session.snapshot().candidates;
-    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert_word_candidate_budget(candidates);
     assert!(candidates
         .iter()
         .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
@@ -2803,7 +2945,7 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
                 "{text} should be recalled for {input}"
             );
         }
-        assert!(candidates.len() <= 64);
+        assert_word_candidate_budget(candidates);
         assert_eq!(
             candidates
                 .iter()
@@ -2869,7 +3011,7 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
 }
 
 #[test]
-fn single_token_completion_competes_without_evicting_full_span_direct_candidates() {
+fn single_token_completion_competes_for_the_word_candidate_budget() {
     let mut entries = (0..32)
         .map(|index| {
             DictionaryEntry::from_syllables(format!("完整词{index}"), ["ni", "ha"], 10_000 - index)
@@ -2885,7 +3027,7 @@ fn single_token_completion_competes_without_evicting_full_span_direct_candidates
     type_code(&mut session, "niha");
 
     let candidates = &session.snapshot().candidates;
-    for index in 0..32 {
+    for index in 0..31 {
         let text = format!("完整词{index}");
         assert!(
             candidates.iter().any(|candidate| {
@@ -2896,6 +3038,16 @@ fn single_token_completion_competes_without_evicting_full_span_direct_candidates
             "full-span direct word {text} should remain available"
         );
     }
+    assert!(!candidates
+        .iter()
+        .any(|candidate| candidate.text == "完整词31"));
+    assert_eq!(
+        candidates
+            .iter()
+            .filter(|candidate| candidate.text.chars().count() > 1)
+            .count(),
+        yivacy_model::MAX_WORD_CANDIDATES
+    );
     let best_direct_score = candidates
         .iter()
         .filter(|candidate| candidate.code == "niha" && candidate.consumed_code_len == 4)
@@ -2912,7 +3064,47 @@ fn single_token_completion_competes_without_evicting_full_span_direct_candidates
 }
 
 #[test]
-fn one_letter_input_candidates_use_the_global_limit_and_order() {
+fn low_ranked_leading_character_on_later_page_keeps_partial_selection_flow() {
+    let mut entries = (0..40)
+        .map(|index| {
+            DictionaryEntry::from_syllables(format!("完整词{index}"), ["ni", "ha"], 10_000 - index)
+        })
+        .collect::<Vec<_>>();
+    entries.extend([
+        DictionaryEntry::from_syllables("你", ["ni"], 1),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+    ]);
+    let engine =
+        Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
+    let mut session = engine.new_session().expect("session should create");
+    type_code(&mut session, "niha");
+
+    let candidates = &session.snapshot().candidates;
+    let leading_character = candidates
+        .iter()
+        .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
+        .expect("the low-ranked leading character should remain available");
+    let leading_character_id = leading_character.id;
+    let position = candidates
+        .iter()
+        .position(|candidate| candidate.id == leading_character_id)
+        .unwrap();
+    assert!(position >= yivacy_model::MAX_WORD_CANDIDATES);
+
+    let selected = session
+        .commit_candidate(leading_character_id)
+        .expect("the later-page leading character should be selectable");
+    assert!(selected.committed.is_none());
+    assert_eq!(selected.snapshot.preedit, "你ha");
+    type_code(&mut session, "o");
+    let committed = session
+        .handle(Action::Commit)
+        .expect("the suffix should be submittable");
+    assert_eq!(committed.committed.expect("commit result").text, "你好");
+}
+
+#[test]
+fn one_letter_input_keeps_single_characters_and_word_order() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("我", ["wo"], 10),
         DictionaryEntry::from_syllables("我们", ["wo", "men"], 100_000),
@@ -2929,7 +3121,7 @@ fn one_letter_input_candidates_use_the_global_limit_and_order() {
 
     let candidates = &session.snapshot().candidates;
     assert!(!candidates.is_empty());
-    assert!(candidates.len() <= yivacy_model::MAX_CANDIDATES);
+    assert_word_candidate_budget(candidates);
     assert!(candidates
         .windows(2)
         .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));

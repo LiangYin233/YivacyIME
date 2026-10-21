@@ -103,6 +103,69 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn candidate_pages_publish_one_complete_snapshot_and_route_its_last_row() {
+            let name = pipe_name();
+            let (event_tx, event_rx) = mpsc::channel();
+            let _listener = start_listener(name.clone(), move |event| {
+                let _ = event_tx.send(event);
+            }).unwrap();
+            let mut host = connect(&name, "paged-host");
+            let peer = receive_connected(&event_rx);
+            let mut state = snapshot(1, true);
+            state.candidates = (1..=4_096).map(|id| CandidateItem {
+                id,
+                ordinal: id as u16,
+                text: "字".to_owned(),
+                annotation: None,
+            }).collect();
+            assert!(encode_ui_message(&UiMessage::Candidate(CandidateMessage::Snapshot {
+                snapshot: state.clone(),
+            })).is_err());
+            for message in state.clone().into_messages() {
+                send_candidate(&mut host, message);
+            }
+            let (received_peer, CandidateMessage::Snapshot { snapshot: received }) = receive_message(&event_rx) else {
+                panic!("pages should publish only the completed snapshot");
+            };
+            assert_eq!(received, state);
+            let mut routing = CandidateRouting::default();
+            routing.connected(&peer);
+            routing.apply_snapshot(&received_peer, received).unwrap();
+            routing.send_candidate_message(CandidateMessage::Action {
+                action: CandidateAction::Select { candidate_id: 4_096 },
+            }).unwrap();
+            let frame = read_frame_timeout(&mut host, Duration::from_secs(2)).unwrap().unwrap();
+            assert_eq!(decode_ui_message(&frame).unwrap(), UiMessage::Candidate(CandidateMessage::Action {
+                action: CandidateAction::Select { candidate_id: 4_096 },
+            }));
+        }
+
+        #[test]
+        fn disconnected_candidate_pages_are_discarded_before_reconnection() {
+            let name = pipe_name();
+            let (event_tx, event_rx) = mpsc::channel();
+            let _listener = start_listener(name.clone(), move |event| {
+                let _ = event_tx.send(event);
+            }).unwrap();
+            let mut host = connect(&name, "paged-host");
+            receive_connected(&event_rx);
+            send_candidate(&mut host, CandidateMessage::CandidatePage {
+                candidates: vec![snapshot(1, true).candidates.remove(0); yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE],
+            });
+            host.shutdown();
+            drop(host);
+            assert!(matches!(event_rx.recv_timeout(Duration::from_secs(3)).unwrap(), CandidatePipeEvent::Disconnected { .. }));
+            let mut host = connect(&name, "paged-host");
+            receive_connected(&event_rx);
+            let state = snapshot(2, true);
+            send_candidate(&mut host, CandidateMessage::Snapshot { snapshot: state.clone() });
+            let (_, CandidateMessage::Snapshot { snapshot: received }) = receive_message(&event_rx) else {
+                panic!("new connection should publish its own snapshot");
+            };
+            assert_eq!(received, state);
+        }
+
+        #[test]
         fn layout_anchor_updates_only_the_current_owner_without_replacing_candidates() {
             let (sender, _) = mpsc::sync_channel(1);
             let owner = PeerSender { connection: 1, client_id: "owner".into(), sender: sender.clone() };

@@ -1875,7 +1875,9 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     }
                 });
             }
-            CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
+            CandidateMessage::Action { .. }
+            | CandidateMessage::Viewport { .. }
+            | CandidateMessage::CandidatePage { .. } => {}
         },
         CandidatePipeEvent::Disconnected {
             connection,

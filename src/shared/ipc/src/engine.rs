@@ -3,9 +3,9 @@
 //!
 //! Frames are length-prefixed JSON and bounded by [`MAX_ENGINE_FRAME_BYTES`].
 //! A connection starts with [`EngineRequest::Hello`]; the backend answers with
-//! [`EngineResponse::Hello`]. Every
-//! input request is answered by exactly one response on the same connection, so
-//! a client thread can use one blocking round trip per key event.
+//! [`EngineResponse::Hello`]. A session-view response can be preceded by bounded
+//! candidate pages; clients assemble them under the same request lock and see
+//! one logical response.
 //!
 //! The value types here are mirrors of the backend's internal model, not the
 //! model itself. Keep this projection independent from internal
@@ -382,11 +382,14 @@ pub struct EditRequest {
     pub action: EditAction,
 }
 
-/// One response for exactly one request on the same connection.
+/// One response frame; candidate pages precede the terminal session-view response.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineResponse {
     Hello(HelloResponse),
+    /// One page of candidates preceding the terminal response for a session
+    /// view. The client reads pages while holding the request connection lock.
+    CandidatePage(CandidatePageResponse),
     Update(UpdateResponse),
     KeyDecision(KeyDecisionResponse),
     Error(ErrorResponse),
@@ -419,6 +422,12 @@ pub struct UserDictionaryPageResponse {
     pub offset: u64,
     pub total_count: u64,
     pub entries: Vec<UserDictionaryEntry>,
+}
+
+/// One bounded candidate page carried before an Update or KeyDecision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidatePageResponse {
+    pub candidates: Vec<CandidateItem>,
 }
 
 /// Whether a key can invalidate the current refresh and whether it interrupted it.
@@ -762,6 +771,12 @@ pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolEr
     let response: EngineResponse =
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
     match &response {
+        EngineResponse::CandidatePage(page)
+            if page.candidates.is_empty()
+                || page.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE =>
+        {
+            return Err(ProtocolErrorCode::InvalidEngineMessage);
+        }
         EngineResponse::Update(update) => update.view.validate()?,
         EngineResponse::KeyDecision(decision) => {
             if let Some(view) = &decision.view {

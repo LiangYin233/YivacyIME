@@ -599,6 +599,157 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn paged_candidate_response_over_real_pipe_restores_the_full_ordered_view() {
+            use yivacy_ipc::engine::{
+                AttachRequest, CandidatePageResponse, EngineResponse, UpdateResponse,
+            };
+            use yivacy_ipc::CandidateItem;
+
+            let name = pipe_name();
+            let server_name = name.clone();
+            let server = thread::spawn(move || {
+                let mut stream = accept(&server_name, true);
+                greet(&mut stream);
+                assert!(matches!(read_request(&mut stream), EngineRequest::Attach(_)));
+
+                let candidates: Vec<_> = (1..=5_422)
+                    .map(|id| CandidateItem {
+                        id,
+                        ordinal: (id % u32::from(u16::MAX)) as u16,
+                        text: format!("候选词条{id:05}内容扩展"),
+                        annotation: Some("shufupack".to_owned()),
+                    })
+                    .collect();
+                let oversized = EngineResponse::Update(UpdateResponse {
+                    view: SessionView {
+                        composing: true,
+                        preedit_utf16: vec![115, 104, 117],
+                        cursor_utf16: 3,
+                        commit_utf16: None,
+                        end_composition: false,
+                        candidates_selectable: true,
+                        candidates: candidates.clone(),
+                    },
+                });
+                assert!(encode_engine_response(&oversized).is_err());
+
+                let page_size = yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
+                for page in candidates[..candidates.len() - candidates.len() % page_size]
+                    .chunks(page_size)
+                {
+                    write_response(
+                        &mut stream,
+                        &EngineResponse::CandidatePage(CandidatePageResponse {
+                            candidates: page.to_vec(),
+                        }),
+                    );
+                }
+                let tail_start = candidates.len() - candidates.len() % page_size;
+                write_response(
+                    &mut stream,
+                    &EngineResponse::Update(UpdateResponse {
+                        view: SessionView {
+                            composing: true,
+                            preedit_utf16: vec![115, 104, 117],
+                            cursor_utf16: 3,
+                            commit_utf16: None,
+                            end_composition: false,
+                            candidates_selectable: true,
+                            candidates: candidates[tail_start..].to_vec(),
+                        },
+                    }),
+                );
+            });
+
+            let client = EngineClient::start_on_pipe(
+                "candidate-pages-test",
+                Duration::from_secs(4),
+                name,
+            )
+            .expect("start engine client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let response = client
+                .request(&EngineRequest::Attach(AttachRequest {}))
+                .expect("candidate response pages are assembled");
+            let EngineResponse::Update(update) = response else {
+                panic!("expected update response");
+            };
+            assert_eq!(update.view.candidates.len(), 5_422);
+            assert_eq!(update.view.candidates[0].id, 1);
+            assert_eq!(update.view.candidates[5_421].id, 5_422);
+            assert_eq!(update.view.candidates[2_000].text, "候选词条02001内容扩展");
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn interrupted_candidate_pages_are_discarded_before_reconnect() {
+            use yivacy_ipc::engine::{
+                AttachRequest, CandidatePageResponse, EngineResponse, UpdateResponse,
+            };
+            use yivacy_ipc::CandidateItem;
+
+            let name = pipe_name();
+            let server_name = name.clone();
+            let server = thread::spawn(move || {
+                let mut first = accept(&server_name, true);
+                greet(&mut first);
+                assert!(matches!(read_request(&mut first), EngineRequest::Attach(_)));
+                write_response(
+                    &mut first,
+                    &EngineResponse::CandidatePage(CandidatePageResponse {
+                        candidates: vec![CandidateItem {
+                            id: 777,
+                            ordinal: 777,
+                            text: "旧页候选".to_owned(),
+                            annotation: None,
+                        }],
+                    }),
+                );
+                drop(first);
+
+                let mut second = accept(&server_name, false);
+                greet(&mut second);
+                assert!(matches!(read_request(&mut second), EngineRequest::Attach(_)));
+                write_response(
+                    &mut second,
+                    &EngineResponse::Update(UpdateResponse {
+                        view: SessionView {
+                            composing: false,
+                            preedit_utf16: Vec::new(),
+                            cursor_utf16: 0,
+                            commit_utf16: None,
+                            end_composition: true,
+                            candidates_selectable: true,
+                            candidates: Vec::new(),
+                        },
+                    }),
+                );
+            });
+
+            let client = EngineClient::start_on_pipe(
+                "candidate-pages-interrupt-test",
+                Duration::from_secs(2),
+                name,
+            )
+            .expect("start engine client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            assert!(client
+                .request(&EngineRequest::Attach(AttachRequest {}))
+                .is_err());
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let response = client
+                .request(&EngineRequest::Attach(AttachRequest {}))
+                .expect("reconnected request");
+            let EngineResponse::Update(update) = response else {
+                panic!("expected update response");
+            };
+            assert!(update.view.candidates.is_empty());
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
         fn poisoned_connection_is_recovered_before_the_next_greeting() {
             let name = pipe_name();
             let server_name = name.clone();
@@ -1274,6 +1425,38 @@ macro_rules! yivacy_tests {
                 thread::sleep(Duration::from_millis(5));
             }
             assert!(predicate(), "condition was not reached before timeout");
+        }
+
+        #[test]
+        fn large_candidate_snapshots_are_sent_as_ordered_transfer_pages() {
+            let name = pipe_name();
+            let listener = UiListener::start(name.clone());
+            let (transport, _) = CandidateTransport::start_at(&name).unwrap();
+            let mut ui = listener.accept();
+            let mut state = snapshot();
+            state.candidates = (1..=4_096).map(|id| yivacy_ipc::CandidateItem {
+                id,
+                ordinal: id as u16,
+                text: "字".to_owned(),
+                annotation: None,
+            }).collect();
+            assert!(transport.send_snapshot(state.clone()));
+            let mut received = Vec::new();
+            loop {
+                match ui.receive() {
+                    CandidateMessage::CandidatePage { candidates } => {
+                        assert_eq!(candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+                        received.extend(candidates);
+                    }
+                    CandidateMessage::Snapshot { mut snapshot } => {
+                        received.append(&mut snapshot.candidates);
+                        snapshot.candidates = received;
+                        assert_eq!(snapshot, state);
+                        break;
+                    }
+                    other => panic!("unexpected candidate transfer: {other:?}"),
+                }
+            }
         }
 
         #[test]

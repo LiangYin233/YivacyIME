@@ -53,10 +53,34 @@ fn exchange(pipe: &mut PipeStream, request: EngineRequest) -> EngineResponse {
         Duration::from_secs(2),
     )
     .unwrap();
-    let frame = read_frame_timeout(pipe, Duration::from_secs(10))
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut candidates = Vec::new();
+    loop {
+        let frame = read_frame_timeout(
+            pipe,
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        )
         .unwrap()
         .unwrap();
-    decode_engine_response(&frame).unwrap()
+        match decode_engine_response(&frame).unwrap() {
+            EngineResponse::CandidatePage(page) => candidates.extend(page.candidates),
+            mut response if !candidates.is_empty() => {
+                let tail = match &mut response {
+                    EngineResponse::Update(update) => Some(&mut update.view.candidates),
+                    EngineResponse::KeyDecision(decision) => {
+                        decision.view.as_mut().map(|view| &mut view.candidates)
+                    }
+                    _ => None,
+                }
+                .expect("candidate pages precede a session-view response");
+                assert!(tail.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+                candidates.append(tail);
+                *tail = candidates;
+                return response;
+            }
+            response => return response,
+        }
+    }
 }
 
 fn connect(name: &str) -> PipeStream {

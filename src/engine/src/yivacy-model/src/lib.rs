@@ -303,8 +303,8 @@ pub fn exact_candidates_with_analysis(
     mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
-    let limit = limit.min(MAX_CANDIDATES);
-    let mut candidates = Vec::with_capacity(limit);
+    let limit = limit.min(MAX_WORD_CANDIDATES);
+    let mut candidates = Vec::new();
     if limit == 0 || analysis.code().is_empty() {
         return Some(candidates);
     }
@@ -334,9 +334,10 @@ pub fn exact_candidates_with_analysis(
                     .then(|| "abbrev".to_owned()),
             };
             rank(&mut candidate);
-            retain_ranked_candidate(&mut candidates, candidate, limit);
+            candidates.push(candidate);
         }
     }
+    sort_dedup_and_limit_candidates(&mut candidates, limit);
     for (index, candidate) in candidates.iter_mut().enumerate() {
         candidate.id = (index as u32).saturating_add(1);
     }
@@ -383,7 +384,7 @@ pub fn abbreviation_candidates(
                     return None;
                 }
                 let spelling_penalty = SPELLING_ABBREVIATION_PENALTY_Q16;
-                for entry in dictionary.lookup(code, MAX_EDGE_ENTRIES) {
+                for entry in dictionary.lookup(code, usize::MAX) {
                     if is_cancelled(cancellation) {
                         return None;
                     }
@@ -401,10 +402,6 @@ pub fn abbreviation_candidates(
                             .saturating_sub(spelling_penalty),
                         annotation: Some("abbrev".to_owned()),
                     });
-                    candidates.sort_by(candidate_order);
-                    if candidates.len() > limit {
-                        candidates.truncate(limit);
-                    }
                 }
             }
         }
@@ -430,11 +427,9 @@ pub fn abbreviation_candidates(
             return None;
         }
         let spelling_penalty = spelling_match.match_penalty;
-        for entry in dictionary.lookup_reading(
-            &spelling_match.code,
-            &spelling_match.syllables,
-            MAX_EDGE_ENTRIES,
-        ) {
+        for entry in
+            dictionary.lookup_reading(&spelling_match.code, &spelling_match.syllables, usize::MAX)
+        {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -451,13 +446,10 @@ pub fn abbreviation_candidates(
                     .saturating_sub(spelling_penalty),
                 annotation: Some("abbrev".to_owned()),
             });
-            candidates.sort_by(candidate_order);
-            if candidates.len() > limit {
-                candidates.truncate(limit);
-            }
         }
     }
     candidates.sort_by(candidate_order);
+    retain_candidate_budget(&mut candidates, limit);
     Some(candidates)
 }
 
@@ -501,7 +493,7 @@ pub fn prefix_candidates(
         if is_cancelled(cancellation) {
             return None;
         }
-        for entry in dictionary.lookup(full_code, MAX_EDGE_ENTRIES) {
+        for entry in dictionary.lookup(full_code, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -527,13 +519,10 @@ pub fn prefix_candidates(
                 ),
                 annotation: None,
             });
-            candidates.sort_by(candidate_order);
-            if candidates.len() > limit {
-                candidates.truncate(limit);
-            }
         }
     }
     candidates.sort_by(candidate_order);
+    retain_candidate_budget(&mut candidates, limit);
     Some(candidates)
 }
 
@@ -553,8 +542,8 @@ pub fn prefix_unit_candidates_with_ranking(
         return None;
     }
     let code_len = code.chars().count();
-    let limit = limit.min(MAX_CANDIDATES);
-    let mut candidates = Vec::with_capacity(limit);
+    let limit = limit.min(MAX_WORD_CANDIDATES);
+    let mut candidates = Vec::new();
     let edges = &analysis.edges;
     for edge in edges
         .iter()
@@ -579,32 +568,40 @@ pub fn prefix_unit_candidates_with_ranking(
                 annotation: None,
             };
             rank(&mut candidate);
-            retain_ranked_candidate(&mut candidates, candidate, limit);
+            candidates.push(candidate);
         }
     }
+    sort_dedup_and_limit_candidates(&mut candidates, limit);
     (!is_cancelled(cancellation)).then_some(candidates)
 }
 
-fn retain_ranked_candidate(candidates: &mut Vec<Candidate>, candidate: Candidate, limit: usize) {
+/// Keeps every single-character candidate and up to `limit` word or phrase candidates.
+/// The input must already be in the desired display order.
+pub fn retain_candidate_budget(candidates: &mut Vec<Candidate>, limit: usize) {
+    let mut retained_words = 0;
+    candidates.retain(|candidate| {
+        if candidate.text.chars().count() == 1 {
+            true
+        } else if retained_words < limit {
+            retained_words += 1;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+fn sort_dedup_and_limit_candidates(candidates: &mut Vec<Candidate>, limit: usize) {
     let order = |left: &Candidate, right: &Candidate| {
         candidate_order(left, right)
             .then_with(|| right.consumed_code_len.cmp(&left.consumed_code_len))
     };
-    if let Some(index) = candidates.iter().position(|existing| {
-        existing.text == candidate.text && existing.consumed_code_len == candidate.consumed_code_len
-    }) {
-        if order(&candidate, &candidates[index]) != Ordering::Less {
-            return;
-        }
-        candidates.remove(index);
-    }
-    let index = candidates
-        .binary_search_by(|existing| order(existing, &candidate))
-        .unwrap_or_else(|index| index);
-    if index < limit {
-        candidates.insert(index, candidate);
-        candidates.truncate(limit);
-    }
+    candidates.sort_by(order);
+    let mut identities = HashSet::new();
+    candidates.retain(|candidate| {
+        identities.insert((candidate.text.clone(), candidate.consumed_code_len))
+    });
+    retain_candidate_budget(candidates, limit);
 }
 
 fn segment_edges_inner_with_graph(
@@ -2985,7 +2982,7 @@ pub fn beam_candidates_with_analysis(
     complete.sort_by(path_order);
     let mut candidates: Vec<DecodedCandidate> = Vec::new();
     let candidate_limit = search.limit.min(
-        MAX_CANDIDATES
+        MAX_WORD_CANDIDATES
             + if max_correction_edits > 0 {
                 MAX_CORRECTION_CANDIDATES
             } else {

@@ -1200,7 +1200,7 @@ macro_rules! yivacy_tests {
         fn exact_lookup_pools_mixed_text_deduplicates_and_caps_in_rank_order() {
             let dictionary = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("我", ["wo"], 1_000),
-                DictionaryEntry::from_literal_code("我", "wo", 900),
+                DictionaryEntry::from_literal_code("我", "wo", 400),
                 DictionaryEntry::from_syllables("我们", ["wo"], 500),
                 DictionaryEntry::from_syllables("大家", ["wo"], 10),
             ]);
@@ -1218,7 +1218,7 @@ macro_rules! yivacy_tests {
                     .iter()
                     .map(|candidate| candidate.text.as_str())
                     .collect::<Vec<_>>(),
-                ["我", "我们"]
+                ["我", "我们", "大家"]
             );
             assert!(candidates
                 .windows(2)
@@ -1228,9 +1228,8 @@ macro_rules! yivacy_tests {
                     .iter()
                     .map(|candidate| candidate.id)
                     .collect::<Vec<_>>(),
-                [1, 2]
+                [1, 2, 3]
             );
-            assert!(!candidates.iter().any(|candidate| candidate.text == "大家"));
         }
 
         #[test]
@@ -1246,7 +1245,101 @@ macro_rules! yivacy_tests {
                 None,
             )
             .unwrap();
-            assert_eq!(candidates.len(), 40);
+            assert_eq!(candidates.len(), crate::MAX_WORD_CANDIDATES);
+        }
+
+        #[test]
+        fn exact_lookup_keeps_candidate_32_and_drops_candidate_33() {
+            let mut entries = (0..32)
+                .map(|index| {
+                    DictionaryEntry::from_syllables(
+                        format!("高分词{index}"),
+                        ["wo"],
+                        1_000 - index * 10,
+                    )
+                })
+                .collect::<Vec<_>>();
+            entries.push(DictionaryEntry::from_syllables("第33项", ["wo"], 1));
+            let dictionary = MemoryDictionary::new(entries);
+
+            let candidates = crate::exact_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "wo", 0),
+                usize::MAX,
+                |_| {},
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(candidates.len(), crate::MAX_WORD_CANDIDATES);
+            assert!(candidates.iter().any(|candidate| candidate.text == "高分词31"));
+            assert!(!candidates.iter().any(|candidate| candidate.text == "第33项"));
+        }
+
+        #[test]
+        fn exact_lookup_keeps_all_single_characters_outside_the_word_budget() {
+            let mut entries = (0..80)
+                .map(|index| {
+                    DictionaryEntry::from_syllables(
+                        char::from_u32(0x4e00 + index).unwrap().to_string(),
+                        ["wo"],
+                        1_000 - index as i32,
+                    )
+                })
+                .collect::<Vec<_>>();
+            entries.extend((0..40).map(|index| {
+                DictionaryEntry::from_syllables(format!("词语{index}"), ["wo"], 900 - index)
+            }));
+            let dictionary = MemoryDictionary::new(entries);
+
+            let candidates = crate::exact_candidates_with_analysis(
+                &dictionary,
+                &crate::SegmentationAnalysis::new(&dictionary, "wo", 0),
+                64,
+                |_| {},
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(
+                candidates
+                    .iter()
+                    .filter(|candidate| candidate.text.chars().count() == 1)
+                    .count(),
+                80
+            );
+            assert_eq!(
+                candidates
+                    .iter()
+                    .filter(|candidate| candidate.text.chars().count() > 1)
+                    .count(),
+                crate::MAX_WORD_CANDIDATES
+            );
+        }
+
+        #[test]
+        fn initial_prefix_recall_keeps_more_than_64_matching_single_characters() {
+            let codes = ["wa", "wai", "wan", "wang", "wei"];
+            let entries = codes.into_iter().enumerate().flat_map(|(code_index, code)| {
+                (0u32..16).map(move |index| {
+                    DictionaryEntry::from_syllables(
+                        char::from_u32(0x4e00 + index + 16 * code_index as u32)
+                            .unwrap()
+                            .to_string(),
+                        [code],
+                        1_000 - index as i32,
+                    )
+                })
+            });
+            let dictionary = MemoryDictionary::new(entries);
+            let candidates = crate::prefix_candidates(&dictionary, "w", 16, None).unwrap();
+            let abbreviated = crate::abbreviation_candidates(&dictionary, "w", 16, None).unwrap();
+
+            assert!(candidates.len() > 64);
+            assert!(abbreviated.len() > 64);
+            assert!(candidates
+                .iter()
+                .all(|candidate| candidate.text.chars().count() == 1));
         }
 
         #[test]

@@ -6,7 +6,7 @@ pub struct DecoderRules {
     pub max_edge_entries: usize,
     pub max_prefix_entries: usize,
     pub max_prefix_codes: usize,
-    pub max_candidates: usize,
+    pub max_word_candidates: usize,
     pub max_correction_candidates: usize,
     pub correction_edit_penalty_q16: i32,
     pub max_abbreviation_codes: usize,
@@ -38,7 +38,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_edge_entries: 16,
     max_prefix_entries: 16,
     max_prefix_codes: 64,
-    max_candidates: 64,
+    max_word_candidates: 32,
     max_correction_candidates: 8,
     correction_edit_penalty_q16: 34_087,
     max_abbreviation_codes: 64,
@@ -73,8 +73,8 @@ pub const MAX_EDGE_ENTRIES: usize = DECODER_RULES.max_edge_entries;
 pub const MAX_PREFIX_ENTRIES: usize = DECODER_RULES.max_prefix_entries;
 /// Hard limit for dictionary code keys retained by one weighted prefix query.
 pub const MAX_PREFIX_CODES: usize = DECODER_RULES.max_prefix_codes;
-/// Hard limit for one visible candidate snapshot.
-pub const MAX_CANDIDATES: usize = DECODER_RULES.max_candidates;
+/// Maximum word and phrase candidates in one visible snapshot; single characters are extra.
+pub const MAX_WORD_CANDIDATES: usize = DECODER_RULES.max_word_candidates;
 /// Maximum number of corrected candidates retained for one input snapshot.
 pub const MAX_CORRECTION_CANDIDATES: usize = DECODER_RULES.max_correction_candidates;
 /// Fixed ranking penalty per corrected syllable.

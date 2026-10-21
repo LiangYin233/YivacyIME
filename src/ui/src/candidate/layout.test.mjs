@@ -142,6 +142,24 @@ test("short candidates are split into pages of at most seven rows", () => {
   }
 });
 
+test("extra single characters remain reachable beyond the first 64 candidates", () => {
+  const candidates = Array.from({ length: 128 }, (_, index) => ({ id: index + 1 }));
+  const starts = computePageStarts(candidates.map(() => 20), 10_000);
+  let navigation = { ...initial, selectedId: 1 };
+  const reached = new Set();
+  for (let page = 0; page < starts.length - 1; page += 1) {
+    const visible = candidates.slice(...pageRange(starts, navigation.pageIndex));
+    assert.ok(visible.length <= 7);
+    visible.forEach((candidate) => reached.add(candidate.id));
+    navigation = applyCandidateIntent(navigation, starts, candidates,
+      intent(page + 1, { page: { delta: 1 } }));
+  }
+  assert.equal(reached.size, 128);
+  assert.deepEqual(candidates.slice(...pageRange(starts, navigation.pageIndex)).map((item) => item.id), [127, 128]);
+  assert.equal(applyCandidateIntent(navigation, starts, candidates,
+    intent(20, { move: { delta: 1 } })).selectedId, 128);
+});
+
 test("wide candidates still break pages before the seven-row limit", () => {
   assert.deepEqual(computePageStarts([40, 40, 40, 40], 83), [0, 2, 4]);
 });

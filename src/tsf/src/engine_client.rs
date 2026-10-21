@@ -11,10 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, error_code, EngineRequest, EngineResponse,
-    HelloRequest, InputInterruptRequest, InputInterruptResponse, InputMode, KeyEventPhase,
-    KeyStrokeView, ENGINE_PIPE_NAME,
+    decode_engine_response, encode_engine_request, error_code, CandidatePageResponse,
+    EngineRequest, EngineResponse, HelloRequest, InputInterruptRequest, InputInterruptResponse,
+    InputMode, KeyEventPhase, KeyStrokeView, ENGINE_PIPE_NAME,
 };
+use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 
 use crate::debug;
@@ -299,11 +300,7 @@ fn request_shared(
     };
 
     let result = connection
-        .round_trip(&bytes, deadline)
-        .and_then(|frame| {
-            decode_engine_response(&frame)
-                .map_err(|error| EngineClientError::Contract(error.as_u32()))
-        })
+        .round_trip_engine(&bytes, deadline)
         .and_then(|response| validate_response(request, response));
     match result {
         Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
@@ -333,6 +330,52 @@ impl Connection {
             .map_err(map_pipe_error)?
             .ok_or_else(closed)
     }
+
+    fn round_trip_engine(
+        &mut self,
+        body: &[u8],
+        deadline: Instant,
+    ) -> Result<EngineResponse, EngineClientError> {
+        write_frame_timeout(&mut self.stream, body, remaining(deadline)?)
+            .map_err(map_pipe_error)?;
+        let mut candidates = Vec::new();
+        loop {
+            let frame = read_frame_timeout(&mut self.stream, remaining(deadline)?)
+                .map_err(map_pipe_error)?
+                .ok_or_else(closed)?;
+            let response = decode_engine_response(&frame)
+                .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
+            match response {
+                EngineResponse::CandidatePage(CandidatePageResponse { candidates: page }) => {
+                    candidates.extend(page);
+                }
+                EngineResponse::Error(_) if !candidates.is_empty() => {
+                    return Err(invalid_engine_response());
+                }
+                mut response if !candidates.is_empty() => {
+                    let tail = match &mut response {
+                        EngineResponse::Update(update) => Some(&mut update.view.candidates),
+                        EngineResponse::KeyDecision(decision) => {
+                            decision.view.as_mut().map(|view| &mut view.candidates)
+                        }
+                        _ => None,
+                    }
+                    .ok_or_else(invalid_engine_response)?;
+                    if tail.len() > CANDIDATES_PER_TRANSFER_PAGE {
+                        return Err(invalid_engine_response());
+                    }
+                    candidates.append(tail);
+                    *tail = candidates;
+                    return Ok(response);
+                }
+                response => return Ok(response),
+            }
+        }
+    }
+}
+
+fn invalid_engine_response() -> EngineClientError {
+    EngineClientError::Contract(yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage.as_u32())
 }
 
 fn lock_until<'a, T>(

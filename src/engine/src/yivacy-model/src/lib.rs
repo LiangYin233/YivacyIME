@@ -165,7 +165,6 @@ fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>
 /// all candidate paths in one refresh see the same deterministic spelling graph.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SegmentationAnalysis {
-    code: String,
     edges: Vec<SegmentEdge>,
     segmentation_scores_q16: Vec<i32>,
     correction_edges: Vec<SegmentEdge>,
@@ -266,13 +265,14 @@ impl SegmentationAnalysis {
                     max_correction_edits,
                     previous.and_then(|analysis| analysis.correction_graph.as_ref()),
                 );
-                let (correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
+                let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
                     dictionary,
                     &correction_graph,
                     max_correction_edits,
                     cancellation,
                     previous.and_then(|analysis| analysis.correction_match_cache.as_ref()),
                 )?;
+                correction_edges.retain(|edge| edge.correction_edits > 0);
                 (
                     Some(correction_graph),
                     correction_edges,
@@ -281,7 +281,6 @@ impl SegmentationAnalysis {
             };
         let segmentation_scores_q16 = score_segmentation_edges(dictionary, &edges, cancellation)?;
         Some(Self {
-            code: code.to_owned(),
             edges,
             segmentation_scores_q16,
             correction_edges,
@@ -294,7 +293,7 @@ impl SegmentationAnalysis {
 
     /// Original query analyzed by this object.
     pub fn code(&self) -> &str {
-        &self.code
+        self.pinyin_graph.input()
     }
 
     /// Classifies the canonical reading before candidates are merged for display.
@@ -329,7 +328,7 @@ impl SegmentationAnalysis {
             .filter(|entry| entry.text == candidate.text)
         {
             if !entry.reading_is_authoritative {
-                if entry.code == self.code.replace('\'', "") {
+                if entry.code == self.code().replace('\'', "") {
                     return CandidateMatchKind::FullSpelling;
                 }
                 continue;
@@ -344,7 +343,7 @@ impl SegmentationAnalysis {
         }
         if abbreviated {
             CandidateMatchKind::Abbreviation
-        } else if candidate.code == self.code.replace('\'', "") {
+        } else if candidate.code == self.code().replace('\'', "") {
             CandidateMatchKind::FullSpelling
         } else {
             CandidateMatchKind::PrefixCompletion
@@ -402,10 +401,10 @@ pub fn exact_candidates_with_analysis(
 ) -> Option<Vec<Candidate>> {
     let limit = limit.min(MAX_CANDIDATES);
     let mut candidates = Vec::with_capacity(limit);
-    if limit == 0 || analysis.code.is_empty() {
+    if limit == 0 || analysis.code().is_empty() {
         return Some(candidates);
     }
-    let input_len = analysis.code.chars().count();
+    let input_len = analysis.pinyin_graph.input_len();
     let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
     for edge in analysis
         .edges
@@ -445,7 +444,7 @@ pub fn exact_texts_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
 ) -> BTreeSet<String> {
-    let input_len = analysis.code.chars().count();
+    let input_len = analysis.pinyin_graph.input_len();
     analysis
         .edges
         .iter()
@@ -3577,11 +3576,10 @@ fn beam_candidates_with_model_settings_cached(
             .correction_edges
             .iter()
             .filter(|edge| {
-                edge.correction_edits > 0
-                    && (edge.kind == SegmentKind::Exact
-                        || (edge.kind == SegmentKind::Partial
-                            && edge.reading.is_some()
-                            && edge.end == chars.len()))
+                (edge.kind == SegmentKind::Exact
+                    || (edge.kind == SegmentKind::Partial
+                        && edge.reading.is_some()
+                        && edge.end == chars.len()))
                     && edge.start < chars.len()
             })
             .cloned()
@@ -4088,7 +4086,6 @@ fn correction_candidates_inner_cached(
         .iter()
         .filter(|edge| {
             edge.kind == SegmentKind::Exact
-                && edge.correction_edits > 0
                 && edge.penalty_q16
                     == i32::from(edge.correction_syllables)
                         .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)
@@ -4116,7 +4113,6 @@ fn correction_candidates_inner_cached(
     for edge in analysis
         .correction_edges
         .iter()
-        .filter(|edge| edge.correction_edits > 0)
         .cloned()
     {
         if is_cancelled(cancellation) {

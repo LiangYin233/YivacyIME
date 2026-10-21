@@ -395,9 +395,6 @@ impl EngineSession {
     }
 
     fn apply_edit(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
-        if !self.is_composing() && matches!(&action, Action::Backspace | Action::Delete) {
-            return Ok(self.pass_through());
-        }
         let result = self.session.edit(action)?;
         Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
     }

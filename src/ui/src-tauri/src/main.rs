@@ -335,12 +335,7 @@ impl SettingsStateStore {
 }
 
 fn default_settings() -> SettingsState {
-    let root = default_data_root();
-    let _ = root.ensure_layout();
-    let config = read_or_create_runtime_config(&root)
-        .ok()
-        .unwrap_or_default();
-    settings_from_runtime_config(&root, &config)
+    settings_for_root(&default_data_root())
 }
 
 fn settings_for_root(root: &DataRoot) -> SettingsState {
@@ -586,11 +581,13 @@ fn query_engine_status() -> Result<EngineStatus, UiError> {
 fn exchange_user_dictionary_page(
     stream: &mut PipeStream,
     layer: UserDictionaryLayer,
+    offset: u64,
+    page_size: u8,
 ) -> Result<UserDictionaryPageResponse, UiError> {
     let request = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
         layer,
-        offset: 0,
-        page_size: 1,
+        offset,
+        page_size,
     });
     match engine_exchange(stream, &request, Duration::from_secs(2))? {
         EngineResponse::UserDictionaryPage(page) => Ok(page),
@@ -603,8 +600,10 @@ fn exchange_user_dictionary_page(
 
 fn query_user_dictionary_counts() -> Result<UserDictionaryCounts, UiError> {
     let mut stream = connect_engine("settings-ui-user-dictionary-counts")?;
-    let frequency = exchange_user_dictionary_page(&mut stream, UserDictionaryLayer::Frequency)?;
-    let permanent = exchange_user_dictionary_page(&mut stream, UserDictionaryLayer::Permanent)?;
+    let frequency =
+        exchange_user_dictionary_page(&mut stream, UserDictionaryLayer::Frequency, 0, 1)?;
+    let permanent =
+        exchange_user_dictionary_page(&mut stream, UserDictionaryLayer::Permanent, 0, 1)?;
     Ok(UserDictionaryCounts {
         frequency_count: frequency.total_count,
         permanent_count: permanent.total_count,
@@ -914,18 +913,7 @@ async fn settings_get_user_dictionary_page(
 ) -> Result<UserDictionaryPageResponse, UiError> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut stream = connect_engine("settings-ui-user-dictionary-page")?;
-        let request = EngineRequest::UserDictionaryPage(UserDictionaryPageRequest {
-            layer,
-            offset,
-            page_size,
-        });
-        match engine_exchange(&mut stream, &request, Duration::from_secs(2))? {
-            EngineResponse::UserDictionaryPage(page) => Ok(page),
-            EngineResponse::Error(error) => {
-                Err(UiError::new(format!("user_dictionary_{}", error.code)))
-            }
-            _ => Err(UiError::new("user_dictionary_invalid_response")),
-        }
+        exchange_user_dictionary_page(&mut stream, layer, offset, page_size)
     })
     .await
     .map_err(|_| UiError::new("user_dictionary_page_task_failed"))?

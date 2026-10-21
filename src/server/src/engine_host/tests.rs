@@ -822,10 +822,11 @@ fn session_ownership_and_missing_composition_are_reported() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(1, attach());
+    host.handle(3, hello());
 
     assert_eq!(
         code_of(host.handle(3, input(EngineAction::Commit))),
-        error_code::HELLO_REQUIRED
+        error_code::NO_ACTIVE_SESSION
     );
     assert_eq!(
         code_of(host.handle(1, input(EngineAction::Commit))),
@@ -990,20 +991,6 @@ fn attaching_from_another_connection_takes_over_the_single_session() {
 }
 
 #[test]
-fn shutdown_requires_a_registered_client() {
-    let mut host = host();
-    assert_eq!(
-        code_of(host.handle(1, EngineRequest::Shutdown)),
-        error_code::HELLO_REQUIRED
-    );
-    host.handle(1, hello());
-    assert!(matches!(
-        host.handle(1, EngineRequest::Shutdown),
-        EngineResponse::Shutdown
-    ));
-}
-
-#[test]
 fn detach_removes_the_session_once() {
     let mut host = host();
     host.handle(1, hello());
@@ -1017,13 +1004,28 @@ fn detach_removes_the_session_once() {
 }
 
 #[test]
-fn requests_before_hello_are_rejected() {
-    let mut host = host();
+fn backend_rejects_attach_and_shutdown_before_hello() {
+    let mut backend = Backend::open(BackendOptions::new(temp_root("hello-gate")))
+        .expect("the built-in dictionary should open");
     assert_eq!(
-        code_of(host.handle(1, attach())),
+        code_of(backend.handle(1, attach())),
         error_code::HELLO_REQUIRED
     );
-    assert_eq!(host.session_count(), 0);
+    assert_eq!(backend.status().session_count, 0);
+    assert_eq!(
+        code_of(backend.handle(1, EngineRequest::Shutdown)),
+        error_code::HELLO_REQUIRED
+    );
+
+    backend.handle(1, hello());
+    assert!(matches!(
+        backend.handle(1, attach()),
+        EngineResponse::Update(_)
+    ));
+    assert!(matches!(
+        backend.handle(1, EngineRequest::Shutdown),
+        EngineResponse::Shutdown
+    ));
 }
 
 fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {

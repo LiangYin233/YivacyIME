@@ -155,6 +155,8 @@ impl Backend {
         request: EngineRequest,
         cancellation: Option<Arc<AtomicBool>>,
     ) -> EngineResponse {
+        // This is the sole production entry to the private host, so it gates
+        // both host requests and the settings requests handled below.
         if !matches!(request, EngineRequest::Hello(_)) && !self.host.has_client(connection) {
             return failure(error_code::HELLO_REQUIRED);
         }

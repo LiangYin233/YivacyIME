@@ -90,9 +90,6 @@ impl EngineHost {
         request: EngineRequest,
         cancellation: Option<Arc<AtomicBool>>,
     ) -> EngineResponse {
-        if !matches!(request, EngineRequest::Hello(_)) && !self.has_client(connection) {
-            return error(error_code::HELLO_REQUIRED);
-        }
         match request {
             EngineRequest::Hello(hello) => self.hello(connection, hello),
             EngineRequest::Attach(attach) => self.attach(connection, attach),
@@ -108,10 +105,7 @@ impl EngineHost {
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
-            EngineRequest::Shutdown if self.clients.contains_key(&connection) => {
-                EngineResponse::Shutdown
-            }
-            EngineRequest::Shutdown => error(error_code::INVALID_INPUT),
+            EngineRequest::Shutdown => EngineResponse::Shutdown,
             // Configuration assembly is owned by Backend.
             EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
             EngineRequest::UserDictionaryPage(_)
@@ -172,9 +166,6 @@ impl EngineHost {
     }
 
     fn attach(&mut self, connection: ConnectionId, _attach: AttachRequest) -> EngineResponse {
-        if !self.clients.contains_key(&connection) {
-            return error(error_code::INVALID_INPUT);
-        }
         let session = match self.engine.new_session() {
             Ok(session) => session,
             Err(failure) => return error(failure.code().as_u32()),

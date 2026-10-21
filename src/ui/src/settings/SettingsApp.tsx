@@ -10,7 +10,6 @@ import RestartAltOutlinedIcon from "@mui/icons-material/RestartAltOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import logoUrl from "../../../../assets/logoWithBg.svg?no-inline";
 import type { SettingsSection } from "../types";
-import { sectionDescription, sectionTitle } from "./format";
 import { useSettings } from "./store";
 import { Toast } from "./components/Toast";
 import { OverviewPage } from "./sections/OverviewPage";
@@ -19,19 +18,23 @@ import { OctagramPage } from "./sections/OctagramPage";
 import { UserPage } from "./sections/UserPage";
 import { SystemPage } from "./sections/SystemPage";
 
-const NAV: { section: SettingsSection; Icon: ComponentType<SvgIconProps>; label: string }[] = [
-  { section: "overview", Icon: HomeOutlinedIcon, label: "输入配置" },
-  { section: "appearance", Icon: PaletteOutlinedIcon, label: "候选框外观" },
-  { section: "dictionaries", Icon: LibraryBooksOutlinedIcon, label: "词典管理" },
-  { section: "octagram", Icon: HubOutlinedIcon, label: "搭配模型" },
-  { section: "user", Icon: PersonOutlinedIcon, label: "用户词典" },
-  { section: "system", Icon: SettingsOutlinedIcon, label: "系统设置" },
-];
+const SECTIONS: Record<SettingsSection, {
+  title: string;
+  Icon: ComponentType<SvgIconProps>;
+  Page: ComponentType;
+}> = {
+  overview: { title: "输入配置", Icon: HomeOutlinedIcon, Page: OverviewPage },
+  appearance: { title: "候选框外观", Icon: PaletteOutlinedIcon, Page: AppearancePage },
+  dictionaries: { title: "词典管理", Icon: LibraryBooksOutlinedIcon, Page: DictionariesPage },
+  octagram: { title: "搭配模型", Icon: HubOutlinedIcon, Page: OctagramPage },
+  user: { title: "用户词典", Icon: PersonOutlinedIcon, Page: UserPage },
+  system: { title: "系统设置", Icon: SettingsOutlinedIcon, Page: SystemPage },
+};
 
 export function SettingsApp() {
   const { settings, activeSection, setActiveSection, refresh, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
-  const description = sectionDescription(activeSection);
+  const { title, Page } = SECTIONS[activeSection];
 
   useEffect(() => {
     document.documentElement.classList.add("settings-document");
@@ -62,15 +65,16 @@ export function SettingsApp() {
     <div className="settings-shell">
       <aside className="settings-sidebar">
         <nav className="settings-nav" aria-label="设置导航">
-          {NAV.map(({ section, Icon, label }) => (
-            <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} aria-current={activeSection === section ? "page" : undefined} onClick={() => setActiveSection(section)}>
+          {(Object.keys(SECTIONS) as SettingsSection[]).map((section) => {
+            const { title, Icon } = SECTIONS[section];
+            return <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} aria-current={activeSection === section ? "page" : undefined} onClick={() => setActiveSection(section)}>
               <span className="nav-icon"><Icon fontSize="inherit" /></span>
-              <span>{label}</span>
+              <span>{title}</span>
               {section === "user" ? <span className="nav-count" title="永久层 / 调频层" aria-label={`永久层 ${dictionaryCounts?.permanent_count ?? "不可用"} 条，调频层 ${dictionaryCounts?.frequency_count ?? "不可用"} 条`}>
                 {dictionaryCounts ? `${dictionaryCounts.permanent_count.toLocaleString()} / ${dictionaryCounts.frequency_count.toLocaleString()}` : "— / —"}
               </span> : null}
-            </button>
-          ))}
+            </button>;
+          })}
         </nav>
         <div className="brand"><img className="brand-logo" src={logoUrl} alt="Yivacy IME" /></div>
       </aside>
@@ -80,8 +84,7 @@ export function SettingsApp() {
         <div className="settings-content">
           <header className="settings-header">
             <div>
-              <h1>{sectionTitle(activeSection)}</h1>
-              {description ? <p>{description}</p> : null}
+              <h1>{title}</h1>
             </div>
             <div className="header-actions">
               <div className={`engine-pill ${engineStatus === undefined ? "engine-checking" : engineStatus ? "" : "engine-offline"}`}>
@@ -90,7 +93,7 @@ export function SettingsApp() {
               </div>
             </div>
           </header>
-          {renderSection(activeSection)}
+          <Page />
         </div>
       </main>
       {toast ? <Toast message={toast.message} tone={toast.tone} /> : null}
@@ -100,13 +103,4 @@ export function SettingsApp() {
       </button>
     </div>
   );
-}
-
-function renderSection(section: SettingsSection) {
-  if (section === "appearance") return <AppearancePage />;
-  if (section === "dictionaries") return <DictionariesPage />;
-  if (section === "octagram") return <OctagramPage />;
-  if (section === "user") return <UserPage />;
-  if (section === "system") return <SystemPage />;
-  return <OverviewPage />;
 }

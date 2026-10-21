@@ -27,7 +27,6 @@
 .settings-header {
   display: flex; justify-content: space-between; gap: 24px; align-items: flex-start; padding: 3px 1px 23px;
   h1 { margin: 7px 0 6px; color: tokens.$text-primary; font-size: 28px; line-height: 1.2; letter-spacing: 0; }
-  p { margin: 0; color: tokens.$text-muted; font-size: tokens.$text-sm; }
 }
 .header-actions { display: flex; align-items: center; gap: 9px; padding-top: 2px; }
 .engine-pill { display: flex; align-items: center; gap: 7px; padding: 8px 12px; border: 1px solid #cfe9d9; border-radius: 17px; color: tokens.$text-accent; background: #e3f6ea; font-size: tokens.$text-xs; white-space: nowrap; }

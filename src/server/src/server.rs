@@ -531,10 +531,6 @@ fn run_backend(
                 reply,
                 shutdown_written,
             } => {
-                let applied_mappings = match &request {
-                    EngineRequest::Apply(config) => Some(config.key_mappings.clone()),
-                    _ => None,
-                };
                 let requested_log_level = match &request {
                     EngineRequest::Apply(config) => Some(config.log_level.clone()),
                     _ => None,
@@ -545,9 +541,7 @@ fn run_backend(
                     refresh_cancellation,
                 );
                 if matches!(&response, EngineResponse::Applied { .. }) {
-                    if applied_mappings.is_some() {
-                        refresh_control.set_mappings(backend.key_mappings().to_vec());
-                    }
+                    refresh_control.set_mappings(backend.key_mappings().to_vec());
                     if let Some(level) = requested_log_level.as_deref() {
                         logger.set_level(level);
                     }

@@ -3,8 +3,14 @@
 //! The bridge consumes `SessionView` directly: it never re-derives UTF-16
 //! lengths, candidate ordinals, or visibility from internal structures.
 
-use yivacy_engine::{Action, Candidate, KeyStroke, Modifiers, Snapshot, SnapshotStatus};
-use yivacy_ipc::engine::{EditAction, KeyStrokeView, SessionView};
+use yivacy_engine::{
+    Action, Candidate, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase, KeyStroke,
+    Modifiers, PhysicalKeyStroke, Snapshot, SnapshotStatus,
+};
+use yivacy_ipc::engine::{
+    EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase, KeyStrokeView,
+    SessionView,
+};
 
 /// Immutable view of one internal snapshot.
 pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
@@ -59,5 +65,31 @@ pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
         virtual_key: stroke.virtual_key,
         unicode: stroke.unicode,
         modifiers: Modifiers(stroke.modifiers.0),
+    }
+}
+
+pub(super) fn to_engine_physical_key_stroke(stroke: KeyStrokeView) -> PhysicalKeyStroke {
+    PhysicalKeyStroke {
+        virtual_key: stroke.virtual_key,
+        scan_code: stroke.scan_code,
+        extended: stroke.extended,
+        repeat: stroke.repeat,
+        caps_lock: stroke.caps_lock,
+        unicode: stroke.unicode,
+        modifiers: stroke.modifiers.0,
+    }
+}
+
+pub(super) fn to_engine_input_mode(mode: IpcInputMode) -> ConfigInputMode {
+    match mode {
+        IpcInputMode::Chinese => ConfigInputMode::Chinese,
+        IpcInputMode::English => ConfigInputMode::English,
+    }
+}
+
+pub(super) fn to_engine_key_event_phase(phase: IpcKeyEventPhase) -> EngineKeyEventPhase {
+    match phase {
+        IpcKeyEventPhase::Down => EngineKeyEventPhase::Down,
+        IpcKeyEventPhase::Up => EngineKeyEventPhase::Up,
     }
 }

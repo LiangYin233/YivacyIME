@@ -14,13 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yivacy_engine::{
     Action, ConfigKeyMapping, Engine, EngineSession, KeyCandidateViewport,
     KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect,
-    KeyEventPhase as EngineKeyEventPhase, KeyInputEvent, KeyRoutingContext, PhysicalKeyStroke,
+    KeyInputEvent, KeyRoutingContext,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
     EngineResponse, EngineStatus, ErrorResponse, HelloRequest, HelloResponse, InputRequest,
-    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyEventPhase as IpcKeyEventPhase,
-    KeyRouteRequest, StatusResponse, UpdateResponse,
+    KeyDecisionResponse, KeyDisposition, KeyEffect, KeyRouteRequest, StatusResponse,
+    UpdateResponse,
 };
 
 use super::view;
@@ -250,25 +250,11 @@ impl EngineHost {
             return error(error_code::NO_ACTIVE_SESSION);
         };
         let event = KeyInputEvent {
-            phase: match route.phase {
-                IpcKeyEventPhase::Down => EngineKeyEventPhase::Down,
-                IpcKeyEventPhase::Up => EngineKeyEventPhase::Up,
-            },
-            stroke: PhysicalKeyStroke {
-                virtual_key: route.stroke.virtual_key,
-                scan_code: route.stroke.scan_code,
-                extended: route.stroke.extended,
-                repeat: route.stroke.repeat,
-                caps_lock: route.stroke.caps_lock,
-                unicode: route.stroke.unicode,
-                modifiers: route.stroke.modifiers.0,
-            },
+            phase: view::to_engine_key_event_phase(route.phase),
+            stroke: view::to_engine_physical_key_stroke(route.stroke),
         };
         let context = KeyRoutingContext {
-            input_mode: match route.context.input_mode {
-                yivacy_ipc::engine::InputMode::Chinese => yivacy_engine::ConfigInputMode::Chinese,
-                yivacy_ipc::engine::InputMode::English => yivacy_engine::ConfigInputMode::English,
-            },
+            input_mode: view::to_engine_input_mode(route.context.input_mode),
             viewport: route.context.viewport.map(|viewport| KeyCandidateViewport {
                 visible_ids: viewport.visible_ids,
                 selected_id: viewport.selected_id,

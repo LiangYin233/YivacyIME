@@ -9,8 +9,7 @@ pub use backend::{Backend, BackendError, BackendOptions};
 pub use host::ConnectionId;
 
 use yivacy_engine::{
-    input_invalidates_refresh as engine_input_invalidates_refresh, ConfigInputMode,
-    ConfigKeyMapping, KeyEventPhase as EngineKeyEventPhase, PhysicalKeyStroke,
+    input_invalidates_refresh as engine_input_invalidates_refresh, ConfigKeyMapping,
 };
 use yivacy_ipc::engine::{InputMode, KeyEventPhase, KeyStrokeView};
 
@@ -24,23 +23,9 @@ pub fn input_invalidates_refresh(
 ) -> bool {
     engine_input_invalidates_refresh(
         mappings,
-        PhysicalKeyStroke {
-            virtual_key: stroke.virtual_key,
-            scan_code: stroke.scan_code,
-            extended: stroke.extended,
-            repeat: stroke.repeat,
-            caps_lock: stroke.caps_lock,
-            unicode: stroke.unicode,
-            modifiers: stroke.modifiers.0,
-        },
-        match mode {
-            InputMode::Chinese => ConfigInputMode::Chinese,
-            InputMode::English => ConfigInputMode::English,
-        },
-        match phase {
-            KeyEventPhase::Down => EngineKeyEventPhase::Down,
-            KeyEventPhase::Up => EngineKeyEventPhase::Up,
-        },
+        view::to_engine_physical_key_stroke(stroke),
+        view::to_engine_input_mode(mode),
+        view::to_engine_key_event_phase(phase),
         composing,
     )
 }

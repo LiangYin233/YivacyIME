@@ -17,6 +17,7 @@ pub fn input_invalidates_refresh(
     stroke: KeyStrokeView,
     mode: InputMode,
     phase: KeyEventPhase,
+    composing: bool,
 ) -> bool {
     engine_input_invalidates_refresh(
         mappings,
@@ -37,6 +38,7 @@ pub fn input_invalidates_refresh(
             KeyEventPhase::Down => EngineKeyEventPhase::Down,
             KeyEventPhase::Up => EngineKeyEventPhase::Up,
         },
+        composing,
     )
 }
 

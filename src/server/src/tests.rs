@@ -92,6 +92,7 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
     let client_b = control.register("client-b", 41);
 
     let stale = control.interrupt(InputInterruptRequest {
+        composing: true,
         client_id: "client-a".to_owned(),
         refresh_id: 41,
         stroke: text_key('a'),
@@ -104,6 +105,7 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
     assert!(!client_a_current.load(Ordering::Acquire));
 
     let other_client = control.interrupt(InputInterruptRequest {
+        composing: true,
         client_id: "client-b".to_owned(),
         refresh_id: 41,
         stroke: text_key('b'),
@@ -114,6 +116,7 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
     assert!(client_b.load(Ordering::Acquire));
 
     let current = control.interrupt(InputInterruptRequest {
+        composing: true,
         client_id: "client-a".to_owned(),
         refresh_id: 42,
         stroke: text_key('c'),
@@ -129,6 +132,7 @@ fn input_interrupt_before_register_is_retained_for_that_refresh() {
     let control = crate::server::RefreshControl::new(Vec::new());
     let previous = control.register("client-a", 41);
     let response = control.interrupt(InputInterruptRequest {
+        composing: true,
         client_id: "client-a".to_owned(),
         refresh_id: 42,
         stroke: text_key('a'),
@@ -152,6 +156,7 @@ fn stale_interrupt_and_register_cannot_replace_a_newer_refresh() {
     let current = control.register("client-a", 43);
 
     let stale_interrupt = control.interrupt(InputInterruptRequest {
+        composing: true,
         client_id: "client-a".to_owned(),
         refresh_id: 42,
         stroke: text_key('a'),
@@ -179,6 +184,7 @@ fn candidate_dependent_and_host_keys_do_not_cancel_candidate_refreshes() {
         let client_id = format!("client-{index}");
         let token = control.register(&client_id, 1);
         let response = control.interrupt(InputInterruptRequest {
+            composing: true,
             client_id,
             refresh_id: 1,
             stroke: KeyStrokeView {
@@ -203,6 +209,7 @@ fn builtin_composition_edits_invalidate_refresh_only_on_key_down() {
             let client_id = format!("client-{index}-{phase:?}");
             let token = control.register(&client_id, 1);
             let response = control.interrupt(InputInterruptRequest {
+                composing: true,
                 client_id,
                 refresh_id: 1,
                 stroke: KeyStrokeView {
@@ -227,6 +234,7 @@ fn builtin_composition_edits_invalidate_refresh_only_on_key_down() {
 fn mapped_refresh_invalidations_follow_output_and_trigger_phase() {
     let mapping = |virtual_key, trigger, output| ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key,
             scan_code: None,
             extended: None,
@@ -308,6 +316,7 @@ fn mapped_refresh_invalidations_follow_output_and_trigger_phase() {
         let client_id = format!("mapped-{index}");
         let token = control.register(&client_id, 8);
         let response = control.interrupt(InputInterruptRequest {
+            composing: true,
             client_id,
             refresh_id: 8,
             stroke: KeyStrokeView {
@@ -329,5 +338,36 @@ fn text_key(character: char) -> KeyStrokeView {
         virtual_key: u16::from(character.to_ascii_uppercase() as u8),
         unicode: Some(character),
         ..KeyStrokeView::default()
+    }
+}
+
+#[test]
+fn apostrophe_refresh_interrupts_follow_the_composition_condition() {
+    let control = crate::server::RefreshControl::new(
+        yivacy_engine::default_runtime_config()
+            .unwrap()
+            .key_mappings,
+    );
+    for composing in [false, true] {
+        for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+            let client_id = format!("apostrophe-{composing}-{phase:?}");
+            let token = control.register(&client_id, 9);
+            let response = control.interrupt(InputInterruptRequest {
+                client_id,
+                refresh_id: 9,
+                stroke: KeyStrokeView {
+                    virtual_key: 0xde,
+                    unicode: Some('\''),
+                    ..KeyStrokeView::default()
+                },
+                phase,
+                input_mode: InputMode::Chinese,
+                composing,
+            });
+            let expected = composing && phase == KeyEventPhase::Down;
+            assert_eq!(response.invalidates_refresh, expected);
+            assert_eq!(response.cancellation_requested, expected);
+            assert_eq!(token.load(Ordering::Acquire), expected);
+        }
     }
 }

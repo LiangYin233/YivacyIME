@@ -183,11 +183,12 @@ impl EngineSession {
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         let identity = KeyIdentity::from(stroke);
+        let composing = self.is_composing();
         let mapping = self
             .key_mappings
             .iter()
             .enumerate()
-            .find(|(_, mapping)| key_matches(&mapping.key, stroke, context.input_mode))
+            .find(|(_, mapping)| key_matches(&mapping.key, stroke, context.input_mode, composing))
             .map(|(index, mapping)| (index, mapping.trigger, mapping.output.clone()));
         let tap_mapping_index = mapping.as_ref().and_then(|(index, trigger, _)| {
             (*trigger == ConfigKeyMappingTrigger::Tap).then_some(*index)
@@ -561,10 +562,11 @@ pub fn input_invalidates_refresh(
     stroke: PhysicalKeyStroke,
     mode: ConfigInputMode,
     phase: KeyEventPhase,
+    composing: bool,
 ) -> bool {
     if let Some(mapping) = mappings
         .iter()
-        .find(|mapping| key_matches(&mapping.key, stroke, mode))
+        .find(|mapping| key_matches(&mapping.key, stroke, mode, composing))
     {
         let fires_on_phase = matches!(
             (mapping.trigger, phase),
@@ -597,7 +599,12 @@ pub fn input_invalidates_refresh(
         && character.is_some_and(|character| character.is_ascii_alphabetic())
 }
 
-fn key_matches(key: &ConfigKeyPattern, stroke: PhysicalKeyStroke, mode: ConfigInputMode) -> bool {
+fn key_matches(
+    key: &ConfigKeyPattern,
+    stroke: PhysicalKeyStroke,
+    mode: ConfigInputMode,
+    composing: bool,
+) -> bool {
     key.virtual_key == stroke.virtual_key
         && key.scan_code.is_none_or(|value| value == stroke.scan_code)
         && key.extended.is_none_or(|value| value == stroke.extended)
@@ -606,6 +613,7 @@ fn key_matches(key: &ConfigKeyPattern, stroke: PhysicalKeyStroke, mode: ConfigIn
             .is_none_or(|value| Some(value) == stroke.unicode)
         && key.modifiers.0 == stroke.modifiers
         && key.input_mode.is_none_or(|value| value == mode)
+        && key.when_composing.is_none_or(|value| value == composing)
 }
 
 fn is_candidate_action(output: &ConfigKeyOutput) -> bool {

@@ -603,7 +603,8 @@
             "modifiers": 0
           },
           "phase": "down",
-          "input_mode": "chinese"
+          "input_mode": "chinese",
+          "composing": true
         }
       }
     },
@@ -1368,7 +1369,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "insert_code",
@@ -1382,7 +1384,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "commit_text",
@@ -1396,7 +1399,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "move_cursor",
@@ -1410,7 +1414,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "move_cursor",
@@ -1424,7 +1429,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "navigate",
@@ -1442,7 +1448,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "navigate",
@@ -1460,7 +1467,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "commit_text_after_composition",
@@ -1472,9 +1480,25 @@
               "virtual_key": 222,
               "scan_code": null,
               "extended": null,
+              "unicode": "'",
+              "modifiers": 0,
+              "input_mode": "chinese",
+              "when_composing": true
+            },
+            "output": {
+              "type": "insert_code",
+              "text": "'"
+            }
+          },
+          {
+            "key": {
+              "virtual_key": 222,
+              "scan_code": null,
+              "extended": null,
               "unicode": null,
               "modifiers": 0,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": false
             },
             "output": {
               "type": "alternate_text_after_composition",
@@ -1489,7 +1513,8 @@
               "extended": null,
               "unicode": null,
               "modifiers": 1,
-              "input_mode": "chinese"
+              "input_mode": "chinese",
+              "when_composing": null
             },
             "output": {
               "type": "alternate_text_after_composition",

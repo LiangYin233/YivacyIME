@@ -810,6 +810,7 @@ macro_rules! yivacy_tests {
                 assert_eq!(
                     read_request(&mut sideband),
                     EngineRequest::InputInterrupt(InputInterruptRequest {
+                        composing: true,
                         client_id: "sideband-test".to_owned(),
                         refresh_id: 9,
                         stroke: KeyStrokeView {
@@ -866,6 +867,7 @@ macro_rules! yivacy_tests {
                     },
                     InputMode::Chinese,
                     KeyEventPhase::Down,
+                    true,
                 )
                 .expect("sideband request should bypass the refresh lock");
             assert!(interrupted.invalidates_refresh);

@@ -417,6 +417,7 @@ fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMappin
             scan_code: key.scan_code,
             extended: key.extended,
             unicode: key.unicode,
+            when_composing: key.when_composing,
             modifiers: StoredModifiers(key.modifiers.0),
             input_mode: key.input_mode.map(|mode| match mode {
                 InputMode::Chinese => StoredMode::Chinese,

@@ -310,6 +310,7 @@ macro_rules! yivacy_tests {
                 }),
                 EngineRequest::RefreshCandidates { refresh_id: 17 },
                 EngineRequest::InputInterrupt(InputInterruptRequest {
+                    composing: true,
                     client_id: "3f9a".to_owned(),
                     refresh_id: 17,
                     stroke: KeyStrokeView::text('h'),
@@ -320,11 +321,12 @@ macro_rules! yivacy_tests {
                 let encoded = encode_engine_request(&request).expect("deferred request encodes");
                 assert_eq!(decode_engine_request(&encoded).unwrap(), request);
                 if matches!(&request, EngineRequest::InputInterrupt(_)) {
-                    let mut missing_phase: serde_json::Value =
-                        serde_json::from_slice(&encoded).unwrap();
-                    missing_phase["payload"].as_object_mut().unwrap().remove("phase");
-                    let missing_phase = serde_json::to_vec(&missing_phase).unwrap();
-                    assert!(decode_engine_request(&missing_phase).is_err());
+                    for field in ["phase", "composing"] {
+                        let mut missing_field: serde_json::Value =
+                            serde_json::from_slice(&encoded).unwrap();
+                        missing_field["payload"].as_object_mut().unwrap().remove(field);
+                        assert!(decode_engine_request(&serde_json::to_vec(&missing_field).unwrap()).is_err());
+                    }
                 }
             }
             let response = EngineResponse::InputInterrupt(InputInterruptResponse {
@@ -415,6 +417,7 @@ macro_rules! yivacy_tests {
         fn alternating_text_key_mappings_round_trip_and_validate() {
             let mapping = KeyMapping {
                 key: KeyPattern {
+                    when_composing: None,
                     virtual_key: 222,
                     scan_code: None,
                     extended: None,
@@ -453,9 +456,38 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn composition_conditioned_key_mappings_round_trip_and_validate_overlap() {
+            let mapping = |when_composing| KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 222,
+                    scan_code: None,
+                    extended: None,
+                    unicode: Some('\''),
+                    modifiers: KeyModifiers(0),
+                    input_mode: Some(InputMode::Chinese),
+                    when_composing,
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::InsertCode { text: "'".to_owned() },
+            };
+            let mappings = vec![mapping(Some(true)), mapping(Some(false))];
+            assert!(validate_key_mappings(&mappings));
+            let encoded = serde_json::to_vec(&mappings).unwrap();
+            assert_eq!(serde_json::from_slice::<Vec<KeyMapping>>(&encoded).unwrap(), mappings);
+            let mut unspecified = serde_json::to_value(mapping(None)).unwrap();
+            unspecified["key"].as_object_mut().unwrap().remove("when_composing");
+            assert_eq!(serde_json::from_value::<KeyMapping>(unspecified).unwrap().key.when_composing, None);
+            for condition in [Some(true), Some(false)] {
+                assert!(!validate_key_mappings(&[mapping(condition), mapping(condition)]));
+                assert!(!validate_key_mappings(&[mapping(None), mapping(condition)]));
+            }
+        }
+
+        #[test]
         fn cursor_move_key_mappings_round_trip_and_reject_zero_delta() {
             let mapping = KeyMapping {
                 key: KeyPattern {
+                    when_composing: None,
                     virtual_key: 37,
                     scan_code: None,
                     extended: None,
@@ -660,6 +692,7 @@ macro_rules! yivacy_tests {
             assert!(encode_engine_request(&EngineRequest::RefreshCandidates { refresh_id: 0 }).is_err());
             for request in [
                 InputInterruptRequest {
+                    composing: true,
                     client_id: "../bad".to_owned(),
                     refresh_id: 1,
                     stroke: KeyStrokeView::text('a'),
@@ -667,6 +700,7 @@ macro_rules! yivacy_tests {
                     input_mode: InputMode::Chinese,
                 },
                 InputInterruptRequest {
+                    composing: true,
                     client_id: "client".to_owned(),
                     refresh_id: 0,
                     stroke: KeyStrokeView::text('a'),

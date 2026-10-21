@@ -64,6 +64,9 @@ pub struct KeyPattern {
     pub modifiers: KeyModifiers,
     #[serde(default)]
     pub input_mode: Option<InputMode>,
+    /// Limits this mapping to an active or idle preedit; None matches both.
+    #[serde(default)]
+    pub when_composing: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -144,6 +147,7 @@ fn default_key_mapping(
             unicode: None,
             modifiers: KeyModifiers(modifiers),
             input_mode,
+            when_composing: None,
         },
         trigger,
         output,
@@ -156,6 +160,28 @@ fn default_key_mappings() -> Vec<KeyMapping> {
     use KeyOutput::*;
 
     let chinese = Some(InputMode::Chinese);
+    let mut separator = default_key_mapping(
+        222,
+        0,
+        chinese,
+        Down,
+        InsertCode {
+            text: "'".to_owned(),
+        },
+    );
+    separator.key.unicode = Some('\'');
+    separator.key.when_composing = Some(true);
+    let mut single_quote = default_key_mapping(
+        222,
+        0,
+        chinese,
+        Down,
+        AlternateTextAfterComposition {
+            first: "‘".to_owned(),
+            second: "’".to_owned(),
+        },
+    );
+    single_quote.key.when_composing = Some(false);
     vec![
         default_key_mapping(16, 1, None, Tap, ToggleInputMode),
         default_key_mapping(160, 1, None, Tap, ToggleInputMode),
@@ -255,16 +281,8 @@ fn default_key_mappings() -> Vec<KeyMapping> {
                 text: "：".to_owned(),
             },
         ),
-        default_key_mapping(
-            222,
-            0,
-            chinese,
-            Down,
-            AlternateTextAfterComposition {
-                first: "‘".to_owned(),
-                second: "’".to_owned(),
-            },
-        ),
+        separator,
+        single_quote,
         default_key_mapping(
             222,
             1,
@@ -650,6 +668,10 @@ fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
             .zip(right.extended)
             .is_none_or(|(a, b)| a == b)
         && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
+        && left
+            .when_composing
+            .zip(right.when_composing)
+            .is_none_or(|(a, b)| a == b)
         && left
             .input_mode
             .zip(right.input_mode)

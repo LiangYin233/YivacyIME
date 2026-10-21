@@ -34,7 +34,11 @@ RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态�
 
 候选窗口每页最多显示 7 项，仍按可用宽度提前分页。中文组字期间，不带修饰键的 1–7 按当前页编号选词，8、9、0（含数字小键盘）被消费并忽略；候选刷新或导航等待期间同样忽略，按键抬起沿用按下时的消费结果。组合外的数字、Shift 符号和宿主快捷键沿用正常路由；用户自定义映射仍优先匹配。
 
-用户映射保存在数据目录的 `config.json`（`protocol_version: 1`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、`alternate_text_after_composition`、`move_cursor`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键和输入模式；相互重叠的模式和超过 32 KiB 的映射集合会被拒绝。首次创建配置时，运行时会把 `RuntimeConfig::default()` 生成的默认值序列化到用户数据目录；默认映射为中文模式设置左/右方向键移动预编辑光标、上/下方向键切换候选，以及常用标点转换，包括不带 Shift 的引号键按次序交替输出中文弯单引号（先 `‘`，再 `’`），Shift+引号键按次序交替输出中文弯双引号（先 `“`，再 `”`），以及中文弯括号、书名号、方括号引号和逗号、句号、顿号、问号、感叹号、分号、冒号。字母输入和英文模式保持原样。设置页提供重置默认映射的按钮。文本映射会先提交当前候选，再输出映射文本；候选刷新或导航尚未完成时则保留原拼音再输出，避免丢失输入。设置页显示引擎当前加载的映射 JSON；修改文件或重置默认映射后重启引擎生效。
+用户映射保存在数据目录的 `config.json`（`protocol_version: 1`）中的 `key_mappings`。每个映射将按键模式映射到 `insert_code`、`commit_text`、`commit_text_after_composition`、`alternate_text_after_composition`、`move_cursor`、编辑、提交、选词、候选导航、输入模式切换或 `pass_through`。模式可限定虚拟键、扫描码、扩展状态、Unicode、修饰键、输入模式和预编辑状态。`when_composing` 为 `true` 时仅匹配预编辑中，`false` 时仅匹配空闲，省略或 `null` 时不限状态。其余条件重叠时，true/false 两条映射可共存，不限状态的映射与两者均冲突。重叠模式和超过 32 KiB 的映射集合会被拒绝。
+
+首次创建配置时，运行时序列化 `RuntimeConfig::default()`。默认映射在中文模式下提供左右键移动预编辑光标、上下键切换候选及常用标点转换。未按 Shift 的引号键在预编辑中插入 ASCII 单引号 `'` 作为音节分隔符，空闲时交替输出 `‘`、`’`；Shift+引号键交替输出 `“`、`”`。其他标点映射包括弯括号、书名号、方括号引号和逗号、句号、顿号、问号、感叹号、分号、冒号。字母输入和英文模式保持原样。
+
+`commit_text_after_composition` 和 `alternate_text_after_composition` 先提交当前候选再输出标点；候选刷新或导航未完成时提交原拼音再输出。设置页显示当前加载的映射并提供恢复默认映射按钮。已有配置保持原值；修改映射文件或恢复默认映射后，重启引擎生效。
 
 ### reset-key-state — TSF -> server
 
@@ -48,13 +52,14 @@ TSF 将该导航意图发给候选 UI，并等待带相同 `navigation_id` 的 v
 
 This request uses a separate pipe connection, so the server can cancel a
 matching refresh while the main engine connection is still waiting for its
-response. It includes the required physical key phase. The server uses the `src/engine`
-classifier and cancels only when the mapped action can invalidate the refresh
-independently of its candidates. Down mappings are checked on key-down and Tap
-mappings on key-up; built-in text and composition edits are checked on key-down.
-The refresh slot is registered by client and refresh ID, so an interrupt that
-arrives just before registration is retained for that refresh, while an older
-ID cannot cancel a newer refresh.
+response. It includes the required physical key phase and the required boolean
+`composing` field from TSF. The server uses both values with the runtime
+mappings, including `when_composing` conditions, and cancels only when the
+mapped action can invalidate the refresh independently of its candidates. Down
+mappings are checked on key-down and Tap mappings on key-up; built-in text and
+composition edits are checked on key-down. The refresh slot is registered by
+client and refresh ID, so an interrupt that arrives just before registration is
+retained for that refresh, while an older ID cannot cancel a newer refresh.
 
 ## 候选通道
 

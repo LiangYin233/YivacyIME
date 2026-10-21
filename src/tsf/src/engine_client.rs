@@ -203,9 +203,10 @@ impl EngineClient {
         stroke: KeyStrokeView,
         input_mode: InputMode,
         phase: KeyEventPhase,
+        composing: bool,
     ) -> Result<InputInterruptResponse, EngineClientError> {
         self.request_handle()
-            .interrupt_input(refresh_id, stroke, input_mode, phase)
+            .interrupt_input(refresh_id, stroke, input_mode, phase, composing)
     }
 
     /// Performs another bounded engine exchange needed to resolve one key,
@@ -239,6 +240,7 @@ impl EngineRequestHandle {
         stroke: KeyStrokeView,
         input_mode: InputMode,
         phase: KeyEventPhase,
+        composing: bool,
     ) -> Result<InputInterruptResponse, EngineClientError> {
         let request = EngineRequest::InputInterrupt(InputInterruptRequest {
             client_id: self.shared.client_id.clone(),
@@ -246,6 +248,7 @@ impl EngineRequestHandle {
             stroke,
             input_mode,
             phase,
+            composing,
         });
         let bytes = encode_engine_request(&request)
             .map_err(|error| EngineClientError::Contract(error.as_u32()))?;

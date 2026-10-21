@@ -1190,11 +1190,15 @@ impl SharedState {
         let Some(refresh_id) = refresh_id else {
             return;
         };
-        let interrupt = self
-            .engine
-            .borrow()
-            .as_ref()
-            .map(|client| client.interrupt_input(refresh_id, stroke, input_mode, event.phase));
+        let interrupt = self.engine.borrow().as_ref().map(|client| {
+            client.interrupt_input(
+                refresh_id,
+                stroke,
+                input_mode,
+                event.phase,
+                self.composing(key),
+            )
+        });
         match interrupt {
             Some(Ok(response)) if response.invalidates_refresh => {
                 if let Some(cancellation) = self.refresh_cancellation.borrow().as_ref() {

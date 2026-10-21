@@ -91,6 +91,10 @@ function keyConditions(key: JsonObject): string[] {
   else if (key.input_mode === "english") conditions.push("英文模式");
   else conditions.push("不限模式");
 
+  if (key.when_composing === true) conditions.push("预编辑中");
+  else if (key.when_composing === false) conditions.push("空闲时");
+  else conditions.push("不限预编辑状态");
+
   if (typeof key.scan_code === "number" && Number.isInteger(key.scan_code)) {
     conditions.push(`扫描码 ${key.scan_code.toString(16).toUpperCase().padStart(2, "0")}`);
   }

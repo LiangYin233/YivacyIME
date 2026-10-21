@@ -75,6 +75,7 @@ impl RefreshControl {
             request.stroke,
             request.input_mode,
             request.phase,
+            request.composing,
         );
         drop(mappings);
         let cancellation_requested = if invalidates_refresh {

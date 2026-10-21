@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn composition_conditions_round_trip_and_reject_overlapping_mappings() {
+    let mapping = |when_composing| {
+        let mut mapping = default_key_mapping(
+            0x70,
+            0,
+            Some(InputMode::Chinese),
+            KeyMappingTrigger::Down,
+            KeyOutput::PassThrough,
+        );
+        mapping.key.when_composing = when_composing;
+        mapping
+    };
+    let config = RuntimeConfig {
+        key_mappings: vec![mapping(Some(true)), mapping(Some(false))],
+        ..RuntimeConfig::default()
+    };
+    assert_eq!(config.validate(), Ok(()));
+    let encoded = serde_json::to_value(&config).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RuntimeConfig>(encoded.clone()).unwrap(),
+        config
+    );
+    let mut unspecified = encoded;
+    unspecified["key_mappings"][0]["key"]
+        .as_object_mut()
+        .unwrap()
+        .remove("when_composing");
+    let unspecified: RuntimeConfig = serde_json::from_value(unspecified).unwrap();
+    assert_eq!(unspecified.key_mappings[0].key.when_composing, None);
+    assert_eq!(unspecified.validate(), Err(DataError::InvalidConfig));
+    for condition in [Some(true), Some(false)] {
+        assert!(!validate_key_mappings(&[
+            mapping(condition),
+            mapping(condition)
+        ]));
+        assert!(!validate_key_mappings(&[mapping(None), mapping(condition)]));
+    }
+}
+
+#[test]
 fn temporary_file_collision_preserves_the_existing_file() {
     let path = std::env::temp_dir().join(format!(
         "yivacy-data-collision-test-{}-{}",
@@ -263,6 +303,7 @@ fn runtime_config_rejects_zero_cursor_move_delta() {
     let mut invalid_config = default_runtime_config().unwrap();
     invalid_config.key_mappings.push(KeyMapping {
         key: KeyPattern {
+            when_composing: None,
             virtual_key: 0x7b,
             scan_code: None,
             extended: None,

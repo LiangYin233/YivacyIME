@@ -85,4 +85,16 @@ export const PREVIEW_KEY_MAPPING_JSON = JSON.stringify([
     key: { virtual_key: 188, modifiers: 0, input_mode: "chinese" },
     output: { type: "commit_text_after_composition", text: "，" },
   },
+  {
+    key: { virtual_key: 222, unicode: "'", modifiers: 0, input_mode: "chinese", when_composing: true },
+    output: { type: "insert_code", text: "'" },
+  },
+  {
+    key: { virtual_key: 222, modifiers: 0, input_mode: "chinese", when_composing: false },
+    output: { type: "alternate_text_after_composition", first: "‘", second: "’" },
+  },
+  {
+    key: { virtual_key: 222, modifiers: 1, input_mode: "chinese" },
+    output: { type: "alternate_text_after_composition", first: "“", second: "”" },
+  },
 ]);

@@ -1206,6 +1206,7 @@ fn composing_letters_are_normalized_to_lowercase_with_shift_or_caps_lock() {
 fn configured_insert_code_and_commit_text_work_without_an_existing_composition() {
     let map = |virtual_key, output| ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key,
             scan_code: None,
             extended: None,
@@ -1271,20 +1272,6 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     backend.handle(1, hello());
     backend.handle(1, attach());
 
-    for (virtual_key, character) in [(b'S', 's'), (b'H', 'h'), (b'U', 'u')] {
-        let decision = key_decision(backend.handle(
-            1,
-            routed_key(
-                u16::from(virtual_key),
-                Some(character),
-                KeyModifiers(0),
-                None,
-            ),
-        ));
-        assert_eq!(decision.disposition, KeyDisposition::Consume);
-    }
-    let _ = backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 });
-
     let opening_single = key_decision(backend.handle(
         1,
         routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Down),
@@ -1294,12 +1281,12 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
         String::from_utf16(
             &opening_single
                 .view
-                .expect("the plain quote commits the selected candidate")
+                .expect("the idle quote inserts the opening single quote")
                 .commit_utf16
                 .unwrap()
         )
         .unwrap(),
-        "书‘"
+        "‘"
     );
     let opening_single_up = key_decision(backend.handle(
         1,
@@ -1407,6 +1394,50 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
         routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
     assert!(shift_up.effect.is_none());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates() {
+    let root = temp_root("mapped-apostrophe");
+    let pack_path = root.join("dictionary.yvp");
+    write_pack_with_entries(
+        &pack_path,
+        [DictionaryEntry::from_syllables("第二", ["di", "er"], 100)],
+    );
+    let mut backend = Backend::open(BackendOptions {
+        pack: Some(pack_path),
+        key_mappings: default_runtime_config().unwrap().key_mappings,
+        learning_enabled: false,
+        ..BackendOptions::new(root.join("data"))
+    })
+    .unwrap();
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+
+    for (virtual_key, character, expected) in
+        [(0x44, 'd', "d"), (0xde, '\'', "d'"), (0x45, 'e', "d'e")]
+    {
+        let decision = key_decision(backend.handle(
+            1,
+            routed_key(virtual_key, Some(character), KeyModifiers(0), None),
+        ));
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+        let view = decision.view.unwrap();
+        assert!(view.composing);
+        assert!(!view.end_composition);
+        assert!(view.commit_utf16.is_none());
+        assert!(!view.candidates_selectable);
+        assert_eq!(String::from_utf16(&view.preedit_utf16).unwrap(), expected);
+    }
+    let refreshed = update(backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 }));
+    assert!(refreshed.composing);
+    assert!(refreshed.candidates_selectable);
+    assert!(refreshed
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "第二"));
+    drop(backend);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -1554,6 +1585,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
         .key_mappings;
     key_mappings.push(ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key: 0x71,
             scan_code: None,
             extended: None,

@@ -286,6 +286,7 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
 fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key: 0xbc,
             scan_code: None,
             extended: None,
@@ -337,6 +338,7 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
     );
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key: 0xbc,
             scan_code: None,
             extended: None,
@@ -397,6 +399,7 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
 fn punctuation_commits_the_remaining_composition_after_partial_selection() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key: 0xbc,
             scan_code: None,
             extended: None,
@@ -637,6 +640,7 @@ fn key_mapping(
 ) -> ConfigKeyMapping {
     ConfigKeyMapping {
         key: ConfigKeyPattern {
+            when_composing: None,
             virtual_key,
             scan_code: None,
             extended: None,
@@ -656,6 +660,61 @@ fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
         100,
     )]));
     EngineSession::new(engine.new_session().unwrap(), mappings)
+}
+
+#[test]
+fn mapped_separator_does_not_advance_single_quote_alternation() {
+    let mut session = routed_session(default_runtime_config().unwrap().key_mappings);
+    let context = routing_context();
+    let down = key_event(KeyEventPhase::Down, 0xde, Some('\''), 0);
+    let up = key_event(KeyEventPhase::Up, 0xde, Some('\''), 0);
+    let opening = session.route_key_event(down, &context).unwrap();
+    assert_eq!(opening.snapshot.unwrap().committed.unwrap().text, "‘");
+    session.route_key_event(up, &context).unwrap();
+
+    session.edit(Action::InsertText("d".to_owned())).unwrap();
+    let separator = session.route_key_event(down, &context).unwrap();
+    let snapshot = separator.snapshot.unwrap();
+    assert_eq!(snapshot.preedit, "d'");
+    assert!(snapshot.committed.is_none());
+    let released = session.route_key_event(up, &context).unwrap();
+    assert_eq!(released.disposition, KeyDisposition::Consume);
+    assert!(released.snapshot.is_none());
+    session.handle(Action::Cancel).unwrap();
+
+    let closing = session.route_key_event(down, &context).unwrap();
+    assert_eq!(closing.snapshot.unwrap().committed.unwrap().text, "’");
+}
+
+#[test]
+fn mapped_apostrophe_can_be_inserted_at_the_cursor_and_deleted() {
+    let mut session = routed_session(default_runtime_config().unwrap().key_mappings);
+    session
+        .handle(Action::InsertText("xian".to_owned()))
+        .unwrap();
+    let context = routing_context();
+    for _ in 0..2 {
+        session
+            .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+            .unwrap();
+    }
+    let inserted = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0xde, Some('\''), 0),
+            &context,
+        )
+        .unwrap();
+    let snapshot = inserted.snapshot.unwrap();
+    assert_eq!(snapshot.preedit, "xi'an");
+    assert_eq!(snapshot.cursor_utf16, 3);
+    assert!(snapshot.committed.is_none());
+    let deleted = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .unwrap();
+    let snapshot = deleted.snapshot.unwrap();
+    assert_eq!(snapshot.preedit, "xian");
+    assert_eq!(snapshot.cursor_utf16, 2);
+    assert!(snapshot.committed.is_none());
 }
 
 fn routing_context() -> KeyRoutingContext {

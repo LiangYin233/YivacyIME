@@ -162,6 +162,9 @@ pub struct KeyPattern {
     pub modifiers: KeyModifiers,
     #[serde(default)]
     pub input_mode: Option<InputMode>,
+    /// Limits this mapping to an active or idle preedit; None matches both.
+    #[serde(default)]
+    pub when_composing: Option<bool>,
 }
 
 /// A key mapping and its engine-side effect.
@@ -246,6 +249,8 @@ pub struct InputInterruptRequest {
     pub stroke: KeyStrokeView,
     pub phase: KeyEventPhase,
     pub input_mode: InputMode,
+    /// Composition state in the TSF view before routing this key.
+    pub composing: bool,
 }
 
 /// One independently managed layer of the user's dictionary.
@@ -700,6 +705,10 @@ fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
             .zip(right.extended)
             .is_none_or(|(a, b)| a == b)
         && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
+        && left
+            .when_composing
+            .zip(right.when_composing)
+            .is_none_or(|(a, b)| a == b)
         && left
             .input_mode
             .zip(right.input_mode)

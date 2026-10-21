@@ -184,9 +184,6 @@ pub(super) fn request_update(
     state: Weak<SharedState>,
     context_key: usize,
 ) -> windows::core::Result<RECT> {
-    if composition.borrow().composition.is_none() && !update.preedit_utf16.is_empty() {
-        *anchor.borrow_mut() = RECT::default();
-    }
     cursor.set(preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16) as u32);
     let edit_session: ITfEditSession = EditSession {
         context: context.clone(),
@@ -337,7 +334,6 @@ fn apply_update(
         unsafe { range.SetText(ec, 0, commit)? };
         unsafe { current.EndComposition(ec)? };
         composition.borrow_mut().composition = None;
-        *anchor.borrow_mut() = RECT::default();
         tsf_result("Range.Collapse(commit)", unsafe {
             range.Collapse(ec, TF_ANCHOR_END)
         })?;
@@ -357,7 +353,6 @@ fn apply_update(
             current.EndComposition(ec)?;
         }
         composition.borrow_mut().composition = None;
-        *anchor.borrow_mut() = RECT::default();
     } else {
         tsf_result("Range.SetText(preedit)", unsafe {
             range.SetText(ec, 0, &update.preedit_utf16)

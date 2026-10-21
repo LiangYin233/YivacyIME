@@ -542,5 +542,10 @@ pub struct HandleResult {
     pub committed: Option<CommitResult>,
 }
 
+mod key_mapping;
+pub use key_mapping::{
+    CandidateNav, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+};
+
 #[cfg(test)]
 mod tests;

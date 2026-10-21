@@ -4,11 +4,14 @@ pub mod evaluation;
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[allow(dead_code)]
+#[path = "../../../src/server/src/engine_host/host_data.rs"]
+mod engine_host_data;
 use yivacy_engine::{
-    default_runtime_config, Action, ConfigCandidateNav as CandidateNav,
-    ConfigInputMode as InputMode, DictionaryEntry, Engine, EngineSession, ErrorCode, HandleResult,
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyRoutingContext, MemoryDictionary, PhysicalKeyStroke, Snapshot, YivacyError,
+    Action, ConfigCandidateNav as CandidateNav, ConfigInputMode as InputMode, DictionaryEntry,
+    Engine, EngineSession, ErrorCode, HandleResult, KeyCandidateViewport, KeyDisposition,
+    KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext, MemoryDictionary,
+    PhysicalKeyStroke, Snapshot, YivacyError,
 };
 use yivacy_tsf::{KeyEventPhase as TsfEventPhase, TsfKeyEvent};
 
@@ -177,9 +180,11 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
 }
 
 fn harness_session() -> Result<EngineSession, YivacyError> {
-    let key_mappings = default_runtime_config()
+    let wire_key_mappings = engine_host_data::default_runtime_config()
         .map_err(|_| YivacyError::new(ErrorCode::Internal))?
         .key_mappings;
+    let key_mappings = serde_json::from_value(serde_json::to_value(wire_key_mappings).unwrap())
+        .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
     Ok(EngineSession::new(
         harness_engine().new_session()?,
         key_mappings,

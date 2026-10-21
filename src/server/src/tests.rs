@@ -389,11 +389,13 @@ fn text_key(character: char) -> KeyStrokeView {
 
 #[test]
 fn apostrophe_refresh_interrupts_follow_the_composition_condition() {
-    let control = crate::server::RefreshControl::new(
-        yivacy_engine::default_runtime_config()
-            .unwrap()
-            .key_mappings,
-    );
+    let key_mappings = super::engine_host::host_data::default_runtime_config()
+        .unwrap()
+        .key_mappings
+        .iter()
+        .map(super::engine_host::wire_key_mapping)
+        .collect();
+    let control = crate::server::RefreshControl::new(key_mappings);
     for composing in [false, true] {
         for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
             let client_id = format!("apostrophe-{composing}-{phase:?}");

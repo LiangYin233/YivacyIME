@@ -12,7 +12,6 @@ path = "lib.rs"
 benchmark-timings = ["yivacy-runtime/benchmark-timings"]
 
 [dependencies]
-yivacy-data.workspace = true
 yivacy-dict.workspace = true
 yivacy-model.workspace = true
 yivacy-pack.workspace = true

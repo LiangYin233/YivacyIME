@@ -12,6 +12,8 @@ name = "yivacy-server"
 path = "src/main.rs"
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 yivacy-engine.workspace = true
 yivacy-ipc = { workspace = true, features = ["transport"] }
 

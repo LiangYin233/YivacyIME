@@ -1,15 +1,20 @@
-//! Shared layout and versioned runtime configuration for product-owned data.
+//! Server-side storage helpers and versioned runtime configuration.
 //!
-//! Callers select the platform-specific location and pass it to [`DataRoot`].
+//! The host selects the platform-specific location, passes it to [`DataRoot`],
+//! and decides when to read or write settings. The server uses this module to
+//! own persisted engine data while the UI can write the runtime config.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+pub use yivacy_ipc::engine::{
+    validate_key_mappings, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput,
+    KeyPattern,
+};
+use yivacy_ipc::{validate_identifier, CandidateNav};
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
 pub const MAX_DICTIONARY_IDS: usize = 64;
-pub const MAX_KEY_MAPPINGS: usize = 256;
-pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,80 +45,6 @@ pub struct RuntimeConfig {
     pub key_mappings: Vec<KeyMapping>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InputMode {
-    Chinese,
-    English,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct KeyModifiers(pub u16);
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct KeyPattern {
-    pub virtual_key: u16,
-    #[serde(default)]
-    pub scan_code: Option<u16>,
-    #[serde(default)]
-    pub extended: Option<bool>,
-    #[serde(default)]
-    pub unicode: Option<char>,
-    #[serde(default)]
-    pub modifiers: KeyModifiers,
-    #[serde(default)]
-    pub input_mode: Option<InputMode>,
-    /// Limits this mapping to an active or idle preedit; None matches both.
-    #[serde(default)]
-    pub when_composing: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyMappingTrigger {
-    #[default]
-    Down,
-    Tap,
-}
-
-fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
-    *trigger == KeyMappingTrigger::Down
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct KeyMapping {
-    pub key: KeyPattern,
-    #[serde(default, skip_serializing_if = "is_default_key_mapping_trigger")]
-    pub trigger: KeyMappingTrigger,
-    pub output: KeyOutput,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum KeyOutput {
-    InsertCode { text: String },
-    CommitText { text: String },
-    CommitTextAfterComposition { text: String },
-    AlternateTextAfterComposition { first: String, second: String },
-    MoveCursor { delta: i32 },
-    Backspace,
-    Delete,
-    Cancel,
-    Commit,
-    SelectCandidate,
-    Navigate { nav: CandidateNav },
-    ToggleInputMode,
-    PassThrough,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateNav {
-    Move { delta: i8 },
-    Page { delta: i8 },
-}
-
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
@@ -123,7 +54,7 @@ impl Default for RuntimeConfig {
             default_dictionary_enabled: true,
             octagram_model_id: None,
             learning_enabled: true,
-            max_correction_edits: yivacy_rules::ENGINE_RULES.pinyin.default_correction_edits,
+            max_correction_edits: 1,
             user_context_weight_percent: default_user_context_weight_percent(),
             boundary_penalty_units: default_boundary_penalty_units(),
             log_level: "warn".to_owned(),
@@ -132,7 +63,7 @@ impl Default for RuntimeConfig {
     }
 }
 
-fn default_key_mapping(
+pub(super) fn default_key_mapping(
     virtual_key: u16,
     modifiers: u16,
     input_mode: Option<InputMode>,
@@ -372,15 +303,6 @@ impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
         if self.protocol_version != RUNTIME_CONFIG_VERSION
             || self.dictionary_ids.len() > MAX_DICTIONARY_IDS
-            || self.max_correction_edits > yivacy_rules::ENGINE_RULES.pinyin.max_correction_edits
-            || self.user_context_weight_percent
-                > yivacy_rules::ENGINE_RULES
-                    .decoder
-                    .max_user_context_weight_percent
-            || self.boundary_penalty_units
-                > yivacy_rules::ENGINE_RULES
-                    .decoder
-                    .max_segment_boundary_penalty_units
             || !matches!(self.log_level.as_str(), "error" | "warn" | "info" | "debug")
             || self
                 .dictionary_ids
@@ -399,9 +321,7 @@ impl RuntimeConfig {
 }
 
 const fn default_user_context_weight_percent() -> u8 {
-    yivacy_rules::ENGINE_RULES
-        .decoder
-        .default_user_context_weight_percent
+    20
 }
 
 const fn default_true() -> bool {
@@ -409,9 +329,7 @@ const fn default_true() -> bool {
 }
 
 const fn default_boundary_penalty_units() -> u8 {
-    yivacy_rules::ENGINE_RULES
-        .decoder
-        .default_segment_boundary_penalty_units
+    32
 }
 
 /// Returns and validates the canonical runtime configuration defaults.
@@ -602,90 +520,6 @@ struct OctagramModelMetadata<'a> {
     name: &'a str,
 }
 
-fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
-    const SHIFT: u16 = 1;
-    const CONTROL: u16 = 2;
-    const ALT: u16 = 4;
-    const SUPER: u16 = 8;
-    if mappings.len() > MAX_KEY_MAPPINGS
-        || serde_json::to_vec(mappings)
-            .map_or(true, |bytes| bytes.len() > MAX_KEY_MAPPINGS_JSON_BYTES)
-    {
-        return false;
-    }
-    for (index, mapping) in mappings.iter().enumerate() {
-        let key = mapping.key;
-        if key.virtual_key == 0
-            || key.virtual_key > 0xff
-            || key.scan_code.is_some_and(|scan| scan > 0xff)
-            || key.modifiers.0 & !(SHIFT | CONTROL | ALT | SUPER) != 0
-            || mappings[..index]
-                .iter()
-                .any(|prior| key_patterns_overlap(&prior.key, &key))
-        {
-            return false;
-        }
-        if let KeyOutput::InsertCode { text }
-        | KeyOutput::CommitText { text }
-        | KeyOutput::CommitTextAfterComposition { text } = &mapping.output
-        {
-            if !valid_mapped_text(text) {
-                return false;
-            }
-        }
-        if let KeyOutput::AlternateTextAfterComposition { first, second } = &mapping.output {
-            if !valid_mapped_text(first) || !valid_mapped_text(second) {
-                return false;
-            }
-        }
-        if matches!(mapping.output, KeyOutput::MoveCursor { delta: 0 })
-            || matches!(
-                mapping.output,
-                KeyOutput::Navigate {
-                    nav: CandidateNav::Move { delta: 0 } | CandidateNav::Page { delta: 0 }
-                }
-            )
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn valid_mapped_text(text: &str) -> bool {
-    !text.is_empty() && text.chars().count() <= 256 && !text.chars().any(char::is_control)
-}
-
-fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
-    left.virtual_key == right.virtual_key
-        && left.modifiers == right.modifiers
-        && left
-            .scan_code
-            .zip(right.scan_code)
-            .is_none_or(|(a, b)| a == b)
-        && left
-            .extended
-            .zip(right.extended)
-            .is_none_or(|(a, b)| a == b)
-        && left.unicode.zip(right.unicode).is_none_or(|(a, b)| a == b)
-        && left
-            .when_composing
-            .zip(right.when_composing)
-            .is_none_or(|(a, b)| a == b)
-        && left
-            .input_mode
-            .zip(right.input_mode)
-            .is_none_or(|(a, b)| a == b)
-}
-
-pub fn validate_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-".contains(&byte))
-}
-
 /// Atomically writes pretty JSON, for any file in the data directory.
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DataError> {
     let parent = path.parent().ok_or(DataError::InvalidPath)?;
@@ -743,7 +577,11 @@ fn atomic_copy_if_absent(source: &Path, target: &Path) -> Result<bool, DataError
     }
 }
 
-fn write_json_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> Result<(), DataError> {
+pub(super) fn write_json_to_temporary(
+    path: &Path,
+    temporary: &Path,
+    bytes: &[u8],
+) -> Result<(), DataError> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -763,6 +601,3 @@ fn write_json_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> Resul
     }
     result
 }
-
-#[cfg(test)]
-mod tests;

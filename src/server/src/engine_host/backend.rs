@@ -16,10 +16,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, load_dictionary_pack, ConfigKeyMapping, DataRoot, Engine, ErrorCode,
-    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
-    RuntimeConfig as StoredConfig, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
-    RUNTIME_CONFIG_VERSION,
+    built_in_entries, load_dictionary_pack, ConfigKeyMapping, Engine, EngineConfig, ErrorCode,
+    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel, UserDictionaryClearScope,
+    UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
@@ -27,6 +26,7 @@ use yivacy_ipc::engine::{
 };
 
 use super::host::{ConnectionId, EngineHost};
+use super::host_data::{DataRoot, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION};
 
 /// Everything a backend needs before it can answer a request.
 #[derive(Clone, Debug)]
@@ -88,6 +88,8 @@ pub enum BackendError {
     Dictionary(u32),
     /// An Octagram model could not be verified and loaded.
     Octagram(u32),
+    /// Algorithm settings could not be accepted by the engine.
+    EngineConfiguration(u32),
 }
 
 impl fmt::Display for BackendError {
@@ -97,6 +99,7 @@ impl fmt::Display for BackendError {
             Self::DataLayout => write!(f, "the data directory layout could not be created"),
             Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
             Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
+            Self::EngineConfiguration(code) => write!(f, "engine configuration failed ({code})"),
         }
     }
 }
@@ -127,7 +130,8 @@ impl Backend {
         let octagram_model = load_octagram_model(&options, &root)?;
         // The state keeps its own handle on the sink, so teardown can drain it.
         let learning = open_learning(&root);
-        let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref());
+        let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref())
+            .map_err(|failure| BackendError::EngineConfiguration(failure.code().as_u32()))?;
         let pack_id = loaded_pack_id(&options);
         let host = EngineHost::new(engine, pack_id, &options.engine_commit)
             .with_key_mappings(options.key_mappings.clone());
@@ -297,6 +301,15 @@ impl Backend {
             Err(BackendError::Octagram(code)) => return failure(code),
             Err(_) => return failure(error_code::INTERNAL),
         };
+        let learning = if self.learning.is_none() && options.learning_enabled {
+            open_learning(&self.root)
+        } else {
+            self.learning.clone()
+        };
+        let engine = match build_engine(&options, dictionary, octagram_model, learning.as_ref()) {
+            Ok(engine) => engine,
+            Err(engine_error) => return failure(engine_error.code().as_u32()),
+        };
         let stored = StoredConfig {
             protocol_version: RUNTIME_CONFIG_VERSION,
             generation,
@@ -308,15 +321,14 @@ impl Backend {
             user_context_weight_percent: options.user_context_weight_percent,
             boundary_penalty_units: options.boundary_penalty_units,
             log_level: config.log_level,
-            key_mappings: options.key_mappings.clone(),
+            key_mappings: config.key_mappings.clone(),
         };
         if self.root.write_runtime_config(&stored).is_err() {
             return failure(error_code::INTERNAL);
         }
         if self.learning.is_none() && options.learning_enabled {
-            self.learning = open_learning(&self.root);
+            self.learning = learning;
         }
-        let engine = build_engine(&options, dictionary, octagram_model, self.learning.as_ref());
         self.host = EngineHost::new(engine, loaded_pack_id(&options), &options.engine_commit)
             .with_key_mappings(options.key_mappings.clone());
         self.options = options;
@@ -385,13 +397,13 @@ fn build_engine(
     dictionary: MemoryDictionary,
     octagram_model: Option<OctagramModel>,
     learning: Option<&Arc<LearningSinkAdapter>>,
-) -> Engine {
-    let mut engine = Engine::with_dictionary(dictionary)
-        .with_max_correction_edits(options.max_correction_edits)
-        .with_decode_preferences(
-            options.user_context_weight_percent,
-            options.boundary_penalty_units,
-        );
+) -> Result<Engine, YivacyError> {
+    let config = EngineConfig {
+        max_correction_edits: options.max_correction_edits,
+        user_context_weight_percent: options.user_context_weight_percent,
+        boundary_penalty_units: options.boundary_penalty_units,
+    };
+    let mut engine = Engine::from_config(dictionary, config)?;
     if let Some(model) = octagram_model {
         engine = engine.with_octagram_model(Arc::new(model));
     }
@@ -400,10 +412,10 @@ fn build_engine(
             engine = engine.with_learning_sink(Arc::clone(sink));
         }
     }
-    engine
+    Ok(engine)
 }
 
-fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMapping {
+pub(crate) fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMapping {
     use yivacy_engine::{
         ConfigCandidateNav as StoredNav, ConfigInputMode as StoredMode,
         ConfigKeyMappingTrigger as StoredTrigger, ConfigKeyModifiers as StoredModifiers,

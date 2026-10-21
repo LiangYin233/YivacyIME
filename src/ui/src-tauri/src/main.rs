@@ -4,6 +4,9 @@ mod candidate_geometry;
 mod candidate_pipe;
 #[path = "../../../shared/debug_log.rs"]
 mod debug_log;
+#[allow(dead_code)]
+#[path = "../../../server/src/engine_host/host_data.rs"]
+mod engine_host_data;
 #[path = "../../../shared/host_data.rs"]
 mod host_data;
 #[path = "../../../shared/host_file.rs"]
@@ -129,7 +132,7 @@ fn ui_debug(message: &str) {
         );
     }
 }
-use yivacy_data::{
+use engine_host_data::{
     default_runtime_config, DataError, DataRoot, RuntimeConfig as StoredRuntimeConfig,
     MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION,
 };

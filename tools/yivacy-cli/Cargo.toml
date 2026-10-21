@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json.workspace = true
+serde.workspace = true
 sha2.workspace = true
 yivacy-compile.workspace = true
 yivacy-dict.workspace = true

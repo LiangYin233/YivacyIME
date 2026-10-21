@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 #[path = "engine_host/mod.rs"]
-mod engine_host;
+pub(crate) mod engine_host;
 
 use engine_host::ConnectionId;
 pub use engine_host::{Backend, BackendError, BackendOptions};

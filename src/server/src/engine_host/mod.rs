@@ -1,7 +1,10 @@
 mod backend;
 mod host;
+#[allow(dead_code)]
+pub(crate) mod host_data;
 mod view;
 
+pub(crate) use backend::wire_key_mapping;
 pub use backend::{Backend, BackendError, BackendOptions};
 pub use host::ConnectionId;
 

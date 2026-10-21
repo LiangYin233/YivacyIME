@@ -1,5 +1,6 @@
+use crate::engine_host_data::{default_runtime_config, DataRoot};
 use std::path::Path;
-use yivacy_engine::{default_runtime_config, validate_octagram_file, DataRoot};
+use yivacy_engine::validate_octagram_file;
 use yivacy_types::ErrorCode;
 
 pub(super) fn run_model_extended(args: &[String]) -> i32 {

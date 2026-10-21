@@ -6,7 +6,6 @@ members = [
     "src/engine/src/yivacy-types",
     "src/engine/src/yivacy-rules",
     "src/engine/src/yivacy-user",
-    "src/engine/src/yivacy-data",
     "src/engine/src/yivacy-pinyin",
     "src/engine/src/yivacy-input",
     "src/engine/src/yivacy-dict",
@@ -42,7 +41,6 @@ yivacy-pack = { path = "src/engine/src/yivacy-pack", version = "0.1.0" }
 yivacy-compile = { path = "src/engine/src/yivacy-compile", version = "0.1.0" }
 yivacy-runtime = { path = "src/engine/src/yivacy-runtime", version = "0.1.0" }
 yivacy-user = { path = "src/engine/src/yivacy-user", version = "0.1.0" }
-yivacy-data = { path = "src/engine/src/yivacy-data", version = "0.1.0" }
 yivacy-ffi = { path = "src/engine/src/yivacy-ffi", version = "0.1.0" }
 yivacy-engine = { path = "src/engine", version = "0.1.0" }
 yivacy-server = { path = "src/server", version = "0.1.0" }

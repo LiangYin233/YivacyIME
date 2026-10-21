@@ -17,7 +17,6 @@ tauri-plugin-dialog = "=2.7.3"
 yivacy-ipc = { path = "../../shared/ipc" }
 sha2 = "0.10.9"
 tokio = { version = "1.53.2", features = ["io-util", "macros", "net", "sync", "time"] }
-yivacy-data = { path = "../../engine/src/yivacy-data" }
 yivacy-pack = { path = "../../engine/src/yivacy-pack" }
 yivacy-winpipe = { path = "../../shared/winpipe" }
 

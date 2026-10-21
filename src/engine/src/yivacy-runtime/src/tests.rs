@@ -1,6 +1,6 @@
 use super::{
     append_correction_candidates, candidate_order, has_annotation, merge_candidates, Engine,
-    ENGINE_RULES,
+    EngineConfig, ENGINE_RULES,
 };
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,6 +10,39 @@ use yivacy_types::{
     Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
     LearningSink, LearningToken, SnapshotStatus,
 };
+
+#[test]
+fn engine_config_accepts_limits_and_rejects_values_above_them() {
+    let defaults = EngineConfig::default();
+    assert!(Engine::from_config(MemoryDictionary::new([]), defaults).is_ok());
+
+    let mut invalid = defaults;
+    invalid.max_correction_edits = ENGINE_RULES.pinyin.max_correction_edits.saturating_add(1);
+    assert_eq!(
+        invalid.validate().unwrap_err().code(),
+        ErrorCode::InvalidInput
+    );
+
+    let mut invalid = defaults;
+    invalid.user_context_weight_percent = ENGINE_RULES
+        .decoder
+        .max_user_context_weight_percent
+        .saturating_add(1);
+    assert_eq!(
+        invalid.validate().unwrap_err().code(),
+        ErrorCode::InvalidInput
+    );
+
+    let mut invalid = defaults;
+    invalid.boundary_penalty_units = ENGINE_RULES
+        .decoder
+        .max_segment_boundary_penalty_units
+        .saturating_add(1);
+    assert_eq!(
+        invalid.validate().unwrap_err().code(),
+        ErrorCode::InvalidInput
+    );
+}
 
 #[derive(Default)]
 struct RecordingSink(Mutex<Vec<LearningEvent>>);

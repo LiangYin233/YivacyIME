@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
-    default_runtime_config, Action, CandidateSource, ConfigInputMode, ConfigKeyMapping,
-    ConfigKeyMappingTrigger, ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine,
-    EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
+    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession,
+    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
     KeyRoutingContext, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
     LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke, UserDictionaryLayer,
 };
@@ -146,7 +146,7 @@ fn core_session_applies_actions_in_arrival_order() {
 
 #[test]
 fn configured_shift_mapping_toggles_mode_on_release() {
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = routed_session(mappings);
     let context = routing_context();
     let down = session
@@ -579,7 +579,7 @@ fn seventh_candidate_selects_the_current_page() {
 
 #[test]
 fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = routed_session(mappings);
     let context = routing_context();
     session
@@ -599,7 +599,7 @@ fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
 
 #[test]
 fn shift_held_with_control_does_not_toggle_mode_on_release() {
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = routed_session(mappings);
     let context = routing_context();
     session
@@ -653,6 +653,57 @@ fn key_mapping(
     }
 }
 
+fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
+    let mut shift = key_mapping(
+        0x10,
+        ConfigKeyMappingTrigger::Tap,
+        ConfigKeyOutput::ToggleInputMode,
+    );
+    shift.key.modifiers = ConfigKeyModifiers(1);
+    shift.key.input_mode = None;
+
+    let mut shifted_enter =
+        key_mapping(0x0d, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit);
+    shifted_enter.key.modifiers = ConfigKeyModifiers(1);
+
+    let mut separator = key_mapping(
+        0xde,
+        ConfigKeyMappingTrigger::Down,
+        ConfigKeyOutput::InsertCode { text: "'".into() },
+    );
+    separator.key.unicode = Some('\'');
+    separator.key.when_composing = Some(true);
+
+    let mut single_quote = key_mapping(
+        0xde,
+        ConfigKeyMappingTrigger::Down,
+        ConfigKeyOutput::AlternateTextAfterComposition {
+            first: "‘".into(),
+            second: "’".into(),
+        },
+    );
+    single_quote.key.when_composing = Some(false);
+
+    vec![
+        shift,
+        key_mapping(0x20, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit),
+        key_mapping(0x0d, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit),
+        key_mapping(
+            0x25,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::MoveCursor { delta: -1 },
+        ),
+        key_mapping(
+            0x27,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::MoveCursor { delta: 1 },
+        ),
+        shifted_enter,
+        separator,
+        single_quote,
+    ]
+}
+
 fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
     let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
         "是",
@@ -664,7 +715,7 @@ fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
 
 #[test]
 fn mapped_separator_does_not_advance_single_quote_alternation() {
-    let mut session = routed_session(default_runtime_config().unwrap().key_mappings);
+    let mut session = routed_session(test_default_key_mappings());
     let context = routing_context();
     let down = key_event(KeyEventPhase::Down, 0xde, Some('\''), 0);
     let up = key_event(KeyEventPhase::Up, 0xde, Some('\''), 0);
@@ -688,7 +739,7 @@ fn mapped_separator_does_not_advance_single_quote_alternation() {
 
 #[test]
 fn mapped_apostrophe_can_be_inserted_at_the_cursor_and_deleted() {
-    let mut session = routed_session(default_runtime_config().unwrap().key_mappings);
+    let mut session = routed_session(test_default_key_mappings());
     session
         .handle(Action::InsertText("xian".to_owned()))
         .unwrap();
@@ -769,7 +820,7 @@ fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
 #[test]
 fn enter_commit_is_selected_by_key_mapping_configuration() {
     for modifiers in [0, 1] {
-        let mappings = default_runtime_config().unwrap().key_mappings;
+        let mappings = test_default_key_mappings();
         let mut session = routed_session(mappings);
         for character in ['s', 'h', 'i'] {
             session
@@ -796,7 +847,7 @@ fn key_routed_enter_default_records_unchanged_selection_signal() {
         DictionaryEntry::from_syllables("尼", ["ni"], 90),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = EngineSession::new(engine.new_session().unwrap(), mappings);
     for character in ['n', 'i'] {
         session
@@ -822,7 +873,7 @@ fn key_routed_enter_default_records_unchanged_selection_signal() {
 
 #[test]
 fn configured_enter_without_composition_passes_through() {
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = routed_session(mappings);
     let decision = session
         .route_key_event(
@@ -857,7 +908,7 @@ fn enter_without_a_configured_mapping_passes_through() {
 
 #[test]
 fn configured_space_commits_the_active_candidate() {
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = routed_session(mappings);
     for character in ['s', 'h', 'i'] {
         session
@@ -877,7 +928,7 @@ fn configured_space_commits_the_active_candidate() {
 
 #[test]
 fn configured_space_without_composition_passes_through() {
-    let mappings = default_runtime_config().unwrap().key_mappings;
+    let mappings = test_default_key_mappings();
     let mut session = routed_session(mappings);
     let decision = session
         .route_key_event(

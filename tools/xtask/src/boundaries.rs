@@ -2,7 +2,7 @@ use super::FRONTEND_MANIFEST;
 use std::path::Path;
 use std::process::Command;
 
-/// Windows engine server manifest: the engine and IPC facades only.
+/// Windows engine server manifest: the engine, IPC, and JSON serialization.
 const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
 /// Engine facade manifest: portable runtime and host-facing components.
 const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
@@ -14,7 +14,6 @@ const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-runtime",
     "yivacy-types",
-    "yivacy-data",
     "yivacy-ffi",
     "yivacy-dict",
     "yivacy-model",
@@ -31,12 +30,11 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 /// Bridge crates that must never enter the engine server.
 const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
-/// Crates the engine server links directly: its engine and IPC facades.
-const SERVER_ALLOWED: &[&str] = &["yivacy-engine", "yivacy-ipc"];
+/// Crates the engine server links directly for runtime, transport, and storage.
+const SERVER_ALLOWED: &[&str] = &["serde", "serde_json", "yivacy-engine", "yivacy-ipc"];
 
 /// Portable crates the engine facade exposes to its hosts.
 const CORE_ALLOWED: &[&str] = &[
-    "yivacy-data",
     "yivacy-dict",
     "yivacy-model",
     "yivacy-pack",
@@ -109,8 +107,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // entries can be checked against the allowlist here.
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
-    const FRONTEND_ALLOWED: &[&str] =
-        &["yivacy-data", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"];
+    const FRONTEND_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-pack", "yivacy-winpipe"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {
@@ -120,7 +117,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             let name = name.trim();
             if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name) {
                 return Err(format!(
-                    "the candidate window may only depend on yivacy-ipc, yivacy-data, and yivacy-pack, found {name}"
+                    "the candidate window may only depend on yivacy-ipc and yivacy-pack, found {name}"
                 ));
             }
         }

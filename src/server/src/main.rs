@@ -23,7 +23,8 @@ mod server;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use yivacy_engine::DataRoot;
+#[cfg(windows)]
+use server::engine_host::host_data::DataRoot;
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[cfg(windows)]
 use yivacy_ipc::transport::ProcessMutex;
@@ -221,7 +222,11 @@ fn run(options: Options) -> ExitCode {
                 backend_options.max_correction_edits = config.max_correction_edits;
                 backend_options.user_context_weight_percent = config.user_context_weight_percent;
                 backend_options.boundary_penalty_units = config.boundary_penalty_units;
-                backend_options.key_mappings = config.key_mappings;
+                backend_options.key_mappings = config
+                    .key_mappings
+                    .iter()
+                    .map(server::engine_host::wire_key_mapping)
+                    .collect();
             }
             Err(error) => {
                 eprintln!(

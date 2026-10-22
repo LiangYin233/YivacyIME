@@ -75,17 +75,6 @@ impl MemoryDictionary {
         self.backing.as_bytes()
     }
 
-    pub fn image_size_bytes(&self) -> usize {
-        self.backing.as_bytes().len()
-    }
-
-    pub fn image_section_sizes(&self) -> impl Iterator<Item = (&'static str, usize)> + '_ {
-        SECTION_NAMES
-            .iter()
-            .copied()
-            .zip(self.layout.sections.iter().map(|section| section.length))
-    }
-
     pub fn owner_id(&self) -> u64 {
         self.owner_id
     }
@@ -100,10 +89,6 @@ impl MemoryDictionary {
 
     pub fn reading_count(&self) -> usize {
         self.layout.reading_count
-    }
-
-    pub fn literal_count(&self) -> usize {
-        self.layout.key_count - self.layout.reading_count
     }
 
     pub fn total_weight(&self) -> u64 {
@@ -190,15 +175,6 @@ impl MemoryDictionary {
         DictionaryEntryIter::new_by_code(self, start, end, limit)
     }
 
-    pub fn lookup_reading<'a>(
-        &'a self,
-        code: &str,
-        syllables: &[String],
-        limit: usize,
-    ) -> DictionaryEntryIter<'a> {
-        self.lookup_edge(code, Some(syllables), limit)
-    }
-
     pub fn lookup_edge<'a>(
         &'a self,
         code: &str,
@@ -228,22 +204,23 @@ impl MemoryDictionary {
         }
     }
 
-    pub fn entries(&self) -> AllDictionaryEntryIter<'_> {
-        AllDictionaryEntryIter::new(self)
+    pub fn entries(&self) -> DictionaryEntryIter<'_> {
+        DictionaryEntryIter::new_all(self)
     }
 
     pub fn codes(&self) -> CodeIter<'_> {
         CodeIter {
             dictionary: self,
+            prefix: None,
             next_position: 0,
             previous: None,
         }
     }
 
-    pub fn codes_with_prefix<'a>(&'a self, prefix: &str) -> CodePrefixIter<'a> {
-        CodePrefixIter {
+    pub fn codes_with_prefix<'a>(&'a self, prefix: &str) -> CodeIter<'a> {
+        CodeIter {
             dictionary: self,
-            prefix: prefix.to_owned(),
+            prefix: Some(prefix.to_owned()),
             next_position: self.lower_bound_code(prefix),
             previous: None,
         }
@@ -274,33 +251,6 @@ impl MemoryDictionary {
         codes.sort();
         codes.dedup();
         codes.into_iter()
-    }
-
-    pub fn to_jsonl(&self) -> String {
-        let mut output = String::new();
-        for entry in self.entries() {
-            let text = serde_json::to_string(entry.text()).expect("a Rust string is valid JSON");
-            let code = serde_json::to_string(entry.code()).expect("a Rust string is valid JSON");
-            if entry.reading_is_authoritative() {
-                let syllables: Vec<String> = entry.syllables().map(str::to_owned).collect();
-                let syllables =
-                    serde_json::to_string(&syllables).expect("syllables are valid JSON");
-                output.push_str(&format!(
-                    "{{\"text\":{text},\"code\":{code},\"syllables\":{syllables},\"weight\":{}}}\n",
-                    entry.weight()
-                ));
-            } else {
-                output.push_str(&format!(
-                    "{{\"text\":{text},\"code\":{code},\"syllables\":null,\"weight\":{}}}\n",
-                    entry.weight()
-                ));
-            }
-        }
-        output
-    }
-
-    pub fn from_jsonl(contents: &str) -> Result<Self, YivacyError> {
-        Self::try_new(crate::decode_jsonl_entries(contents)?)
     }
 }
 

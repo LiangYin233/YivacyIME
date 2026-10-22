@@ -143,7 +143,7 @@ macro_rules! tests {
             ["shu"],
             100,
         )]);
-        std::fs::write(&source, dictionary.to_jsonl()).unwrap();
+        std::fs::write(&source, yivacy_rime_import::dictionary_to_jsonl(&dictionary)).unwrap();
         assert_eq!(check_jsonl(&source), 0);
         assert_eq!(import_jsonl(&source, &output), 0);
         let dictionary = yivacy_pack::load_file(&output).unwrap();
@@ -167,8 +167,7 @@ macro_rules! tests {
         let pack = std::fs::read(&output).expect("YVP pack should be written");
         assert_eq!(&pack[..4], b"YVP\0");
         assert_eq!(u16::from_le_bytes(pack[4..6].try_into().unwrap()), 1);
-        let entries_offset = u64::from_le_bytes(pack[66..74].try_into().unwrap()) as usize;
-        assert_eq!(entries_offset, 104);
+        assert_eq!(&pack[64..68], b"YDI1");
 
         let manifest_path = output.with_extension("manifest.json");
         let manifest_bytes =

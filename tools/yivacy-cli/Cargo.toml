@@ -13,7 +13,6 @@ path = "src/main.rs"
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
-yivacy-compile.workspace = true
 yivacy-dict.workspace = true
 yivacy-engine.workspace = true
 yivacy-ipc.workspace = true

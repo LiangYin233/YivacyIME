@@ -15,6 +15,9 @@ pub use yivacy_rules::decoder::SPELLING_ABBREVIATION_PENALTY_Q16;
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = ENGINE_RULES.pinyin.max_syllable_length;
 
+/// Maximum adjacent-key corrections accepted by the engine.
+pub const MAX_CORRECTION_EDITS: u8 = ENGINE_RULES.pinyin.max_correction_edits;
+
 /// Returns whether a complete dictionary spelling is erased from pinyin lookup.
 #[doc(hidden)]
 pub fn is_erased_spelling(spelling: &str) -> bool {
@@ -650,6 +653,34 @@ pub fn split_pinyin_paths(code: &str) -> Vec<Vec<String>> {
 /// crossing explicit apostrophe boundaries.
 pub fn canonicalize_code(code: &str) -> String {
     rewrite_pinyin_aliases(code, false).0
+}
+
+/// Removes whitespace and apostrophe boundaries and lowercases ASCII letters.
+pub fn strip_code_separators(code: &str) -> String {
+    code.chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '\'')
+        .map(normalize_code_char)
+        .collect()
+}
+
+/// Flattens a source spelling into the dictionary's canonical code.
+pub fn flatten_code(code: &str) -> String {
+    canonicalize_code(&strip_code_separators(code))
+}
+
+/// Infers one deterministic reading for an unseparated source code.
+///
+/// The path whose syllable count matches the text length is preferred.
+pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
+    if is_pinyin_syllable(code) {
+        return Some(vec![code.to_owned()]);
+    }
+    let paths = split_pinyin_paths(code);
+    paths
+        .iter()
+        .find(|path| path.len() == text.chars().count())
+        .cloned()
+        .or_else(|| paths.into_iter().next())
 }
 
 /// Returns the alternate u/v spelling for a code that uses a supported alias.

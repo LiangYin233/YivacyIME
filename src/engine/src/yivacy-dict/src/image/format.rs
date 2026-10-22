@@ -5,47 +5,29 @@ use super::*;
 pub(crate) const MAGIC: &[u8; 4] = b"YDI1";
 pub(crate) const VERSION: u16 = 1;
 pub(crate) const HEADER_SIZE: usize = 64;
-pub(crate) const SECTION_ENTRY_SIZE: usize = 20;
+pub(crate) const SECTION_ENTRY_SIZE: usize = 16;
 pub(crate) const NODE_SIZE: usize = 16;
 pub(crate) const U24_MAX: usize = 0x00ff_ffff;
 pub(crate) const EMPTY_ID: u32 = 0x00ff_ffff;
-pub(crate) const SECTION_COUNT: usize = 15;
+pub(crate) const SECTION_COUNT: usize = 14;
+pub(crate) const PAYLOAD_CRC_OFFSET: usize = 32;
 
 pub(crate) mod section {
     pub const KEY_ROW_OFFSETS: usize = 0;
-    pub const KEY_MAX_WEIGHTS: usize = 1;
-    pub const KEY_SYLLABLE_OFFSETS: usize = 2;
-    pub const KEY_SYLLABLE_IDS: usize = 3;
-    pub const SYLLABLE_OFFSETS: usize = 4;
-    pub const SYLLABLE_POOL: usize = 5;
-    pub const KEY_CODE_OFFSETS: usize = 6;
-    pub const CODE_POOL: usize = 7;
-    pub const KEY_IDS_BY_CODE: usize = 8;
-    pub const ROW_TEXT_OFFSETS: usize = 9;
-    pub const TEXT_POOL: usize = 10;
-    pub const ROW_WEIGHTS: usize = 11;
-    pub const SPELLING_NODES: usize = 12;
-    pub const SPELLING_LABELS: usize = 13;
-    pub const SPELLING_LOGICAL_IDS: usize = 14;
+    pub const KEY_SYLLABLE_OFFSETS: usize = 1;
+    pub const KEY_SYLLABLE_IDS: usize = 2;
+    pub const SYLLABLE_OFFSETS: usize = 3;
+    pub const SYLLABLE_POOL: usize = 4;
+    pub const KEY_CODE_OFFSETS: usize = 5;
+    pub const CODE_POOL: usize = 6;
+    pub const KEY_IDS_BY_CODE: usize = 7;
+    pub const ROW_TEXT_OFFSETS: usize = 8;
+    pub const TEXT_POOL: usize = 9;
+    pub const ROW_WEIGHTS: usize = 10;
+    pub const SPELLING_NODES: usize = 11;
+    pub const SPELLING_LABELS: usize = 12;
+    pub const SPELLING_LOGICAL_IDS: usize = 13;
 }
-
-pub(crate) const SECTION_NAMES: [&str; SECTION_COUNT] = [
-    "key_row_offsets",
-    "key_max_weights",
-    "key_syllable_offsets",
-    "key_syllable_ids",
-    "syllable_offsets",
-    "syllable_pool",
-    "key_code_offsets",
-    "code_pool",
-    "key_ids_by_code",
-    "row_text_offsets",
-    "text_pool",
-    "row_weights",
-    "spelling_nodes",
-    "spelling_labels",
-    "spelling_logical_ids",
-];
 
 pub(crate) fn corrupt() -> YivacyError {
     YivacyError::new(ErrorCode::CorruptPack)

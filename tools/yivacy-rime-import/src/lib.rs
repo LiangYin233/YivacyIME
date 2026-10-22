@@ -1,12 +1,16 @@
 //! Build-time importer for the supported Rime dictionary YAML subset.
 
+mod jsonl;
+
+pub use jsonl::{decode_jsonl_entries, dictionary_from_jsonl, dictionary_to_jsonl};
+
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{
-    canonicalize_code, contains_code_char, is_pinyin_syllable, normalize_code_char,
-    split_pinyin_paths, MAX_CODE_LENGTH,
+    contains_code_char, flatten_code, infer_reading, is_pinyin_syllable, normalize_code_char,
+    MAX_CODE_LENGTH,
 };
 use yivacy_types::{ErrorCode, YivacyError};
 
@@ -228,7 +232,7 @@ fn parse_rime_file(
         let raw_syllables: Vec<String> = normalized_raw_code
             .split(|ch: char| ch.is_whitespace() || ch == '\'')
             .filter(|syllable| !syllable.is_empty())
-            .map(canonicalize_code)
+            .map(flatten_code)
             .collect();
         let code = raw_syllables.concat();
         if text.is_empty() || text.chars().count() > 256 {
@@ -276,15 +280,8 @@ fn parse_rime_file(
                     .iter()
                     .all(|syllable| is_pinyin_syllable(syllable)))
             .then_some(raw_syllables)
-        } else if is_pinyin_syllable(&code) {
-            Some(vec![code.clone()])
         } else {
-            let paths = split_pinyin_paths(&code);
-            paths
-                .iter()
-                .find(|path| path.len() == text.chars().count())
-                .cloned()
-                .or_else(|| paths.into_iter().next())
+            infer_reading(text, &code)
         };
         let entry = if literal_codes {
             DictionaryEntry::from_literal_code(text, code, weight)

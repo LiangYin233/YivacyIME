@@ -4391,7 +4391,6 @@ name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "serde_json",
  "yivacy-pinyin",
  "yivacy-types",
 ]
@@ -4408,7 +4407,6 @@ dependencies = [
 name = "yivacy-pack"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
  "memmap2",
  "yivacy-dict",
  "yivacy-types",

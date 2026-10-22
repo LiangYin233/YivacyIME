@@ -1,6 +1,5 @@
 use super::{
-    decode_jsonl_entries, new_entry_owner_id, DictionaryBacking, DictionaryEntry, EntryIdentity,
-    MemoryDictionary,
+    new_entry_owner_id, DictionaryBacking, DictionaryEntry, EntryIdentity, MemoryDictionary,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -356,7 +355,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
         && matched.syllables == ["xian"]));
     assert_eq!(
         dictionary
-            .lookup_reading("xian", &["xi".to_owned(), "an".to_owned()], 8)
+            .lookup_edge("xian", Some(&["xi".to_owned(), "an".to_owned()]), 8)
             .map(|entry| entry.text())
             .collect::<Vec<_>>(),
         vec!["西安"]
@@ -405,50 +404,6 @@ fn pinyin_graph_match_uses_the_maximum_weight_for_each_reading() {
 }
 
 #[test]
-fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
-    let entry = DictionaryEntry::from_syllables("输入法\n", ["shu", "ru", "fa"], 7);
-    let dictionary = MemoryDictionary::new([entry.clone()]);
-    let jsonl = dictionary.to_jsonl();
-    assert_eq!(
-        decode_jsonl_entries(&jsonl).expect("entry decoder should be valid"),
-        vec![entry]
-    );
-    let restored = MemoryDictionary::from_jsonl(&jsonl).expect("fixture should be valid");
-    assert_eq!(restored, dictionary);
-    assert_eq!(
-        MemoryDictionary::from_jsonl("{\"code\":\"x\"}")
-            .err()
-            .map(|e| e.code()),
-        Some(ErrorCode::Parse)
-    );
-    let inferred = decode_jsonl_entries("{\"text\":\"输入法\",\"code\":\"shurufa\",\"weight\":7}")
-        .expect("legacy Rime row should infer syllable boundaries");
-    assert_eq!(
-        inferred,
-        vec![DictionaryEntry::from_syllables(
-            "输入法",
-            ["shu", "ru", "fa"],
-            7
-        )]
-    );
-}
-
-#[test]
-fn authoritative_readings_round_trip_without_collapsing_flat_code_collisions() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("先", ["xian"], 10),
-        DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
-    ]);
-    assert_eq!(dictionary.candidate_count(), 2);
-    let jsonl = dictionary.to_jsonl();
-    assert!(jsonl.contains("\"syllables\":[\"xian\"]"));
-    assert!(jsonl.contains("\"syllables\":[\"xi\",\"an\"]"));
-    let restored = MemoryDictionary::from_jsonl(&jsonl).expect("authoritative readings decode");
-    assert_eq!(restored, dictionary);
-    assert_eq!(restored.lookup("xian", 8).len(), 2);
-}
-
-#[test]
 fn authoritative_syllable_boundaries_are_not_rewritten_as_uv_aliases() {
     let dictionary =
         MemoryDictionary::new([DictionaryEntry::from_syllables("卢尔", ["lu", "er"], 10)]);
@@ -461,19 +416,6 @@ fn authoritative_syllable_boundaries_are_not_rewritten_as_uv_aliases() {
         .any(|matched| matched.code == "luer"
             && matched.syllables == ["lu", "er"]
             && matched.end == graph.input_len()));
-
-    let jsonl = dictionary.to_jsonl();
-    assert_eq!(
-        super::decode_jsonl_entries(&jsonl).expect("flat code matches syllables"),
-        dictionary
-            .lookup("luer", 1)
-            .map(|entry| entry.to_owned())
-            .collect::<Vec<_>>()
-    );
-    assert!(super::decode_jsonl_entries(
-        r#"{"text":"先","code":"xi'an","weight":1,"syllables":["xian"]}"#
-    )
-    .is_err());
 }
 
 #[test]
@@ -483,7 +425,6 @@ fn empty_fixture_uses_the_same_image_schema_and_has_stable_bytes() {
 
     assert_eq!(first.to_image_bytes(), second.to_image_bytes());
     assert_eq!(first.candidate_count(), 0);
-    assert_eq!(first.image_section_sizes().count(), 15);
     assert!(first.entries().is_empty());
     assert!(first.lookup("ni", 8).is_empty());
     assert!(first.codes_matching_spelling("n", 64, 8).is_empty());
@@ -563,7 +504,7 @@ fn write_u24(bytes: &mut [u8], offset: usize, value: u32) {
 
 fn section_range(bytes: &[u8], section_index: usize) -> (usize, usize) {
     const DIRECTORY_START: usize = 64;
-    const DIRECTORY_ENTRY_SIZE: usize = 20;
+    const DIRECTORY_ENTRY_SIZE: usize = 16;
     let entry = DIRECTORY_START + section_index * DIRECTORY_ENTRY_SIZE;
     (
         read_u32(bytes, entry + 4) as usize,
@@ -571,13 +512,10 @@ fn section_range(bytes: &[u8], section_index: usize) -> (usize, usize) {
     )
 }
 
-fn refresh_section_crc(bytes: &mut [u8], section_index: usize) {
-    const DIRECTORY_START: usize = 64;
-    const DIRECTORY_ENTRY_SIZE: usize = 20;
-    let entry = DIRECTORY_START + section_index * DIRECTORY_ENTRY_SIZE;
-    let (start, length) = section_range(bytes, section_index);
-    let checksum = crc32fast::hash(&bytes[start..start + length]);
-    write_u32(bytes, entry + 16, checksum);
+fn refresh_payload_crc(bytes: &mut [u8]) {
+    const PAYLOAD_START: usize = 288;
+    let checksum = crc32fast::hash(&bytes[PAYLOAD_START..]);
+    write_u32(bytes, 32, checksum);
 }
 
 fn assert_corrupt_image(bytes: Vec<u8>) {
@@ -598,18 +536,15 @@ fn corruption_fixture() -> MemoryDictionary {
 }
 
 #[test]
-fn image_checksums_and_referenced_ranges_reject_corruption() {
+fn image_payload_crc_and_referenced_ranges_reject_corruption() {
     use super::image::section;
 
     let image = corruption_fixture().to_image_bytes().to_vec();
-    for section_index in 0..15 {
+    for section_index in 0..14 {
         let (start, length) = section_range(&image, section_index);
+        assert!(length > 0, "every fixture section carries data");
         let mut corrupted = image.clone();
-        if length == 0 {
-            corrupted[64 + section_index * 20 + 16] ^= 1;
-        } else {
-            corrupted[start] ^= 0x80;
-        }
+        corrupted[start] ^= 0x80;
         assert_corrupt_image(corrupted);
     }
 
@@ -623,32 +558,32 @@ fn image_checksums_and_referenced_ranges_reject_corruption() {
         let mut corrupted = image.clone();
         let (start, _) = section_range(&image, section_index);
         write_u32(&mut corrupted, start, u32::MAX);
-        refresh_section_crc(&mut corrupted, section_index);
+        refresh_payload_crc(&mut corrupted);
         assert_corrupt_image(corrupted);
     }
 
     let mut invalid_key_order = image.clone();
     let (key_ids, _) = section_range(&image, section::KEY_IDS_BY_CODE);
     write_u32(&mut invalid_key_order, key_ids, u32::MAX);
-    refresh_section_crc(&mut invalid_key_order, section::KEY_IDS_BY_CODE);
+    refresh_payload_crc(&mut invalid_key_order);
     assert_corrupt_image(invalid_key_order);
 
     let mut invalid_syllable_id = image.clone();
     let (syllable_ids, _) = section_range(&image, section::KEY_SYLLABLE_IDS);
     write_u16(&mut invalid_syllable_id, syllable_ids, u16::MAX);
-    refresh_section_crc(&mut invalid_syllable_id, section::KEY_SYLLABLE_IDS);
+    refresh_payload_crc(&mut invalid_syllable_id);
     assert_corrupt_image(invalid_syllable_id);
 
     let mut invalid_child_range = image.clone();
     let (nodes, _) = section_range(&image, section::SPELLING_NODES);
     write_u24(&mut invalid_child_range, nodes, 0x00ff_ffff);
-    refresh_section_crc(&mut invalid_child_range, section::SPELLING_NODES);
+    refresh_payload_crc(&mut invalid_child_range);
     assert_corrupt_image(invalid_child_range);
 
     let mut invalid_spelling_label = image.clone();
     let (labels, _) = section_range(&image, section::SPELLING_LABELS);
     write_u16(&mut invalid_spelling_label, labels, u16::MAX);
-    refresh_section_crc(&mut invalid_spelling_label, section::SPELLING_LABELS);
+    refresh_payload_crc(&mut invalid_spelling_label);
     assert_corrupt_image(invalid_spelling_label);
 }
 
@@ -665,7 +600,7 @@ fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
     let mut reading_code_mismatch = image.clone();
     let (code_pool, _) = section_range(&reading_code_mismatch, section::CODE_POOL);
     reading_code_mismatch[code_pool] = b'x';
-    refresh_section_crc(&mut reading_code_mismatch, section::CODE_POOL);
+    refresh_payload_crc(&mut reading_code_mismatch);
     assert_eq!(
         MemoryDictionary::from_bytes(reading_code_mismatch)
             .err()
@@ -677,7 +612,7 @@ fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
     let mut duplicate_terminal = image.clone();
     let (nodes, _) = section_range(&duplicate_terminal, section::SPELLING_NODES);
     write_u24(&mut duplicate_terminal, nodes + 9, 0);
-    refresh_section_crc(&mut duplicate_terminal, section::SPELLING_NODES);
+    refresh_payload_crc(&mut duplicate_terminal);
     assert_eq!(
         MemoryDictionary::from_bytes(duplicate_terminal)
             .err()
@@ -700,13 +635,13 @@ fn image_rejects_valid_crc_trie_weight_and_code_order_mismatches() {
     let mut invalid_weight = image.clone();
     let (nodes, _) = section_range(&invalid_weight, section::SPELLING_NODES);
     write_i32(&mut invalid_weight, nodes + 12, 19);
-    refresh_section_crc(&mut invalid_weight, section::SPELLING_NODES);
+    refresh_payload_crc(&mut invalid_weight);
     assert_corrupt_image(invalid_weight);
 
     let mut duplicate_key = image;
     let (key_ids, _) = section_range(&duplicate_key, section::KEY_IDS_BY_CODE);
     write_u32(&mut duplicate_key, key_ids + 4, 0);
-    refresh_section_crc(&mut duplicate_key, section::KEY_IDS_BY_CODE);
+    refresh_payload_crc(&mut duplicate_key);
     assert_corrupt_image(duplicate_key);
 }
 
@@ -722,7 +657,7 @@ fn image_rejects_duplicate_canonical_rows_even_with_valid_section_crc() {
     let (text_pool, text_length) = section_range(&corrupted, section::TEXT_POOL);
     assert_eq!(text_length, 2);
     corrupted[text_pool + 1] = b'a';
-    refresh_section_crc(&mut corrupted, section::TEXT_POOL);
+    refresh_payload_crc(&mut corrupted);
 
     assert_corrupt_image(corrupted);
 }

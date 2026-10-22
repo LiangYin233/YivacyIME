@@ -5,7 +5,6 @@ use super::*;
 impl ImageLayout {
     pub(crate) fn validate_section_shapes(&self) -> Result<(), YivacyError> {
         self.expect_shape(section::KEY_ROW_OFFSETS, self.key_count + 1, 4)?;
-        self.expect_shape(section::KEY_MAX_WEIGHTS, self.key_count, 4)?;
         self.expect_shape(section::KEY_SYLLABLE_OFFSETS, self.reading_count + 1, 4)?;
         self.expect_shape(section::SYLLABLE_OFFSETS, self.syllable_count + 1, 4)?;
         self.expect_shape(section::KEY_CODE_OFFSETS, self.key_count + 1, 4)?;
@@ -20,7 +19,6 @@ impl ImageLayout {
                 != sections[section::KEY_SYLLABLE_IDS].length
             || sections[section::SYLLABLE_POOL].count != sections[section::SYLLABLE_POOL].length
             || sections[section::CODE_POOL].count != sections[section::CODE_POOL].length
-            || sections[section::CODE_POOL].length != self.code_pool_len
             || sections[section::TEXT_POOL].count != sections[section::TEXT_POOL].length
             || sections[section::SPELLING_LABELS].length % 2 != 0
             || sections[section::SPELLING_LABELS].count * 2
@@ -116,10 +114,6 @@ impl ImageLayout {
             let start = self.u32_at(bytes, section::KEY_ROW_OFFSETS, key) as usize;
             let end = self.u32_at(bytes, section::KEY_ROW_OFFSETS, key + 1) as usize;
             if start == end {
-                return Err(corrupt());
-            }
-            let max_weight = self.i32_at(bytes, section::KEY_MAX_WEIGHTS, key);
-            if max_weight != self.i32_at(bytes, section::ROW_WEIGHTS, start) {
                 return Err(corrupt());
             }
             let mut previous_text: Option<&[u8]> = None;
@@ -310,7 +304,7 @@ impl ImageLayout {
     fn validate_trie_weights(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let mut maximum = 0i32;
         for key in 0..self.reading_count {
-            maximum = maximum.max(self.i32_at(bytes, section::KEY_MAX_WEIGHTS, key));
+            maximum = maximum.max(self.key_max_weight(bytes, key));
         }
         if self.node_max_weight(bytes, 0) != maximum {
             return Err(corrupt());
@@ -318,9 +312,7 @@ impl ImageLayout {
         for node in 0..self.spelling_node_count {
             let weight = self.node_max_weight(bytes, node);
             let terminal = self.node_terminal(bytes, node);
-            if terminal != EMPTY_ID
-                && weight < self.i32_at(bytes, section::KEY_MAX_WEIGHTS, terminal as usize)
-            {
+            if terminal != EMPTY_ID && weight < self.key_max_weight(bytes, terminal as usize) {
                 return Err(corrupt());
             }
             let child_start = self.node_child_start(bytes, node);

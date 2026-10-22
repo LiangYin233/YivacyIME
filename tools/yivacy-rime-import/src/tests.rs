@@ -1,4 +1,7 @@
-use super::{import_rime_path, DiagnosticSeverity};
+use super::{
+    decode_jsonl_entries, dictionary_from_jsonl, dictionary_to_jsonl, import_rime_path,
+    DiagnosticSeverity,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
@@ -78,7 +81,7 @@ fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
     assert_eq!(
         report
             .dictionary
-            .lookup_reading("xian", &["xi".to_owned(), "an".to_owned()], 8)
+            .lookup_edge("xian", Some(&["xi".to_owned(), "an".to_owned()]), 8)
             .map(|entry| (
                 entry.text(),
                 entry.weight(),
@@ -90,7 +93,7 @@ fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
     assert_eq!(
         report
             .dictionary
-            .lookup_reading("xian", &["xian".to_owned()], 8)
+            .lookup_edge("xian", Some(&["xian".to_owned()]), 8)
             .map(|entry| entry.text())
             .collect::<Vec<_>>(),
         vec!["西安", "先"]
@@ -115,7 +118,7 @@ fn literal_source_marker_keeps_valid_syllable_looking_codes_out_of_pinyin_lookup
         .codes_matching_pinyin_graph(&yivacy_pinyin::PinyinGraph::new("wa", 0), 0, 64, 16)
         .is_empty());
 
-    let round_trip = MemoryDictionary::from_jsonl(&report.dictionary.to_jsonl())
+    let round_trip = dictionary_from_jsonl(&dictionary_to_jsonl(&report.dictionary))
         .expect("literal sentinel should round-trip");
     assert_eq!(lookup_first(&round_trip, "wa", 1).syllables().count(), 0);
     let _ = std::fs::remove_file(path);
@@ -146,4 +149,56 @@ fn rime_import_honors_custom_column_order_and_lowercases_codes() {
             .any(|item| item.message == diagnostic));
     }
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
+    let entry = yivacy_dict::DictionaryEntry::from_syllables("输入法\n", ["shu", "ru", "fa"], 7);
+    let dictionary = MemoryDictionary::new([entry.clone()]);
+    let jsonl = dictionary_to_jsonl(&dictionary);
+    assert_eq!(
+        decode_jsonl_entries(&jsonl).expect("entry decoder should be valid"),
+        vec![entry]
+    );
+    let restored = dictionary_from_jsonl(&jsonl).expect("fixture should be valid");
+    assert_eq!(restored, dictionary);
+    assert_eq!(
+        dictionary_from_jsonl("{\"code\":\"x\"}")
+            .err()
+            .map(|error| error.code()),
+        Some(yivacy_types::ErrorCode::Parse)
+    );
+    let inferred = decode_jsonl_entries("{\"text\":\"输入法\",\"code\":\"shurufa\",\"weight\":7}")
+        .expect("legacy row should infer syllable boundaries");
+    assert_eq!(
+        inferred,
+        vec![yivacy_dict::DictionaryEntry::from_syllables(
+            "输入法",
+            ["shu", "ru", "fa"],
+            7
+        )]
+    );
+}
+
+#[test]
+fn authoritative_readings_round_trip_without_collapsing_flat_code_collisions() {
+    let dictionary = MemoryDictionary::new([
+        yivacy_dict::DictionaryEntry::from_syllables("先", ["xian"], 10),
+        yivacy_dict::DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
+    ]);
+    assert_eq!(dictionary.candidate_count(), 2);
+    let jsonl = dictionary_to_jsonl(&dictionary);
+    assert!(jsonl.contains("\"syllables\":[\"xian\"]"));
+    assert!(jsonl.contains("\"syllables\":[\"xi\",\"an\"]"));
+    let restored = dictionary_from_jsonl(&jsonl).expect("authoritative readings decode");
+    assert_eq!(restored, dictionary);
+    assert_eq!(restored.lookup("xian", 8).len(), 2);
+}
+
+#[test]
+fn jsonl_rows_reject_mismatched_authoritative_boundaries() {
+    assert!(decode_jsonl_entries(
+        r#"{"text":"先","code":"xi'an","weight":1,"syllables":["xian"]}"#
+    )
+    .is_err());
 }

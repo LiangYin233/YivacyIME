@@ -29,7 +29,6 @@ pub(crate) fn compile_image(
         .collect::<Result<_, _>>()?;
 
     let mut key_row_offsets = vec![0u32];
-    let mut key_max_weights = Vec::with_capacity(key_count);
     let mut key_syllable_offsets = vec![0u32];
     let mut key_syllable_ids = Vec::new();
     let mut key_code_offsets = vec![0u32];
@@ -47,7 +46,7 @@ pub(crate) fn compile_image(
     let keys = readings.iter().chain(literals.iter()).enumerate();
     for (key_id, key) in keys {
         let key_id = checked_u24(key_id)?;
-        key_max_weights.push(key.rows.first().map_or(0, |(_, weight)| *weight));
+        let key_max_weight = key.rows.first().map_or(0, |(_, weight)| *weight);
         codes_with_ids.push((key.code.clone(), key_id));
 
         if key_id < reading_count as u32 {
@@ -63,11 +62,7 @@ pub(crate) fn compile_image(
                 u32::try_from(key_syllable_ids.len())
                     .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
             );
-            spelling_builder.insert(
-                &ids,
-                key_id,
-                *key_max_weights.last().expect("key weight exists"),
-            )?;
+            spelling_builder.insert(&ids, key_id, key_max_weight)?;
         }
 
         let code_end = code_pool
@@ -122,7 +117,6 @@ pub(crate) fn compile_image(
     let spelling_trie = spelling_builder.finish()?;
     let sections = vec![
         fixed_u32_section(&key_row_offsets),
-        fixed_i32_section(&key_max_weights),
         fixed_u32_section(&key_syllable_offsets),
         fixed_u16_section(&key_syllable_ids),
         fixed_u32_section(&syllable_offsets),
@@ -137,7 +131,8 @@ pub(crate) fn compile_image(
         fixed_u16_section(&spelling_trie.labels),
         u24_section(&spelling_trie.logical_ids)?,
     ];
-    let mut output = vec![0u8; align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE)];
+    let payload_start = align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE);
+    let mut output = vec![0u8; payload_start];
     let mut section_records = Vec::with_capacity(SECTION_COUNT);
     for (index, (data, count)) in sections.into_iter().enumerate() {
         pad_to_eight(&mut output);
@@ -148,9 +143,8 @@ pub(crate) fn compile_image(
         if end > u32::MAX as usize {
             return Err(YivacyError::new(ErrorCode::CorruptPack));
         }
-        let checksum = hash(&data);
         output.extend_from_slice(&data);
-        section_records.push((offset, data.len(), count, checksum));
+        section_records.push((offset, data.len(), count));
         if index + 1 != SECTION_COUNT {
             pad_to_eight(&mut output);
         }
@@ -159,6 +153,7 @@ pub(crate) fn compile_image(
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
     let image_length = output.len();
+    let payload_crc = hash(&output[payload_start..]);
     write_header(
         &mut output,
         row_count,
@@ -167,6 +162,7 @@ pub(crate) fn compile_image(
         syllables.len(),
         spelling_trie.nodes.len(),
         image_length,
+        payload_crc,
         total_weight,
         if total_weight == 0 {
             0
@@ -539,12 +535,12 @@ fn write_header(
     syllable_count: usize,
     spelling_node_count: usize,
     image_length: usize,
+    payload_crc: u32,
     total_weight: u64,
     minimum_positive_weight: i32,
     zero_weight_count: usize,
-    records: &[(usize, usize, usize, u32)],
+    records: &[(usize, usize, usize)],
 ) -> Result<(), YivacyError> {
-    let code_pool_len = records[section::CODE_POOL].1;
     output[0..4].copy_from_slice(MAGIC);
     output[4..6].copy_from_slice(&VERSION.to_le_bytes());
     output[6..8].copy_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
@@ -555,7 +551,7 @@ fn write_header(
     write_header_u32(output, 20, reading_count)?;
     write_header_u32(output, 24, syllable_count)?;
     write_header_u32(output, 28, spelling_node_count)?;
-    write_header_u32(output, 32, code_pool_len)?;
+    write_u32(output, PAYLOAD_CRC_OFFSET, payload_crc);
     write_header_u32(output, 36, 0)?;
     output[40..48].copy_from_slice(&total_weight.to_le_bytes());
     output[48..52].copy_from_slice(&minimum_positive_weight.to_le_bytes());
@@ -563,14 +559,13 @@ fn write_header(
     write_header_u32(output, 56, image_length)?;
     output[60..64].fill(0);
     let directory_offset = HEADER_SIZE;
-    for (index, &(offset, length, count, checksum)) in records.iter().enumerate() {
+    for (index, &(offset, length, count)) in records.iter().enumerate() {
         let at = directory_offset + index * SECTION_ENTRY_SIZE;
         output[at..at + 2].copy_from_slice(&((index + 1) as u16).to_le_bytes());
         output[at + 2..at + 4].copy_from_slice(&0u16.to_le_bytes());
         write_u32(output, at + 4, canonical_header_number(offset)?);
         write_u32(output, at + 8, canonical_header_number(length)?);
         write_u32(output, at + 12, canonical_header_number(count)?);
-        write_u32(output, at + 16, checksum);
     }
     Ok(())
 }

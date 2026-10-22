@@ -1,7 +1,4 @@
-use super::{
-    decode, decode_with_manifest, encode, encode_with_manifest, load_file, HEADER_SIZE,
-    SECTION_KIND_DICTIONARY_IMAGE,
-};
+use super::{decode, decode_with_manifest, encode, encode_with_manifest, load_file, HEADER_SIZE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
@@ -24,7 +21,7 @@ fn temporary_path(label: &str) -> PathBuf {
 }
 
 #[test]
-fn encoded_pack_has_a_v1_header_and_compiled_image_section() {
+fn encoded_pack_has_a_v1_header_and_compiled_image() {
     let dictionary = test_dictionary();
     let bytes = encode(&dictionary);
     assert_eq!(&bytes[..4], b"YVP\0");
@@ -33,15 +30,9 @@ fn encoded_pack_has_a_v1_header_and_compiled_image_section() {
         u16::from_le_bytes(bytes[6..8].try_into().unwrap()) as usize,
         HEADER_SIZE
     );
-    assert_eq!(u16::from_le_bytes(bytes[52..54].try_into().unwrap()), 1);
-    assert_eq!(
-        u16::from_le_bytes(bytes[HEADER_SIZE..HEADER_SIZE + 2].try_into().unwrap()),
-        SECTION_KIND_DICTIONARY_IMAGE
-    );
-    let image_offset =
-        u64::from_le_bytes(bytes[HEADER_SIZE + 2..HEADER_SIZE + 10].try_into().unwrap()) as usize;
-    assert_eq!(image_offset, 104);
-    assert!(!bytes[image_offset..].starts_with(b"{\"text\""));
+    let image_length = u64::from_le_bytes(bytes[12..20].try_into().unwrap()) as usize;
+    assert_eq!(image_length, dictionary.to_image_bytes().len());
+    assert_eq!(&bytes[HEADER_SIZE..HEADER_SIZE + 4], b"YDI1");
 
     let decoded = decode(&bytes).expect("pack should decode");
     assert_eq!(decoded.candidate_count(), dictionary.candidate_count());
@@ -49,9 +40,9 @@ fn encoded_pack_has_a_v1_header_and_compiled_image_section() {
 }
 
 #[test]
-fn item_count_must_match_the_validated_dictionary_image() {
+fn image_length_must_match_the_pack_size() {
     let mut bytes = encode(&test_dictionary());
-    bytes[HEADER_SIZE + 18..HEADER_SIZE + 26].copy_from_slice(&3u64.to_le_bytes());
+    bytes[12..20].copy_from_slice(&3u64.to_le_bytes());
     assert_eq!(
         decode(&bytes).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
@@ -62,16 +53,16 @@ fn item_count_must_match_the_validated_dictionary_image() {
 fn encoded_pack_round_trips_and_rejects_corruption() {
     let bytes = encode(&test_dictionary());
     let mut corrupt_payload = bytes.clone();
-    corrupt_payload[104] ^= 0x40;
+    corrupt_payload[HEADER_SIZE] ^= 0x40;
     assert_eq!(
         decode(&corrupt_payload).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
     );
 
-    let mut checksum_mismatch = bytes.clone();
-    checksum_mismatch[HEADER_SIZE + 26] ^= 0x40;
+    let mut corrupt_header = bytes.clone();
+    corrupt_header[52] = 1;
     assert_eq!(
-        decode(&checksum_mismatch).err().map(|error| error.code()),
+        decode(&corrupt_header).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
     );
     assert_eq!(

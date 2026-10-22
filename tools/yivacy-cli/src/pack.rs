@@ -81,7 +81,7 @@ pub(super) fn inspect_pack(path: &Path) -> i32 {
 }
 
 pub(super) fn build_fixture(path: &Path) -> i32 {
-    let bytes = match yivacy_compile::compile(&built_in_entries()) {
+    let bytes = match yivacy_pack::compile(&built_in_entries()) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("pack compilation failed ({})", error.code().as_u32());

@@ -21,7 +21,6 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-input",
     "yivacy-pinyin",
     "yivacy-user",
-    "yivacy-compile",
     "yivacy-engine",
     "yivacy-server",
     "yivacy-harness",

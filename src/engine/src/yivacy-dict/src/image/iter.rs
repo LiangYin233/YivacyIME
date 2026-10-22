@@ -22,6 +22,9 @@ pub(crate) struct TrieNodeView {
 enum KeyCursor {
     Empty,
     Single(Option<u32>),
+    All {
+        next_key: usize,
+    },
     ByCode {
         next: usize,
         end: usize,
@@ -63,6 +66,17 @@ impl<'a> DictionaryEntryIter<'a> {
             next_row: start,
             row_end: start + remaining,
             remaining,
+        }
+    }
+
+    pub(crate) fn new_all(dictionary: &'a MemoryDictionary) -> Self {
+        Self {
+            dictionary,
+            cursor: KeyCursor::All { next_key: 0 },
+            key_id: 0,
+            next_row: 0,
+            row_end: 0,
+            remaining: dictionary.candidate_count(),
         }
     }
 
@@ -145,6 +159,14 @@ impl<'a> DictionaryEntryIter<'a> {
             let key_id = match &mut self.cursor {
                 KeyCursor::Empty => return false,
                 KeyCursor::Single(key_id) => key_id.take(),
+                KeyCursor::All { next_key } => {
+                    if *next_key >= self.dictionary.key_count() {
+                        return false;
+                    }
+                    let key_id = *next_key as u32;
+                    *next_key += 1;
+                    Some(key_id)
+                }
                 KeyCursor::ByCode {
                     next,
                     end,
@@ -209,75 +231,10 @@ impl<'a> Iterator for DictionaryEntryIter<'a> {
 
 impl ExactSizeIterator for DictionaryEntryIter<'_> {}
 
-/// Iterates every row in key order.
-pub struct AllDictionaryEntryIter<'a> {
-    dictionary: &'a MemoryDictionary,
-    next_key: u32,
-    key_id: u32,
-    next_row: usize,
-    row_end: usize,
-    remaining: usize,
-}
-
-impl<'a> AllDictionaryEntryIter<'a> {
-    pub(crate) fn new(dictionary: &'a MemoryDictionary) -> Self {
-        Self {
-            dictionary,
-            next_key: 0,
-            key_id: 0,
-            next_row: 0,
-            row_end: 0,
-            remaining: dictionary.candidate_count(),
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.remaining
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.remaining == 0
-    }
-}
-
-impl<'a> Iterator for AllDictionaryEntryIter<'a> {
-    type Item = DictionaryEntryView<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining == 0 {
-            return None;
-        }
-        while self.next_row >= self.row_end {
-            if self.next_key as usize >= self.dictionary.key_count() {
-                return None;
-            }
-            let start = self.dictionary.key_row_start(self.next_key);
-            let end = self.dictionary.key_row_end(self.next_key);
-            self.key_id = self.next_key;
-            self.next_key += 1;
-            self.next_row = start;
-            self.row_end = end;
-        }
-        let row_id = u32::try_from(self.next_row).expect("validated row count fits u32");
-        self.next_row += 1;
-        self.remaining -= 1;
-        Some(DictionaryEntryView::from_image(
-            self.dictionary,
-            self.key_id,
-            row_id,
-        ))
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
-    }
-}
-
-impl ExactSizeIterator for AllDictionaryEntryIter<'_> {}
-
-/// Unique codes in code order.
+/// Unique codes in code order, optionally constrained to a prefix.
 pub struct CodeIter<'a> {
     pub(crate) dictionary: &'a MemoryDictionary,
+    pub(crate) prefix: Option<String>,
     pub(crate) next_position: usize,
     pub(crate) previous: Option<String>,
 }
@@ -293,37 +250,11 @@ impl Iterator for CodeIter<'_> {
                 .key_id_by_code(self.dictionary.bytes(), self.next_position);
             self.next_position += 1;
             let code = self.dictionary.key_code(key_id);
-            if self.previous.as_deref() == Some(code) {
-                continue;
-            }
-            let owned = code.to_owned();
-            self.previous = Some(owned.clone());
-            return Some(owned);
-        }
-        None
-    }
-}
-
-/// Unique codes beginning with a prefix.
-pub struct CodePrefixIter<'a> {
-    pub(crate) dictionary: &'a MemoryDictionary,
-    pub(crate) prefix: String,
-    pub(crate) next_position: usize,
-    pub(crate) previous: Option<String>,
-}
-
-impl Iterator for CodePrefixIter<'_> {
-    type Item = String;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        while self.next_position < self.dictionary.key_count() {
-            let key_id = self
-                .dictionary
-                .layout
-                .key_id_by_code(self.dictionary.bytes(), self.next_position);
-            self.next_position += 1;
-            let code = self.dictionary.key_code(key_id);
-            if !code.starts_with(&self.prefix) {
+            if self
+                .prefix
+                .as_deref()
+                .is_some_and(|prefix| !code.starts_with(prefix))
+            {
                 return None;
             }
             if self.previous.as_deref() == Some(code) {

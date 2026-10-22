@@ -16,7 +16,6 @@ pub(crate) struct ImageLayout {
     pub reading_count: usize,
     pub syllable_count: usize,
     pub spelling_node_count: usize,
-    pub code_pool_len: usize,
     pub total_weight: u64,
     pub minimum_positive_weight: i32,
     pub zero_weight_count: usize,
@@ -41,7 +40,7 @@ impl ImageLayout {
         let reading_count = read_u32(bytes, 20)? as usize;
         let syllable_count = read_u32(bytes, 24)? as usize;
         let spelling_node_count = read_u32(bytes, 28)? as usize;
-        let code_pool_len = read_u32(bytes, 32)? as usize;
+        let payload_crc = read_u32(bytes, PAYLOAD_CRC_OFFSET)?;
         if read_u32(bytes, 36)? != 0 {
             return Err(corrupt());
         }
@@ -56,12 +55,14 @@ impl ImageLayout {
             || reading_count > U24_MAX
             || spelling_node_count == 0
             || spelling_node_count > U24_MAX
-            || code_pool_len > U24_MAX
         {
             return Err(corrupt());
         }
         let directory_end = HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE;
         let payload_start = align_to_eight(directory_end);
+        if crc32fast::hash(bytes.get(payload_start..).ok_or_else(corrupt)?) != payload_crc {
+            return Err(corrupt());
+        }
         let mut sections = [Section::default(); SECTION_COUNT];
         let mut expected_offset = payload_start;
         for index in 0..SECTION_COUNT {
@@ -72,15 +73,11 @@ impl ImageLayout {
             let offset = read_u32(bytes, at + 4)? as usize;
             let length = read_u32(bytes, at + 8)? as usize;
             let count = read_u32(bytes, at + 12)? as usize;
-            let checksum = read_u32(bytes, at + 16)?;
             if offset != expected_offset || offset % 8 != 0 {
                 return Err(corrupt());
             }
             let end = offset.checked_add(length).ok_or_else(corrupt)?;
-            let data = bytes.get(offset..end).ok_or_else(corrupt)?;
-            if hash(data) != checksum {
-                return Err(corrupt());
-            }
+            bytes.get(offset..end).ok_or_else(corrupt)?;
             sections[index] = Section {
                 offset,
                 length,
@@ -107,7 +104,6 @@ impl ImageLayout {
             reading_count,
             syllable_count,
             spelling_node_count,
-            code_pool_len,
             total_weight,
             minimum_positive_weight,
             zero_weight_count,
@@ -145,7 +141,8 @@ impl ImageLayout {
     }
 
     pub(crate) fn key_max_weight(&self, bytes: &[u8], key_id: usize) -> i32 {
-        self.i32_at(bytes, section::KEY_MAX_WEIGHTS, key_id)
+        let row = self.key_row_start(bytes, key_id);
+        self.i32_at(bytes, section::ROW_WEIGHTS, row)
     }
 
     pub(crate) fn key_syllable_start(&self, bytes: &[u8], key_id: usize) -> usize {

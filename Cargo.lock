@@ -605,7 +605,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows",
- "yivacy-compile",
  "yivacy-dict",
  "yivacy-engine",
  "yivacy-ipc",
@@ -617,20 +616,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "yivacy-compile"
-version = "0.1.0"
-dependencies = [
- "yivacy-dict",
- "yivacy-pack",
- "yivacy-types",
-]
-
-[[package]]
 name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "serde_json",
  "yivacy-pinyin",
  "yivacy-types",
 ]
@@ -708,7 +697,6 @@ dependencies = [
 name = "yivacy-pack"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
  "memmap2",
  "yivacy-dict",
  "yivacy-types",

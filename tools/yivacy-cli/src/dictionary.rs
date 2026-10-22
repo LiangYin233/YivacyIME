@@ -2,7 +2,7 @@ use crate::host_file;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use yivacy_dict::MemoryDictionary;
-use yivacy_rime_import::{import_rime_path, RimeImportReport};
+use yivacy_rime_import::{dictionary_from_jsonl, import_rime_path, RimeImportReport};
 use yivacy_types::ErrorCode;
 
 pub(super) fn run_dict_extended(args: &[String]) -> i32 {
@@ -91,7 +91,7 @@ fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
         }
     };
     let manifest_hash = Sha256::digest(&manifest).into();
-    let pack = match yivacy_compile::compile_with_manifest(manifest_hash, &report.dictionary) {
+    let pack = match yivacy_pack::compile_with_manifest(manifest_hash, &report.dictionary) {
         Ok(pack) => pack,
         Err(error) => {
             eprintln!(
@@ -122,7 +122,7 @@ fn load_jsonl(path: &Path) -> Result<MemoryDictionary, i32> {
         eprintln!("dictionary input could not be read");
         4
     })?;
-    MemoryDictionary::from_jsonl(&contents).map_err(|error| {
+    dictionary_from_jsonl(&contents).map_err(|error| {
         eprintln!("dictionary input is malformed ({})", error.code().as_u32());
         3
     })
@@ -143,7 +143,7 @@ pub(super) fn import_jsonl(input: &Path, output: &Path) -> i32 {
         Ok(dictionary) => dictionary,
         Err(code) => return code,
     };
-    let bytes = match yivacy_compile::compile(&dictionary) {
+    let bytes = match yivacy_pack::compile(&dictionary) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!(

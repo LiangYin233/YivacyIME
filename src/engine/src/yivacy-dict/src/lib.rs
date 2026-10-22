@@ -2,10 +2,7 @@
 
 mod image;
 
-use yivacy_pinyin::{
-    canonicalize_code, is_erased_spelling, is_pinyin_syllable, split_pinyin_paths,
-};
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_pinyin::flatten_code;
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -62,123 +59,10 @@ impl DictionaryEntry {
     }
 }
 
-fn flatten_code(code: &str) -> String {
-    canonicalize_code(&flatten_code_without_aliases(code))
-}
-
-fn flatten_code_without_aliases(code: &str) -> String {
-    code.chars()
-        .filter(|ch| !ch.is_whitespace() && *ch != '\'')
-        .map(|ch| {
-            if ch.is_ascii_alphabetic() {
-                ch.to_ascii_lowercase()
-            } else {
-                ch
-            }
-        })
-        .collect()
-}
-
-fn code_matches_authoritative_reading(code: &str, syllables: &[String]) -> bool {
-    if code.chars().any(|ch| ch.is_whitespace() || ch == '\'') {
-        let source_syllables: Vec<_> = code
-            .split(|ch: char| ch.is_whitespace() || ch == '\'')
-            .map(str::trim)
-            .collect();
-        !source_syllables.iter().any(|syllable| syllable.is_empty())
-            && source_syllables.len() == syllables.len()
-            && source_syllables
-                .iter()
-                .zip(syllables)
-                .all(|(source, expected)| flatten_code(source) == *expected)
-    } else {
-        flatten_code_without_aliases(code) == syllables.concat()
-    }
-}
-
-/// Decodes the JSONL dictionary row format without constructing lookup indexes.
-///
-/// Rows may omit `syllables` when importing legacy Rime JSONL; in that case
-/// syllable boundaries use the same deterministic inference as the Rime importer.
-pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, YivacyError> {
-    let mut entries = Vec::new();
-    for line in contents.lines().filter(|line| !line.trim().is_empty()) {
-        let value: serde_json::Value =
-            serde_json::from_str(line).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        let text = value
-            .get("text")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-        let code = value
-            .get("code")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-        let weight = value
-            .get("weight")
-            .and_then(serde_json::Value::as_i64)
-            .filter(|weight| (0..=i64::from(i32::MAX)).contains(weight))
-            .ok_or_else(|| YivacyError::new(ErrorCode::Parse))? as i32;
-        let entry = match value.get("syllables") {
-            Some(serde_json::Value::Null) => {
-                let entry = DictionaryEntry::from_literal_code(text, code, weight);
-                if flatten_code(code) != entry.code {
-                    return Err(YivacyError::new(ErrorCode::Parse));
-                }
-                entry
-            }
-            Some(syllables) => {
-                let syllables = syllables
-                    .as_array()
-                    .and_then(|values| {
-                        values
-                            .iter()
-                            .map(serde_json::Value::as_str)
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
-                if syllables.is_empty()
-                    || syllables
-                        .iter()
-                        .any(|syllable| !is_pinyin_syllable(&flatten_code(syllable)))
-                {
-                    return Err(YivacyError::new(ErrorCode::Parse));
-                }
-                let entry = DictionaryEntry::from_syllables(text, syllables, weight);
-                if !code_matches_authoritative_reading(code, &entry.syllables) {
-                    return Err(YivacyError::new(ErrorCode::Parse));
-                }
-                entry
-            }
-            None => infer_legacy_entry(text, code, weight),
-        };
-        entries.push(entry);
-    }
-    Ok(entries)
-}
-
-fn infer_legacy_entry(text: &str, code: &str, weight: i32) -> DictionaryEntry {
-    let code = flatten_code(code);
-    let syllables = if is_pinyin_syllable(&code) {
-        Some(vec![code.clone()])
-    } else {
-        let paths = split_pinyin_paths(&code);
-        paths
-            .iter()
-            .find(|path| path.len() == text.chars().count())
-            .cloned()
-            .or_else(|| paths.into_iter().next())
-    };
-
-    match syllables {
-        Some(syllables) => DictionaryEntry::from_syllables(text, syllables, weight),
-        None => DictionaryEntry::from_literal_code(text, code, weight),
-    }
-}
-
 pub use image::{
-    new_entry_owner_id, AllDictionaryEntryIter, CodeIter, CodePrefixIter, DictionaryBacking,
-    DictionaryEntryIter, DictionaryEntryView, EntryIdentity, MemoryDictionary, PinyinCodeMatch,
-    PinyinGraphMatchCache, SpellingCodeMatch, SyllableIter,
+    new_entry_owner_id, CodeIter, DictionaryBacking, DictionaryEntryIter, DictionaryEntryView,
+    EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache, SpellingCodeMatch,
+    SyllableIter,
 };
 
 /// The product ships without default dictionary rows; users load verified YVP

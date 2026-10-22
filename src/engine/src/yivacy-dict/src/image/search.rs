@@ -251,7 +251,7 @@ impl MemoryDictionary {
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         if self.layout.reading_count == 0
             || graph.input_len() == 0
-            || max_edits > 2
+            || max_edits > MAX_CORRECTION_EDITS
             || max_states_per_start == 0
             || limit == 0
         {

@@ -39,16 +39,6 @@ cargo xtask package
 
 Do not claim that a build is complete when only a file under `target/` was rebuilt. The runtime is loaded from `artifacts/`.
 
-## Verification
-
-After refreshing artifacts:
-
-1. Check that the expected files exist in `artifacts/`.
-2. Check `artifacts/manifest.json` and confirm its hashes and `git_dirty` state reflect the current build.
-3. For icon changes, compare the packaged icon files with the source assets and verify that the rebuilt `yivacy-ui.exe` embeds the intended icon.
-4. Run the relevant tests and checks, at minimum the focused package tests for the changed component. `cargo xtask check-boundaries` must pass: the engine server links only `yivacy-ipc`, `yivacy-engine`, and `yivacy-host`, every crate below `yivacy-engine` stays internal to `src/engine`, and the engine library stays platform-neutral.
-5. Check `git status` before committing. Generated files under `artifacts/` are normally ignored, but the packaged output must still be refreshed locally.
-
 ## Runtime resources
 
 Keep the packaged UI and icon resources inside the staged runtime folder, with the icons in its `assets/` subdirectory, which is where the TSF bridge looks them up. The TSF registration icon and the Tauri application icon must come from the canonical assets under `assets/`.

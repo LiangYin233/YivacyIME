@@ -3,6 +3,17 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::MemoryDictionary;
 
+fn lookup_first<'a>(
+    dictionary: &'a MemoryDictionary,
+    code: &str,
+    limit: usize,
+) -> yivacy_dict::DictionaryEntryView<'a> {
+    dictionary
+        .lookup(code, limit)
+        .next()
+        .expect("fixture lookup should return a row")
+}
+
 fn temporary_path(label: &str, extension: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     std::env::temp_dir().join(format!(
@@ -19,7 +30,7 @@ fn rime_import_reports_duplicate_and_invalid_rows_without_text_leaks() {
     let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n词 ci 3\n词 ci 7\n坏 invalid! 2\n缺少列\n";
     std::fs::write(&path, contents).expect("fixture should write");
     let mut report = import_rime_path(&path).expect("rime fixture should parse");
-    assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 7);
+    assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 7);
     assert_eq!(report.manifest.entry_count, 1);
     assert_eq!(report.manifest.warning_count, 1);
     assert_eq!(report.manifest.error_count, 2);
@@ -45,9 +56,12 @@ fn rime_import_joins_spaced_pinyin_and_accepts_tabbed_rows() {
     let contents = "---\nname: fixture\ncolumns: [text, code, weight]\n...\n阿爸父\ta ba fu\t100\n输入法 shu ru fa\n";
     std::fs::write(&path, contents).expect("fixture should write");
     let report = import_rime_path(&path).expect("rime fixture should parse");
-    assert_eq!(report.dictionary.lookup("abafu", 9)[0].text, "阿爸父");
-    assert_eq!(report.dictionary.lookup("abafu", 9)[0].weight, 100);
-    assert_eq!(report.dictionary.lookup("shurufa", 9)[0].weight, 0);
+    assert_eq!(
+        lookup_first(&report.dictionary, "abafu", 9).text(),
+        "阿爸父"
+    );
+    assert_eq!(lookup_first(&report.dictionary, "abafu", 9).weight(), 100);
+    assert_eq!(lookup_first(&report.dictionary, "shurufa", 9).weight(), 0);
     assert!(report.diagnostics.is_empty());
     let _ = std::fs::remove_file(path);
 }
@@ -60,15 +74,15 @@ fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
     let report = import_rime_path(&path).expect("rime fixture should parse");
     assert_eq!(report.dictionary.candidate_count(), 4);
     assert_eq!(report.manifest.warning_count, 1);
-    assert_eq!(report.dictionary.lookup("xian", 8).len(), 3);
+    assert_eq!(report.dictionary.lookup("xian", 8).count(), 3);
     assert_eq!(
         report
             .dictionary
             .lookup_reading("xian", &["xi".to_owned(), "an".to_owned()], 8)
             .map(|entry| (
-                entry.text.as_str(),
-                entry.weight,
-                entry.reading_is_authoritative
+                entry.text(),
+                entry.weight(),
+                entry.reading_is_authoritative()
             ))
             .collect::<Vec<_>>(),
         vec![("西安", 7, true)]
@@ -77,13 +91,13 @@ fn rime_import_preserves_pronunciation_boundaries_and_custom_codes() {
         report
             .dictionary
             .lookup_reading("xian", &["xian".to_owned()], 8)
-            .map(|entry| entry.text.as_str())
+            .map(|entry| entry.text())
             .collect::<Vec<_>>(),
         vec!["西安", "先"]
     );
-    let custom = &report.dictionary.lookup("yshssjx", 1)[0];
-    assert!(!custom.reading_is_authoritative);
-    assert_eq!(custom.code, "yshssjx");
+    let custom = lookup_first(&report.dictionary, "yshssjx", 1);
+    assert!(!custom.reading_is_authoritative());
+    assert_eq!(custom.code(), "yshssjx");
     let _ = std::fs::remove_file(path);
 }
 
@@ -93,9 +107,9 @@ fn literal_source_marker_keeps_valid_syllable_looking_codes_out_of_pinyin_lookup
     let contents = "---\nname: poem\nyivacy_code_kind: literal\ncolumns: [text, code, weight]\n...\n蛙声两岸 wa 9\n";
     std::fs::write(&path, contents).expect("fixture should write");
     let report = import_rime_path(&path).expect("literal fixture should parse");
-    let entry = &report.dictionary.lookup("wa", 1)[0];
-    assert!(entry.syllables.is_empty());
-    assert!(!entry.reading_is_authoritative);
+    let entry = lookup_first(&report.dictionary, "wa", 1);
+    assert!(entry.syllables().next().is_none());
+    assert!(!entry.reading_is_authoritative());
     assert!(report
         .dictionary
         .codes_matching_pinyin_graph(&yivacy_pinyin::PinyinGraph::new("wa", 0), 0, 64, 16)
@@ -103,10 +117,7 @@ fn literal_source_marker_keeps_valid_syllable_looking_codes_out_of_pinyin_lookup
 
     let round_trip = MemoryDictionary::from_jsonl(&report.dictionary.to_jsonl())
         .expect("literal sentinel should round-trip");
-    assert_eq!(
-        round_trip.lookup("wa", 1)[0].syllables,
-        Vec::<String>::new()
-    );
+    assert_eq!(lookup_first(&round_trip, "wa", 1).syllables().count(), 0);
     let _ = std::fs::remove_file(path);
 }
 
@@ -116,8 +127,8 @@ fn rime_import_honors_custom_column_order_and_lowercases_codes() {
     let contents = "---\nname: fixture\ncolumns: [code, weight, text]\n...\nCI 4 词\n";
     std::fs::write(&path, contents).expect("fixture should write");
     let report = import_rime_path(&path).expect("rime fixture should parse");
-    assert_eq!(report.dictionary.lookup("ci", 9)[0].text, "词");
-    assert_eq!(report.dictionary.lookup("ci", 9)[0].weight, 4);
+    assert_eq!(lookup_first(&report.dictionary, "ci", 9).text(), "词");
+    assert_eq!(lookup_first(&report.dictionary, "ci", 9).weight(), 4);
     assert!(report.diagnostics.is_empty());
     for (columns, diagnostic) in [
         ("[text, code, 1, weight]", "columns_must_be_strings"),

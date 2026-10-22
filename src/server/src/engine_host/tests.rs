@@ -659,7 +659,20 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
         .expect("the curated pack should be written");
     let loaded =
         yivacy_engine::load_dictionary_pack(&path).expect("the engine facade loads the pack");
-    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded.candidate_count(), 2);
+    let engine = Engine::with_dictionary(loaded);
+    let mut session = engine.new_session().unwrap();
+    drop(engine);
+    session
+        .handle(Action::InsertText("shu".to_owned()))
+        .unwrap();
+    assert!(session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|row| row.text == "书"));
+    drop(session);
+    std::fs::remove_dir_all(root_path).unwrap();
 }
 
 #[test]
@@ -688,6 +701,38 @@ fn default_and_installed_packs_merge_duplicate_entries() {
     assert_eq!(backend.status().dictionary_size, 3);
     drop(backend);
     let _ = std::fs::remove_dir_all(root_path);
+}
+
+#[test]
+fn unsupported_version_inputs_fail_for_explicit_and_installed_dictionary_paths() {
+    let root_path = temp_root("unsupported-version-inputs");
+    let root = DataRoot::from_path(&root_path).unwrap();
+    root.ensure_layout().unwrap();
+    let path = root.dictionary_pack("import-1").unwrap();
+    let mut bytes = yivacy_pack::encode(&fixture_dictionary());
+    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+
+    let explicit = BackendOptions {
+        pack: Some(path.clone()),
+        learning_enabled: false,
+        ..BackendOptions::new(root_path.clone())
+    };
+    let installed = BackendOptions {
+        dictionary_ids: vec!["import-1".to_owned()],
+        default_dictionary_enabled: false,
+        learning_enabled: false,
+        ..BackendOptions::new(root_path.clone())
+    };
+    for options in [explicit, installed] {
+        assert!(matches!(
+            Backend::open(options),
+            Err(BackendError::Dictionary(code)) if code == ErrorCode::UnsupportedPack.as_u32()
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    std::fs::remove_dir_all(root_path).unwrap();
 }
 
 // ---------------------------------------------------------------------------

@@ -4390,6 +4390,7 @@ dependencies = [
 name = "yivacy-dict"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "serde_json",
  "yivacy-pinyin",
  "yivacy-types",

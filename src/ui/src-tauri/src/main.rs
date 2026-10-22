@@ -410,7 +410,7 @@ fn discover_imported_dictionaries(root: &DataRoot, enabled_ids: &[String]) -> Ve
         dictionaries.push(DictionaryItem {
             id: id.to_owned(),
             name: id.trim_start_matches("import-").to_owned(),
-            entries: u64::try_from(entries.len()).unwrap_or(u64::MAX),
+            entries: u64::try_from(entries.candidate_count()).unwrap_or(u64::MAX),
             hash: format!("sha256: {}…", &hash[..12]),
             license: "待确认".to_owned(),
             enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
@@ -1450,7 +1450,7 @@ fn import_dictionary_from_path(
 
     let entry_count = yivacy_pack::decode(&contents)
         .map_err(|_| UiError::new("invalid_dictionary_pack"))?
-        .len();
+        .candidate_count();
     let hash = Sha256::digest(&contents)
         .iter()
         .map(|byte| format!("{byte:02x}"))

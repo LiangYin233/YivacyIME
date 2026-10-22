@@ -1,18 +1,17 @@
-use super::{decode, decode_with_manifest, encode, encode_with_manifest, load_file, HEADER_SIZE};
+use super::{
+    decode, decode_with_manifest, encode, encode_with_manifest, load_file, HEADER_SIZE,
+    SECTION_KIND_DICTIONARY_IMAGE,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::ErrorCode;
 
-fn test_entries() -> Vec<DictionaryEntry> {
-    vec![
+fn test_dictionary() -> MemoryDictionary {
+    MemoryDictionary::new([
         DictionaryEntry::from_syllables("书", ["shu"], 100),
         DictionaryEntry::from_syllables("数", ["shu"], 90),
-    ]
-}
-
-fn test_dictionary() -> MemoryDictionary {
-    MemoryDictionary::new(test_entries())
+    ])
 }
 
 fn temporary_path(label: &str) -> PathBuf {
@@ -25,8 +24,9 @@ fn temporary_path(label: &str) -> PathBuf {
 }
 
 #[test]
-fn encoded_pack_has_a_64_byte_header_and_34_byte_section_entry() {
-    let bytes = encode(&test_dictionary());
+fn encoded_pack_has_a_v1_header_and_compiled_image_section() {
+    let dictionary = test_dictionary();
+    let bytes = encode(&dictionary);
     assert_eq!(&bytes[..4], b"YVP\0");
     assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 1);
     assert_eq!(
@@ -34,30 +34,24 @@ fn encoded_pack_has_a_64_byte_header_and_34_byte_section_entry() {
         HEADER_SIZE
     );
     assert_eq!(u16::from_le_bytes(bytes[52..54].try_into().unwrap()), 1);
-    let section_offset =
+    assert_eq!(
+        u16::from_le_bytes(bytes[HEADER_SIZE..HEADER_SIZE + 2].try_into().unwrap()),
+        SECTION_KIND_DICTIONARY_IMAGE
+    );
+    let image_offset =
         u64::from_le_bytes(bytes[HEADER_SIZE + 2..HEADER_SIZE + 10].try_into().unwrap()) as usize;
-    assert_eq!(section_offset, 104);
-    assert_eq!(&bytes[section_offset..][..4], b"{\"te");
-    assert_eq!(decode(&bytes).expect("pack should decode"), test_entries());
+    assert_eq!(image_offset, 104);
+    assert!(!bytes[image_offset..].starts_with(b"{\"text\""));
+
+    let decoded = decode(&bytes).expect("pack should decode");
+    assert_eq!(decoded.candidate_count(), dictionary.candidate_count());
+    assert_eq!(decoded.to_image_bytes(), dictionary.to_image_bytes());
 }
 
 #[test]
-fn duplicate_entry_rows_are_rejected() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("书", ["shu"], 100),
-        DictionaryEntry::from_syllables("数", ["shu"], 100),
-    ]);
-    let mut bytes = encode(&dictionary);
-    let payload_offset =
-        u64::from_le_bytes(bytes[HEADER_SIZE + 2..HEADER_SIZE + 10].try_into().unwrap()) as usize;
-    let mut payload = String::from_utf8(bytes[payload_offset..].to_vec()).unwrap();
-    let second_line = payload.find('\n').unwrap() + 1;
-    let second_text = second_line + payload[second_line..].find("数").unwrap();
-    payload.replace_range(second_text..second_text + "数".len(), "书");
-    bytes[payload_offset..].copy_from_slice(payload.as_bytes());
-    let checksum = crc32fast::hash(payload.as_bytes());
-    bytes[HEADER_SIZE + 26..HEADER_SIZE + 30].copy_from_slice(&checksum.to_le_bytes());
-
+fn item_count_must_match_the_validated_dictionary_image() {
+    let mut bytes = encode(&test_dictionary());
+    bytes[HEADER_SIZE + 18..HEADER_SIZE + 26].copy_from_slice(&3u64.to_le_bytes());
     assert_eq!(
         decode(&bytes).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
@@ -67,12 +61,13 @@ fn duplicate_entry_rows_are_rejected() {
 #[test]
 fn encoded_pack_round_trips_and_rejects_corruption() {
     let bytes = encode(&test_dictionary());
-    let mut corrupt = bytes.clone();
-    corrupt[HEADER_SIZE + 6] ^= 0x40;
+    let mut corrupt_payload = bytes.clone();
+    corrupt_payload[104] ^= 0x40;
     assert_eq!(
-        decode(&corrupt).err().map(|error| error.code()),
+        decode(&corrupt_payload).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
     );
+
     let mut checksum_mismatch = bytes.clone();
     checksum_mismatch[HEADER_SIZE + 26] ^= 0x40;
     assert_eq!(
@@ -93,22 +88,38 @@ fn entries_keep_two_readings_with_the_same_flat_code() {
         DictionaryEntry::from_syllables("先", ["xian"], 10),
         DictionaryEntry::from_syllables("西安", ["xi", "an"], 7),
     ]);
-    let bytes = encode(&dictionary);
-    let decoded = decode(&bytes).expect("versioned YVP entries should decode");
-    assert_eq!(decoded, dictionary.entries().cloned().collect::<Vec<_>>());
+    let decoded = decode(&encode(&dictionary)).expect("compiled image should decode");
+    assert_eq!(
+        decoded
+            .entries()
+            .map(|entry| entry.to_owned())
+            .collect::<Vec<_>>(),
+        dictionary
+            .entries()
+            .map(|entry| entry.to_owned())
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn entries_round_trip_literal_codes_that_look_like_syllables() {
     let dictionary =
         MemoryDictionary::new([DictionaryEntry::from_literal_code("蛙声两岸", "wa", 9)]);
-    let decoded = decode(&encode(&dictionary)).expect("literal entry should decode");
-    assert_eq!(decoded, dictionary.entries().cloned().collect::<Vec<_>>());
-    assert!(decoded[0].syllables.is_empty());
+    let decoded = decode(&encode(&dictionary)).expect("literal image row should decode");
+    let entries: Vec<_> = decoded.entries().map(|entry| entry.to_owned()).collect();
+    assert_eq!(
+        entries,
+        dictionary
+            .entries()
+            .map(|entry| entry.to_owned())
+            .collect::<Vec<_>>()
+    );
+    assert!(entries[0].syllables.is_empty());
+    assert!(!entries[0].reading_is_authoritative);
 }
 
 #[test]
-fn unsupported_pack_versions_are_rejected() {
+fn packs_with_unsupported_versions_are_rejected_as_unsupported() {
     for version in [2u16, 3] {
         let mut unsupported = encode(&test_dictionary());
         unsupported[4..6].copy_from_slice(&version.to_le_bytes());
@@ -124,11 +135,9 @@ fn source_manifest_hash_is_embedded_and_checked_when_requested() {
     let dictionary = test_dictionary();
     let expected = [7u8; 32];
     let bytes = encode_with_manifest(expected, &dictionary);
-    assert_eq!(
-        decode_with_manifest(Some(expected), &bytes)
-            .expect("matching source manifest should decode"),
-        dictionary.entries().cloned().collect::<Vec<_>>()
-    );
+    let decoded = decode_with_manifest(Some(expected), &bytes)
+        .expect("matching source manifest should decode");
+    assert_eq!(decoded.to_image_bytes(), dictionary.to_image_bytes());
     assert_eq!(
         decode_with_manifest(Some([8u8; 32]), &bytes)
             .err()
@@ -138,12 +147,13 @@ fn source_manifest_hash_is_embedded_and_checked_when_requested() {
 }
 
 #[test]
-fn mapped_file_loader_validates_and_decodes_pack() {
+fn mapped_file_loader_keeps_the_compiled_image_readable() {
     let path = temporary_path("mapped");
-    std::fs::write(&path, encode(&test_dictionary())).expect("fixture pack should write");
-    assert_eq!(
-        load_file(&path).expect("mapped pack should load"),
-        test_entries()
-    );
+    let dictionary = test_dictionary();
+    std::fs::write(&path, encode(&dictionary)).expect("fixture pack should write");
+    let mapped = load_file(&path).expect("mapped pack should load");
+    assert_eq!(mapped.candidate_count(), dictionary.candidate_count());
+    assert_eq!(mapped.to_image_bytes(), dictionary.to_image_bytes());
+    drop(mapped);
     let _ = std::fs::remove_file(path);
 }

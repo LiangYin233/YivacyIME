@@ -1,6 +1,7 @@
 //! Repeatable per-case evaluation against a real dictionary and optional grammar.
 
 use serde::{Deserialize, Serialize};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,8 +9,8 @@ use std::time::Instant;
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     load_dictionary_pack, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
-    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, MemoryDictionary,
-    OctagramModel, UserOverlay,
+    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, OctagramModel,
+    UserOverlay,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -72,6 +73,7 @@ pub struct CaseResult {
     pub elapsed_ms: f64,
     pub refresh_max_ms: f64,
     pub committed: Option<String>,
+    pub commit_result: Option<yivacy_engine::CommitResult>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -188,20 +190,41 @@ pub fn evaluate_file(
     cases: &Path,
     incremental: bool,
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
+    evaluate_file_with_trace(pack, grammar, cases, incremental, None)
+}
+
+/// Evaluates a pack and optionally streams every refresh's candidates as JSONL.
+pub fn evaluate_file_with_trace(
+    pack: &Path,
+    grammar: Option<&Path>,
+    cases: &Path,
+    incremental: bool,
+    trace_path: Option<&Path>,
+) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
     let cases: Vec<EvaluationCase> = serde_json::from_slice(&std::fs::read(cases)?)?;
     let start = Instant::now();
-    let entries = load_dictionary_pack(pack)?;
+    let dictionary = load_dictionary_pack(pack)?;
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let start = Instant::now();
-    let dictionary = MemoryDictionary::new(entries);
-    let index_build_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let index_build_ms = 0.0;
     let start = Instant::now();
     let mut engine = Engine::with_dictionary(dictionary);
     if let Some(path) = grammar {
         engine = engine.with_octagram_model(Arc::new(OctagramModel::open(path)?));
     }
     let grammar_load_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let mut report = evaluate_engine(&engine, &cases, incremental)?;
+    let mut trace = trace_path
+        .map(std::fs::File::create)
+        .transpose()?
+        .map(BufWriter::new);
+    let mut report = evaluate_engine_inner(
+        &engine,
+        &cases,
+        incremental,
+        trace.as_mut().map(|writer| writer as &mut dyn Write),
+    )?;
+    if let Some(writer) = &mut trace {
+        writer.flush()?;
+    }
     report.pack_read_ms = pack_read_ms;
     report.index_build_ms = index_build_ms;
     report.grammar_load_ms = grammar_load_ms;
@@ -213,6 +236,42 @@ pub fn evaluate_engine(
     engine: &Engine,
     cases: &[EvaluationCase],
     incremental: bool,
+) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
+    evaluate_engine_inner(engine, cases, incremental, None)
+}
+
+#[derive(Serialize)]
+struct RefreshTrace<'a> {
+    case_id: &'a str,
+    refresh_index: usize,
+    candidates: &'a [Candidate],
+}
+
+fn write_refresh_trace(
+    trace: &mut Option<&mut dyn Write>,
+    case_id: &str,
+    refresh_index: usize,
+    candidates: &[Candidate],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(writer) = trace.as_mut() {
+        serde_json::to_writer(
+            &mut **writer,
+            &RefreshTrace {
+                case_id,
+                refresh_index,
+                candidates,
+            },
+        )?;
+        writer.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+fn evaluate_engine_inner(
+    engine: &Engine,
+    cases: &[EvaluationCase],
+    incremental: bool,
+    mut trace: Option<&mut dyn Write>,
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
     if cases.is_empty() {
         return Err("evaluation requires at least one case".into());
@@ -264,7 +323,7 @@ pub fn evaluate_engine(
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
         if incremental {
-            for letter in case.code.chars() {
+            for (index, letter) in case.code.chars().enumerate() {
                 session.edit(Action::InsertText(letter.to_string()))?;
                 let start = Instant::now();
                 session.refresh_candidates()?;
@@ -273,6 +332,12 @@ pub fn evaluate_engine(
                 refresh_times.push(elapsed.as_secs_f64() * 1000.0);
                 #[cfg(feature = "benchmark-timings")]
                 stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
+                write_refresh_trace(
+                    &mut trace,
+                    &case.id,
+                    index + 1,
+                    &session.snapshot().candidates,
+                )?;
             }
         } else {
             session.edit(Action::InsertText(case.code.clone()))?;
@@ -283,6 +348,7 @@ pub fn evaluate_engine(
             refresh_times.push(elapsed.as_secs_f64() * 1000.0);
             #[cfg(feature = "benchmark-timings")]
             stage_samples.record(session.take_candidate_stage_timings(), elapsed.as_nanos());
+            write_refresh_trace(&mut trace, &case.id, 1, &session.snapshot().candidates)?;
         }
         let elapsed_ms = case_start.elapsed().as_secs_f64() * 1000.0;
         let candidates = session.snapshot().candidates.clone();
@@ -294,10 +360,8 @@ pub fn evaluate_engine(
                     && usize::from(candidate.consumed_code_len) == input_length
             })
             .map(|index| index + 1);
-        let committed = session
-            .handle(Action::Commit)?
-            .committed
-            .map(|commit| commit.text);
+        let commit_result = session.handle(Action::Commit)?.committed;
+        let committed = commit_result.as_ref().map(|commit| commit.text.clone());
         results.push(CaseResult {
             id: case.id.clone(),
             tag: case.tag.clone(),
@@ -309,6 +373,7 @@ pub fn evaluate_engine(
             elapsed_ms,
             refresh_max_ms,
             committed,
+            commit_result,
         });
     }
     refresh_times.sort_by(f64::total_cmp);

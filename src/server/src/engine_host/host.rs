@@ -13,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
     Action, ConfigKeyMapping, Engine, EngineSession, KeyCandidateViewport,
-    KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect,
-    KeyInputEvent, KeyRoutingContext,
+    KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect, KeyInputEvent,
+    KeyRoutingContext,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,

@@ -8,6 +8,10 @@ license.workspace = true
 [dependencies]
 serde_json.workspace = true
 sha2.workspace = true
+yivacy-pack.workspace = true
+
+[dev-dependencies]
+yivacy-dict.workspace = true
 
 [lints]
 workspace = true

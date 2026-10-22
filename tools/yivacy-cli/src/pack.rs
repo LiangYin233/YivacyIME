@@ -1,12 +1,12 @@
 use crate::host_file;
 use std::path::Path;
-use yivacy_dict::{built_in_entries, DictionaryEntry};
+use yivacy_dict::{built_in_entries, MemoryDictionary};
 use yivacy_types::ErrorCode;
 
 pub(super) fn verify_pack(path: &Path) -> i32 {
     match load_pack(path) {
         Ok(dictionary) => {
-            println!("{{\"candidate_count\":{}}}", dictionary.len());
+            println!("{{\"candidate_count\":{}}}", dictionary.candidate_count());
             0
         }
         Err(code) => {
@@ -36,7 +36,7 @@ pub(super) fn verify_pack_with_source(path: &Path, manifest: &Path) -> i32 {
     let expected: [u8; 32] = Sha256::digest(bytes).into();
     match yivacy_pack::load_file_with_manifest(Some(expected), path) {
         Ok(dictionary) => {
-            println!("{{\"candidate_count\":{}}}", dictionary.len());
+            println!("{{\"candidate_count\":{}}}", dictionary.candidate_count());
             0
         }
         Err(error) => {
@@ -60,7 +60,7 @@ pub(super) fn inspect_pack(path: &Path) -> i32 {
             let prefix = hash_prefix(path).unwrap_or_else(|| "unknown".to_owned());
             println!(
                 "{{\"candidate_count\":{},\"hash_prefix\":\"{}\"}}",
-                dictionary.len(),
+                dictionary.candidate_count(),
                 prefix
             );
             0
@@ -100,7 +100,7 @@ pub(super) fn build_fixture(path: &Path) -> i32 {
     }
 }
 
-fn load_pack(path: &Path) -> Result<Vec<DictionaryEntry>, ErrorCode> {
+fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
     yivacy_pack::load_file(path).map_err(|error| error.code())
 }
 
@@ -123,4 +123,11 @@ fn format_error(code: ErrorCode) -> &'static str {
         ErrorCode::UnsupportedPack => "unsupported_pack",
         _ => "invalid_pack",
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    include!("tests.rs");
+    tests!(pack);
 }

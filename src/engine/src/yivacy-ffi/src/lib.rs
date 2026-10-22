@@ -2,7 +2,6 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
-use yivacy_dict::MemoryDictionary;
 use yivacy_runtime::{Engine, Session};
 use yivacy_types::{
     Action, CandidateSource, ErrorCode, KeyStroke, Modifiers, SegmentKind, Snapshot, SnapshotStatus,
@@ -396,9 +395,8 @@ pub unsafe extern "C" fn yivacy_engine_load_pack(
         let path = unsafe { std::ffi::CStr::from_ptr(pack_path_utf8) }
             .to_str()
             .map_err(|_| ErrorCode::InvalidInput)?;
-        let entries =
+        let dictionary =
             yivacy_pack::load_file(std::path::Path::new(path)).map_err(|error| error.code())?;
-        let dictionary = MemoryDictionary::new(entries);
         let engine = Engine::with_dictionary(dictionary);
         *output = Box::into_raw(Box::new(YivacyEngine { engine }));
         Ok::<_, ErrorCode>(())

@@ -865,7 +865,21 @@ macro_rules! yivacy_tests {
         }
 
         fn valid_dictionary_pack() -> Vec<u8> {
-            const PACK_HEX: &str = "595650000100400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000300680000000000000039000000000000000100000000000000E085679A010000000000000000007B2274657874223A22E8AF8D222C22636F6465223A226369222C2273796C6C61626C6573223A5B226369225D2C22776569676874223A317D0A";
+            // One `词`/`ci` row compiled by `yivacy-cli dict import-jsonl`.
+            const PACK_HEX: &str = concat!(
+                "59565000010040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000040068000000000000001c",
+                "030000000000000100000000000000e38fe5490100000000000000000059444931010040001500000001000000010000000100000001000000000000000200000002000000010000000000",
+                "000001000000000000001c0300000000000001000000e801000008000000020000008770977702000000f00100000300000003000000b10726e203000000f8010000040000000100000079",
+                "b8f899040000000002000004000000010000001cdf4421050000000802000001000000010000001bdf05a5060000001002000008000000020000000cb89edd070000001802000002000000",
+                "01000000ff12d941080000002002000004000000010000001cdf442109000000280200000800000002000000e2172bcf0a00000030020000020000000200000067f3673b0b000000380200",
+                "0008000000020000000cb89edd0c0000004002000004000000010000001cdf44210d000000480200000000000000000000000000000e0000004802000020000000020000007340f5480f00",
+                "0000680200000200000001000000ff12d9411000000070020000060000000200000094cb00b01100000078020000200000000200000090477ac61200000098020000020000000200000067",
+                "f3673b13000000a00200000600000002000000cd7546b214000000a80200006c0000001b000000349b11dd150000001803000004000000010000001cdf4421000000000000000003000000",
+                "e8af8d000000000001000000000000000000000000000000010000000000000000000000010000000000000000000000000000000000000000000000020000006369000000000000000000",
+                "00010000000000000000000000010000010000000000ffffff010000000200000000000000010000000100000000000000000000000000000100000000010000010000000000ffffff0100",
+                "000002000000000000000200000001000000636900000000000000000002000000000000000000000000000000000100000001000000010000000100000001000000010000000100000001",
+                "000000010000000100000001000000010000000100000001000000010000000100000001000000010000000100000001000000010000000100000001000000010000000000000000000000",
+            );
             PACK_HEX
                 .as_bytes()
                 .chunks_exact(2)
@@ -940,6 +954,50 @@ macro_rules! yivacy_tests {
                 .read_runtime_config()
                 .expect("runtime config should be readable")
                 .is_none());
+        }
+
+        #[test]
+        fn unsupported_dictionary_version_is_rejected_and_never_installed() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("unsupported.yvp");
+            let mut contents = valid_dictionary_pack();
+            contents[4..6].copy_from_slice(&2u16.to_le_bytes());
+            std::fs::write(&source, contents).expect("unsupported-version pack should be written");
+
+            assert_eq!(
+                import_dictionary_from_path(&temporary.root, &settings, &source)
+                    .expect_err("unsupported pack should be rejected")
+                    .code,
+                "invalid_dictionary_pack"
+            );
+            assert!(settings
+                .get()
+                .expect("settings should remain available")
+                .dictionaries
+                .is_empty());
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .expect("runtime config should be readable")
+                .is_none());
+        }
+
+        #[test]
+        fn discovery_skips_an_installed_pack_with_an_unsupported_version() {
+            let temporary = TemporaryDataRoot::new();
+            let pack = temporary
+                .root
+                .dictionary_pack("import-1")
+                .expect("dictionary id should be valid");
+            std::fs::create_dir_all(pack.parent().unwrap())
+                .expect("dictionary directory should be created");
+            let mut contents = valid_dictionary_pack();
+            contents[4..6].copy_from_slice(&2u16.to_le_bytes());
+            std::fs::write(&pack, contents).expect("unsupported-version pack should be written");
+
+            assert!(discover_imported_dictionaries(&temporary.root, &["import-1".to_owned()])
+                .is_empty());
         }
 
         #[test]

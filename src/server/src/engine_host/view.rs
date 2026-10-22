@@ -4,8 +4,8 @@
 //! lengths, candidate ordinals, or visibility from internal structures.
 
 use yivacy_engine::{
-    Action, Candidate, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase, KeyStroke,
-    Modifiers, PhysicalKeyStroke, Snapshot, SnapshotStatus,
+    Action, Candidate, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase, KeyStroke, Modifiers,
+    PhysicalKeyStroke, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase, KeyStrokeView,

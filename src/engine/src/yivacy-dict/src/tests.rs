@@ -1,238 +1,11 @@
-use super::{decode_jsonl_entries, DictionaryEntry, MemoryDictionary};
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use super::{
+    decode_jsonl_entries, new_entry_owner_id, DictionaryBacking, DictionaryEntry, EntryIdentity,
+    MemoryDictionary,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use yivacy_pinyin::{PinyinGraph, SPELLING_ABBREVIATION_PENALTY_Q16};
 use yivacy_types::ErrorCode;
-
-type LegacyGraphMatchIndex = BTreeMap<(usize, String, Vec<String>, bool), (i32, u8)>;
-
-#[test]
-fn corpus_weight_statistics_follow_merged_entries_and_empty_corpora() {
-    let empty = MemoryDictionary::new([]);
-    assert_eq!(empty.total_weight(), 0);
-    assert_eq!(empty.minimum_positive_weight(), None);
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("清", ["qing"], 10),
-        DictionaryEntry::from_syllables("清", ["qing"], 20),
-        DictionaryEntry::from_syllables("请", ["qing"], 7),
-        DictionaryEntry::from_syllables("罄", ["qing"], 0),
-    ]);
-    assert_eq!(dictionary.total_weight(), 27);
-    assert_eq!(dictionary.minimum_positive_weight(), Some(7));
-    assert_eq!(dictionary.zero_weight_count(), 1);
-}
-
-fn legacy_retain_graph_match(
-    dictionary: &MemoryDictionary,
-    matches: &mut LegacyGraphMatchIndex,
-    end: usize,
-    reading_index: usize,
-    is_partial: bool,
-    penalty: i32,
-    edits: u8,
-) {
-    let reading = &dictionary.readings[reading_index];
-    matches
-        .entry((
-            end,
-            reading.code.clone(),
-            reading.syllables.clone(),
-            is_partial,
-        ))
-        .and_modify(|best| *best = (*best).min((penalty, edits)))
-        .or_insert((penalty, edits));
-}
-
-fn legacy_schedule_graph_state(
-    pending: &mut BinaryHeap<Reverse<(i32, u8, usize, usize)>>,
-    best_seen: &mut BTreeMap<(usize, usize), (i32, u8)>,
-    scheduled_states: &mut usize,
-    state: (usize, usize),
-    penalty: i32,
-    edits: u8,
-    max_states: usize,
-) {
-    let score = (penalty, edits);
-    if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= score {
-            return;
-        }
-        *best = score;
-    } else {
-        if *scheduled_states >= max_states {
-            return;
-        }
-        best_seen.insert(state, score);
-        *scheduled_states += 1;
-    }
-    pending.push(Reverse((penalty, edits, state.0, state.1)));
-}
-
-fn legacy_graph_matches_for_start(
-    dictionary: &MemoryDictionary,
-    graph: &PinyinGraph,
-    string_children: &[BTreeMap<String, usize>],
-    start: usize,
-    max_edits: u8,
-    max_states: usize,
-    limit: usize,
-) -> Vec<(super::PinyinCodeMatch, i32)> {
-    let mut pending = BinaryHeap::from([Reverse((0i32, 0u8, start, 0usize))]);
-    let mut best_seen = BTreeMap::from([((start, 0usize), (0i32, 0u8))]);
-    let mut matches = BTreeMap::new();
-    let mut scheduled_states = 1usize;
-    let mut visited = 0usize;
-
-    while let Some(Reverse((penalty, edits, position, node_index))) = pending.pop() {
-        if best_seen
-            .get(&(position, node_index))
-            .is_some_and(|best| *best < (penalty, edits))
-        {
-            continue;
-        }
-        if visited >= max_states {
-            break;
-        }
-        visited += 1;
-        if let Some(reading_index) = dictionary.spelling_index[node_index].reading {
-            legacy_retain_graph_match(
-                dictionary,
-                &mut matches,
-                position,
-                reading_index,
-                false,
-                penalty,
-                edits,
-            );
-        }
-
-        for edge in graph.matching_edges_from(position) {
-            let next_edits = edits.saturating_add(edge.correction_edits);
-            if next_edits > max_edits {
-                continue;
-            }
-            let next_penalty = penalty.saturating_add(edge.match_penalty);
-            let Some(syllable) = edge.syllable.as_deref() else {
-                if let Some(reading_index) = dictionary.spelling_index[node_index].reading {
-                    legacy_retain_graph_match(
-                        dictionary,
-                        &mut matches,
-                        edge.end,
-                        reading_index,
-                        false,
-                        next_penalty,
-                        next_edits,
-                    );
-                }
-                legacy_schedule_graph_state(
-                    &mut pending,
-                    &mut best_seen,
-                    &mut scheduled_states,
-                    (edge.end, node_index),
-                    next_penalty,
-                    next_edits,
-                    max_states,
-                );
-                continue;
-            };
-            let Some(next_node) = string_children[node_index].get(syllable).copied() else {
-                continue;
-            };
-            if edge.is_partial {
-                if let Some(reading_index) = dictionary.spelling_index[next_node].reading {
-                    legacy_retain_graph_match(
-                        dictionary,
-                        &mut matches,
-                        edge.end,
-                        reading_index,
-                        true,
-                        next_penalty,
-                        next_edits,
-                    );
-                }
-                continue;
-            }
-            legacy_schedule_graph_state(
-                &mut pending,
-                &mut best_seen,
-                &mut scheduled_states,
-                (edge.end, next_node),
-                next_penalty,
-                next_edits,
-                max_states,
-            );
-        }
-    }
-
-    let mut ranked = matches
-        .into_iter()
-        .map(
-            |((end, code, syllables, is_partial), (match_penalty, correction_edits))| {
-                let weight = dictionary
-                    .lookup_reading(&code, &syllables, 1)
-                    .next()
-                    .map_or(0, |entry| entry.weight);
-                (
-                    super::PinyinCodeMatch {
-                        start,
-                        end,
-                        code,
-                        correction_edits,
-                        correction_syllables: correction_edits.min(syllables.len() as u8),
-                        syllables,
-                        match_penalty,
-                        is_partial,
-                    },
-                    weight,
-                )
-            },
-        )
-        .collect::<Vec<_>>();
-    let order = super::pinyin_code_match_order;
-    if ranked.len() > limit {
-        ranked.select_nth_unstable_by(limit, order);
-        ranked.truncate(limit);
-    }
-    ranked.sort_unstable_by(order);
-    ranked
-}
-
-fn legacy_codes_matching_pinyin_graph(
-    dictionary: &MemoryDictionary,
-    graph: &PinyinGraph,
-    max_edits: u8,
-    max_states_per_start: usize,
-    limit: usize,
-) -> Vec<super::PinyinCodeMatch> {
-    let string_children = dictionary
-        .spelling_index
-        .iter()
-        .map(|node| {
-            node.children
-                .iter()
-                .map(|child| (child.syllable.clone(), child.node_index))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .collect::<Vec<_>>();
-    let mut ranked = Vec::new();
-    for start in 0..graph.input_len() {
-        ranked.extend(legacy_graph_matches_for_start(
-            dictionary,
-            graph,
-            &string_children,
-            start,
-            max_edits,
-            max_states_per_start,
-            limit,
-        ));
-    }
-    if ranked.len() > limit {
-        ranked.select_nth_unstable_by(limit, super::pinyin_code_match_order);
-        ranked.truncate(limit);
-    }
-    ranked.sort_unstable_by(super::pinyin_code_match_order);
-    ranked.into_iter().map(|(matched, _)| matched).collect()
-}
 
 #[test]
 fn duplicate_entries_merge_by_max_and_sort_deterministically() {
@@ -241,8 +14,10 @@ fn duplicate_entries_merge_by_max_and_sort_deterministically() {
         DictionaryEntry::from_syllables("字", ["ci"], 3),
         DictionaryEntry::from_syllables("词", ["ci"], 5),
     ]);
-    assert_eq!(dictionary.lookup("ci", 10)[0].text, "词");
-    assert_eq!(dictionary.lookup("ci", 10)[0].weight, 5);
+    let mut rows = dictionary.lookup("ci", 10);
+    let first = rows.next().unwrap();
+    assert_eq!(first.text(), "词");
+    assert_eq!(first.weight(), 5);
     assert_eq!(dictionary.candidate_count(), 2);
 }
 
@@ -411,9 +186,9 @@ fn rime_erased_codes_are_omitted_and_u_v_alias_rows_are_canonicalized() {
     for code in ["hm", "m", "n", "ng"] {
         assert!(dictionary.lookup(code, 8).is_empty(), "{code}");
     }
-    assert_eq!(dictionary.lookup("qu", 8)[0].text, "去");
-    assert_eq!(dictionary.lookup("nve", 8)[0].text, "女");
-    assert_eq!(dictionary.lookup("junve", 8)[0].text, "剧女");
+    assert_eq!(dictionary.lookup("qu", 8).next().unwrap().text(), "去");
+    assert_eq!(dictionary.lookup("nve", 8).next().unwrap().text(), "女");
+    assert_eq!(dictionary.lookup("junve", 8).next().unwrap().text(), "剧女");
 }
 
 #[test]
@@ -432,8 +207,6 @@ fn spelling_index_respects_query_state_budget() {
 
 #[test]
 fn incremental_pinyin_reuses_a_closed_start_and_remerges_global_top_k() {
-    use std::sync::Arc;
-
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 10),
         DictionaryEntry::from_syllables("好", ["hao"], 10_000),
@@ -455,10 +228,7 @@ fn incremental_pinyin_reuses_a_closed_start_and_remerges_global_top_k() {
     assert_eq!(old_matches[0].code, "ni");
     assert_eq!(incremental[0].code, "hao");
     assert_eq!(incremental[0].start, before.len());
-    assert!(Arc::ptr_eq(
-        &old_cache.starts[0].matches,
-        &new_cache.starts[0].matches
-    ));
+    assert!(old_cache.shares_start_with(&new_cache, 0));
 }
 
 #[test]
@@ -527,46 +297,26 @@ fn frozen_code_edges_preserve_sorted_branches_and_terminal_paths() {
         DictionaryEntry::from_literal_code("己", "猫", 40),
     ]);
 
-    let mut edge_end = 0;
-    for (index, node) in dictionary.pinyin_code_index.iter().enumerate() {
-        assert_eq!(node.children.start, edge_end);
-        let edges = &dictionary.pinyin_code_edges[node.children.clone()];
-        assert!(edges.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        assert!(edges
-            .iter()
-            .all(|&(_, child)| index < child && child < dictionary.pinyin_code_index.len()));
-        edge_end = node.children.end;
-    }
-    assert_eq!(edge_end, dictionary.pinyin_code_edges.len());
-    assert_eq!(edge_end + 1, dictionary.pinyin_code_index.len());
+    let codes = dictionary.codes().collect::<Vec<_>>();
+    assert_eq!(codes, ["a", "ab", "abz", "ac", "b", "ba", "猫"]);
     assert_eq!(
         dictionary.ranked_codes_with_prefix("a", 3, 3),
         vec!["ab", "abz", "a"]
     );
 
-    let mut pending = vec![(0, Vec::new())];
-    let mut terminal_codes = Vec::new();
-    while let Some((index, path)) = pending.pop() {
-        let node = &dictionary.pinyin_code_index[index];
-        if let Some(code) = &node.code {
-            assert_eq!(path, code.as_bytes());
-            terminal_codes.push(code.as_str());
-        }
-        for &(byte, child) in &dictionary.pinyin_code_edges[node.children.clone()] {
-            let mut child_path = path.clone();
-            child_path.push(byte);
-            pending.push((child, child_path));
-        }
+    for code in codes {
+        let mut prefixes = dictionary.matching_code_prefixes(&code);
+        let matches = prefixes.by_ref().collect::<Vec<_>>();
+        assert_eq!(
+            matches.last().map(|matched| matched.code.as_str()),
+            Some(code.as_str())
+        );
+        assert_eq!(
+            matches.last().map(|matched| matched.byte_len),
+            Some(code.len())
+        );
+        assert!(prefixes.is_input_prefix());
     }
-    terminal_codes.sort();
-    assert_eq!(
-        terminal_codes,
-        dictionary
-            .entries
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-    );
 }
 
 #[test]
@@ -582,7 +332,7 @@ fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
     assert_eq!(
         matches,
         vec![super::CodePrefixMatch {
-            code: "ni",
+            code: "ni".to_owned(),
             byte_len: 2,
         }]
     );
@@ -593,7 +343,7 @@ fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
     assert_eq!(
         matches
             .iter()
-            .map(|matched| matched.code)
+            .map(|matched| matched.code.as_str())
             .collect::<Vec<_>>(),
         vec!["ni", "nihao"]
     );
@@ -652,7 +402,7 @@ fn pinyin_graph_intersects_dictionary_codes_and_preserves_raw_ranges() {
     assert_eq!(
         dictionary
             .lookup_reading("xian", &["xi".to_owned(), "an".to_owned()], 8)
-            .map(|entry| entry.text.as_str())
+            .map(|entry| entry.text())
             .collect::<Vec<_>>(),
         vec!["西安"]
     );
@@ -697,101 +447,6 @@ fn pinyin_graph_match_uses_the_maximum_weight_for_each_reading() {
     assert_eq!(matches[0].syllables, ["xi", "an"]);
     assert_eq!(matches[0].code, "xian");
     assert_eq!(matches[0].end, graph.input_len());
-}
-
-#[test]
-fn global_pinyin_top_k_matches_a_materialized_full_sort() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 100),
-        DictionaryEntry::from_syllables("好", ["hao"], 80),
-        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 500),
-        DictionaryEntry::from_syllables("先", ["xian"], 60),
-        DictionaryEntry::from_syllables("西安", ["xi", "an"], 400),
-        DictionaryEntry::from_syllables("好你", ["hao", "ni"], 120),
-    ]);
-    let graph = PinyinGraph::new("nihaoxian", 1);
-    let limit = 5;
-    let mut materialized = Vec::new();
-    let mut scratch = super::PinyinGraphSearchScratch::default();
-    scratch
-        .decode_graph_edges(&graph, &dictionary.syllable_id_by_text, None)
-        .expect("uncancelled graph decoding");
-    for start in 0..graph.input_len() {
-        let cached = dictionary
-            .search_pinyin_graph_start(start, 1, 512, limit, None, &mut scratch)
-            .expect("uncancelled dictionary search");
-        materialized.extend(cached.matches.iter().map(|matched| {
-            let reading = &dictionary.readings[matched.reading_index];
-            (
-                super::PinyinCodeMatch {
-                    start,
-                    end: matched.end,
-                    code: reading.code.clone(),
-                    syllables: reading.syllables.clone(),
-                    correction_edits: matched.correction_edits,
-                    correction_syllables: matched.correction_syllables,
-                    match_penalty: matched.match_penalty,
-                    is_partial: matched.is_partial,
-                },
-                reading.max_weight,
-            )
-        }));
-    }
-    if materialized.len() > limit {
-        materialized.select_nth_unstable_by(limit, super::pinyin_code_match_order);
-        materialized.truncate(limit);
-    }
-    materialized.sort_unstable_by(super::pinyin_code_match_order);
-    let expected = materialized
-        .into_iter()
-        .map(|(matched, _)| matched)
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        dictionary.codes_matching_pinyin_graph(&graph, 1, 512, limit),
-        expected
-    );
-}
-
-#[test]
-fn indexed_graph_walk_matches_legacy_string_trie_across_budgets_and_limits() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 100),
-        DictionaryEntry::from_syllables("尼", ["ni"], 70),
-        DictionaryEntry::from_syllables("好", ["hao"], 80),
-        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 500),
-        DictionaryEntry::from_syllables("先", ["xian"], 60),
-        DictionaryEntry::from_syllables("西安", ["xi", "an"], 400),
-        DictionaryEntry::from_syllables("中", ["zhong"], 90),
-        DictionaryEntry::from_syllables("国", ["guo"], 85),
-        DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 600),
-    ]);
-
-    for (input, graph_edits) in [("nihaoxian", 0), ("nihaoxian", 1), ("zhongguo", 2)] {
-        let graph = PinyinGraph::new(input, graph_edits);
-        for max_edits in 0..=graph_edits {
-            for max_states in [1, 3, 17, 512] {
-                for limit in [1, 3, 16] {
-                    assert_eq!(
-                        dictionary.codes_matching_pinyin_graph(
-                            &graph,
-                            max_edits,
-                            max_states,
-                            limit
-                        ),
-                        legacy_codes_matching_pinyin_graph(
-                            &dictionary,
-                            &graph,
-                            max_edits,
-                            max_states,
-                            limit
-                        ),
-                        "input={input}, graph_edits={graph_edits}, max_edits={max_edits}, states={max_states}, limit={limit}"
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[test]
@@ -855,10 +510,304 @@ fn authoritative_syllable_boundaries_are_not_rewritten_as_uv_aliases() {
     let jsonl = dictionary.to_jsonl();
     assert_eq!(
         super::decode_jsonl_entries(&jsonl).expect("flat code matches syllables"),
-        dictionary.lookup("luer", 1).to_vec()
+        dictionary
+            .lookup("luer", 1)
+            .map(|entry| entry.to_owned())
+            .collect::<Vec<_>>()
     );
     assert!(super::decode_jsonl_entries(
         r#"{"text":"先","code":"xi'an","weight":1,"syllables":["xian"]}"#
     )
     .is_err());
+}
+
+#[test]
+fn empty_fixture_uses_the_same_image_schema_and_has_stable_bytes() {
+    let first = MemoryDictionary::try_new([]).expect("empty dictionary compiles");
+    let second = MemoryDictionary::try_new([]).expect("second empty dictionary compiles");
+
+    assert_eq!(first.to_image_bytes(), second.to_image_bytes());
+    assert_eq!(first.candidate_count(), 0);
+    assert_eq!(first.image_section_sizes().count(), 21);
+    assert!(first.entries().is_empty());
+    assert!(first.lookup("ni", 8).is_empty());
+    assert!(first.codes_matching_spelling("n", 64, 8).is_empty());
+    assert!(first.ranked_codes_with_prefix("n", 64, 8).is_empty());
+}
+
+#[derive(Debug)]
+struct DropBacking {
+    bytes: Vec<u8>,
+    dropped: Arc<AtomicBool>,
+}
+
+impl DictionaryBacking for DropBacking {
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for DropBacking {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+    }
+}
+
+#[test]
+fn cloned_images_share_owner_identity_and_retain_the_backing() {
+    let fixture =
+        MemoryDictionary::new([DictionaryEntry::from_syllables("你好", ["ni", "hao"], 9)]);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let backing = Arc::new(DropBacking {
+        bytes: fixture.to_image_bytes().to_vec(),
+        dropped: Arc::clone(&dropped),
+    });
+    let dictionary = MemoryDictionary::from_backing(backing.clone()).expect("valid image backing");
+    let clone = dictionary.clone();
+    let independent = MemoryDictionary::from_bytes(dictionary.to_image_bytes().to_vec())
+        .expect("the same bytes can have a distinct image owner");
+
+    assert_eq!(dictionary.owner_id(), clone.owner_id());
+    assert_ne!(dictionary.owner_id(), independent.owner_id());
+    let identity = dictionary.lookup("nihao", 1).next().unwrap().identity();
+    assert_eq!(
+        identity,
+        clone.lookup("nihao", 1).next().unwrap().identity()
+    );
+    assert_ne!(
+        identity,
+        independent.lookup("nihao", 1).next().unwrap().identity()
+    );
+    drop(backing);
+    assert!(!dropped.load(Ordering::Acquire));
+    drop(dictionary);
+    assert!(!dropped.load(Ordering::Acquire));
+    drop(clone);
+    assert!(dropped.load(Ordering::Acquire));
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+}
+
+fn write_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_i32(bytes: &mut [u8], offset: usize, value: i32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn write_u24(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 3].copy_from_slice(&value.to_le_bytes()[..3]);
+}
+
+fn section_range(bytes: &[u8], section_index: usize) -> (usize, usize) {
+    const DIRECTORY_START: usize = 64;
+    const DIRECTORY_ENTRY_SIZE: usize = 20;
+    let entry = DIRECTORY_START + section_index * DIRECTORY_ENTRY_SIZE;
+    (
+        read_u32(bytes, entry + 4) as usize,
+        read_u32(bytes, entry + 8) as usize,
+    )
+}
+
+fn refresh_section_crc(bytes: &mut [u8], section_index: usize) {
+    const DIRECTORY_START: usize = 64;
+    const DIRECTORY_ENTRY_SIZE: usize = 20;
+    let entry = DIRECTORY_START + section_index * DIRECTORY_ENTRY_SIZE;
+    let (start, length) = section_range(bytes, section_index);
+    let checksum = crc32fast::hash(&bytes[start..start + length]);
+    write_u32(bytes, entry + 16, checksum);
+}
+
+fn assert_corrupt_image(bytes: Vec<u8>) {
+    assert_eq!(
+        MemoryDictionary::from_bytes(bytes)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::CorruptPack)
+    );
+}
+
+fn corruption_fixture() -> MemoryDictionary {
+    MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 20),
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+        DictionaryEntry::from_literal_code("快捷", "@shortcut", 2),
+    ])
+}
+
+#[test]
+fn image_checksums_and_referenced_ranges_reject_corruption() {
+    use super::image::section;
+
+    let image = corruption_fixture().to_image_bytes().to_vec();
+    for section_index in 0..21 {
+        let (start, length) = section_range(&image, section_index);
+        let mut corrupted = image.clone();
+        if length == 0 {
+            corrupted[64 + section_index * 20 + 16] ^= 1;
+        } else {
+            corrupted[start] ^= 0x80;
+        }
+        assert_corrupt_image(corrupted);
+    }
+
+    for section_index in [
+        section::ROW_TEXT_OFFSETS,
+        section::READING_SYLLABLE_OFFSETS,
+        section::SYLLABLE_OFFSETS,
+        section::CODE_BUCKET_OFFSETS,
+        section::LITERAL_CODE_OFFSETS,
+        section::SINGLE_SYLLABLE_OFFSETS,
+    ] {
+        let mut corrupted = image.clone();
+        let (start, _) = section_range(&image, section_index);
+        write_u32(&mut corrupted, start, u32::MAX);
+        refresh_section_crc(&mut corrupted, section_index);
+        assert_corrupt_image(corrupted);
+    }
+
+    for (section_index, value_offset) in [
+        (section::ROW_READING_IDS, 4usize),
+        (section::READING_REPRESENTATIVE_ROWS, 0),
+        (section::SINGLE_SYLLABLE_CODE_IDS, 0),
+    ] {
+        let mut corrupted = image.clone();
+        let (start, _) = section_range(&image, section_index);
+        write_u32(&mut corrupted, start + value_offset, u32::MAX);
+        refresh_section_crc(&mut corrupted, section_index);
+        assert_corrupt_image(corrupted);
+    }
+
+    let mut invalid_syllable_id = image.clone();
+    let (syllable_ids, _) = section_range(&image, section::READING_SYLLABLE_IDS);
+    write_u16(&mut invalid_syllable_id, syllable_ids, u16::MAX);
+    refresh_section_crc(&mut invalid_syllable_id, section::READING_SYLLABLE_IDS);
+    assert_corrupt_image(invalid_syllable_id);
+
+    let mut invalid_bitmap = image.clone();
+    let (bitmap, _) = section_range(&image, section::AUTHORITY_BITMAP);
+    invalid_bitmap[bitmap] |= 0x80;
+    refresh_section_crc(&mut invalid_bitmap, section::AUTHORITY_BITMAP);
+    assert_corrupt_image(invalid_bitmap);
+
+    for section_index in [section::SPELLING_NODES, section::CODE_NODES] {
+        let mut invalid_child_range = image.clone();
+        let (nodes, _) = section_range(&image, section_index);
+        write_u24(&mut invalid_child_range, nodes, 0x00ff_ffff);
+        refresh_section_crc(&mut invalid_child_range, section_index);
+        assert_corrupt_image(invalid_child_range);
+    }
+
+    let mut invalid_spelling_label = image.clone();
+    let (labels, _) = section_range(&image, section::SPELLING_LABELS);
+    write_u16(&mut invalid_spelling_label, labels, u16::MAX);
+    refresh_section_crc(&mut invalid_spelling_label, section::SPELLING_LABELS);
+    assert_corrupt_image(invalid_spelling_label);
+}
+
+#[test]
+fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
+    use super::image::section;
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 20),
+        DictionaryEntry::from_syllables("好", ["hao"], 10),
+    ]);
+    let image = dictionary.to_image_bytes().to_vec();
+
+    let mut reading_code_mismatch = image.clone();
+    let (reading_ids, _) = section_range(&reading_code_mismatch, section::READING_SYLLABLE_IDS);
+    write_u16(&mut reading_code_mismatch, reading_ids + 2, 0);
+    refresh_section_crc(&mut reading_code_mismatch, section::READING_SYLLABLE_IDS);
+    assert_eq!(
+        MemoryDictionary::from_bytes(reading_code_mismatch)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::CorruptPack),
+        "reading syllable IDs must match both trie and row code"
+    );
+
+    let mut swapped_terminals = image.clone();
+    let (code_nodes, _) = section_range(&swapped_terminals, section::CODE_NODES);
+    const NODE_SIZE: usize = 16;
+    write_u24(&mut swapped_terminals, code_nodes + NODE_SIZE + 9, 1);
+    write_u24(&mut swapped_terminals, code_nodes + 2 * NODE_SIZE + 9, 0);
+    refresh_section_crc(&mut swapped_terminals, section::CODE_NODES);
+    assert_eq!(
+        MemoryDictionary::from_bytes(swapped_terminals)
+            .err()
+            .map(|error| error.code()),
+        Some(ErrorCode::CorruptPack),
+        "code trie terminal IDs must match sorted code buckets"
+    );
+}
+
+#[test]
+fn image_rejects_valid_crc_trie_priority_and_single_syllable_index_mismatches() {
+    use super::image::section;
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你", ["ni"], 20),
+        DictionaryEntry::from_syllables("好", ["hao"], 10),
+    ]);
+    let image = dictionary.to_image_bytes().to_vec();
+
+    for section_index in [section::SPELLING_NODES, section::CODE_NODES] {
+        let mut invalid_weight = image.clone();
+        let (nodes, _) = section_range(&invalid_weight, section_index);
+        write_i32(&mut invalid_weight, nodes + 12, 19);
+        refresh_section_crc(&mut invalid_weight, section_index);
+        assert_corrupt_image(invalid_weight);
+    }
+
+    let mut wrong_single_code = image;
+    let (single_codes, _) = section_range(&wrong_single_code, section::SINGLE_SYLLABLE_CODE_IDS);
+    write_u32(&mut wrong_single_code, single_codes, 1);
+    refresh_section_crc(&mut wrong_single_code, section::SINGLE_SYLLABLE_CODE_IDS);
+    assert_corrupt_image(wrong_single_code);
+}
+
+#[test]
+fn image_rejects_duplicate_canonical_rows_even_with_valid_section_crc() {
+    use super::image::section;
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_literal_code("a", "ci", 10),
+        DictionaryEntry::from_literal_code("b", "ci", 10),
+    ]);
+    let mut corrupted = dictionary.to_image_bytes().to_vec();
+    let (text_pool, text_length) = section_range(&corrupted, section::TEXT_POOL);
+    assert_eq!(text_length, 2);
+    corrupted[text_pool + 1] = b'a';
+    refresh_section_crc(&mut corrupted, section::TEXT_POOL);
+
+    assert_corrupt_image(corrupted);
+}
+
+#[test]
+fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
+    let owner_id = new_entry_owner_id();
+    let entry = DictionaryEntry::from_literal_code("快捷", "@shortcut", 4);
+    let view = entry.view(EntryIdentity {
+        owner_id,
+        row_id: 17,
+    });
+
+    assert_eq!(
+        view.identity(),
+        EntryIdentity {
+            owner_id,
+            row_id: 17
+        }
+    );
+    assert_eq!(view.text(), "快捷");
+    assert_eq!(view.code(), "@shortcut");
+    assert_eq!(view.to_owned(), entry);
 }

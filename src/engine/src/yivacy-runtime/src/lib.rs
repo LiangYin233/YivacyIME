@@ -1447,9 +1447,8 @@ fn candidate_learning_path(
     {
         let mut readings = dictionary
             .lookup(&candidate.code, usize::MAX)
-            .iter()
-            .filter(|entry| entry.text == candidate.text && entry.reading_is_authoritative)
-            .map(|entry| entry.syllables.clone())
+            .filter(|entry| entry.text() == candidate.text && entry.reading_is_authoritative())
+            .map(|entry| entry.syllables().map(str::to_owned).collect::<Vec<_>>())
             .collect::<BTreeSet<_>>();
         let reading = if readings.len() == 1 {
             readings.pop_first().unwrap_or_default()
@@ -1500,7 +1499,7 @@ fn apply_dictionary_context_rank(
                 user_context,
             );
             ranks
-                .entry(entry.text.clone())
+                .entry(entry.text().to_owned())
                 .and_modify(|current| {
                     if score.0 > current.0 {
                         *current = score.clone();

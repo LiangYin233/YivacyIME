@@ -214,6 +214,14 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
             ));
         }
     }
+    let pack_path = source_dir.join(DEFAULT_DICTIONARY_PACK_NAME);
+    yivacy_pack::load_file(&pack_path).map_err(|error| {
+        format!(
+            "the default dictionary payload must be a valid YVP pack (error {}): {}",
+            error.code().as_u32(),
+            pack_path.display()
+        )
+    })?;
     Ok(())
 }
 

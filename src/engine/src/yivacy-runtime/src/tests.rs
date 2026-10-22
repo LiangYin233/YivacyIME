@@ -3452,8 +3452,7 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
     let dictionary = MemoryDictionary::new(entries);
     let static_rank = dictionary
         .lookup("ni", usize::MAX)
-        .iter()
-        .position(|entry| entry.text == "目标")
+        .position(|entry| entry.text() == "目标")
         .expect("the target word should be in the dictionary");
     assert!(
         static_rank >= 32,

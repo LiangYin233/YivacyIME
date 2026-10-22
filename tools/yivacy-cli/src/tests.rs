@@ -146,14 +146,13 @@ macro_rules! tests {
         std::fs::write(&source, dictionary.to_jsonl()).unwrap();
         assert_eq!(check_jsonl(&source), 0);
         assert_eq!(import_jsonl(&source, &output), 0);
-        let entries = yivacy_pack::load_file(&output).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].text, "书");
+        let dictionary = yivacy_pack::load_file(&output).unwrap();
+        assert_eq!(dictionary.candidate_count(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn rime_import_writes_a_single_version_yvp_pack() {
+    fn rime_import_writes_a_single_version_v1_yvp_pack() {
         let root = temporary_root("rime-import");
         std::fs::create_dir_all(&root).expect("test root should be created");
         let source = root.join("fixture.dict.yaml");
@@ -179,12 +178,28 @@ macro_rules! tests {
         assert!(manifest.get("format_version").is_none());
         assert!(manifest.get("importer_version").is_none());
         let manifest_hash: [u8; 32] = sha2::Sha256::digest(&manifest_bytes).into();
-        let entries = yivacy_pack::load_file_with_manifest(Some(manifest_hash), &output)
+        let dictionary = yivacy_pack::load_file_with_manifest(Some(manifest_hash), &output)
             .expect("new YVP layout should verify with the Rime manifest");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].text, "书");
+        assert_eq!(dictionary.candidate_count(), 1);
 
         let _ = std::fs::remove_dir_all(root);
     }
+    };
+    (pack) => {
+        tests!(support);
+
+        #[test]
+        fn verify_and_inspect_reject_unsupported_pack_versions() {
+            let root = temporary_root("unsupported-pack");
+            std::fs::create_dir_all(&root).expect("test root should be created");
+            let path = root.join("unsupported-v2.yvp");
+            let mut bytes = yivacy_pack::encode(&built_in_entries());
+            bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+            std::fs::write(&path, bytes).expect("unsupported-version pack should be written");
+
+            assert_eq!(verify_pack(&path), 5);
+            assert_eq!(inspect_pack(&path), 5);
+            let _ = std::fs::remove_dir_all(root);
+        }
     };
 }

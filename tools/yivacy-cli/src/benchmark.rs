@@ -28,11 +28,11 @@ pub(super) fn benchmark(sizes: &str) -> i32 {
         }));
         let build_ms = build_start.elapsed().as_secs_f64() * 1000.0;
         let lookup_start = std::time::Instant::now();
-        let candidates = dictionary.lookup("ci", 64);
+        let mut candidates = dictionary.lookup("ci", 64);
         let lookup_us = lookup_start.elapsed().as_secs_f64() * 1_000_000.0;
         let top_text = candidates
-            .first()
-            .map(|candidate| candidate.text.as_str())
+            .next()
+            .map(|candidate| candidate.text())
             .unwrap_or("");
         println!(
             "{{\"benchmark_size\":\"{size}\",\"entries\":{},\"build_ms\":{build_ms:.3},\"lookup_us\":{lookup_us:.3},\"top_text\":{}}}",

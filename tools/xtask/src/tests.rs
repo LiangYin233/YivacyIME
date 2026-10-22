@@ -95,7 +95,7 @@ fn default_package_does_not_require_or_stage_external_grammar_models() {
     std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
     std::fs::write(
         dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME),
-        b"dictionary fixture",
+        yivacy_pack::encode(&yivacy_dict::built_in_entries()),
     )
     .expect("dictionary fixture should be written");
     std::fs::write(
@@ -106,6 +106,31 @@ fn default_package_does_not_require_or_stage_external_grammar_models() {
 
     assert!(super::ensure_default_dictionary_payload(&root).is_ok());
     assert!(!root.join("assets/models").exists());
+    std::fs::remove_dir_all(root).expect("temporary package fixture should be removed");
+}
+
+#[test]
+fn default_package_rejects_an_unsupported_dictionary_version() {
+    let root = std::env::temp_dir().join(format!(
+        "yivacy-xtask-unsupported-dictionary-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let dictionary = root.join(super::DEFAULT_DICTIONARY_SOURCE_DIR);
+    std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
+    let mut bytes = yivacy_pack::encode(&yivacy_dict::built_in_entries());
+    bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
+    std::fs::write(dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME), bytes)
+        .expect("unsupported-version dictionary fixture should be written");
+    std::fs::write(
+        dictionary.join(super::DEFAULT_DICTIONARY_LICENSES_NAME),
+        b"license fixture",
+    )
+    .expect("license fixture should be written");
+
+    assert!(super::ensure_default_dictionary_payload(&root)
+        .expect_err("unsupported default payload should be rejected")
+        .contains("valid YVP pack"));
     std::fs::remove_dir_all(root).expect("temporary package fixture should be removed");
 }
 

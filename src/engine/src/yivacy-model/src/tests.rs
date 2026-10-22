@@ -15,6 +15,12 @@ macro_rules! yivacy_tests {
         use yivacy_dict::{DictionaryEntry, MemoryDictionary};
         use yivacy_types::{ContextScoreSnapshot, SegmentKind};
 
+        fn test_view(entry: &DictionaryEntry) -> yivacy_dict::DictionaryEntryView<'_> {
+            entry.view(yivacy_dict::EntryIdentity {
+                owner_id: yivacy_dict::new_entry_owner_id(), row_id: 0,
+            })
+        }
+
         fn decode_candidates(
             dictionary: &MemoryDictionary,
             code: &str,
@@ -1497,35 +1503,35 @@ macro_rules! yivacy_tests {
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
                 .iter()
-                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
                 .collect::<Vec<_>>();
             let mut entries = Vec::new();
             let mut text_indices = HashMap::new();
             retain_scored_entry(
                 &mut entries,
                 &mut text_indices,
-                &rows[0],
+                test_view(&rows[0]),
                 &metadata[0],
                 (10, 1, 2),
             );
             retain_scored_entry(
                 &mut entries,
                 &mut text_indices,
-                &rows[1],
+                test_view(&rows[1]),
                 &metadata[1],
                 (10, 99, 99),
             );
             retain_scored_entry(
                 &mut entries,
                 &mut text_indices,
-                &rows[2],
+                test_view(&rows[2]),
                 &metadata[2],
                 (10, 0, 0),
             );
             retain_scored_entry(
                 &mut entries,
                 &mut text_indices,
-                &rows[3],
+                test_view(&rows[3]),
                 &metadata[3],
                 (11, 3, 4),
             );
@@ -1533,11 +1539,11 @@ macro_rules! yivacy_tests {
             rank_scored_entries(&mut entries);
 
             assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0].entry.text, "更高分");
-            assert_eq!(entries[0].entry.code, "sh");
+            assert_eq!(entries[0].entry.text(), "更高分");
+            assert_eq!(entries[0].entry.code(), "sh");
             assert_eq!(entries[0].scores, (11, 3, 4));
-            assert_eq!(entries[1].entry.text, "相同");
-            assert_eq!(entries[1].entry.code, "shi");
+            assert_eq!(entries[1].entry.text(), "相同");
+            assert_eq!(entries[1].entry.code(), "shi");
             assert_eq!(entries[1].scores, (10, 1, 2));
         }
 
@@ -1628,7 +1634,7 @@ macro_rules! yivacy_tests {
             ];
             let metadata = rows
                 .iter()
-                .map(|row| Arc::new(PreparedEntryMetadata::new(row, &settings, None)))
+                .map(|row| Arc::new(PreparedEntryMetadata::new(test_view(row), &settings, None)))
                 .collect::<Vec<_>>();
             let edge = BeamEdge {
                 edge: super::SegmentEdge {
@@ -1642,13 +1648,13 @@ macro_rules! yivacy_tests {
                     correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
-                learned_bucket: Arc::from([]),
+                learned_bucket: super::LearnedBucket::new(Vec::new()),
                 learned_metadata: Vec::new(),
                 dictionary_entries: rows
                     .iter()
                     .zip(&metadata)
                     .map(|(entry, metadata)| super::PreparedBeamEntry {
-                        entry,
+                        entry: test_view(entry),
                         metadata: Arc::clone(metadata),
                     })
                     .collect::<Vec<_>>()
@@ -1727,7 +1733,7 @@ macro_rules! yivacy_tests {
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
                 .iter()
-                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
                 .collect::<Vec<_>>();
             let parts = rows
                 .iter()
@@ -1735,7 +1741,7 @@ macro_rules! yivacy_tests {
                 .enumerate()
                 .map(
                     |(index, (entry, metadata))| super::RelativeScoredBeamEntry {
-                        entry,
+                        entry: test_view(entry),
                         metadata,
                         parts: EntryScoreParts {
                             base: (index as i32 % 23) * 100 - 1_100,
@@ -1771,7 +1777,7 @@ macro_rules! yivacy_tests {
                 rank_scored_entries(&mut actual);
                 let as_rows = |rows: &[super::ScoredBeamEntry<'_>]| {
                     rows.iter()
-                        .map(|row| (row.entry.text.clone(), row.scores))
+                        .map(|row| (row.entry.text().to_owned(), row.scores))
                         .collect::<Vec<_>>()
                 };
                 assert_eq!(as_rows(&actual), as_rows(&expected));
@@ -1793,7 +1799,7 @@ macro_rules! yivacy_tests {
             rank_relative_scored_entries(&mut actual);
             let as_rows = |rows: &[super::RelativeScoredBeamEntry<'_>]| {
                 rows.iter()
-                    .map(|row| (row.entry.text.clone(), row.parts.relative_delta()))
+                    .map(|row| (row.entry.text().to_owned(), row.parts.relative_delta()))
                     .collect::<Vec<_>>()
             };
             assert_eq!(as_rows(&actual), as_rows(&expected));
@@ -1814,7 +1820,7 @@ macro_rules! yivacy_tests {
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
                 .iter()
-                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
                 .collect::<Vec<_>>();
             let scores = (0..rows.len())
                 .map(|index| match index % 13 {
@@ -1859,7 +1865,7 @@ macro_rules! yivacy_tests {
                 retain_scored_entry(
                     &mut actual,
                     &mut text_indices,
-                    entry,
+                    test_view(entry),
                     metadata,
                     scores,
                 );
@@ -1869,11 +1875,11 @@ macro_rules! yivacy_tests {
             assert_eq!(
                 actual
                     .iter()
-                    .map(|scored| (scored.entry.text.as_str(), scored.entry.code.as_str(), scored.scores))
+                    .map(|scored| (scored.entry.text(), scored.entry.code(), scored.scores))
                     .collect::<Vec<_>>(),
                 expected
                     .iter()
-                    .map(|(entry, scores)| (entry.text.as_str(), entry.code.as_str(), *scores))
+                    .map(|(entry, scores)| (entry.text.as_str(), entry.code.clone(), *scores))
                     .collect::<Vec<_>>(),
             );
         }
@@ -1889,7 +1895,7 @@ macro_rules! yivacy_tests {
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
             let metadata = rows
                 .iter()
-                .map(|entry| PreparedEntryMetadata::new(entry, &settings, None))
+                .map(|entry| PreparedEntryMetadata::new(test_view(entry), &settings, None))
                 .collect::<Vec<_>>();
             let parts = [
                 EntryScoreParts {
@@ -1957,14 +1963,14 @@ macro_rules! yivacy_tests {
                 retain_scored_entry(
                     &mut exact,
                     &mut exact_text_indices,
-                    &rows[index],
+                    test_view(&rows[index]),
                     &metadata[index],
                     scores,
                 );
                 retain_relative_scored_entry(
                     &mut relative,
                     &mut relative_text_indices,
-                    &rows[index],
+                    test_view(&rows[index]),
                     &metadata[index],
                     parts[index],
                 );
@@ -1975,22 +1981,22 @@ macro_rules! yivacy_tests {
                 relative
                     .iter()
                     .map(|entry| (
-                        entry.entry.text.as_str(),
-                        entry.entry.code.as_str(),
+                        entry.entry.text(),
+                        entry.entry.code(),
                         entry.parts.scores(&path)
                     ))
                     .collect::<Vec<_>>(),
                 exact
                     .iter()
                     .map(|entry| (
-                        entry.entry.text.as_str(),
-                        entry.entry.code.as_str(),
+                        entry.entry.text(),
+                        entry.entry.code(),
                         entry.scores
                     ))
                     .collect::<Vec<_>>(),
             );
-            assert_eq!(relative[0].entry.text, "更高分");
-            assert_eq!(relative[1].entry.code, "shi");
+            assert_eq!(relative[0].entry.text(), "更高分");
+            assert_eq!(relative[1].entry.code(), "shi");
 
             let saturating_parts = EntryScoreParts {
                 base: 100,
@@ -2065,14 +2071,14 @@ macro_rules! yivacy_tests {
             };
             let entry = DictionaryEntry::from_syllables("目标", ["mu"], 1);
             let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
-            let prepared = PreparedEntryMetadata::new(&entry, &settings, None);
+            let prepared = PreparedEntryMetadata::new(test_view(&entry), &settings, None);
             let history = HistorySnapshot::new(vec!["前缀".to_owned(), "尾".to_owned()]);
             let mut cache = BeamScoreCache::default();
 
             let first = cache.user_score_q16_prepared(
                 &scorer,
                 &history,
-                &entry,
+                test_view(&entry),
                 50,
                 Some(&prepared),
             );
@@ -2080,7 +2086,7 @@ macro_rules! yivacy_tests {
             let saturated = cache.user_score_q16_prepared(
                 &scorer,
                 &history,
-                &entry,
+                test_view(&entry),
                 50,
                 Some(&prepared),
             );
@@ -2092,7 +2098,7 @@ macro_rules! yivacy_tests {
             let missed = cache.user_score_q16_prepared(
                 &scorer,
                 &other_history,
-                &entry,
+                test_view(&entry),
                 50,
                 Some(&prepared),
             );
@@ -2165,11 +2171,11 @@ macro_rules! yivacy_tests {
             let different_window_history =
                 HistorySnapshot::new(vec!["不同前缀".to_owned(), "末".to_owned()]);
             let mut cache = BeamScoreCache::default();
-            let first = cache.user_score_q16(&scorer, &first_history, &entry, 50);
+            let first = cache.user_score_q16(&scorer, &first_history, test_view(&entry), 50);
             let repeated =
-                cache.user_score_q16(&scorer, &same_window_history, &entry, 50);
+                cache.user_score_q16(&scorer, &same_window_history, test_view(&entry), 50);
             let different =
-                cache.user_score_q16(&scorer, &different_window_history, &entry, 50);
+                cache.user_score_q16(&scorer, &different_window_history, test_view(&entry), 50);
 
             assert_eq!(first, 800);
             assert_eq!(repeated, first);
@@ -2204,9 +2210,9 @@ macro_rules! yivacy_tests {
             let long_history =
                 HistorySnapshot::new(vec!["前一段".to_owned(), "尾".to_owned()]);
             let short_score =
-                full_history_cache.user_score_q16(&full_history_scorer, &short_history, &entry, 100);
+                full_history_cache.user_score_q16(&full_history_scorer, &short_history, test_view(&entry), 100);
             let long_score =
-                full_history_cache.user_score_q16(&full_history_scorer, &long_history, &entry, 100);
+                full_history_cache.user_score_q16(&full_history_scorer, &long_history, test_view(&entry), 100);
             assert_ne!(short_score, long_score);
             assert_eq!(full_history_scorer.0.load(Ordering::Relaxed), 2);
         }
@@ -2219,9 +2225,9 @@ macro_rules! yivacy_tests {
             let other_entry = DictionaryEntry::from_syllables("异文", ["yi"], 150);
             let mut cache: PreparedEntryCache<'_> = PreparedEntryCache::default();
 
-            let first = cache.get_or_prepare(&first_entry, &settings, None);
-            let second = cache.get_or_prepare(&second_entry, &settings, None);
-            let other = cache.get_or_prepare(&other_entry, &settings, None);
+            let first = cache.get_or_prepare(test_view(&first_entry), &settings, None);
+            let second = cache.get_or_prepare(test_view(&second_entry), &settings, None);
+            let other = cache.get_or_prepare(test_view(&other_entry), &settings, None);
             assert_eq!(first.text_id, second.text_id);
             assert_ne!(first.text_id, other.text_id);
             assert_eq!(first.text_id, cache.intern_text_id("同文"));
@@ -2235,6 +2241,43 @@ macro_rules! yivacy_tests {
             let root = cache.root_path(&context);
             assert_eq!(root.last_word_id, first.text_id);
             assert_eq!(root.previous_word_id, 0);
+        }
+
+        #[test]
+        fn prepared_entry_cache_separates_images_and_overlay_rows() {
+            let first = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("甲", ["jia"], 10),
+            ]);
+            let second = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("乙", ["yi"], 20),
+            ]);
+            let cloned = first.clone();
+            let overlay = super::LearnedBucket::new(vec![
+                DictionaryEntry::from_syllables("学习甲", ["jia"], 0),
+            ]);
+            let other_overlay = super::LearnedBucket::new(vec![
+                DictionaryEntry::from_syllables("学习乙", ["yi"], 0),
+            ]);
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let mut cache = PreparedEntryCache::default();
+            let prepare = |cache: &mut PreparedEntryCache<'_>, entry| {
+                cache.get_or_prepare(entry, &settings, None)
+            };
+            let first_metadata = prepare(&mut cache, first.entries().next().unwrap());
+            let clone_metadata = prepare(&mut cache, cloned.entries().next().unwrap());
+            let second_metadata = prepare(&mut cache, second.entries().next().unwrap());
+            let overlay_metadata = prepare(&mut cache, overlay.iter().next().unwrap());
+            let repeated_overlay = prepare(&mut cache, overlay.iter().next().unwrap());
+            let other_metadata = prepare(&mut cache, other_overlay.iter().next().unwrap());
+            assert!(Arc::ptr_eq(&first_metadata, &clone_metadata));
+            assert!(Arc::ptr_eq(&overlay_metadata, &repeated_overlay));
+            assert!(!Arc::ptr_eq(&first_metadata, &second_metadata));
+            assert!(!Arc::ptr_eq(&overlay_metadata, &other_metadata));
+            assert!(!Arc::ptr_eq(&first_metadata, &overlay_metadata));
+            assert_eq!(&*first_metadata.word, "甲");
+            assert_eq!(&*second_metadata.word, "乙");
+            assert_eq!(&*overlay_metadata.word, "学习甲");
+            assert_eq!(&*other_metadata.word, "学习乙");
         }
 
         #[test]
@@ -2256,7 +2299,7 @@ macro_rules! yivacy_tests {
                     reading_is_authoritative: true,
                     weight: 0,
                 }],
-                learned_bucket: Arc::from([]),
+                learned_bucket: super::LearnedBucket::new(Vec::new()),
                 learned_metadata: Vec::new(),
                 dictionary_entries: Arc::from([]),
                 shared_code: Arc::from("ab"),
@@ -2309,7 +2352,7 @@ macro_rules! yivacy_tests {
             let beam_edge = BeamEdge {
                 edge,
                 learned_entries: Vec::new(),
-                learned_bucket: Arc::from([]),
+                learned_bucket: super::LearnedBucket::new(Vec::new()),
                 learned_metadata: Vec::new(),
                 dictionary_entries,
                 shared_code: Arc::from("a"),
@@ -2343,7 +2386,7 @@ macro_rules! yivacy_tests {
             let first_order = scratch
                 .ranked_entries
                 .iter()
-                .map(|entry| (entry.entry.text.clone(), entry.scores))
+                .map(|entry| (entry.entry.text().to_owned(), entry.scores))
                 .collect::<Vec<_>>();
 
             let mut second_path = super::PartialPath::root(&[]);
@@ -2365,7 +2408,7 @@ macro_rules! yivacy_tests {
             assert_eq!(second_status.scanned_rows, 0);
             assert_eq!(scratch.ranked_entries.len(), first_order.len());
             for (scored, (text, first_scores)) in scratch.ranked_entries.iter().zip(&first_order) {
-                assert_eq!(&scored.entry.text, text);
+                assert_eq!(&scored.entry.text(), text);
                 assert_eq!(scored.scores.0, first_scores.0 + 1_000);
                 assert_eq!(scored.scores.1, first_scores.1);
                 assert_eq!(scored.scores.2, first_scores.2);
@@ -2383,7 +2426,7 @@ macro_rules! yivacy_tests {
                     correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
-                learned_bucket: Arc::from([]),
+                learned_bucket: super::LearnedBucket::new(Vec::new()),
                 learned_metadata: Vec::new(),
                 dictionary_entries: Arc::clone(&shared_dictionary_entries),
                 shared_code: Arc::from("a"),
@@ -2409,7 +2452,7 @@ macro_rules! yivacy_tests {
             let common_penalty = super::segment_boundary_penalty_q16(1, &settings) + 123;
             let prior_top_scores = first_order
                 .iter()
-                .find(|(text, _)| text == &scratch.ranked_entries[0].entry.text)
+                .find(|(text, _)| text == &scratch.ranked_entries[0].entry.text())
                 .expect("cached top row exists in the first ranking")
                 .1;
             assert_eq!(
@@ -2438,9 +2481,9 @@ macro_rules! yivacy_tests {
             assert_eq!(saturated_status.scanned_rows, 96);
 
             let learned_entry = DictionaryEntry::from_syllables("学习词", ["a"], 20_000);
-            let learned_bucket: Arc<[DictionaryEntry]> = vec![learned_entry].into();
+            let learned_bucket = super::LearnedBucket::new(vec![learned_entry]);
             let learned_metadata = Arc::new(PreparedEntryMetadata::new(
-                &learned_bucket[0],
+                learned_bucket.iter().next().unwrap(),
                 &settings,
                 None,
             ));
@@ -2470,7 +2513,7 @@ macro_rules! yivacy_tests {
             let learned_order = scratch
                 .ranked_entries
                 .iter()
-                .map(|entry| (entry.entry.text.clone(), entry.scores))
+                .map(|entry| (entry.entry.text().to_owned(), entry.scores))
                 .collect::<Vec<_>>();
 
             let shared_learned_edge = BeamEdge {
@@ -2508,15 +2551,15 @@ macro_rules! yivacy_tests {
             for scored in &scratch.ranked_entries {
                 let previous = learned_order
                     .iter()
-                    .find(|(text, _)| text == &scored.entry.text)
+                    .find(|(text, _)| text == &scored.entry.text())
                     .expect("shared row was ranked before");
                 assert_eq!(scored.scores.0, previous.1 .0 - (456 - 123));
             }
 
             let distinct_entry = DictionaryEntry::from_syllables("另一个学习词", ["a"], 0);
-            let distinct_bucket: Arc<[DictionaryEntry]> = vec![distinct_entry.clone()].into();
+            let distinct_bucket = super::LearnedBucket::new(vec![distinct_entry.clone()]);
             let distinct_metadata = Arc::new(PreparedEntryMetadata::new(
-                &distinct_bucket[0],
+                distinct_bucket.iter().next().unwrap(),
                 &settings,
                 None,
             ));
@@ -2581,7 +2624,7 @@ macro_rules! yivacy_tests {
                     correction_syllables: 0,
                 },
                 learned_entries: Vec::new(),
-                learned_bucket: Arc::from([]),
+                learned_bucket: super::LearnedBucket::new(Vec::new()),
                 learned_metadata: Vec::new(),
                 dictionary_entries: Arc::from([]),
                 shared_code: Arc::from("a"),

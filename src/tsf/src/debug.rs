@@ -12,7 +12,7 @@ pub fn log(scope: &str, message: &str) {
 /// Writes one debug-level line and mirrors it to an attached debugger on Windows.
 #[cfg(windows)]
 pub fn log_debug(scope: &str, message: &str) {
-    let root = crate::host_data::default_data_dir();
+    let root = yivacy_host::default_data_dir();
     if !crate::debug_log::enabled(&root.join("config.json")) {
         return;
     }
@@ -28,7 +28,7 @@ pub fn log_debug(scope: &str, message: &str) {
 
 #[cfg(not(windows))]
 pub fn log_debug(scope: &str, message: &str) {
-    let root = crate::host_data::default_data_dir();
+    let root = yivacy_host::default_data_dir();
     if !crate::debug_log::enabled(&root.join("config.json")) {
         return;
     }

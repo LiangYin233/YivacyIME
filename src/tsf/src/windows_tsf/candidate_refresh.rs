@@ -1,0 +1,291 @@
+//! Background candidate queries, cancellation, and completion delivery.
+
+use super::super::bridge::CandidateRefresh;
+use super::super::bridge::TsfKeyEvent;
+use super::super::engine_client::EngineClient;
+use super::super::engine_client::EngineClientError;
+use super::super::notify::ThreadWaker;
+use super::{tsf_debug, SharedState};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::thread;
+use yivacy_ipc::engine::EngineRequest;
+use yivacy_ipc::engine::EngineResponse;
+use yivacy_ipc::engine::InputMode as IpcInputMode;
+use yivacy_ipc::engine::KeyStrokeView;
+use yivacy_ipc::engine::SessionView;
+
+pub(super) struct RefreshTarget {
+    pub(super) id: u64,
+    pub(super) preedit_utf16: Vec<u16>,
+    pub(super) cursor_utf16: u32,
+}
+
+pub(super) struct RefreshCompletion {
+    pub(super) key: usize,
+    pub(super) refresh: RefreshTarget,
+    pub(super) result: Option<Result<EngineResponse, EngineClientError>>,
+}
+
+#[derive(Default)]
+pub(super) struct RefreshMailbox {
+    pub(super) completion: Option<RefreshCompletion>,
+    pub(super) waker: Option<ThreadWaker>,
+}
+
+pub(super) fn publish_refresh_completion(
+    mailbox: &Mutex<RefreshMailbox>,
+    completion: RefreshCompletion,
+) {
+    let waker = if let Ok(mut mailbox) = mailbox.lock() {
+        mailbox.completion = Some(completion);
+        mailbox.waker
+    } else {
+        return;
+    };
+    if let Some(waker) = waker {
+        let _ = waker.wake();
+    }
+}
+
+pub(super) fn refresh_result_is_current(
+    key: usize,
+    refresh: &RefreshTarget,
+    attached: bool,
+    current_key: usize,
+    refresh_state: &CandidateRefresh,
+    view: Option<&SessionView>,
+) -> bool {
+    attached
+        && key == current_key
+        && refresh_state.matches(refresh.id)
+        && view.is_some_and(|view| {
+            view.composing
+                && view.preedit_utf16 == refresh.preedit_utf16
+                && view.cursor_utf16 == refresh.cursor_utf16
+        })
+}
+
+impl SharedState {
+    pub(super) fn clear_candidate_refresh(&self) {
+        let mut refresh = self.candidate_refresh.get();
+        refresh.cancel();
+        self.candidate_refresh.set(refresh);
+        if let Some(cancellation) = self.refresh_cancellation.borrow().as_ref() {
+            cancellation.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn cancel_candidate_refresh(&self, key: usize) {
+        if self
+            .active_context
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.key == key)
+        {
+            self.clear_candidate_refresh();
+        }
+    }
+
+    pub(super) fn start_candidate_refresh(&self) {
+        let mut refresh_state = self.candidate_refresh.get();
+        if refresh_state.running().is_some() || !refresh_state.pending() {
+            return;
+        }
+        let target = {
+            let active = self.active_context.borrow();
+            active.as_ref().and_then(|state| {
+                let view = state.view.as_ref()?;
+                (state.attached && view.composing && !view.candidates_selectable).then_some((
+                    state.key,
+                    view.preedit_utf16.clone(),
+                    view.cursor_utf16,
+                ))
+            })
+        };
+        let Some((key, preedit_utf16, cursor_utf16)) = target else {
+            self.clear_candidate_refresh();
+            return;
+        };
+        let handle = self
+            .engine
+            .borrow()
+            .as_ref()
+            .map(EngineClient::request_handle);
+        let Some(handle) = handle else {
+            self.degrade_all("candidate_refresh_client_missing", false);
+            return;
+        };
+        let Some(refresh_id) = refresh_state.start() else {
+            return;
+        };
+        self.candidate_refresh.set(refresh_state);
+        let refresh = RefreshTarget {
+            id: refresh_id,
+            preedit_utf16,
+            cursor_utf16,
+        };
+        tsf_debug(&format!(
+            "candidate refresh started refresh_id={refresh_id} context={key:#x} preedit_utf16_len={}",
+            refresh.preedit_utf16.len()
+        ));
+        let cancellation = Arc::new(AtomicBool::new(false));
+        self.refresh_cancellation
+            .replace(Some(Arc::clone(&cancellation)));
+        let mailbox = Arc::clone(&self.refresh_mailbox);
+        let spawned = thread::Builder::new()
+            .name("yivacy-candidate-refresh".to_owned())
+            .spawn(move || {
+                let result = (!cancellation.load(Ordering::Acquire)).then(|| {
+                    handle.request(&EngineRequest::RefreshCandidates {
+                        refresh_id: refresh.id,
+                    })
+                });
+                publish_refresh_completion(
+                    &mailbox,
+                    RefreshCompletion {
+                        key,
+                        refresh,
+                        result,
+                    },
+                );
+            });
+        if let Err(error) = spawned {
+            tsf_debug(&format!(
+                "candidate refresh worker failed to start: {error}"
+            ));
+            refresh_state.complete(refresh_id);
+            self.candidate_refresh.set(refresh_state);
+            self.refresh_cancellation.borrow_mut().take();
+            self.degrade_all("candidate_refresh_worker_failed", false);
+        }
+    }
+
+    pub(super) fn take_refresh_completion(&self) -> Option<RefreshCompletion> {
+        let completion = self.refresh_mailbox.lock().ok()?.completion.take()?;
+        let mut refresh_state = self.candidate_refresh.get();
+        if !refresh_state.complete(completion.refresh.id) {
+            return None;
+        }
+        self.candidate_refresh.set(refresh_state);
+        self.refresh_cancellation.borrow_mut().take();
+        Some(completion)
+    }
+
+    pub(super) fn apply_refresh_completion(&self) {
+        let Some(completion) = self.take_refresh_completion() else {
+            return;
+        };
+        let mut refresh_state = self.candidate_refresh.get();
+        let current = self.active_context.borrow().as_ref().is_some_and(|state| {
+            refresh_result_is_current(
+                completion.key,
+                &completion.refresh,
+                state.attached,
+                state.key,
+                &refresh_state,
+                state.view.as_ref(),
+            )
+        });
+        if !current {
+            tsf_debug(&format!(
+                    "candidate refresh completion discarded as stale refresh_id={} context={:#x} preedit_utf16_len={}",
+                    completion.refresh.id,
+                    completion.key,
+                    completion.refresh.preedit_utf16.len()
+                ));
+            return;
+        }
+        refresh_state.cancel();
+        self.candidate_refresh.set(refresh_state);
+        match completion.result {
+            Some(Ok(EngineResponse::Update(update))) if update.view.candidates_selectable => {
+                tsf_debug(&format!(
+                        "candidate refresh completed refresh_id={} context={:#x} composing={} selectable={} candidates={} preedit_utf16_len={}",
+                        completion.refresh.id,
+                        completion.key,
+                        update.view.composing,
+                        update.view.candidates_selectable,
+                        update.view.candidates.len(),
+                        update.view.preedit_utf16.len()
+                    ));
+                let _ = self.apply_view(completion.key, update.view);
+            }
+            Some(Ok(EngineResponse::Update(update))) => {
+                tsf_debug(&format!(
+                        "candidate refresh returned nonselectable view refresh_id={} context={:#x} composing={} candidates={} preedit_utf16_len={}",
+                        completion.refresh.id,
+                        completion.key,
+                        update.view.composing,
+                        update.view.candidates.len(),
+                        update.view.preedit_utf16.len()
+                    ));
+            }
+            Some(Ok(EngineResponse::Error(error))) => {
+                tsf_debug(&format!(
+                    "candidate refresh rejected refresh_id={} context={:#x} code={}",
+                    completion.refresh.id, completion.key, error.code
+                ));
+                self.degrade_all("candidate_refresh_rejected", false);
+            }
+            Some(Ok(_)) => {
+                tsf_debug(&format!(
+                    "candidate refresh returned unexpected response refresh_id={} context={:#x}",
+                    completion.refresh.id, completion.key
+                ));
+                self.degrade_all("candidate_refresh_unexpected_response", false);
+            }
+            Some(Err(error)) => {
+                tsf_debug(&format!(
+                    "candidate refresh failed refresh_id={} context={:#x}: {error}",
+                    completion.refresh.id, completion.key
+                ));
+                self.degrade_all("candidate_refresh_transport_failed", false);
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn interrupt_candidate_refresh(
+        &self,
+        key: usize,
+        event: TsfKeyEvent,
+        stroke: KeyStrokeView,
+        input_mode: IpcInputMode,
+    ) {
+        let refresh_id = self.candidate_refresh.get().running();
+        let Some(refresh_id) = refresh_id else {
+            return;
+        };
+        let interrupt = self.engine.borrow().as_ref().map(|client| {
+            client.interrupt_input(
+                refresh_id,
+                stroke,
+                input_mode,
+                event.phase,
+                self.composing(key),
+            )
+        });
+        match interrupt {
+            Some(Ok(response)) if response.invalidates_refresh => {
+                if let Some(cancellation) = self.refresh_cancellation.borrow().as_ref() {
+                    cancellation.store(true, Ordering::Release);
+                }
+                // Tap mappings can be suppressed by a chord. Even when no edit
+                // follows, a cancelled query still needs a current result.
+                let mut refresh = self.candidate_refresh.get();
+                if refresh.pending() {
+                    refresh.schedule();
+                }
+                self.candidate_refresh.set(refresh);
+                self.wake_candidate_actions();
+            }
+            Some(Err(error)) => tsf_debug(&format!(
+                "input interrupt failed refresh_id={refresh_id} context={key:#x}; route continues: {error}"
+            )),
+            _ => {}
+        }
+    }
+}

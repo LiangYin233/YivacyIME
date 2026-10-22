@@ -12,11 +12,8 @@
 //! that service. The engine facade remains portable; this process owns the
 //! Named Pipe listener and process lifecycle.
 
-#[cfg(windows)]
-#[path = "../../shared/host_data.rs"]
-mod host_data;
-#[path = "../../shared/log_timestamp.rs"]
-mod log_timestamp;
+use yivacy_host::log_timestamp;
+
 #[cfg(windows)]
 mod server;
 
@@ -24,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[cfg(windows)]
-use server::engine_host::host_data::DataRoot;
+use yivacy_host::DataRoot;
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[cfg(windows)]
 use yivacy_ipc::transport::ProcessMutex;
@@ -184,7 +181,9 @@ fn run(options: Options) -> ExitCode {
         log_path: options.log,
         log_level: "warn".to_owned(),
     };
-    let data_dir = options.data_dir.unwrap_or_else(host_data::default_data_dir);
+    let data_dir = options
+        .data_dir
+        .unwrap_or_else(yivacy_host::default_data_dir);
     let mut backend_options = BackendOptions {
         pack: options.pack,
         default_pack: std::env::current_exe()

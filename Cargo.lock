@@ -607,6 +607,7 @@ dependencies = [
  "windows",
  "yivacy-dict",
  "yivacy-engine",
+ "yivacy-host",
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-rime-import",
@@ -653,6 +654,7 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-engine",
+ "yivacy-host",
  "yivacy-ipc",
  "yivacy-tsf",
 ]
@@ -663,6 +665,16 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "yivacy-harness",
+]
+
+[[package]]
+name = "yivacy-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+ "yivacy-ipc",
 ]
 
 [[package]]
@@ -747,6 +759,7 @@ dependencies = [
  "serde",
  "serde_json",
  "yivacy-engine",
+ "yivacy-host",
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-winpipe",
@@ -761,6 +774,7 @@ dependencies = [
  "windows",
  "windows-core",
  "yivacy-dict",
+ "yivacy-host",
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-winpipe",

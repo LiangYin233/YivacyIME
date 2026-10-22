@@ -412,6 +412,6 @@ fn composition_caret_range(
 
 #[cfg(test)]
 mod tests {
-    include!("../tests.rs");
+    include!("tests.rs");
     yivacy_tests!(edit_session);
 }

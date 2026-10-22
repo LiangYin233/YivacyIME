@@ -1,0 +1,518 @@
+//! Thread-owned composition state and foreground input edits.
+
+use super::candidate_merge::has_annotation;
+use super::engine::CandidateStageTimings;
+use super::selection::{
+    candidate_learning_path, candidate_selection_signal, default_commit_candidate,
+};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::Arc;
+use std::thread;
+use std::thread::ThreadId;
+use yivacy_dict::MemoryDictionary;
+use yivacy_input::InputBuffer;
+use yivacy_pinyin::{canonicalize_code, is_single_vowel_syllable, split_pinyin};
+use yivacy_rules::ENGINE_RULES;
+use yivacy_types::{
+    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
+    LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+};
+
+pub(super) fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
+    !code.contains('\'')
+        && split_pinyin(canonical_code).is_some_and(|syllables| {
+            syllables.len() == 1 && is_single_vowel_syllable(&syllables[0])
+        })
+}
+
+pub(super) fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
+    cancellation.is_some_and(|token| token.load(AtomicOrdering::Acquire))
+}
+
+/// A single-thread-owned, deterministic input state machine.
+pub struct Session {
+    pub(super) dictionary: Arc<MemoryDictionary>,
+    pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
+    pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
+    pub(super) max_correction_edits: u8,
+    pub(super) user_context_weight_percent: u8,
+    pub(super) boundary_penalty_units: u8,
+    pub(super) owner_thread: ThreadId,
+    pub(super) input: InputBuffer,
+    pub(super) selected_text: String,
+    pub(super) selected_code: String,
+    pub(super) selection_history: Vec<PartialSelection>,
+    pub(super) candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
+    pub(super) analysis_cache: Option<yivacy_model::SegmentationAnalysis>,
+    pub(super) next_candidate_id: u32,
+    pub(super) candidates_current: bool,
+    #[cfg(feature = "benchmark-timings")]
+    pub(super) last_candidate_timings: CandidateStageTimings,
+    pub(super) snapshot: Snapshot,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PartialSelection {
+    pub(super) text: String,
+    pub(super) code: String,
+    pub(super) source: CandidateSource,
+    pub(super) candidate_id: u32,
+    pub(super) token_path: Vec<LearningToken>,
+    pub(super) selection_signal: LearningSelectionSignal,
+    pub(super) is_correction: bool,
+}
+
+pub(super) fn make_snapshot(
+    selected_text: &str,
+    input: &InputBuffer,
+    mut segments: Vec<yivacy_types::Segment>,
+    candidates: Vec<Candidate>,
+    status: SnapshotStatus,
+    committed: Option<CommitResult>,
+) -> Snapshot {
+    let selected_utf16 = u32::try_from(selected_text.encode_utf16().count()).unwrap_or(u32::MAX);
+    let segment_offset = u16::try_from(selected_text.chars().count()).unwrap_or(u16::MAX);
+    for segment in &mut segments {
+        segment.start = segment.start.saturating_add(segment_offset);
+        segment.end = segment.end.saturating_add(segment_offset);
+    }
+    Snapshot {
+        preedit: format!("{}{}", selected_text, input.as_string()),
+        cursor_utf16: selected_utf16.saturating_add(input.cursor_utf16()),
+        segments,
+        candidates,
+        status,
+        committed,
+    }
+}
+
+impl Session {
+    /// Returns and clears the last refresh's phase timings.
+    #[cfg(feature = "benchmark-timings")]
+    pub fn take_candidate_stage_timings(&mut self) -> CandidateStageTimings {
+        std::mem::take(&mut self.last_candidate_timings)
+    }
+
+    /// Returns the current immutable snapshot.
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    /// Returns whether the candidate list belongs to the current input.
+    pub fn candidates_current(&self) -> bool {
+        self.candidates_current
+    }
+
+    /// Applies one action to the current session state.
+    pub fn handle(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
+        self.handle_with_candidate(action, true)
+    }
+
+    /// Applies a composition edit while retaining the previous candidate list.
+    /// Candidate ranking and segmentation are deferred until
+    /// [`Session::refresh_candidates`].
+    pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
+        if !matches!(
+            action,
+            Action::Key(_) | Action::InsertText(_) | Action::Backspace | Action::Delete
+        ) {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        self.handle_with_candidate(action, false)
+    }
+
+    /// Recomputes the candidate list for the current input.
+    pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
+        let cancellation = AtomicBool::new(false);
+        self.refresh_candidates_cancellable(&cancellation)?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+    }
+
+    /// Recomputes candidates and leaves the session unchanged if cancelled.
+    ///
+    /// Cancellation is checked during segmentation, ranking, and correction.
+    /// A cancelled refresh never publishes its partial candidates or consumes
+    /// candidate identifiers.
+    pub fn refresh_candidates_cancellable(
+        &mut self,
+        cancellation: &AtomicBool,
+    ) -> Result<Option<HandleResult>, YivacyError> {
+        self.ensure_owner_thread()?;
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.last_candidate_timings = CandidateStageTimings::default();
+        }
+        if cancellation.load(AtomicOrdering::Acquire) {
+            return Ok(None);
+        }
+        let code = self.input.as_string();
+        let mut analysis_update = None;
+        let (segments, candidates, next_candidate_id, candidate_paths) = if code.is_empty() {
+            (
+                Vec::new(),
+                Vec::new(),
+                self.next_candidate_id,
+                BTreeMap::new(),
+            )
+        } else {
+            let canonical_code = canonicalize_code(&code);
+            let single_final_query = is_single_final_query(&code, &canonical_code);
+            let correction_edits = if single_final_query {
+                0
+            } else {
+                self.max_correction_edits
+            };
+            #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
+            let mut timings = CandidateStageTimings::default();
+            let Some(analysis) = measure_stage!(&mut timings, analysis_ns, {
+                yivacy_model::SegmentationAnalysis::new_incremental_cancellable(
+                    &self.dictionary,
+                    &code,
+                    correction_edits,
+                    self.analysis_cache.as_ref(),
+                    cancellation,
+                )
+            }) else {
+                return Ok(None);
+            };
+            let Some(ranked) = self.rank_candidates_inner(
+                &code,
+                self.next_candidate_id,
+                &self.selection_history,
+                &analysis,
+                Some(cancellation),
+                timings,
+            )?
+            else {
+                return Ok(None);
+            };
+            analysis_update = Some(analysis);
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = ranked.timings;
+            }
+            (
+                ranked.segments,
+                ranked.candidates,
+                ranked.next_candidate_id,
+                ranked.candidate_paths,
+            )
+        };
+        if cancellation.load(AtomicOrdering::Acquire) {
+            return Ok(None);
+        }
+        let status = if code.is_empty() {
+            if self.selected_text.is_empty() {
+                SnapshotStatus::Idle
+            } else {
+                SnapshotStatus::Composing
+            }
+        } else {
+            SnapshotStatus::CandidateVisible
+        };
+        let snapshot = make_snapshot(
+            &self.selected_text,
+            &self.input,
+            segments,
+            candidates,
+            status,
+            None,
+        );
+        self.next_candidate_id = next_candidate_id;
+        self.candidate_paths = candidate_paths;
+        if let Some(analysis) = analysis_update {
+            self.analysis_cache = Some(analysis);
+        } else if code.is_empty() {
+            self.analysis_cache = None;
+        }
+        self.candidates_current = true;
+        self.snapshot = snapshot.clone();
+        Ok(Some(HandleResult {
+            snapshot,
+            committed: None,
+        }))
+    }
+
+    /// Applies a candidate commit as one state transition.
+    fn handle_with_candidate(
+        &mut self,
+        action: Action,
+        refresh_candidates: bool,
+    ) -> Result<HandleResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        let cursor_only = matches!(&action, Action::MoveCursor { .. });
+        if matches!(action, Action::Commit) && !self.candidates_current {
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+        }
+        let should_learn_commit = !matches!(&action, Action::CommitText(_));
+
+        let mut draft_input = self.input.clone();
+        let mut selected_text = self.selected_text.clone();
+        let mut selected_code = self.selected_code.clone();
+        let mut selection_history = self.selection_history.clone();
+        let mut learning_selection_signals: Vec<_> = selection_history
+            .iter()
+            .map(|selection| selection.selection_signal)
+            .collect();
+        let mut next_candidate_id = self.next_candidate_id;
+        let mut committed = None;
+        let mut committed_is_correction = false;
+        let mut permanent_learning = false;
+        let mut learning_token_path = Vec::new();
+
+        match action {
+            Action::Key(stroke) => {
+                draft_input.apply(&Action::Key(stroke))?;
+            }
+            Action::InsertText(text) => {
+                draft_input.apply(&Action::InsertText(text))?;
+            }
+            Action::Backspace => {
+                if draft_input.cursor() == 0 && !selection_history.is_empty() {
+                    if let Some(selection) = selection_history.pop() {
+                        if selected_text.ends_with(&selection.text)
+                            && selected_code.ends_with(&selection.code)
+                        {
+                            selected_text
+                                .truncate(selected_text.len().saturating_sub(selection.text.len()));
+                            selected_code
+                                .truncate(selected_code.len().saturating_sub(selection.code.len()));
+                            draft_input.prepend(&selection.code)?;
+                        }
+                    }
+                } else {
+                    draft_input.apply(&Action::Backspace)?;
+                }
+            }
+            Action::Delete | Action::MoveCursor { .. } => {
+                draft_input.apply(&action)?;
+            }
+            Action::Cancel | Action::Reset => {
+                draft_input.clear();
+                selected_text.clear();
+                selected_code.clear();
+                selection_history.clear();
+            }
+            Action::Commit => {
+                if draft_input.is_empty() && selected_text.is_empty() {
+                    return Err(YivacyError::new(ErrorCode::NoComposition));
+                }
+                permanent_learning = !selection_history.is_empty();
+                let input_code = draft_input.as_string();
+                // Enter picks the first non-correction candidate that consumes
+                // all remaining input, including a single-character candidate.
+                let selected =
+                    default_commit_candidate(&self.snapshot.candidates, draft_input.len());
+                if let Some(selected) = selected {
+                    learning_selection_signals.push(
+                        candidate_selection_signal(
+                            &self.snapshot.candidates,
+                            selected.id,
+                            draft_input.len(),
+                        )
+                        .expect("default candidate is in the current candidate list"),
+                    );
+                    committed_is_correction = has_annotation(
+                        selected.annotation.as_deref(),
+                        ENGINE_RULES.runtime.correction_annotation,
+                    );
+                    committed_is_correction |= selection_history
+                        .iter()
+                        .any(|selection| selection.is_correction);
+                    if !committed_is_correction {
+                        learning_token_path.extend(
+                            selection_history
+                                .iter()
+                                .flat_map(|selection| selection.token_path.clone()),
+                        );
+                        learning_token_path.extend(
+                            self.candidate_paths
+                                .get(&selected.id)
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    candidate_learning_path(selected, &self.dictionary)
+                                }),
+                        );
+                    }
+                    committed = Some(CommitResult {
+                        text: format!("{}{}", selected_text, selected.text),
+                        source: selected.source,
+                        candidate_id: selected.id,
+                    });
+                } else if input_code.is_empty() {
+                    let last_selection = selection_history.last();
+                    committed_is_correction = selection_history
+                        .iter()
+                        .any(|selection| selection.is_correction);
+                    if !committed_is_correction {
+                        learning_token_path.extend(
+                            selection_history
+                                .iter()
+                                .flat_map(|selection| selection.token_path.clone()),
+                        );
+                    }
+                    committed = Some(CommitResult {
+                        text: selected_text.clone(),
+                        source: last_selection
+                            .map_or(CandidateSource::Fallback, |step| step.source),
+                        candidate_id: last_selection
+                            .map_or(next_candidate_id, |step| step.candidate_id),
+                    });
+                } else {
+                    committed = Some(CommitResult {
+                        text: format!("{}{}", selected_text, input_code),
+                        source: CandidateSource::Fallback,
+                        candidate_id: next_candidate_id,
+                    });
+                    next_candidate_id = next_candidate_id
+                        .checked_add(1)
+                        .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                }
+                draft_input.clear();
+                selected_text.clear();
+                selected_code.clear();
+                selection_history.clear();
+            }
+            Action::CommitText(text) => {
+                if text.is_empty() {
+                    return Err(YivacyError::new(ErrorCode::InvalidInput));
+                }
+                committed = Some(CommitResult {
+                    text,
+                    source: CandidateSource::Fallback,
+                    candidate_id: next_candidate_id,
+                });
+                next_candidate_id = next_candidate_id
+                    .checked_add(1)
+                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                draft_input.clear();
+                selected_text.clear();
+                selected_code.clear();
+                selection_history.clear();
+            }
+        }
+
+        // Count the locked pinyin prefix with the remaining raw code.
+        if draft_input
+            .len()
+            .saturating_add(selected_code.chars().count())
+            > yivacy_pinyin::MAX_CODE_LENGTH
+        {
+            return Err(YivacyError::new(ErrorCode::InputTooLong));
+        }
+
+        let code = draft_input.as_string();
+        let composing = !code.is_empty() || !selected_text.is_empty();
+        let mut analysis_update = None;
+        let (segments, candidates, candidates_current, candidate_paths) = if !composing {
+            (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
+        } else if cursor_only {
+            (
+                self.snapshot.segments.clone(),
+                self.snapshot.candidates.clone(),
+                self.candidates_current,
+                None,
+            )
+        } else if !refresh_candidates {
+            // Edits arrive on the foreground key path. Keep that path bounded:
+            // both segmentation and candidate ranking run once the input has
+            // settled in `refresh_candidates`.
+            (Vec::new(), self.snapshot.candidates.clone(), false, None)
+        } else if code.is_empty() {
+            (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
+        } else if code == self.input.as_string()
+            && selected_text == self.selected_text
+            && self.candidates_current
+        {
+            let segments = self.snapshot.segments.clone();
+            (segments, self.snapshot.candidates.clone(), true, None)
+        } else {
+            let (ranked, analysis) = self.rank_candidates(
+                &code,
+                next_candidate_id,
+                &selection_history,
+                self.analysis_cache.as_ref(),
+            )?;
+            analysis_update = Some(analysis);
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = ranked.timings;
+            }
+            next_candidate_id = ranked.next_candidate_id;
+            (
+                ranked.segments,
+                ranked.candidates,
+                true,
+                Some(ranked.candidate_paths),
+            )
+        };
+        let status = if !composing {
+            SnapshotStatus::Idle
+        } else if code.is_empty() {
+            SnapshotStatus::Composing
+        } else {
+            SnapshotStatus::CandidateVisible
+        };
+        let snapshot = make_snapshot(
+            &selected_text,
+            &draft_input,
+            segments,
+            candidates,
+            status,
+            committed.clone(),
+        );
+        let code_before_action = if should_learn_commit
+            && !committed_is_correction
+            && committed.is_some()
+            && self.learning_sink.is_some()
+        {
+            Some(format!("{}{}", self.selected_code, self.input.as_string()))
+        } else {
+            None
+        };
+
+        self.input = draft_input;
+        self.selected_text = selected_text;
+        self.selected_code = selected_code;
+        self.selection_history = selection_history;
+        self.next_candidate_id = next_candidate_id;
+        self.candidates_current = candidates_current;
+        if let Some(candidate_paths) = candidate_paths {
+            self.candidate_paths = candidate_paths;
+        }
+        if refresh_candidates {
+            if let Some(analysis) = analysis_update {
+                self.analysis_cache = Some(analysis);
+            } else if code.is_empty() {
+                self.analysis_cache = None;
+            }
+        }
+        self.snapshot = snapshot.clone();
+
+        if let (Some(sink), Some(commit), Some(code_before_action)) =
+            (&self.learning_sink, &committed, code_before_action)
+        {
+            let mut event = LearningEvent::from_commit_with_tokens(
+                code_before_action,
+                commit,
+                learning_token_path,
+            );
+            event.selection_signals = learning_selection_signals;
+            event.permanent = permanent_learning && !committed_is_correction;
+            let _ = sink.record(event);
+        }
+
+        Ok(HandleResult {
+            snapshot,
+            committed,
+        })
+    }
+
+    pub(super) fn ensure_owner_thread(&self) -> Result<(), YivacyError> {
+        if thread::current().id() != self.owner_thread {
+            return Err(YivacyError::new(ErrorCode::InvalidHandle));
+        }
+        Ok(())
+    }
+}

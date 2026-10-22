@@ -49,31 +49,6 @@ pub fn enabled(config_path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{enabled, CACHE_WINDOW};
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
-
-    static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
-
-    fn config_path() -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "yivacy-debug-level-{}-{}.json",
-            std::process::id(),
-            NEXT_PATH.fetch_add(1, Ordering::Relaxed)
-        ))
-    }
-
-    #[test]
-    fn debug_output_follows_the_saved_runtime_log_level() {
-        let config = config_path();
-        std::fs::write(&config, br#"{"log_level":"debug"}"#).unwrap();
-
-        assert!(enabled(&config));
-        std::fs::write(&config, br#"{"log_level":"info"}"#).unwrap();
-        std::thread::sleep(CACHE_WINDOW + Duration::from_millis(10));
-        assert!(!enabled(&config));
-
-        let _ = std::fs::remove_file(config);
-    }
+    include!("tests.rs");
+    tests!(debug_log);
 }

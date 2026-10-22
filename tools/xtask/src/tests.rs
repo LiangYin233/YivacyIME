@@ -197,10 +197,43 @@ fn generated_install_copy_prepends_build_metadata_to_the_template() {
     (boundaries) => {
 use crate::workspace_root;
 
+#[test]
+fn source_paths_stay_inside_the_owning_crate() {
+    let fixture = std::env::temp_dir().join(format!(
+        "yivacy-source-boundary-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let component = fixture.join("component");
+    let source = component.join("src");
+    std::fs::create_dir_all(source.join("nested")).unwrap();
+    std::fs::write(source.join("shared.rs"), "pub fn shared() {}\n").unwrap();
+    let module = source.join("nested/mod.rs");
+    std::fs::write(&module, "#[path = \"../shared.rs\"]\nmod shared;\n").unwrap();
+    super::check_source_module_paths(&component).expect("in-crate paths are allowed");
+
+    std::fs::write(fixture.join("other_component.rs"), "pub fn shared() {}\n").unwrap();
+    std::fs::write(&module, "#[path = \"../../../other_component.rs\"]\nmod shared;\n").unwrap();
+    let error = super::check_source_module_paths(&component)
+        .expect_err("cross-crate source sharing must use Cargo dependencies");
+    assert!(error.contains("outside its crate"), "{error}");
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn shared_host_services_do_not_link_engine_implementation() {
+    let root = workspace_root().expect("repository root is discoverable");
+    let manifest = std::fs::read_to_string(root.join(super::HOST_MANIFEST)).unwrap();
+    super::check_manifest_dependencies(&manifest, super::HOST_ALLOWED, "shared host services")
+        .expect("host configuration and file operations are independent of the engine");
+    let invalid = "[dependencies]\nyivacy-model.workspace = true\n";
+    assert!(super::check_manifest_dependencies(invalid, super::HOST_ALLOWED, "shared host services").is_err());
+}
+
 /// The manifests the boundary guard reads are the repository's own, so the
 /// guard is tested against the real files rather than a fixture that can drift.
 #[test]
-fn the_server_manifest_links_only_the_engine_and_ipc_facades() {
+fn the_server_manifest_links_only_the_engine_ipc_and_host_facades() {
     let root = workspace_root().expect("repository root is discoverable");
     let manifest = std::fs::read_to_string(root.join(super::SERVER_MANIFEST))
         .expect("the server manifest is tracked");
@@ -209,7 +242,7 @@ fn the_server_manifest_links_only_the_engine_and_ipc_facades() {
         "the engine server must stay a binary"
     );
     super::check_manifest_dependencies(&manifest, super::SERVER_ALLOWED, "the engine server")
-        .expect("the server links the engine and IPC facades only");
+        .expect("the server links the engine, IPC, and host facades only");
     assert!(
         root.join("src/server/src/main.rs").is_file(),
         "the server keeps its binary entry point"
@@ -262,7 +295,7 @@ fn the_candidate_window_dependencies_match_its_shared_surface() {
     declared.sort_unstable();
     assert_eq!(
         declared,
-        ["yivacy-ipc", "yivacy-pack", "yivacy-winpipe"],
+        ["yivacy-host", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"],
         "the candidate window uses only its declared shared crates"
     );
 }

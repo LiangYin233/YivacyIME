@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "src/shared/ipc",
+    "src/shared/host",
     "src/shared/winpipe",
     "src/engine/src/yivacy-types",
     "src/engine/src/yivacy-rules",
@@ -30,6 +31,7 @@ rust-version = "1.82"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+yivacy-host = { path = "src/shared/host", version = "0.1.0" }
 yivacy-types = { path = "src/engine/src/yivacy-types", version = "0.1.0" }
 yivacy-rules = { path = "src/engine/src/yivacy-rules", version = "0.1.0" }
 yivacy-pinyin = { path = "src/engine/src/yivacy-pinyin", version = "0.1.0" }

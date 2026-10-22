@@ -1,0 +1,263 @@
+//! Partial and full candidate selection with commit learning signals.
+
+use super::candidate_merge::has_annotation;
+use super::session::{make_snapshot, PartialSelection, Session};
+use std::collections::{BTreeMap, BTreeSet};
+use yivacy_dict::MemoryDictionary;
+use yivacy_rules::ENGINE_RULES;
+use yivacy_types::{
+    Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
+    LearningSelectionSignal, LearningToken, SnapshotStatus, YivacyError,
+};
+
+pub(super) fn candidate_learning_path(
+    candidate: &Candidate,
+    dictionary: &MemoryDictionary,
+) -> Vec<LearningToken> {
+    if candidate.source == CandidateSource::Dictionary
+        && !has_annotation(
+            candidate.annotation.as_deref(),
+            ENGINE_RULES.runtime.correction_annotation,
+        )
+    {
+        let mut readings = dictionary
+            .lookup(&candidate.code, usize::MAX)
+            .filter(|entry| entry.text() == candidate.text && entry.reading_is_authoritative())
+            .map(|entry| entry.syllables().map(str::to_owned).collect::<Vec<_>>())
+            .collect::<BTreeSet<_>>();
+        let reading = if readings.len() == 1 {
+            readings.pop_first().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        vec![LearningToken {
+            code: candidate.code.clone(),
+            text: candidate.text.clone(),
+            reading,
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+pub(super) fn selected_token_context(selections: &[PartialSelection]) -> Vec<LearningToken> {
+    let mut context = Vec::with_capacity(2);
+    for selection in selections.iter().rev() {
+        for token in selection.token_path.iter().rev() {
+            context.push(token.clone());
+            if context.len() == 2 {
+                context.reverse();
+                return context;
+            }
+        }
+    }
+    context.reverse();
+    context
+}
+
+pub(super) fn default_commit_candidate(
+    candidates: &[Candidate],
+    input_code_len: usize,
+) -> Option<&Candidate> {
+    candidates.iter().find(|candidate| {
+        usize::from(candidate.consumed_code_len) == input_code_len
+            && !has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            )
+    })
+}
+
+pub(super) fn candidate_selection_signal(
+    candidates: &[Candidate],
+    candidate_id: u32,
+    input_code_len: usize,
+) -> Option<LearningSelectionSignal> {
+    let rank = candidates
+        .iter()
+        .position(|candidate| candidate.id == candidate_id)?
+        .saturating_add(1);
+    let default_candidate_id = default_commit_candidate(candidates, input_code_len)
+        .or_else(|| {
+            candidates.iter().find(|candidate| {
+                !has_annotation(
+                    candidate.annotation.as_deref(),
+                    ENGINE_RULES.runtime.correction_annotation,
+                )
+            })
+        })
+        .map(|candidate| candidate.id);
+    Some(LearningSelectionSignal {
+        rank: u16::try_from(rank).unwrap_or(u16::MAX),
+        changed_default: default_candidate_id != Some(candidate_id),
+    })
+}
+
+impl Session {
+    /// Selects a candidate only when it is in the current selectable list.
+    /// Partial selections stay in the composition; full-span selections commit.
+    pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        if !self.candidates_current {
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+        }
+        let candidate = self
+            .snapshot
+            .candidates
+            .iter()
+            .find(|candidate| candidate.id == candidate_id)
+            .cloned()
+            .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let selection_signal =
+            candidate_selection_signal(&self.snapshot.candidates, candidate.id, self.input.len())
+                .expect("selected candidate is in the current candidate list");
+        let candidate_token_path = self
+            .candidate_paths
+            .get(&candidate.id)
+            .cloned()
+            .unwrap_or_else(|| candidate_learning_path(&candidate, &self.dictionary));
+        let committed_is_correction = has_annotation(
+            candidate.annotation.as_deref(),
+            ENGINE_RULES.runtime.correction_annotation,
+        ) || self
+            .selection_history
+            .iter()
+            .any(|selection| selection.is_correction);
+        let remaining_len = self.input.len();
+        let consumed_len = usize::from(candidate.consumed_code_len);
+        let permanent_learning = consumed_len == remaining_len
+            && !self.selection_history.is_empty()
+            && !committed_is_correction;
+        if consumed_len == 0 || consumed_len > remaining_len {
+            return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
+        }
+
+        let mut draft_input = self.input.clone();
+        let consumed_code = draft_input
+            .consume_prefix(consumed_len)
+            .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let original_code = format!("{}{}", self.selected_code, self.input.as_string());
+        let mut learning_token_path: Vec<_> = self
+            .selection_history
+            .iter()
+            .flat_map(|selection| selection.token_path.clone())
+            .collect();
+        learning_token_path.extend(candidate_token_path.clone());
+        let mut learning_selection_signals: Vec<_> = self
+            .selection_history
+            .iter()
+            .map(|selection| selection.selection_signal)
+            .collect();
+        learning_selection_signals.push(selection_signal);
+        let mut next_candidate_id = self.next_candidate_id;
+        let mut analysis_update = None;
+        let (
+            selected_text,
+            selected_code,
+            selection_history,
+            segments,
+            candidates,
+            candidate_paths,
+            status,
+            commit,
+        ) = if consumed_len == remaining_len {
+            let commit = CommitResult {
+                text: format!("{}{}", self.selected_text, candidate.text),
+                source: candidate.source,
+                candidate_id: candidate.id,
+            };
+            (
+                String::new(),
+                String::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                BTreeMap::new(),
+                SnapshotStatus::Idle,
+                Some(commit),
+            )
+        } else {
+            let mut selected_text = self.selected_text.clone();
+            selected_text.push_str(&candidate.text);
+            let mut selected_code = self.selected_code.clone();
+            selected_code.push_str(&consumed_code);
+            let mut selection_history = self.selection_history.clone();
+            selection_history.push(PartialSelection {
+                text: candidate.text.clone(),
+                code: consumed_code,
+                source: candidate.source,
+                candidate_id: candidate.id,
+                token_path: candidate_token_path.clone(),
+                selection_signal,
+                is_correction: has_annotation(
+                    candidate.annotation.as_deref(),
+                    ENGINE_RULES.runtime.correction_annotation,
+                ),
+            });
+            let suffix = draft_input.as_string();
+            let (ranked, analysis) = self.rank_candidates(
+                &suffix,
+                next_candidate_id,
+                &selection_history,
+                self.analysis_cache.as_ref(),
+            )?;
+            analysis_update = Some(analysis);
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.last_candidate_timings = ranked.timings;
+            }
+            next_candidate_id = ranked.next_candidate_id;
+            (
+                selected_text,
+                selected_code,
+                selection_history,
+                ranked.segments,
+                ranked.candidates,
+                ranked.candidate_paths,
+                SnapshotStatus::CandidateVisible,
+                None,
+            )
+        };
+        let snapshot = make_snapshot(
+            &selected_text,
+            &draft_input,
+            segments,
+            candidates,
+            status,
+            commit.clone(),
+        );
+        self.input = draft_input;
+        self.selected_text = selected_text;
+        self.selected_code = selected_code;
+        self.selection_history = selection_history;
+        self.candidate_paths = candidate_paths;
+        self.next_candidate_id = next_candidate_id;
+        self.candidates_current = true;
+        if let Some(analysis) = analysis_update {
+            self.analysis_cache = Some(analysis);
+        } else if self.input.is_empty() {
+            self.analysis_cache = None;
+        }
+        self.snapshot = snapshot.clone();
+
+        if let Some(commit) = &commit {
+            if !committed_is_correction {
+                if let Some(sink) = &self.learning_sink {
+                    let mut event = LearningEvent::from_commit_with_tokens(
+                        original_code,
+                        commit,
+                        learning_token_path,
+                    );
+                    event.selection_signals = learning_selection_signals;
+                    event.permanent = permanent_learning;
+                    let _ = sink.record(event);
+                }
+            }
+        }
+
+        Ok(HandleResult {
+            snapshot,
+            committed: commit,
+        })
+    }
+}

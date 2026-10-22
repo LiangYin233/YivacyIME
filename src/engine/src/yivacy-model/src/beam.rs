@@ -1,0 +1,350 @@
+//! Beam-search configuration and candidate decoding.
+
+use super::analysis::{edge_order, is_cancelled, SegmentEdge, SegmentationAnalysis};
+use super::beam_path::{
+    candidate_annotations, candidate_has_permanent_user_entry, expand_beam_entry, path_order,
+    prune_paths, PartialPath, PruneScratch,
+};
+use super::beam_ranking::{rank_edge_entries, BeamRankCache, RankEdgeScratch};
+use super::beam_scoring::{
+    BeamModelSettings, BeamScoreCache, BeamScoringContext, PreparedEntryCache,
+};
+use super::learned::{
+    add_learned_edges, share_learned_buckets, suppress_redundant_beam_abbreviations, BeamEdge,
+    LearnedBucket,
+};
+use super::octagram::OctagramModel;
+use super::weights::DictionaryWeightScale;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use yivacy_dict::MemoryDictionary;
+use yivacy_pinyin::PinyinGraph;
+use yivacy_rules::decoder::{
+    DECODER_RULES, DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS, DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
+    MAX_CORRECTION_CANDIDATES, MAX_SEGMENT_EDGES, MAX_WORD_CANDIDATES,
+};
+use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken, SegmentKind};
+
+/// A decoded candidate paired with its internal word-level path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedCandidate {
+    pub candidate: Candidate,
+    pub token_path: Vec<LearningToken>,
+}
+
+/// Search limits and user-context tuning for one beam decode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BeamSearchSettings {
+    /// Maximum number of partial paths retained at each input position.
+    pub beam_width: usize,
+    /// Maximum number of complete candidates returned.
+    pub limit: usize,
+    /// Percentage of the user-context score added to the path score.
+    pub user_context_weight_percent: u8,
+    /// Penalty applied for each additional word boundary.
+    pub boundary_penalty_units: u8,
+    /// Maximum paths retained for each two-word history.
+    pub paths_per_context: usize,
+}
+
+impl BeamSearchSettings {
+    /// Builds settings with the engine's default context tuning.
+    pub const fn new(beam_width: usize, candidate_limit: usize) -> Self {
+        Self {
+            beam_width,
+            limit: candidate_limit,
+            user_context_weight_percent: DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
+            boundary_penalty_units: DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS,
+            paths_per_context: DECODER_RULES.default_paths_per_context,
+        }
+    }
+
+    /// Sets the user-context weight, word-boundary penalty, and context diversity.
+    pub const fn with_context_settings(
+        mut self,
+        user_context_weight_percent: u8,
+        boundary_penalty_units: u8,
+        paths_per_context: usize,
+    ) -> Self {
+        self.user_context_weight_percent = user_context_weight_percent;
+        self.boundary_penalty_units = boundary_penalty_units;
+        self.paths_per_context = paths_per_context;
+        self
+    }
+}
+
+/// Decodes complete paths from one refresh analysis.
+pub fn beam_candidates_with_analysis(
+    dictionary: &MemoryDictionary,
+    analysis: &SegmentationAnalysis,
+    search: BeamSearchSettings,
+    octagram: Option<&OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn ContextScoreSnapshot>,
+    cancellation: Option<&AtomicBool>,
+) -> Option<Vec<DecodedCandidate>> {
+    let mut score_cache = BeamScoreCache::default();
+    let code = analysis.code();
+    let scoring = BeamScoringContext {
+        octagram,
+        initial_context,
+        user_context,
+    };
+    let settings = BeamModelSettings {
+        weight_scale: DictionaryWeightScale::new(dictionary),
+        ..BeamModelSettings::new(search)
+    };
+    if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
+        return Some(Vec::new());
+    }
+    if is_cancelled(cancellation) {
+        return None;
+    }
+    let chars: Vec<char> = code.chars().collect();
+    let max_correction_edits = analysis
+        .correction_graph
+        .as_ref()
+        .map_or(0, PinyinGraph::max_correction_edits);
+    let full_spelling_coverage = has_zero_penalty_full_spelling_path(chars.len(), &analysis.edges);
+    let mut edges_by_start: Vec<Vec<BeamEdge<'_>>> = (0..chars.len()).map(|_| Vec::new()).collect();
+    for edge in analysis.edges.iter().cloned() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let full_spelling_edge = is_zero_penalty_full_spelling_edge(&edge);
+        let terminal_partial_edge =
+            edge.kind == SegmentKind::Partial && edge.reading.is_some() && edge.end == chars.len();
+        if full_spelling_coverage && !full_spelling_edge && !terminal_partial_edge {
+            continue;
+        }
+        if (edge.kind == SegmentKind::Exact
+            || (edge.kind == SegmentKind::Partial
+                && edge.reading.is_some()
+                && edge.end == chars.len()))
+            && edge.start < chars.len()
+        {
+            let shared_code = Arc::from(edge.code.as_str());
+            edges_by_start[edge.start].push(BeamEdge {
+                edge,
+                learned_entries: Vec::new(),
+                learned_bucket: LearnedBucket::new(Vec::new()),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::from([]),
+                shared_code,
+            });
+        }
+    }
+    if max_correction_edits > 0 {
+        let mut correction_edges = analysis
+            .correction_edges
+            .iter()
+            .filter(|edge| {
+                (edge.kind == SegmentKind::Exact
+                    || (edge.kind == SegmentKind::Partial
+                        && edge.reading.is_some()
+                        && edge.end == chars.len()))
+                    && edge.start < chars.len()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        correction_edges.sort_by(edge_order);
+        correction_edges.truncate(MAX_SEGMENT_EDGES);
+        for edge in correction_edges {
+            let shared_code = Arc::from(edge.code.as_str());
+            edges_by_start[edge.start].push(BeamEdge {
+                edge,
+                learned_entries: Vec::new(),
+                learned_bucket: LearnedBucket::new(Vec::new()),
+                learned_metadata: Vec::new(),
+                dictionary_entries: Arc::from([]),
+                shared_code,
+            });
+        }
+    }
+    if let Some(user_context) = scoring.user_context {
+        add_learned_edges(
+            dictionary,
+            &analysis.pinyin_graph,
+            user_context.learned_word_index(),
+            &mut edges_by_start,
+            cancellation,
+        )?;
+    }
+    share_learned_buckets(&mut edges_by_start);
+    suppress_redundant_beam_abbreviations(&mut edges_by_start);
+    for edges in &mut edges_by_start {
+        edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
+    }
+
+    let mut prepared_entries = PreparedEntryCache::default();
+    for edges in &mut edges_by_start {
+        for search_edge in edges {
+            search_edge.dictionary_entries = prepared_entries.get_or_prepare_bucket(
+                dictionary,
+                &search_edge.edge,
+                &settings,
+                scoring.octagram,
+            );
+            search_edge.learned_metadata = search_edge
+                .learned_bucket
+                .iter()
+                .map(|entry| prepared_entries.get_or_prepare(entry, &settings, scoring.octagram))
+                .collect();
+        }
+    }
+
+    let mut beams: Vec<Vec<PartialPath>> = vec![Vec::new(); chars.len() + 1];
+    let mut rank_scratch = RankEdgeScratch::new();
+    let mut rank_cache = BeamRankCache::default();
+    let mut prune_scratch = PruneScratch::default();
+    beams[0].push(prepared_entries.root_path(initial_context));
+    for position in 0..chars.len() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        rank_cache.begin_position();
+        let current = std::mem::take(&mut beams[position]);
+        if current.is_empty() {
+            continue;
+        }
+        for path in current {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let prepared_context = scoring.prepare_octagram_context_cached(&path, &mut score_cache);
+            for search_edge in &edges_by_start[position] {
+                if is_cancelled(cancellation) {
+                    return None;
+                }
+                if path
+                    .correction_edits
+                    .saturating_add(search_edge.edge.correction_edits)
+                    > max_correction_edits
+                {
+                    continue;
+                }
+                rank_edge_entries(
+                    &scoring,
+                    &path,
+                    search_edge,
+                    search_edge.edge.end == chars.len(),
+                    &settings,
+                    &mut score_cache,
+                    &mut rank_cache,
+                    prepared_context.as_ref(),
+                    &mut rank_scratch,
+                    cancellation,
+                )?;
+                let expanded = !rank_scratch.ranked_entries.is_empty();
+                let mut last_push_pruned = false;
+                for scored in rank_scratch.ranked_entries.drain(..) {
+                    last_push_pruned = expand_beam_entry(
+                        &mut beams,
+                        &path,
+                        &search_edge.edge,
+                        &search_edge.shared_code,
+                        scored.metadata,
+                        true,
+                        search,
+                        &mut prune_scratch,
+                        cancellation,
+                        scored.scores,
+                    )?;
+                }
+                if expanded && !last_push_pruned {
+                    prune_paths(
+                        &mut beams[search_edge.edge.end],
+                        search.beam_width,
+                        search.paths_per_context,
+                        &mut prune_scratch,
+                    );
+                }
+            }
+        }
+    }
+
+    let mut complete = beams[chars.len()].clone();
+    complete.sort_by(path_order);
+    let mut candidates: Vec<DecodedCandidate> = Vec::new();
+    let candidate_limit = search.limit.min(
+        MAX_WORD_CANDIDATES
+            + if max_correction_edits > 0 {
+                MAX_CORRECTION_CANDIDATES
+            } else {
+                0
+            },
+    );
+    for path in complete {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        if candidates.len() >= candidate_limit {
+            break;
+        }
+        if candidates
+            .iter()
+            .any(|candidate| candidate.candidate.text == path.shared.full_text())
+        {
+            continue;
+        }
+        let text = path.shared.full_text().to_owned();
+        let token_path = path.shared.learning_tokens();
+        let permanent_user_entry =
+            candidate_has_permanent_user_entry(scoring.user_context, code, &text, &token_path);
+        candidates.push(DecodedCandidate {
+            candidate: Candidate {
+                id: (candidates.len() as u32).saturating_add(1),
+                text,
+                consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
+                code: code.to_owned(),
+                source: CandidateSource::Dictionary,
+                score_q16: path.score_q16,
+                annotation: candidate_annotations(
+                    path.octagram_score_q16,
+                    permanent_user_entry,
+                    path.abbreviation_used,
+                )
+                .map(|annotation| {
+                    if path.correction_edits > 0 {
+                        format!("纠错 · {annotation}")
+                    } else {
+                        annotation
+                    }
+                })
+                .or_else(|| (path.correction_edits > 0).then(|| "纠错".to_owned())),
+            },
+            token_path,
+        });
+    }
+    Some(candidates)
+}
+
+fn is_zero_penalty_full_spelling_edge(edge: &SegmentEdge) -> bool {
+    edge.kind == SegmentKind::Exact && edge.correction_edits == 0 && edge.penalty_q16 == 0
+}
+
+pub(super) fn has_zero_penalty_full_spelling_path(input_len: usize, edges: &[SegmentEdge]) -> bool {
+    if input_len == 0 {
+        return false;
+    }
+    let mut ends_by_start = vec![Vec::new(); input_len];
+    for edge in edges {
+        if is_zero_penalty_full_spelling_edge(edge)
+            && edge.start < input_len
+            && edge.end > edge.start
+            && edge.end <= input_len
+        {
+            ends_by_start[edge.start].push(edge.end);
+        }
+    }
+    let mut reachable = vec![false; input_len + 1];
+    reachable[0] = true;
+    for start in 0..input_len {
+        if reachable[start] {
+            for end in &ends_by_start[start] {
+                reachable[*end] = true;
+            }
+        }
+    }
+    reachable[input_len]
+}

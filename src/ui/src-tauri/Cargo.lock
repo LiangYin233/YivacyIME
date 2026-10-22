@@ -4396,6 +4396,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yivacy-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+ "yivacy-ipc",
+]
+
+[[package]]
 name = "yivacy-ipc"
 version = "0.1.0"
 dependencies = [
@@ -4444,6 +4454,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "windows",
+ "yivacy-host",
  "yivacy-ipc",
  "yivacy-pack",
  "yivacy-winpipe",

@@ -1,8 +1,4 @@
-#[allow(dead_code)]
-#[path = "../../../src/server/src/engine_host/host_data.rs"]
-mod engine_host_data;
-#[path = "../../../src/shared/host_file.rs"]
-mod host_file;
+use yivacy_host::files as host_file;
 
 mod benchmark;
 mod dictionary;

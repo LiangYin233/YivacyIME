@@ -510,6 +510,6 @@ impl SharedState {
 
 #[cfg(test)]
 mod tests {
-    include!("../tests.rs");
+    include!("tests.rs");
     yivacy_tests!(candidate_ui);
 }

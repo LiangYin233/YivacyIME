@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub fn root() -> PathBuf {
-    crate::host_data::default_data_dir()
+    yivacy_host::default_data_dir()
 }
 
 pub fn ensure_layout(root: &Path) -> std::io::Result<()> {

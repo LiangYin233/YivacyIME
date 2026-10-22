@@ -1,0 +1,274 @@
+//! User-learned word edges merged into the decoding graph.
+
+use super::analysis::{edge_order, is_cancelled, SegmentEdge};
+use super::beam_scoring::PreparedEntryMetadata;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use yivacy_dict::{new_entry_owner_id, DictionaryEntryView, EntryIdentity, MemoryDictionary};
+use yivacy_pinyin::PinyinGraph;
+use yivacy_rules::decoder::{MAX_LEARNED_WORDS_PER_SEARCH, MAX_PINYIN_GRAPH_STATES_PER_START};
+use yivacy_types::SegmentKind;
+
+pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
+    for edges in edges_by_start {
+        let has_full_spelling = edges.iter().any(|edge| {
+            edge.edge.kind == SegmentKind::Exact
+                && edge.edge.correction_edits == 0
+                && edge.edge.penalty_q16 == 0
+                && edge
+                    .edge
+                    .reading
+                    .as_ref()
+                    .is_some_and(|reading| reading.len() == 1)
+        });
+        if has_full_spelling {
+            edges.retain(|edge| {
+                !(edge.edge.kind == SegmentKind::Exact
+                    && edge.edge.correction_edits == 0
+                    && edge.edge.penalty_q16 > 0
+                    && edge
+                        .edge
+                        .reading
+                        .as_ref()
+                        .is_some_and(|reading| reading.len() == 1))
+            });
+        }
+    }
+}
+
+pub(super) struct LearnedBucket {
+    owner_id: u64,
+    entries: Box<[yivacy_dict::DictionaryEntry]>,
+}
+
+impl LearnedBucket {
+    pub(super) fn new(entries: Vec<yivacy_dict::DictionaryEntry>) -> Arc<Self> {
+        Arc::new(Self {
+            owner_id: new_entry_owner_id(),
+            entries: entries.into_boxed_slice(),
+        })
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = DictionaryEntryView<'_>> {
+        self.entries.iter().enumerate().map(|(row_id, entry)| {
+            entry.view(EntryIdentity {
+                owner_id: self.owner_id,
+                row_id: row_id as u32,
+            })
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+pub(super) struct BeamEdge<'a> {
+    pub(super) edge: SegmentEdge,
+    // Staging rows collected by `add_learned_edges`; moved into a shared
+    // immutable bucket before scoring begins.
+    pub(super) learned_entries: Vec<yivacy_dict::DictionaryEntry>,
+    pub(super) learned_bucket: Arc<LearnedBucket>,
+    pub(super) learned_metadata: Vec<Arc<PreparedEntryMetadata>>,
+    pub(super) dictionary_entries: Arc<[PreparedBeamEntry<'a>]>,
+    pub(super) shared_code: Arc<str>,
+}
+
+pub(super) struct PreparedBeamEntry<'a> {
+    pub(super) entry: DictionaryEntryView<'a>,
+    pub(super) metadata: Arc<PreparedEntryMetadata>,
+}
+
+pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
+
+pub(super) fn learned_entry_reading(
+    dictionary: &MemoryDictionary,
+    learned: &yivacy_types::LearnedWord,
+) -> Option<Vec<String>> {
+    if !learned.reading.is_empty() {
+        return Some(learned.reading.clone());
+    }
+    let readings: BTreeSet<Vec<String>> = dictionary
+        .lookup(&learned.code, usize::MAX)
+        .filter(|entry| entry.text() == learned.text && entry.reading_is_authoritative())
+        .map(|entry| entry.syllables().map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    (readings.len() == 1).then(|| readings.into_iter().next().unwrap_or_default())
+}
+
+fn retain_learned_match<'a>(
+    matched_learned_words: &mut Vec<(
+        &'a yivacy_types::LearnedWord,
+        Vec<String>,
+        Vec<yivacy_pinyin::PinyinGraphMatch>,
+    )>,
+    learned: &'a yivacy_types::LearnedWord,
+    reading: Vec<String>,
+    matches: &[yivacy_pinyin::PinyinGraphMatch],
+) {
+    let insertion = matched_learned_words
+        .binary_search_by(|(left, _, _)| left.preference_order(learned))
+        .unwrap_or_else(|insertion| insertion);
+    if insertion >= MAX_LEARNED_WORDS_PER_SEARCH {
+        return;
+    }
+    matched_learned_words.insert(insertion, (learned, reading, matches.to_vec()));
+    if matched_learned_words.len() > MAX_LEARNED_WORDS_PER_SEARCH {
+        matched_learned_words.pop();
+    }
+}
+
+pub(super) fn add_learned_edges(
+    dictionary: &MemoryDictionary,
+    graph: &PinyinGraph,
+    learned_index: &yivacy_types::LearnedWordIndex,
+    edges_by_start: &mut [Vec<BeamEdge<'_>>],
+    cancellation: Option<&AtomicBool>,
+) -> Option<()> {
+    if graph.input_len() == 0 || learned_index.is_empty() {
+        return Some(());
+    }
+    let mut possible_first_syllables = BTreeSet::new();
+    for position in 0..graph.input_len() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        possible_first_syllables.extend(
+            graph
+                .matching_edges_from(position)
+                .filter_map(|edge| edge.syllable.as_deref()),
+        );
+    }
+    let mut matched_learned_words = Vec::<(
+        &yivacy_types::LearnedWord,
+        Vec<String>,
+        Vec<yivacy_pinyin::PinyinGraphMatch>,
+    )>::with_capacity(MAX_LEARNED_WORDS_PER_SEARCH);
+    let mut matched_readings = HashMap::<Vec<String>, Vec<yivacy_pinyin::PinyinGraphMatch>>::new();
+    for first_syllable in &possible_first_syllables {
+        for group in learned_index.groups_for_first_syllable(first_syllable) {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let matches =
+                graph.matches_reading(&group.reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4);
+            if matches.is_empty() {
+                continue;
+            }
+            for learned in group.words.iter().take(MAX_LEARNED_WORDS_PER_SEARCH) {
+                retain_learned_match(
+                    &mut matched_learned_words,
+                    learned,
+                    group.reading.clone(),
+                    &matches,
+                );
+            }
+        }
+    }
+    for learned in learned_index.unresolved_legacy() {
+        if is_cancelled(cancellation) {
+            return None;
+        }
+        let Some(reading) = learned_entry_reading(dictionary, learned) else {
+            continue;
+        };
+        let matches = matched_readings.entry(reading.clone()).or_insert_with(|| {
+            graph.matches_reading(&reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4)
+        });
+        if !matches.is_empty() {
+            retain_learned_match(&mut matched_learned_words, learned, reading, matches);
+        }
+    }
+    for (learned, reading, matches) in matched_learned_words {
+        for matched in matches {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            let Some(edges) = edges_by_start.get_mut(matched.start) else {
+                continue;
+            };
+            let edge = SegmentEdge {
+                start: matched.start,
+                end: matched.end,
+                key_id: None,
+                code: learned.code.clone(),
+                reading: Some(reading.clone()),
+                kind: if matched.is_partial {
+                    SegmentKind::Partial
+                } else {
+                    SegmentKind::Exact
+                },
+                penalty_q16: matched.match_penalty,
+                correction_edits: matched.correction_edits,
+                correction_syllables: matched.correction_syllables,
+            };
+            let learned_entry = yivacy_dict::DictionaryEntry {
+                text: learned.text.clone(),
+                code: learned.code.clone(),
+                syllables: reading.clone(),
+                reading_is_authoritative: true,
+                weight: 0,
+            };
+            if let Some(existing) = edges.iter_mut().find(|existing| {
+                existing.edge.start == edge.start
+                    && existing.edge.end == edge.end
+                    && existing.edge.code == edge.code
+                    && existing.edge.reading == edge.reading
+                    && existing.edge.kind == edge.kind
+                    && existing.edge.penalty_q16 == edge.penalty_q16
+                    && existing.edge.correction_edits == edge.correction_edits
+            }) {
+                if !existing.learned_entries.iter().any(|owned_row| {
+                    owned_row.text == learned_entry.text
+                        && owned_row.syllables == learned_entry.syllables
+                }) {
+                    existing.learned_entries.push(learned_entry);
+                }
+            } else {
+                let shared_code = Arc::from(edge.code.as_str());
+                edges.push(BeamEdge {
+                    edge,
+                    learned_entries: vec![learned_entry],
+                    learned_bucket: LearnedBucket::new(Vec::new()),
+                    learned_metadata: Vec::new(),
+                    dictionary_entries: Arc::from([]),
+                    shared_code,
+                });
+            }
+        }
+    }
+    for edges in edges_by_start {
+        edges.sort_by(|left, right| edge_order(&left.edge, &right.edge));
+    }
+    Some(())
+}
+
+pub(super) fn share_learned_buckets(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
+    let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket>>::new();
+    for edge in edges_by_start.iter_mut().flat_map(|edges| edges.iter_mut()) {
+        if edge.learned_entries.is_empty() {
+            edge.learned_bucket = LearnedBucket::new(Vec::new());
+            continue;
+        }
+        let key = (edge.edge.code.clone(), edge.edge.reading.clone());
+        let bucket = if let Some(existing) = buckets.get(&key) {
+            if existing.entries.as_ref() == edge.learned_entries.as_slice() {
+                edge.learned_entries.clear();
+                Arc::clone(existing)
+            } else {
+                // Distinct row sets require distinct scoring-cache identities.
+                LearnedBucket::new(std::mem::take(&mut edge.learned_entries))
+            }
+        } else {
+            let bucket: Arc<LearnedBucket> =
+                LearnedBucket::new(std::mem::take(&mut edge.learned_entries));
+            buckets.insert(key, Arc::clone(&bucket));
+            bucket
+        };
+        edge.learned_bucket = bucket;
+    }
+}

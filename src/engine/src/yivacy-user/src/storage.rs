@@ -1,5 +1,18 @@
-use super::*;
+//! SQLite schema, dictionary management, and learning transactions.
+
+use super::data::{
+    UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
+    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+};
+use super::overlay::{
+    authoritative_reading, event_observation_weight, learning_phrase_code, updated_effective_count,
+    ContextCount, OverlayEntry, PermanentOverlayEntry, UserOverlay, DEFAULT_COUNT_LIMIT,
+    MAX_CONTEXT_ENTRIES,
+};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use std::path::Path;
+use std::time::Duration;
+use yivacy_types::{CandidateSource, ErrorCode, LearningEvent, YivacyError};
 
 pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyError> {
     serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))

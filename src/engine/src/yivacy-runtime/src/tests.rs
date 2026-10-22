@@ -1,11 +1,12 @@
-use super::{
-    append_correction_candidates, candidate_order, has_annotation, merge_candidates, Engine,
-    EngineConfig, ENGINE_RULES,
+use crate::candidate_merge::{
+    append_correction_candidates, candidate_order, has_annotation, merge_candidates,
 };
+use crate::engine::{Engine, EngineConfig};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
     LearningSink, LearningToken, SnapshotStatus,
@@ -89,7 +90,7 @@ impl LearningSink for RankBonusSink {
     }
 }
 
-fn type_code(session: &mut super::Session, code: &str) {
+fn type_code(session: &mut crate::session::Session, code: &str) {
     for key in code.chars() {
         session
             .handle(Action::Key(KeyStroke::text(key)))
@@ -98,8 +99,8 @@ fn type_code(session: &mut super::Session, code: &str) {
 }
 
 fn assert_incremental_refresh_matches_cold(
-    incremental: &mut super::Session,
-    cold: &mut super::Session,
+    incremental: &mut crate::session::Session,
+    cold: &mut crate::session::Session,
 ) {
     cold.analysis_cache = None;
     let incremental_snapshot = incremental
@@ -699,9 +700,9 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
         },
     ];
 
-    let default = super::candidate_selection_signal(&candidates, 7, 4)
+    let default = crate::selection::candidate_selection_signal(&candidates, 7, 4)
         .expect("first non-correction should be selectable by default");
-    let alternate = super::candidate_selection_signal(&candidates, 9, 4)
+    let alternate = crate::selection::candidate_selection_signal(&candidates, 9, 4)
         .expect("alternate should be selectable");
     assert_eq!(default.rank, 1);
     assert!(!default.changed_default);
@@ -721,7 +722,7 @@ fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
     let mut explicit = engine.new_session().expect("session should create");
     type_code(&mut explicit, "ni");
     let candidates = &explicit.snapshot().candidates;
-    let default_id = super::default_commit_candidate(candidates, 2)
+    let default_id = crate::selection::default_commit_candidate(candidates, 2)
         .expect("Enter default should exist")
         .id;
     let alternate = candidates
@@ -741,7 +742,7 @@ fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
     let mut explicit_default = engine.new_session().expect("session should create");
     type_code(&mut explicit_default, "ni");
     let explicit_default_id =
-        super::default_commit_candidate(&explicit_default.snapshot().candidates, 2)
+        crate::selection::default_commit_candidate(&explicit_default.snapshot().candidates, 2)
             .expect("Enter default should exist")
             .id;
     explicit_default
@@ -754,7 +755,7 @@ fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
     let default_rank = default_candidates
         .iter()
         .position(|candidate| {
-            super::default_commit_candidate(default_candidates, 2)
+            crate::selection::default_commit_candidate(default_candidates, 2)
                 .is_some_and(|selected| selected.id == candidate.id)
         })
         .expect("Enter default should be in the list")
@@ -814,9 +815,10 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
         .position(|candidate| candidate.id == prefix)
         .expect("prefix should be in the list")
         + 1;
-    let initial_default_id = super::default_commit_candidate(&composed.snapshot().candidates, 8)
-        .expect("full-span default should be available")
-        .id;
+    let initial_default_id =
+        crate::selection::default_commit_candidate(&composed.snapshot().candidates, 8)
+            .expect("full-span default should be available")
+            .id;
     let prefix_changed_default = prefix != initial_default_id;
     composed
         .commit_candidate(prefix)
@@ -825,7 +827,7 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
     let suffix_default_rank = suffix_candidates
         .iter()
         .position(|candidate| {
-            super::default_commit_candidate(suffix_candidates, 3)
+            crate::selection::default_commit_candidate(suffix_candidates, 3)
                 .is_some_and(|selected| selected.id == candidate.id)
         })
         .expect("suffix default should be in the list")
@@ -861,7 +863,7 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
     let restored_default_rank = restored_candidates
         .iter()
         .position(|candidate| {
-            super::default_commit_candidate(restored_candidates, 8)
+            crate::selection::default_commit_candidate(restored_candidates, 8)
                 .is_some_and(|selected| selected.id == candidate.id)
         })
         .expect("restored default should be in the list")
@@ -968,7 +970,9 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
             .snapshot()
             .candidates
             .iter()
-            .find(|candidate| super::has_annotation(candidate.annotation.as_deref(), "纠错"))
+            .find(|candidate| {
+                crate::candidate_merge::has_annotation(candidate.annotation.as_deref(), "纠错")
+            })
             .expect("a corrected sentence should be available");
         assert_eq!(candidate.text, expected);
     }
@@ -1404,7 +1408,7 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
     let snapshot = session.snapshot().clone();
     let input = session.input.clone();
     let next_id = session.next_candidate_id;
-    let unchanged = |session: &super::Session| {
+    let unchanged = |session: &crate::session::Session| {
         assert_eq!(session.snapshot(), &snapshot);
         assert_eq!(session.input, input);
         assert_eq!(session.next_candidate_id, next_id);
@@ -1587,12 +1591,21 @@ fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels
     let merged = merge_candidates(vec![base, tied_gram], "ab", 8);
     assert_eq!(merged[0].annotation.as_deref(), Some("gram"));
 
-    let combined = super::append_annotation(Some("user"), "gram");
+    let combined = crate::candidate_merge::append_annotation(Some("user"), "gram");
     assert_eq!(combined.as_deref(), Some("gram · user"));
-    assert!(super::has_annotation(combined.as_deref(), "gram"));
-    assert!(super::has_annotation(combined.as_deref(), "user"));
-    let abbreviation = super::append_annotation(Some("abbrev"), "gram");
-    assert!(super::has_annotation(abbreviation.as_deref(), "abbrev"));
+    assert!(crate::candidate_merge::has_annotation(
+        combined.as_deref(),
+        "gram"
+    ));
+    assert!(crate::candidate_merge::has_annotation(
+        combined.as_deref(),
+        "user"
+    ));
+    let abbreviation = crate::candidate_merge::append_annotation(Some("abbrev"), "gram");
+    assert!(crate::candidate_merge::has_annotation(
+        abbreviation.as_deref(),
+        "abbrev"
+    ));
 }
 
 #[test]
@@ -1625,7 +1638,8 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
     assert_eq!(combined[0].text, "纠正0");
     assert_eq!(combined[1].text, "普通0");
     assert_eq!(
-        super::default_commit_candidate(&combined, 5).map(|candidate| candidate.text.as_str()),
+        crate::selection::default_commit_candidate(&combined, 5)
+            .map(|candidate| candidate.text.as_str()),
         Some("普通0")
     );
     assert_eq!(
@@ -2616,7 +2630,7 @@ fn empty_user_snapshot_skips_scoring_without_changing_selected_context_or_learni
     type_code(&mut optimized, "nihao");
     assert_eq!(optimized.snapshot(), baseline.snapshot());
 
-    let prefix_id = |session: &super::Session| {
+    let prefix_id = |session: &crate::session::Session| {
         session
             .snapshot()
             .candidates
@@ -2633,7 +2647,7 @@ fn empty_user_snapshot_skips_scoring_without_changing_selected_context_or_learni
         .expect("optimized prefix should commit");
     assert_eq!(optimized.snapshot(), baseline.snapshot());
 
-    let final_id = |session: &super::Session| {
+    let final_id = |session: &crate::session::Session| {
         session
             .snapshot()
             .candidates
@@ -2717,7 +2731,9 @@ fn corrected_sentences_follow_the_user_context_weight() {
             .snapshot()
             .candidates
             .iter()
-            .find(|candidate| super::has_annotation(candidate.annotation.as_deref(), "纠错"))
+            .find(|candidate| {
+                crate::candidate_merge::has_annotation(candidate.annotation.as_deref(), "纠错")
+            })
             .expect("a corrected sentence should be available");
         assert_eq!(corrected.text, expected);
     }

@@ -133,7 +133,7 @@ TSF 用当前预编辑光标范围提供锚点，并在活动 context 的布局�
 
 - [UI 包装](../../../../src/shared/ipc/src/ui.rs)、[候选消息](../../../../src/shared/ipc/src/candidate.rs)与 [UI 路由](../../../../src/ui/src-tauri/src/candidate_pipe.rs)。
 
-- [公共帧收发](../../../../src/shared/winpipe/src/lib.rs)与 [Tauri 命令](../../../../src/ui/src-tauri/src/main.rs)。
+- [公共帧收发](../../../../src/shared/winpipe/src/lib.rs)、[候选窗口命令](../../../../src/ui/src-tauri/src/candidate_window.rs)、[设置命令](../../../../src/ui/src-tauri/src/settings/commands.rs)与 [Tauri 命令注册](../../../../src/ui/src-tauri/src/main.rs)。
 
 ### 候选框外观配置
 

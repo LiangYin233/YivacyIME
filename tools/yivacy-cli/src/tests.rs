@@ -56,7 +56,7 @@ macro_rules! tests {
         .unwrap();
         assert_eq!(metadata, serde_json::json!({"name": "user-grammar"}));
 
-        let mut existing = crate::engine_host_data::RuntimeConfig::default();
+        let mut existing = yivacy_host::RuntimeConfig::default();
         existing.generation = 12;
         existing.dictionary_ids = vec!["my-dictionary".to_owned()];
         existing.learning_enabled = false;

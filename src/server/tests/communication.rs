@@ -1,9 +1,5 @@
 #![cfg(windows)]
 
-#[allow(dead_code)]
-#[path = "../src/engine_host/host_data.rs"]
-mod host_data;
-
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -112,7 +108,7 @@ fn config(ids: &[&str]) -> RuntimeConfig {
     }
 }
 
-fn install_correction_pack(root: &host_data::DataRoot) {
+fn install_correction_pack(root: &yivacy_host::DataRoot) {
     let path = root.dictionary_pack("typo").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let dictionary =
@@ -138,10 +134,10 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         "yivacy-communication-{}-{serial}",
         std::process::id()
     ));
-    let root = host_data::DataRoot::from_path(&path).unwrap();
+    let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
     // Start the settings transaction test from its persisted profile state.
-    root.write_runtime_config(&host_data::default_runtime_config().unwrap())
+    root.write_runtime_config(&yivacy_host::default_runtime_config().unwrap())
         .unwrap();
     install_correction_pack(&root);
     let mut server = Server::start(&name, &path);
@@ -172,7 +168,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     assert_eq!(unchanged.generation, 0);
     assert_eq!(
         unchanged.key_mappings,
-        host_data::default_runtime_config().unwrap().key_mappings
+        yivacy_host::default_runtime_config().unwrap().key_mappings
     );
     assert!(
         matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 1)

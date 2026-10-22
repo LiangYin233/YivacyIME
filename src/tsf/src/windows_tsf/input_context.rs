@@ -31,6 +31,6 @@ fn compartments_disable_input(manager: &ITfCompartmentMgr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    include!("../tests.rs");
+    include!("tests.rs");
     yivacy_tests!(input_context);
 }

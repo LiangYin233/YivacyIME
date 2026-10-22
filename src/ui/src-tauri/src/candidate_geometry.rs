@@ -1,4 +1,4 @@
-use super::UiError;
+use crate::error::UiError;
 use serde::Serialize;
 use tauri::{Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 use yivacy_ipc::ScreenRect;

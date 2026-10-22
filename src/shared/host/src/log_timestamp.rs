@@ -21,7 +21,7 @@ extern "system" {
 }
 
 /// Returns a local wall-clock timestamp on Windows and UTC on other hosts.
-pub(crate) fn timestamp() -> String {
+pub fn timestamp() -> String {
     #[cfg(windows)]
     {
         let mut local = SystemTime {
@@ -58,11 +58,11 @@ pub(crate) fn timestamp() -> String {
     }
 }
 
-pub(crate) fn timestamped(message: &str) -> String {
+pub fn timestamped(message: &str) -> String {
     format!("[{}] {message}", timestamp())
 }
 
-pub(crate) fn format_fields(
+fn format_fields(
     year: u16,
     month: u16,
     day: u16,
@@ -72,6 +72,12 @@ pub(crate) fn format_fields(
     millisecond: u16,
 ) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millisecond:03}")
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    tests!(log_timestamp);
 }
 
 #[cfg(not(windows))]

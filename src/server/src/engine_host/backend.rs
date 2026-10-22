@@ -26,7 +26,7 @@ use yivacy_ipc::engine::{
 };
 
 use super::host::{ConnectionId, EngineHost};
-use super::host_data::{DataRoot, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION};
+use yivacy_host::{DataRoot, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION};
 
 /// Everything a backend needs before it can answer a request.
 #[derive(Clone, Debug)]

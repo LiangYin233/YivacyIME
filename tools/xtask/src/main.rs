@@ -32,7 +32,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
-            println!("dependency boundaries hold: host storage stays under engine_host, and the engine and IPC stay behind their public boundaries");
+            println!("dependency boundaries hold: hosts share yivacy-host, source modules stay inside their crates, and the engine stays platform-neutral");
             Ok(0)
         }
         [command] if command == "test-core" => {

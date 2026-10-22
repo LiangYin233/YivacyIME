@@ -1,11 +1,11 @@
-use super::{
-    ContextCount, LearningEvent, LearningSinkAdapter, LearningStore, UserContextSnapshot,
-    UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserOverlay,
-    MAX_CONTEXT_ENTRIES,
-};
+use crate::context::UserContextSnapshot;
+use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
+use crate::learning_store::{LearningSinkAdapter, LearningStore};
+use crate::overlay::{ContextCount, UserOverlay, MAX_CONTEXT_ENTRIES};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use yivacy_types::LearningEvent;
 use yivacy_types::{
     CandidateSource, CommitResult, ContextScoreSnapshot, LearnedWord, LearningSink, LearningToken,
 };
@@ -777,15 +777,19 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     overlay.increment(&event());
     overlay.increment(&event());
     let after_two_consecutive_observations =
-        1.0 + 2.0_f64.powf(-1.0 / super::LEARNING_HALF_LIFE_EVENTS as f64);
+        1.0 + 2.0_f64.powf(-1.0 / crate::overlay::LEARNING_HALF_LIFE_EVENTS as f64);
     assert!(
         (overlay.ranked_frequency("shu", "数") - after_two_consecutive_observations).abs() < 1e-12
     );
-    overlay.event_sequence += super::LEARNING_HALF_LIFE_EVENTS;
+    overlay.event_sequence += crate::overlay::LEARNING_HALF_LIFE_EVENTS;
     let decayed = overlay.ranked_frequency("shu", "数");
     assert!((decayed - after_two_consecutive_observations * 0.5).abs() < 1e-12);
     assert!(
-        (super::decayed_effective_count(2.0, 42, 42 + super::LEARNING_HALF_LIFE_EVENTS) - 1.0)
+        (crate::overlay::decayed_effective_count(
+            2.0,
+            42,
+            42 + crate::overlay::LEARNING_HALF_LIFE_EVENTS
+        ) - 1.0)
             .abs()
             < 1e-12
     );
@@ -793,7 +797,7 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     let mut overlay = UserOverlay::default();
     overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
     overlay.increment(&event_with_path(&[("a", "甲"), ("b", "乙")]));
-    overlay.event_sequence += super::LEARNING_HALF_LIFE_EVENTS - 1;
+    overlay.event_sequence += crate::overlay::LEARNING_HALF_LIFE_EVENTS - 1;
     let mut selected_again = event_with_path(&[("a", "甲"), ("b", "乙")]);
     selected_again
         .selection_signals
@@ -814,7 +818,7 @@ fn recency_decay_uses_learning_event_order_and_reselection_does_not_revive_histo
     assert!((snapshot.bigram["甲"]["乙"] - after_half_life_and_strong_reselection).abs() < 1e-12);
     assert_eq!(
         overlay.event_sequence,
-        1 + 1 + super::LEARNING_HALF_LIFE_EVENTS
+        1 + 1 + crate::overlay::LEARNING_HALF_LIFE_EVENTS
     );
 }
 
@@ -1035,8 +1039,8 @@ fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
 fn writer_publishes_queued_batches_before_following_flush() {
     let path = path("snapshot-batch-barrier");
     let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
-    let mut expected_overlay = super::UserOverlay::default();
-    let queued_event_count = super::MAX_EVENT_PUBLICATION_BATCH * 2 + 7;
+    let mut expected_overlay = crate::overlay::UserOverlay::default();
+    let queued_event_count = crate::writer::MAX_EVENT_PUBLICATION_BATCH * 2 + 7;
     for _ in 0..queued_event_count {
         let event = event();
         assert!(adapter.record(event.clone()));
@@ -1051,7 +1055,7 @@ fn writer_publishes_queued_batches_before_following_flush() {
         .expect("all queued batches should be published before flush returns");
     assert_eq!(
         published.phrase_bonus_q16("shu", "数"),
-        super::preference_q16(expected_overlay.ranked_frequency("shu", "数"))
+        crate::overlay::preference_q16(expected_overlay.ranked_frequency("shu", "数"))
     );
     assert_eq!(
         adapter.stats().unwrap().persisted,
@@ -1101,10 +1105,10 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     let loaded = adapter
         .context_score_snapshot()
         .expect("loaded snapshot should be present at startup");
-    let first_decay = super::decayed_effective_count(1.0, 0, 1439);
+    let first_decay = crate::overlay::decayed_effective_count(1.0, 0, 1439);
     assert_eq!(
         loaded.phrase_bonus_q16("shu", "数"),
-        super::preference_q16(first_decay)
+        crate::overlay::preference_q16(first_decay)
     );
     assert!(!loaded.is_permanent_phrase("shu", "数"));
 
@@ -1115,21 +1119,21 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
     let after_event = adapter
         .context_score_snapshot()
         .expect("event snapshot should be published");
-    let after_one_event = super::decayed_effective_count(1.0, 0, 1440) + 1.0;
+    let after_one_event = crate::overlay::decayed_effective_count(1.0, 0, 1440) + 1.0;
     assert_eq!(
         after_event.phrase_bonus_q16("shu", "数"),
-        super::preference_q16(after_one_event)
+        crate::overlay::preference_q16(after_one_event)
     );
     assert!(!Arc::ptr_eq(&loaded, &after_event));
     assert_eq!(
         loaded.phrase_bonus_q16("shu", "数"),
-        super::preference_q16(first_decay),
+        crate::overlay::preference_q16(first_decay),
         "retained startup snapshot stays unchanged"
     );
 
     let permanent_export = UserDataExport {
         event_sequence: 0,
-        entries: vec![super::UserDataEntry {
+        entries: vec![crate::data::UserDataEntry {
             layer: UserDictionaryLayer::Permanent,
             code: "other".to_owned(),
             text: "词".to_owned(),
@@ -1202,7 +1206,7 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert!(learned_words[0].permanent);
     assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
     assert!((snapshot.bigram["甲"]["乙"] - 1.0).abs() < 1e-9);
-    let decay = 2.0_f64.powf(-1.0 / super::LEARNING_HALF_LIFE_EVENTS as f64);
+    let decay = 2.0_f64.powf(-1.0 / crate::overlay::LEARNING_HALF_LIFE_EVENTS as f64);
     let expected_after_reselection = decay + 1.0;
     let mut reselection = event_with_path(&[("a", "甲"), ("b", "乙")]);
     reselection.code = "shu".to_owned();

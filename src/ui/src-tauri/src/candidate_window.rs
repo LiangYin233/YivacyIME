@@ -1,0 +1,396 @@
+//! Candidate routing, native geometry, and window visibility.
+
+use crate::application::show_settings_window;
+use crate::candidate_geometry::{
+    apply_candidate_window_geometry, candidate_display, candidate_physical_size,
+    candidate_window_limits_for_display, CandidateWindowLimits,
+};
+use crate::candidate_pipe;
+use crate::candidate_pipe::{CandidatePipeEvent, CandidateRouting, RoutingError};
+use crate::diagnostics::ui_debug;
+use crate::error::UiError;
+use crate::settings::SettingsStateStore;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use yivacy_ipc::{
+    CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
+};
+use yivacy_winpipe::UI_PIPE_NAME;
+
+#[derive(Clone, Default)]
+pub(crate) struct CandidateState {
+    pub(crate) routing: Arc<Mutex<CandidateRouting>>,
+    visibility_generation: Arc<AtomicU64>,
+}
+
+#[tauri::command]
+pub(crate) fn get_candidate_snapshot(
+    state: State<'_, CandidateState>,
+) -> Result<Option<CandidateSnapshot>, UiError> {
+    current_candidate_snapshot(&state)
+}
+
+fn current_candidate_snapshot(
+    state: &CandidateState,
+) -> Result<Option<CandidateSnapshot>, UiError> {
+    let routing = state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    Ok(routing.snapshot().cloned())
+}
+
+#[tauri::command]
+pub(crate) fn candidate_window_limits(
+    app: AppHandle,
+    anchor: ScreenRect,
+) -> Result<CandidateWindowLimits, UiError> {
+    let window = app
+        .get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
+    let display = candidate_display(&window, anchor)?;
+    Ok(candidate_window_limits_for_display(display))
+}
+
+#[tauri::command]
+pub(crate) fn candidate_content_size(
+    app: AppHandle,
+    state: State<'_, CandidateState>,
+    snapshot: CandidateSnapshot,
+    width: u32,
+    height: u32,
+) -> Result<bool, UiError> {
+    let window = app
+        .get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
+    let current = current_candidate_snapshot(&state)?;
+    if !candidate_content_size_is_current(current.as_ref(), &snapshot) {
+        return Ok(false);
+    }
+    let display = candidate_display(&window, snapshot.anchor)?;
+    let size = candidate_physical_size(width, height, display);
+    apply_candidate_window_geometry(&window, display, size)?;
+    show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
+    Ok(true)
+}
+
+pub(crate) fn candidate_content_size_is_current(
+    current: Option<&CandidateSnapshot>,
+    measured: &CandidateSnapshot,
+) -> bool {
+    measured.visible && !measured.candidates.is_empty() && current == Some(measured)
+}
+
+#[tauri::command]
+pub(crate) fn candidate_action(
+    state: State<'_, CandidateState>,
+    action: CandidateAction,
+) -> Result<(), UiError> {
+    send_candidate_message(&state, CandidateMessage::Action { action })
+}
+
+/// Reports the page and highlight the window currently shows.
+///
+/// The window owns pagination, so the bridge caches this to resolve numbered and
+/// Enter commits without a round trip.
+#[tauri::command]
+pub(crate) fn candidate_viewport(
+    state: State<'_, CandidateState>,
+    viewport: CandidateViewport,
+) -> Result<(), UiError> {
+    viewport
+        .validate()
+        .map_err(|error| UiError::new(format!("{error:?}")))?;
+    send_candidate_message(&state, CandidateMessage::Viewport { viewport })
+}
+
+/// Sends one frame to the bridge, reporting whether the channel is up.
+pub(crate) fn send_candidate_message(
+    state: &CandidateState,
+    message: CandidateMessage,
+) -> Result<(), UiError> {
+    state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?
+        .send_candidate_message(message)
+        .map_err(|error| {
+            UiError::new(match error {
+                RoutingError::Invalid => "candidate_message_invalid",
+                RoutingError::Unavailable => "candidate_channel_unavailable",
+                RoutingError::Stale => "stale_candidate_action",
+                RoutingError::Full => "candidate_channel_full",
+                RoutingError::Disconnected => "candidate_channel_closed",
+            })
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn start_candidate_server(app: AppHandle, state: CandidateState) {
+    let target = app.clone();
+    let current = state.clone();
+    if let Err(error) = candidate_pipe::start_listener(UI_PIPE_NAME, move |event| {
+        route_candidate_event(&target, &current, event);
+    }) {
+        ui_debug(&format!("candidate listener failed: {error}"));
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn start_candidate_server(_app: AppHandle, _state: CandidateState) {}
+
+#[cfg(windows)]
+fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: CandidatePipeEvent) {
+    match event {
+        CandidatePipeEvent::Connected { peer } => {
+            let target = app.clone();
+            let current = state.clone();
+            let _ = app.run_on_main_thread(move || {
+                let cleared = current
+                    .routing
+                    .lock()
+                    .map(|mut routing| routing.connected(&peer))
+                    .unwrap_or(false);
+                if cleared {
+                    ui_debug(&format!(
+                        "candidate window hidden reason=candidate_owner_connected connection={}",
+                        peer.connection
+                    ));
+                    schedule_candidate_window_hide(&target, &current);
+                }
+            });
+        }
+        CandidatePipeEvent::Message { peer, message } => match message {
+            CandidateMessage::Snapshot { snapshot } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let result = current
+                        .routing
+                        .lock()
+                        .map_err(|_| RoutingError::Disconnected)
+                        .and_then(|mut routing| {
+                            if routing.apply_snapshot(&peer, snapshot)? {
+                                Ok(routing.snapshot().cloned())
+                            } else {
+                                Ok(None)
+                            }
+                        });
+                    match result {
+                        Ok(Some(snapshot)) => {
+                            if let Err(error) =
+                                render_candidate_snapshot(&target, &current, &snapshot)
+                            {
+                                ui_debug(&format!("snapshot apply failed {}", error.code));
+                            }
+                        }
+                        Ok(None) | Err(RoutingError::Stale) => {}
+                        Err(error) => ui_debug(&format!("snapshot rejected {error:?}")),
+                    }
+                });
+            }
+            CandidateMessage::Anchor { anchor } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let applied = current
+                        .routing
+                        .lock()
+                        .map(|mut routing| routing.apply_anchor(&peer, anchor))
+                        .unwrap_or(false);
+                    if applied {
+                        let _ = target.emit("candidate-anchor", anchor);
+                    }
+                });
+            }
+            CandidateMessage::Intent { intent } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let intent = current
+                        .routing
+                        .lock()
+                        .ok()
+                        .and_then(|routing| routing.route_intent(&peer, &intent));
+                    if let Some(intent) = intent {
+                        let _ = target.emit("candidate-intent", intent);
+                    }
+                });
+            }
+            CandidateMessage::SettingsOpen => {
+                let target = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Err(error) = show_settings_window(&target) {
+                        ui_debug(&format!("settings signal failed {}", error.code));
+                    }
+                });
+            }
+            CandidateMessage::Action { .. }
+            | CandidateMessage::Viewport { .. }
+            | CandidateMessage::CandidatePage { .. } => {}
+        },
+        CandidatePipeEvent::Disconnected {
+            connection,
+            client_id,
+        } => {
+            let target = app.clone();
+            let current = state.clone();
+            let _ = app.run_on_main_thread(move || {
+                let cleared = current
+                    .routing
+                    .lock()
+                    .map(|mut routing| routing.disconnected(connection, &client_id))
+                    .unwrap_or(false);
+                if cleared {
+                    ui_debug(&format!(
+                        "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
+                    ));
+                    schedule_candidate_window_hide(&target, &current);
+                }
+            });
+        }
+    }
+}
+
+pub(crate) fn set_candidate_snapshot_inner(
+    app: &AppHandle,
+    state: &CandidateState,
+    snapshot: CandidateSnapshot,
+) -> Result<(), UiError> {
+    let snapshot = state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?
+        .set_local_snapshot(snapshot)
+        .map_err(|error| UiError::new(format!("{error:?}")))?;
+    render_candidate_snapshot(app, state, &snapshot)
+}
+
+fn show_candidate_window(state: &CandidateState, window: &WebviewWindow) -> tauri::Result<()> {
+    state.visibility_generation.fetch_add(1, Ordering::SeqCst);
+    set_candidate_window_visible(window, true)
+}
+
+#[tauri::command]
+pub(crate) fn candidate_finish_exit(
+    app: AppHandle,
+    state: State<'_, CandidateState>,
+    generation: u64,
+) -> Result<(), UiError> {
+    if state.visibility_generation.load(Ordering::SeqCst) != generation {
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window("candidate") {
+        set_candidate_window_visible(&window, false)
+            .map_err(|_| UiError::new("candidate_hide_failed"))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateState) {
+    let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    if let Some(window) = app.get_webview_window("candidate") {
+        if let Err(error) = window.emit("candidate-hide-request", generation) {
+            ui_debug(&format!("candidate hide animation event failed: {error}"));
+        }
+    }
+
+    let delay = app
+        .state::<SettingsStateStore>()
+        .get()
+        .map(|settings| u64::from(settings.candidate_ui.exit_ms))
+        .unwrap_or(280);
+    let target = app.clone();
+    let current = state.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(delay + 60)).await;
+        let main_app = target.clone();
+        let _ = target.run_on_main_thread(move || {
+            if current.visibility_generation.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Some(window) = main_app.get_webview_window("candidate") {
+                if let Err(error) = set_candidate_window_visible(&window, false) {
+                    ui_debug(&format!(
+                        "candidate window hide failed after fade-out: {error}"
+                    ));
+                }
+            }
+        });
+    });
+}
+
+/// Controls the candidate surface while keeping keyboard focus in the host.
+pub(crate) fn set_candidate_window_visible(
+    window: &WebviewWindow,
+    visible: bool,
+) -> tauri::Result<()> {
+    // Keep Tao's visibility state synchronized with the native window. Calling
+    // ShowWindow directly leaves Tao's cached state hidden, allowing a later
+    // window update to hide the candidate surface again.
+    let current = window.is_visible().ok();
+    if current == Some(visible) {
+        return Ok(());
+    }
+    ui_debug(&format!(
+        "candidate window visibility transition current={current:?} requested={visible}"
+    ));
+    let result = if visible {
+        window.show()
+    } else {
+        window.hide()
+    };
+    if let Err(error) = &result {
+        ui_debug(&format!(
+            "candidate window visibility transition failed requested={visible}: {error}"
+        ));
+    }
+    result
+}
+
+fn render_candidate_snapshot(
+    app: &AppHandle,
+    state: &CandidateState,
+    snapshot: &CandidateSnapshot,
+) -> Result<(), UiError> {
+    let window = app
+        .get_webview_window("candidate")
+        .ok_or_else(|| UiError::new("candidate_window_missing"))?;
+    let was_visible = window.is_visible().ok();
+    if snapshot.visible && !snapshot.candidates.is_empty() {
+        state.visibility_generation.fetch_add(1, Ordering::SeqCst);
+    }
+    let emit_result = window.emit("candidate-snapshot", snapshot);
+    // A visible snapshot permits display, but only a measured nonempty page
+    // may open the window through candidate_content_size. Empty snapshots and
+    // ended compositions still close any previously presented page.
+    if !snapshot.visible || snapshot.candidates.is_empty() {
+        schedule_candidate_window_hide(app, state);
+    }
+    if let Err(error) = &emit_result {
+        ui_debug(&format!(
+            "candidate snapshot event failed visible={} selectable={} candidates={}: {error}",
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len()
+        ));
+    }
+    if emit_result.is_ok() {
+        ui_debug(&format!(
+            "candidate snapshot queued previous_visible={was_visible:?} visible={} selectable={} candidates={}",
+            snapshot.visible,
+            snapshot.selectable,
+            snapshot.candidates.len()
+        ));
+    }
+    emit_result.map_err(|_| UiError::new("snapshot_emit_failed"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(candidate_window);
+}

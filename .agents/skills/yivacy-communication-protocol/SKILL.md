@@ -18,7 +18,9 @@ Use this skill for work on messages exchanged by the engine server, TSF bridge, 
 - Framing and named-pipe transport: `src/shared/winpipe/src/lib.rs`
 - Engine session ownership and routing: `src/server/src/engine_host/`
 - Candidate routing: `src/ui/src-tauri/src/candidate_pipe.rs`
-- WebView commands and events: `src/ui/src-tauri/src/main.rs`
+- WebView candidate commands and events: `src/ui/src-tauri/src/candidate_window.rs`
+- WebView settings commands: `src/ui/src-tauri/src/settings/commands.rs`, `settings/dictionaries.rs`, and `settings/octagram.rs`
+- Tauri command registration: `src/ui/src-tauri/src/main.rs`
 
 ## Current protocol invariants
 

@@ -5,8 +5,8 @@
 //! and a palette id must not be able to make the engine reject a config. It is
 //! stored in `ui.json` beside the engine config and read only from here.
 
-use crate::engine_host_data::{atomic_write_json, DataError, DataRoot};
 use serde::{Deserialize, Serialize};
+use yivacy_host::{atomic_write_json, DataError, DataRoot};
 
 /// Palettes the settings page can offer. Keep in sync with
 /// `src/ui/src/themes.ts` and `src/ui/src/styles/_candidate.scss`.
@@ -95,4 +95,10 @@ pub fn load(root: &DataRoot) -> UiPreferences {
 pub fn write(root: &DataRoot, preferences: &UiPreferences) -> Result<(), DataError> {
     preferences.validate()?;
     atomic_write_json(&root.ui_preferences_path(), preferences)
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(ui_preferences);
 }

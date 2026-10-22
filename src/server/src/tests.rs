@@ -123,14 +123,6 @@ fn logger_uses_the_configured_level_and_accepts_updates() {
 }
 
 #[test]
-fn log_timestamp_has_millisecond_precision() {
-    assert_eq!(
-        crate::log_timestamp::format_fields(2024, 1, 2, 3, 4, 5, 6),
-        "2024-01-02 03:04:05.006"
-    );
-}
-
-#[test]
 fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
     let control = crate::server::RefreshControl::new(Vec::new());
     let client_a_old = control.register("client-a", 41);
@@ -389,7 +381,7 @@ fn text_key(character: char) -> KeyStrokeView {
 
 #[test]
 fn apostrophe_refresh_interrupts_follow_the_composition_condition() {
-    let key_mappings = super::engine_host::host_data::default_runtime_config()
+    let key_mappings = yivacy_host::default_runtime_config()
         .unwrap()
         .key_mappings
         .iter()

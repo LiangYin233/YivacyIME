@@ -257,7 +257,7 @@ pub fn start_listener(
                             .name(format!("yivacy-ui-peer-{connection}"))
                             .spawn(move || serve_peer(connection, stream, registry, handler))
                         {
-                            super::ui_debug(&format!(
+                            crate::diagnostics::ui_debug(&format!(
                                 "could not start candidate peer {connection}: {error}"
                             ));
                         }

@@ -2,10 +2,22 @@ use super::FRONTEND_MANIFEST;
 use std::path::Path;
 use std::process::Command;
 
-/// Windows engine server manifest: the engine, IPC, and JSON serialization.
+/// Windows engine server manifest: engine, IPC, shared host services, and JSON.
 const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
 /// Engine facade manifest: portable runtime and host-facing components.
 const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
+const HOST_MANIFEST: &str = "src/shared/host/Cargo.toml";
+const HOST_ALLOWED: &[&str] = &["serde", "serde_json", "yivacy-ipc", "windows"];
+
+/// Host component source roots whose modules stay inside their owning crates.
+const HOST_COMPONENTS: &[&str] = &[
+    "src/server",
+    "src/tsf",
+    "src/ui/src-tauri",
+    "src/shared/host",
+    "tools/yivacy-cli",
+    "tools/yivacy-harness",
+];
 /// Engine crates that must never enter the TSF bridge binary.
 ///
 /// The bridge is loaded by ctfmon and by every TSF host process, so linking an
@@ -30,7 +42,13 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
 const SERVER_FORBIDDEN: &[&str] = &["yivacy-tsf", "yivacy-harness"];
 
 /// Crates the engine server links directly for runtime, transport, and storage.
-const SERVER_ALLOWED: &[&str] = &["serde", "serde_json", "yivacy-engine", "yivacy-ipc"];
+const SERVER_ALLOWED: &[&str] = &[
+    "serde",
+    "serde_json",
+    "yivacy-engine",
+    "yivacy-ipc",
+    "yivacy-host",
+];
 
 /// Portable crates the engine facade exposes to its hosts.
 const CORE_ALLOWED: &[&str] = &[
@@ -88,6 +106,12 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     }
     check_manifest_dependencies(&server_manifest, SERVER_ALLOWED, "the engine server")?;
 
+    let host_manifest = read_manifest(root, HOST_MANIFEST)?;
+    check_manifest_dependencies(&host_manifest, HOST_ALLOWED, "shared host services")?;
+    for component in HOST_COMPONENTS {
+        check_source_module_paths(&root.join(component))?;
+    }
+
     // The engine facade is the library, so it carries no platform-specific part.
     let library_manifest = read_manifest(root, CORE_MANIFEST)?;
     if let Some(section) =
@@ -100,13 +124,14 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
     check_engine_platform_neutral(root)?;
 
-    // The window is a second front end, so it reaches the engine through the
-    // facade and the wire contract and never through an inner engine crate.
+    // The window uses the wire contract and shared host services. Pack parsing
+    // is needed for dictionary import; engine execution stays in the server.
     // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
     // entries can be checked against the allowlist here.
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
-    const FRONTEND_ALLOWED: &[&str] = &["yivacy-ipc", "yivacy-pack", "yivacy-winpipe"];
+    const FRONTEND_ALLOWED: &[&str] =
+        &["yivacy-host", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {
@@ -116,8 +141,60 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
             let name = name.trim();
             if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name) {
                 return Err(format!(
-                    "the candidate window may only depend on yivacy-ipc and yivacy-pack, found {name}"
+                    "the candidate window may only depend on {FRONTEND_ALLOWED:?}, found {name}"
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A path attribute may organize modules inside a crate, but must not import
+/// another component's implementation behind Cargo's dependency graph.
+fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
+    let crate_root = crate_root
+        .canonicalize()
+        .map_err(|error| format!("could not resolve {}: {error}", crate_root.display()))?;
+    let mut pending = vec![crate_root.join("src")];
+    let tests = crate_root.join("tests");
+    if tests.is_dir() {
+        pending.push(tests);
+    }
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)
+            .map_err(|error| format!("could not read {}: {error}", directory.display()))?
+        {
+            let path = entry
+                .map_err(|error| format!("could not read source entry: {error}"))?
+                .path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            for line in source.lines().map(str::trim) {
+                let Some(attribute) = line.strip_prefix("#[path") else {
+                    continue;
+                };
+                let Some(relative) = attribute.split('"').nth(1) else {
+                    continue;
+                };
+                let target = directory.join(relative).canonicalize().map_err(|error| {
+                    format!(
+                        "could not resolve {relative} in {}: {error}",
+                        path.display()
+                    )
+                })?;
+                if !target.starts_with(&crate_root) {
+                    return Err(format!(
+                        "{} imports {relative} outside its crate; declare a shared crate dependency instead",
+                        path.display()
+                    ));
+                }
             }
         }
     }

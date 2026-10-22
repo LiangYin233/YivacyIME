@@ -56,3 +56,10 @@ Keep the packaged UI and icon resources inside the staged runtime folder, with t
 ## Rust unit test organization
 
 Keep unit tests in the source directory rather than creating a child directory that contains only `tests.rs`. When sibling modules have separate unit test suites, consolidate them into that directory's single `tests.rs` and give each owning module a named macro arm. Each module's `#[cfg(test)] mod tests` should include the shared file and expand its own arm, so the suite remains in the owning module's scope and can access its private implementation. Keep each suite grouped by its owning module.
+
+## Version and packaging boundaries
+
+Do not bump the version number of a format, protocol, or similar artifact unless the user explicitly asks for the version change. If the implementation is upgraded but no version change was requested, keep the existing version value and do not add migration or compatibility code for the previous layout.
+
+When the user only asks to commit code (提交代码), do not run `cargo xtask package`. Commit the existing changes as-is and leave `artifacts/` untouched; packaging is a separate action that must be explicitly requested. This exception overrides the general artifact-refresh requirement for commit-only requests.
+

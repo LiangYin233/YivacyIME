@@ -1000,6 +1000,7 @@ macro_rules! yivacy_tests {
             ]);
             let mut edges = vec![
                 super::SegmentEdge {
+                key_id: None,
                     start: 0,
                     end: 2,
                     code: "xi".to_owned(),
@@ -1010,6 +1011,7 @@ macro_rules! yivacy_tests {
                     correction_syllables: 0,
                 },
                 super::SegmentEdge {
+                key_id: None,
                     start: 2,
                     end: 4,
                     code: "an".to_owned(),
@@ -1020,6 +1022,7 @@ macro_rules! yivacy_tests {
                     correction_syllables: 0,
                 },
                 super::SegmentEdge {
+                key_id: None,
                     start: 4,
                     end: 7,
                     code: "haojintian".to_owned(),
@@ -1042,6 +1045,7 @@ macro_rules! yivacy_tests {
                     (3, "xia", vec!["xia".to_owned()], 0)
                 };
                 edges.push(super::SegmentEdge {
+                key_id: None,
                     start: 0,
                     end,
                     code: code.to_owned(),
@@ -1638,6 +1642,7 @@ macro_rules! yivacy_tests {
                 .collect::<Vec<_>>();
             let edge = BeamEdge {
                 edge: super::SegmentEdge {
+                key_id: None,
                     start: 0,
                     end: 2,
                     code: "ni".into(),
@@ -1879,7 +1884,7 @@ macro_rules! yivacy_tests {
                     .collect::<Vec<_>>(),
                 expected
                     .iter()
-                    .map(|(entry, scores)| (entry.text.as_str(), entry.code.clone(), *scores))
+                    .map(|(entry, scores)| (entry.text.as_str(), entry.code.as_str(), *scores))
                     .collect::<Vec<_>>(),
             );
         }
@@ -2284,6 +2289,7 @@ macro_rules! yivacy_tests {
         fn learned_buckets_share_only_identical_rows_for_the_full_pronunciation() {
             let make_edge = |start: usize, reading: Vec<String>, text: &str| BeamEdge {
                 edge: super::SegmentEdge {
+                key_id: None,
                     start,
                     end: start + 1,
                     code: "ab".to_owned(),
@@ -2336,6 +2342,7 @@ macro_rules! yivacy_tests {
             }));
             let settings = BeamModelSettings::new(BeamSearchSettings::new(64, 32));
             let edge = super::SegmentEdge {
+                key_id: None,
                 start: 0,
                 end: 1,
                 code: "a".to_owned(),
@@ -2416,6 +2423,7 @@ macro_rules! yivacy_tests {
 
             let alternate_edge = BeamEdge {
                 edge: super::SegmentEdge {
+                key_id: None,
                     start: 1,
                     end: 2,
                     code: "a".to_owned(),
@@ -2518,6 +2526,7 @@ macro_rules! yivacy_tests {
 
             let shared_learned_edge = BeamEdge {
                 edge: super::SegmentEdge {
+                key_id: None,
                     start: 2,
                     end: 3,
                     code: "a".to_owned(),
@@ -2614,6 +2623,7 @@ macro_rules! yivacy_tests {
             };
             let empty_edge = BeamEdge {
                 edge: super::SegmentEdge {
+                key_id: None,
                     start: 0,
                     end: 1,
                     code: "a".to_owned(),

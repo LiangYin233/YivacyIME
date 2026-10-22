@@ -18,6 +18,7 @@ pub struct EntryIdentity {
 enum EntryViewSource<'a> {
     Image {
         dictionary: &'a MemoryDictionary,
+        key_id: u32,
         row_id: u32,
     },
     Owned {
@@ -43,15 +44,21 @@ impl DictionaryEntry {
 }
 
 impl<'a> DictionaryEntryView<'a> {
-    pub(crate) fn from_image(dictionary: &'a MemoryDictionary, row_id: u32) -> Self {
+    pub(crate) fn from_image(dictionary: &'a MemoryDictionary, key_id: u32, row_id: u32) -> Self {
         Self {
-            source: EntryViewSource::Image { dictionary, row_id },
+            source: EntryViewSource::Image {
+                dictionary,
+                key_id,
+                row_id,
+            },
         }
     }
 
     pub fn identity(self) -> EntryIdentity {
         match self.source {
-            EntryViewSource::Image { dictionary, row_id } => EntryIdentity {
+            EntryViewSource::Image {
+                dictionary, row_id, ..
+            } => EntryIdentity {
                 owner_id: dictionary.owner_id,
                 row_id,
             },
@@ -59,25 +66,36 @@ impl<'a> DictionaryEntryView<'a> {
         }
     }
 
+    pub fn key_id(self) -> Option<u32> {
+        match self.source {
+            EntryViewSource::Image { key_id, .. } => Some(key_id),
+            EntryViewSource::Owned { .. } => None,
+        }
+    }
+
     pub fn text(self) -> &'a str {
         match self.source {
-            EntryViewSource::Image { dictionary, row_id } => dictionary.row_text(row_id as usize),
+            EntryViewSource::Image {
+                dictionary, row_id, ..
+            } => dictionary.row_text(row_id as usize),
             EntryViewSource::Owned { entry, .. } => entry.text.as_str(),
         }
     }
 
-    pub fn code(self) -> String {
+    pub fn code(self) -> &'a str {
         match self.source {
-            EntryViewSource::Image { dictionary, row_id } => dictionary.row_code(row_id as usize),
-            EntryViewSource::Owned { entry, .. } => entry.code.clone(),
+            EntryViewSource::Image {
+                dictionary, key_id, ..
+            } => dictionary.key_code(key_id),
+            EntryViewSource::Owned { entry, .. } => entry.code.as_str(),
         }
     }
 
     pub fn syllables(self) -> SyllableIter<'a> {
         match self.source {
-            EntryViewSource::Image { dictionary, row_id } => {
-                dictionary.row_syllables(row_id as usize)
-            }
+            EntryViewSource::Image {
+                dictionary, key_id, ..
+            } => dictionary.key_syllables(key_id),
             EntryViewSource::Owned { entry, .. } => SyllableIter {
                 source: SyllableIterSource::Owned(entry.syllables.iter()),
                 next: 0,
@@ -88,16 +106,18 @@ impl<'a> DictionaryEntryView<'a> {
 
     pub fn weight(self) -> i32 {
         match self.source {
-            EntryViewSource::Image { dictionary, row_id } => dictionary.row_weight(row_id as usize),
+            EntryViewSource::Image {
+                dictionary, row_id, ..
+            } => dictionary.row_weight(row_id as usize),
             EntryViewSource::Owned { entry, .. } => entry.weight,
         }
     }
 
     pub fn reading_is_authoritative(self) -> bool {
         match self.source {
-            EntryViewSource::Image { dictionary, row_id } => {
-                dictionary.row_is_authoritative(row_id as usize)
-            }
+            EntryViewSource::Image {
+                dictionary, key_id, ..
+            } => dictionary.key_is_authoritative(key_id),
             EntryViewSource::Owned { entry, .. } => entry.reading_is_authoritative,
         }
     }
@@ -106,7 +126,7 @@ impl<'a> DictionaryEntryView<'a> {
         let syllables: Vec<String> = self.syllables().map(str::to_owned).collect();
         DictionaryEntry {
             text: self.text().to_owned(),
-            code: self.code(),
+            code: self.code().to_owned(),
             syllables,
             reading_is_authoritative: self.reading_is_authoritative(),
             weight: self.weight(),
@@ -134,7 +154,7 @@ impl<'a> Iterator for SyllableIter<'a> {
         }
         match self.source {
             SyllableIterSource::Image(dictionary) => {
-                let syllable_id = dictionary.reading_syllable_id(self.next);
+                let syllable_id = dictionary.key_syllable_id(self.next);
                 self.next += 1;
                 Some(dictionary.syllable_text(syllable_id as usize))
             }

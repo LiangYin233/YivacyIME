@@ -50,10 +50,10 @@ impl MemoryDictionary {
         };
         let mut pending = SpellingPending::new();
         pending.push(Reverse((
-            Reverse(self.trie_max_weight(true, root)),
+            Reverse(self.trie_max_weight(root)),
             0,
             0,
-            self.trie_logical_id(true, root),
+            self.trie_logical_id(root),
             0,
             root,
         )));
@@ -86,9 +86,9 @@ impl MemoryDictionary {
             }
             if syllable_offset == bytes.len() {
                 if omitted_letters > 0 {
-                    if let Some(reading_id) = self.trie_terminal(true, cursor) {
+                    if let Some(key_id) = self.trie_terminal(cursor) {
                         matches
-                            .entry(reading_id)
+                            .entry(key_id)
                             .and_modify(|best| {
                                 *best = (*best).min((match_penalty, omitted_letters))
                             })
@@ -98,7 +98,7 @@ impl MemoryDictionary {
                 continue;
             }
 
-            for (syllable_id, next_cursor) in self.trie_children(true, cursor) {
+            for (syllable_id, next_cursor) in self.trie_children(cursor) {
                 if is_cancelled(cancellation) {
                     return None;
                 }
@@ -126,10 +126,10 @@ impl MemoryDictionary {
                     }
                     best_seen.insert(state_key, next_score);
                     pending.push(Reverse((
-                        Reverse(self.trie_max_weight(true, next_cursor)),
+                        Reverse(self.trie_max_weight(next_cursor)),
                         next_penalty,
                         next_omitted,
-                        self.trie_logical_id(true, next_cursor),
+                        self.trie_logical_id(next_cursor),
                         next_offset,
                         next_cursor,
                     )));
@@ -149,18 +149,19 @@ impl MemoryDictionary {
 
         let mut ranked: Vec<_> = matches
             .into_iter()
-            .map(|(reading_id, (match_penalty, omitted_letters))| {
+            .map(|(key_id, (match_penalty, omitted_letters))| {
                 (
                     SpellingCodeMatch {
-                        code: self.reading_code(reading_id),
+                        key_id: key_id as u32,
+                        code: self.key_code(key_id as u32).to_owned(),
                         syllables: self
-                            .reading_syllables(reading_id)
+                            .key_syllables(key_id as u32)
                             .map(str::to_owned)
                             .collect(),
                         omitted_letters,
                         match_penalty,
                     },
-                    self.reading_max_weight(reading_id),
+                    self.key_max_weight(key_id as u32),
                 )
             })
             .collect();
@@ -356,13 +357,14 @@ impl MemoryDictionary {
             let Some(head) = pending.pop() else {
                 break;
             };
-            let reading_id = head.item.reading_index;
+            let key_id = head.item.key_id;
             result.push(PinyinCodeMatch {
                 start: head.start_index,
                 end: head.item.end,
-                code: self.reading_code(reading_id),
+                key_id: key_id as u32,
+                code: self.key_code(key_id as u32).to_owned(),
                 syllables: self
-                    .reading_syllables(reading_id)
+                    .key_syllables(key_id as u32)
                     .map(str::to_owned)
                     .collect(),
                 correction_edits: head.item.correction_edits,
@@ -409,12 +411,12 @@ impl MemoryDictionary {
         };
         scratch.pending.clear();
         scratch.pending.push(Reverse((
-            Reverse(self.trie_max_weight(true, root)),
+            Reverse(self.trie_max_weight(root)),
             0,
             0,
             0,
             start,
-            self.trie_logical_id(true, root),
+            self.trie_logical_id(root),
             root,
         )));
         scratch.best_seen.clear();
@@ -443,11 +445,11 @@ impl MemoryDictionary {
             visited += 1;
             max_dependency_position = max_dependency_position.max(position);
 
-            if let Some(reading_id) = self.trie_terminal(true, cursor) {
+            if let Some(key_id) = self.trie_terminal(cursor) {
                 retain_graph_match(
                     &mut scratch.matches,
                     position,
-                    reading_id,
+                    key_id,
                     false,
                     penalty,
                     edits,
@@ -469,11 +471,11 @@ impl MemoryDictionary {
                 let next_penalty = penalty.saturating_add(edge.match_penalty);
                 let next_cursor = match edge.syllable {
                     IndexedGraphSyllable::Boundary => {
-                        if let Some(reading_id) = self.trie_terminal(true, cursor) {
+                        if let Some(key_id) = self.trie_terminal(cursor) {
                             retain_graph_match(
                                 &mut scratch.matches,
                                 edge.end,
-                                reading_id,
+                                key_id,
                                 false,
                                 next_penalty,
                                 next_edits,
@@ -488,15 +490,15 @@ impl MemoryDictionary {
                             next_penalty,
                             next_edits,
                             next_corrected_syllables,
-                            self.trie_max_weight(true, cursor),
-                            self.trie_logical_id(true, cursor),
+                            self.trie_max_weight(cursor),
+                            self.trie_logical_id(cursor),
                             max_states_per_start,
                         );
                         continue;
                     }
                     IndexedGraphSyllable::Unknown => continue,
                     IndexedGraphSyllable::Id(syllable_id) => {
-                        let Some(cursor) = self.trie_advance(true, cursor, syllable_id) else {
+                        let Some(cursor) = self.trie_advance(cursor, syllable_id) else {
                             continue;
                         };
                         cursor
@@ -504,11 +506,11 @@ impl MemoryDictionary {
                 };
 
                 if edge.is_partial {
-                    if let Some(reading_id) = self.trie_terminal(true, next_cursor) {
+                    if let Some(key_id) = self.trie_terminal(next_cursor) {
                         retain_graph_match(
                             &mut scratch.matches,
                             edge.end,
-                            reading_id,
+                            key_id,
                             true,
                             next_penalty,
                             next_edits,
@@ -525,8 +527,8 @@ impl MemoryDictionary {
                     next_penalty,
                     next_edits,
                     next_corrected_syllables,
-                    self.trie_max_weight(true, next_cursor),
-                    self.trie_logical_id(true, next_cursor),
+                    self.trie_max_weight(next_cursor),
+                    self.trie_logical_id(next_cursor),
                     max_states_per_start,
                 );
             }
@@ -537,11 +539,11 @@ impl MemoryDictionary {
             .drain()
             .map(
                 |(
-                    (end, reading_index, is_partial),
+                    (end, key_id, is_partial),
                     (match_penalty, correction_edits, correction_syllables),
                 )| CompactPinyinMatch {
                     end,
-                    reading_index,
+                    key_id,
                     correction_edits,
                     correction_syllables,
                     match_penalty,
@@ -593,75 +595,59 @@ impl MemoryDictionary {
         if is_cancelled(cancellation) {
             return None;
         }
-        if prefix.is_empty() || max_states == 0 || limit == 0 || self.layout.code_count == 0 {
+        if prefix.is_empty() || max_states == 0 || limit == 0 || self.layout.key_count == 0 {
             return Some(Vec::new());
         }
-        let mut root = TrieCursor {
-            node_index: 0,
-            step: 0,
-        };
-        for byte in prefix.bytes() {
-            root = match self.trie_advance(false, root, u16::from(byte)) {
-                Some(next) => next,
-                None => return Some(Vec::new()),
-            };
-        }
-
-        let mut pending = BinaryHeap::from([(
-            self.trie_max_weight(false, root),
-            Reverse(self.trie_logical_id(false, root)),
-            root,
-        )]);
+        let mut position = self.lower_bound_code(prefix);
+        let mut scanned = 0usize;
         let mut result = BinaryHeap::<Reverse<(i32, Reverse<String>)>>::new();
-        for _ in 0..max_states {
+        let mut previous_code: Option<&str> = None;
+        while position < self.layout.key_count && scanned < max_states {
             if is_cancelled(cancellation) {
                 return None;
             }
-            let Some((_, Reverse(_logical_id), cursor)) = pending.pop() else {
+            let key_id = self.layout.key_id_by_code(self.bytes(), position);
+            let code = self.key_code(key_id);
+            if !code.starts_with(prefix) {
                 break;
-            };
-            if let Some(code_id) = self.trie_terminal(false, cursor) {
-                let code = self.code_for_id(code_id);
-                let weight = self.row_weight(self.layout.u32_at(
-                    self.bytes(),
-                    section::CODE_BUCKET_OFFSETS,
-                    code_id,
-                ) as usize);
-                if result.len() < limit {
-                    result.push(Reverse((weight, Reverse(code))));
-                } else if let Some(Reverse((worst_weight, Reverse(worst_code)))) = result.peek() {
-                    if weight > *worst_weight
-                        || (weight == *worst_weight && code.as_str() < worst_code.as_str())
-                    {
-                        result.pop();
-                        result.push(Reverse((weight, Reverse(code))));
-                    }
-                }
             }
-            for (_, child) in self.trie_children(false, cursor) {
-                pending.push((
-                    self.trie_max_weight(false, child),
-                    Reverse(self.trie_logical_id(false, child)),
-                    child,
-                ));
+            scanned += 1;
+            if previous_code == Some(code) {
+                position += 1;
+                continue;
             }
-            if result.len() == limit {
-                let Reverse((worst_weight, _)) = result.peek().expect("full result heap");
-                if pending
-                    .peek()
-                    .is_none_or(|(weight, _, _)| *weight < *worst_weight)
-                {
+            previous_code = Some(code);
+            let mut weight = self.key_max_weight(key_id);
+            let mut lookahead = position + 1;
+            while lookahead < self.layout.key_count && scanned < max_states {
+                let next_key = self.layout.key_id_by_code(self.bytes(), lookahead);
+                if self.key_code(next_key) != code {
                     break;
+                }
+                weight = weight.max(self.key_max_weight(next_key));
+                lookahead += 1;
+                scanned += 1;
+            }
+            position = lookahead;
+            if result.len() < limit {
+                result.push(Reverse((weight, Reverse(code.to_owned()))));
+            } else if let Some(Reverse((worst_weight, Reverse(worst_code)))) = result.peek() {
+                if weight > *worst_weight || (weight == *worst_weight && code < worst_code.as_str())
+                {
+                    result.pop();
+                    result.push(Reverse((weight, Reverse(code.to_owned()))));
                 }
             }
         }
-        let mut result = result
+        let mut codes = result
             .into_iter()
             .map(|Reverse((weight, Reverse(code)))| (weight, code))
             .collect::<Vec<_>>();
-        result.sort_by(|(left_weight, left), (right_weight, right)| {
-            right_weight.cmp(left_weight).then_with(|| left.cmp(right))
+        codes.sort_unstable_by(|(left_weight, left_code), (right_weight, right_code)| {
+            right_weight
+                .cmp(left_weight)
+                .then_with(|| left_code.cmp(right_code))
         });
-        Some(result.into_iter().map(|(_, code)| code).collect())
+        Some(codes.into_iter().map(|(_, code)| code).collect())
     }
 }

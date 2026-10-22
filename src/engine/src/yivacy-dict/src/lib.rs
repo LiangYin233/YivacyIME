@@ -2,15 +2,10 @@
 
 mod image;
 
-use std::collections::BTreeMap;
-
 use yivacy_pinyin::{
     canonicalize_code, is_erased_spelling, is_pinyin_syllable, split_pinyin_paths,
 };
 use yivacy_types::{ErrorCode, YivacyError};
-
-type DictionaryReadingRows = BTreeMap<(Vec<String>, String), (i32, bool)>;
-type GroupedDictionaryRows = BTreeMap<String, DictionaryReadingRows>;
 
 /// A build-time dictionary row accepted by the current exact-lookup engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -181,9 +176,9 @@ fn infer_legacy_entry(text: &str, code: &str, weight: i32) -> DictionaryEntry {
 }
 
 pub use image::{
-    new_entry_owner_id, CodePrefixMatch, CodePrefixMatches, DictionaryBacking, DictionaryEntryIter,
-    DictionaryEntryView, EntryIdentity, MemoryDictionary, PinyinCodeMatch, PinyinGraphMatchCache,
-    SpellingCodeMatch, SyllableIter,
+    new_entry_owner_id, AllDictionaryEntryIter, CodeIter, CodePrefixIter, DictionaryBacking,
+    DictionaryEntryIter, DictionaryEntryView, EntryIdentity, MemoryDictionary, PinyinCodeMatch,
+    PinyinGraphMatchCache, SpellingCodeMatch, SyllableIter,
 };
 
 /// The product ships without default dictionary rows; users load verified YVP

@@ -303,51 +303,6 @@ fn frozen_code_edges_preserve_sorted_branches_and_terminal_paths() {
         dictionary.ranked_codes_with_prefix("a", 3, 3),
         vec!["ab", "abz", "a"]
     );
-
-    for code in codes {
-        let mut prefixes = dictionary.matching_code_prefixes(&code);
-        let matches = prefixes.by_ref().collect::<Vec<_>>();
-        assert_eq!(
-            matches.last().map(|matched| matched.code.as_str()),
-            Some(code.as_str())
-        );
-        assert_eq!(
-            matches.last().map(|matched| matched.byte_len),
-            Some(code.len())
-        );
-        assert!(prefixes.is_input_prefix());
-    }
-}
-
-#[test]
-fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 10),
-        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 20),
-        DictionaryEntry::from_syllables("你好么", ["ni", "hao", "me"], 30),
-    ]);
-
-    let mut prefixes = dictionary.matching_code_prefixes("niha");
-    let matches = prefixes.by_ref().collect::<Vec<_>>();
-    assert_eq!(
-        matches,
-        vec![super::CodePrefixMatch {
-            code: "ni".to_owned(),
-            byte_len: 2,
-        }]
-    );
-    assert!(prefixes.is_input_prefix());
-
-    let mut diverged = dictionary.matching_code_prefixes("nihaox");
-    let matches = diverged.by_ref().collect::<Vec<_>>();
-    assert_eq!(
-        matches
-            .iter()
-            .map(|matched| matched.code.as_str())
-            .collect::<Vec<_>>(),
-        vec!["ni", "nihao"]
-    );
-    assert!(!diverged.is_input_prefix());
 }
 
 #[test]
@@ -528,7 +483,7 @@ fn empty_fixture_uses_the_same_image_schema_and_has_stable_bytes() {
 
     assert_eq!(first.to_image_bytes(), second.to_image_bytes());
     assert_eq!(first.candidate_count(), 0);
-    assert_eq!(first.image_section_sizes().count(), 21);
+    assert_eq!(first.image_section_sizes().count(), 15);
     assert!(first.entries().is_empty());
     assert!(first.lookup("ni", 8).is_empty());
     assert!(first.codes_matching_spelling("n", 64, 8).is_empty());
@@ -647,7 +602,7 @@ fn image_checksums_and_referenced_ranges_reject_corruption() {
     use super::image::section;
 
     let image = corruption_fixture().to_image_bytes().to_vec();
-    for section_index in 0..21 {
+    for section_index in 0..15 {
         let (start, length) = section_range(&image, section_index);
         let mut corrupted = image.clone();
         if length == 0 {
@@ -659,12 +614,11 @@ fn image_checksums_and_referenced_ranges_reject_corruption() {
     }
 
     for section_index in [
-        section::ROW_TEXT_OFFSETS,
-        section::READING_SYLLABLE_OFFSETS,
+        section::KEY_ROW_OFFSETS,
+        section::KEY_SYLLABLE_OFFSETS,
         section::SYLLABLE_OFFSETS,
-        section::CODE_BUCKET_OFFSETS,
-        section::LITERAL_CODE_OFFSETS,
-        section::SINGLE_SYLLABLE_OFFSETS,
+        section::KEY_CODE_OFFSETS,
+        section::ROW_TEXT_OFFSETS,
     ] {
         let mut corrupted = image.clone();
         let (start, _) = section_range(&image, section_index);
@@ -673,37 +627,23 @@ fn image_checksums_and_referenced_ranges_reject_corruption() {
         assert_corrupt_image(corrupted);
     }
 
-    for (section_index, value_offset) in [
-        (section::ROW_READING_IDS, 4usize),
-        (section::READING_REPRESENTATIVE_ROWS, 0),
-        (section::SINGLE_SYLLABLE_CODE_IDS, 0),
-    ] {
-        let mut corrupted = image.clone();
-        let (start, _) = section_range(&image, section_index);
-        write_u32(&mut corrupted, start + value_offset, u32::MAX);
-        refresh_section_crc(&mut corrupted, section_index);
-        assert_corrupt_image(corrupted);
-    }
+    let mut invalid_key_order = image.clone();
+    let (key_ids, _) = section_range(&image, section::KEY_IDS_BY_CODE);
+    write_u32(&mut invalid_key_order, key_ids, u32::MAX);
+    refresh_section_crc(&mut invalid_key_order, section::KEY_IDS_BY_CODE);
+    assert_corrupt_image(invalid_key_order);
 
     let mut invalid_syllable_id = image.clone();
-    let (syllable_ids, _) = section_range(&image, section::READING_SYLLABLE_IDS);
+    let (syllable_ids, _) = section_range(&image, section::KEY_SYLLABLE_IDS);
     write_u16(&mut invalid_syllable_id, syllable_ids, u16::MAX);
-    refresh_section_crc(&mut invalid_syllable_id, section::READING_SYLLABLE_IDS);
+    refresh_section_crc(&mut invalid_syllable_id, section::KEY_SYLLABLE_IDS);
     assert_corrupt_image(invalid_syllable_id);
 
-    let mut invalid_bitmap = image.clone();
-    let (bitmap, _) = section_range(&image, section::AUTHORITY_BITMAP);
-    invalid_bitmap[bitmap] |= 0x80;
-    refresh_section_crc(&mut invalid_bitmap, section::AUTHORITY_BITMAP);
-    assert_corrupt_image(invalid_bitmap);
-
-    for section_index in [section::SPELLING_NODES, section::CODE_NODES] {
-        let mut invalid_child_range = image.clone();
-        let (nodes, _) = section_range(&image, section_index);
-        write_u24(&mut invalid_child_range, nodes, 0x00ff_ffff);
-        refresh_section_crc(&mut invalid_child_range, section_index);
-        assert_corrupt_image(invalid_child_range);
-    }
+    let mut invalid_child_range = image.clone();
+    let (nodes, _) = section_range(&image, section::SPELLING_NODES);
+    write_u24(&mut invalid_child_range, nodes, 0x00ff_ffff);
+    refresh_section_crc(&mut invalid_child_range, section::SPELLING_NODES);
+    assert_corrupt_image(invalid_child_range);
 
     let mut invalid_spelling_label = image.clone();
     let (labels, _) = section_range(&image, section::SPELLING_LABELS);
@@ -723,34 +663,32 @@ fn image_rejects_valid_crc_reading_and_terminal_cross_reference_mismatches() {
     let image = dictionary.to_image_bytes().to_vec();
 
     let mut reading_code_mismatch = image.clone();
-    let (reading_ids, _) = section_range(&reading_code_mismatch, section::READING_SYLLABLE_IDS);
-    write_u16(&mut reading_code_mismatch, reading_ids + 2, 0);
-    refresh_section_crc(&mut reading_code_mismatch, section::READING_SYLLABLE_IDS);
+    let (code_pool, _) = section_range(&reading_code_mismatch, section::CODE_POOL);
+    reading_code_mismatch[code_pool] = b'x';
+    refresh_section_crc(&mut reading_code_mismatch, section::CODE_POOL);
     assert_eq!(
         MemoryDictionary::from_bytes(reading_code_mismatch)
             .err()
             .map(|error| error.code()),
         Some(ErrorCode::CorruptPack),
-        "reading syllable IDs must match both trie and row code"
+        "reading code must match its syllable sequence"
     );
 
-    let mut swapped_terminals = image.clone();
-    let (code_nodes, _) = section_range(&swapped_terminals, section::CODE_NODES);
-    const NODE_SIZE: usize = 16;
-    write_u24(&mut swapped_terminals, code_nodes + NODE_SIZE + 9, 1);
-    write_u24(&mut swapped_terminals, code_nodes + 2 * NODE_SIZE + 9, 0);
-    refresh_section_crc(&mut swapped_terminals, section::CODE_NODES);
+    let mut duplicate_terminal = image.clone();
+    let (nodes, _) = section_range(&duplicate_terminal, section::SPELLING_NODES);
+    write_u24(&mut duplicate_terminal, nodes + 9, 0);
+    refresh_section_crc(&mut duplicate_terminal, section::SPELLING_NODES);
     assert_eq!(
-        MemoryDictionary::from_bytes(swapped_terminals)
+        MemoryDictionary::from_bytes(duplicate_terminal)
             .err()
             .map(|error| error.code()),
         Some(ErrorCode::CorruptPack),
-        "code trie terminal IDs must match sorted code buckets"
+        "each reading must have exactly one trie terminal"
     );
 }
 
 #[test]
-fn image_rejects_valid_crc_trie_priority_and_single_syllable_index_mismatches() {
+fn image_rejects_valid_crc_trie_weight_and_code_order_mismatches() {
     use super::image::section;
 
     let dictionary = MemoryDictionary::new([
@@ -759,19 +697,17 @@ fn image_rejects_valid_crc_trie_priority_and_single_syllable_index_mismatches() 
     ]);
     let image = dictionary.to_image_bytes().to_vec();
 
-    for section_index in [section::SPELLING_NODES, section::CODE_NODES] {
-        let mut invalid_weight = image.clone();
-        let (nodes, _) = section_range(&invalid_weight, section_index);
-        write_i32(&mut invalid_weight, nodes + 12, 19);
-        refresh_section_crc(&mut invalid_weight, section_index);
-        assert_corrupt_image(invalid_weight);
-    }
+    let mut invalid_weight = image.clone();
+    let (nodes, _) = section_range(&invalid_weight, section::SPELLING_NODES);
+    write_i32(&mut invalid_weight, nodes + 12, 19);
+    refresh_section_crc(&mut invalid_weight, section::SPELLING_NODES);
+    assert_corrupt_image(invalid_weight);
 
-    let mut wrong_single_code = image;
-    let (single_codes, _) = section_range(&wrong_single_code, section::SINGLE_SYLLABLE_CODE_IDS);
-    write_u32(&mut wrong_single_code, single_codes, 1);
-    refresh_section_crc(&mut wrong_single_code, section::SINGLE_SYLLABLE_CODE_IDS);
-    assert_corrupt_image(wrong_single_code);
+    let mut duplicate_key = image;
+    let (key_ids, _) = section_range(&duplicate_key, section::KEY_IDS_BY_CODE);
+    write_u32(&mut duplicate_key, key_ids + 4, 0);
+    refresh_section_crc(&mut duplicate_key, section::KEY_IDS_BY_CODE);
+    assert_corrupt_image(duplicate_key);
 }
 
 #[test]

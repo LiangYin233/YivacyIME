@@ -6,7 +6,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
 
-use yivacy_dict::{new_entry_owner_id, DictionaryEntryView, EntryIdentity, MemoryDictionary};
+use yivacy_dict::{
+    new_entry_owner_id, DictionaryEntryIter, DictionaryEntryView, EntryIdentity, MemoryDictionary,
+};
 use yivacy_pinyin::PinyinGraph;
 use yivacy_types::{
     Candidate, CandidateSource, ContextScoreSnapshot, LearningToken, Segment, SegmentKind,
@@ -30,6 +32,8 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
 pub struct SegmentEdge {
     pub start: usize,
     pub end: usize,
+    /// Resolved dictionary key for graph and spelling edges.
+    pub key_id: Option<u32>,
     pub code: String,
     /// Canonical syllable path for edges matched through the pinyin graph.
     /// `None` is reserved for legacy literal-code lookup edges.
@@ -44,13 +48,31 @@ fn lookup_edge_entries<'a>(
     dictionary: &'a MemoryDictionary,
     edge: &'a SegmentEdge,
     limit: usize,
-) -> impl Iterator<Item = DictionaryEntryView<'a>> {
-    dictionary
-        .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
-        // Flat-code edges exist for legacy rows. Authoritative readings enter
-        // through graph edges so homophonic spellings stay distinct.
-        .filter(|entry| edge.reading.is_some() || !entry.reading_is_authoritative())
-        .take(limit)
+) -> EdgeEntryIter<'a> {
+    match edge.key_id {
+        Some(key_id) => EdgeEntryIter::Key(dictionary.lookup_key(key_id, limit)),
+        None => EdgeEntryIter::Legacy(
+            dictionary
+                .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
+                .take(limit),
+        ),
+    }
+}
+
+enum EdgeEntryIter<'a> {
+    Key(DictionaryEntryIter<'a>),
+    Legacy(std::iter::Take<DictionaryEntryIter<'a>>),
+}
+
+impl<'a> Iterator for EdgeEntryIter<'a> {
+    type Item = DictionaryEntryView<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Key(entries) => entries.next(),
+            Self::Legacy(entries) => entries.next(),
+        }
+    }
 }
 
 fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
@@ -326,7 +348,7 @@ pub fn exact_candidates_with_analysis(
                 id: 0,
                 text: entry.text().to_owned(),
                 consumed_code_len,
-                code: entry.code(),
+                code: entry.code().to_owned(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(edge.penalty_q16),
@@ -427,9 +449,7 @@ pub fn abbreviation_candidates(
             return None;
         }
         let spelling_penalty = spelling_match.match_penalty;
-        for entry in
-            dictionary.lookup_reading(&spelling_match.code, &spelling_match.syllables, usize::MAX)
-        {
+        for entry in dictionary.lookup_key(spelling_match.key_id, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -503,7 +523,7 @@ pub fn prefix_candidates(
                 id: 0,
                 text: entry.text().to_owned(),
                 consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
-                code: entry.code(),
+                code: entry.code().to_owned(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(
@@ -561,7 +581,7 @@ pub fn prefix_unit_candidates_with_ranking(
                 id: 0,
                 text: entry.text().to_owned(),
                 consumed_code_len,
-                code: entry.code(),
+                code: entry.code().to_owned(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(edge.penalty_q16),
@@ -643,6 +663,7 @@ fn segment_edges_inner_with_graph(
             edges.push(SegmentEdge {
                 start,
                 end,
+                key_id: None,
                 code: key.clone(),
                 reading: None,
                 kind: SegmentKind::Exact,
@@ -660,6 +681,7 @@ fn segment_edges_inner_with_graph(
                 edges.push(SegmentEdge {
                     start,
                     end: chars.len(),
+                    key_id: None,
                     code: suffix,
                     reading: None,
                     kind: SegmentKind::Partial,
@@ -674,6 +696,7 @@ fn segment_edges_inner_with_graph(
         edges.push(SegmentEdge {
             start,
             end: start + 1,
+            key_id: None,
             code: chars[start].to_string(),
             reading: None,
             kind: SegmentKind::Raw,
@@ -904,6 +927,7 @@ fn pinyin_code_edges_with_graph(
             .map(|matched| SegmentEdge {
                 start: matched.start,
                 end: matched.end,
+                key_id: Some(matched.key_id),
                 code: matched.code,
                 reading: Some(matched.syllables),
                 kind: if matched.is_partial {
@@ -1436,6 +1460,7 @@ fn add_learned_edges(
             let edge = SegmentEdge {
                 start: matched.start,
                 end: matched.end,
+                key_id: None,
                 code: learned.code.clone(),
                 reading: Some(reading.clone()),
                 kind: if matched.is_partial {
@@ -1748,7 +1773,7 @@ impl BeamScoreCache {
                 .entry(key)
                 .or_default()
                 .push(CachedUserStaticScore {
-                    code,
+                    code: code.to_owned(),
                     text: entry.text().to_owned(),
                     scorer_identity,
                     word_preference_q16: scores.0,
@@ -1830,7 +1855,7 @@ impl BeamScoreCache {
                 .push(CachedUserScore {
                     history: cache_history.to_vec(),
                     history_window,
-                    code,
+                    code: code.to_owned(),
                     text: entry.text().to_owned(),
                     weight_percent,
                     scorer_identity,

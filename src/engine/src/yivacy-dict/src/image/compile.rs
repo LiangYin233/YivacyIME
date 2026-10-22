@@ -1,16 +1,20 @@
-//! Compiles normalized dictionary rows into the image layout.
+//! Compiles normalized dictionary rows into the key-centred image layout.
 
 use super::*;
 
 pub(crate) fn compile_image(
     entries: impl IntoIterator<Item = DictionaryEntry>,
 ) -> Result<Vec<u8>, YivacyError> {
-    let grouped = canonicalize(entries);
-    let syllables: Vec<String> = grouped
-        .values()
-        .flatten()
-        .filter(|entry| entry.reading_is_authoritative)
-        .flat_map(|entry| entry.syllables.iter().cloned())
+    let (readings, literals) = canonicalize(entries);
+    let reading_count = readings.len();
+    let key_count = reading_count + literals.len();
+    if key_count > U24_MAX {
+        return Err(YivacyError::new(ErrorCode::CorruptPack));
+    }
+
+    let syllables: Vec<String> = readings
+        .iter()
+        .flat_map(|key| key.syllables.iter().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -24,116 +28,85 @@ pub(crate) fn compile_image(
         })
         .collect::<Result<_, _>>()?;
 
+    let mut key_row_offsets = vec![0u32];
+    let mut key_max_weights = Vec::with_capacity(key_count);
+    let mut key_syllable_offsets = vec![0u32];
+    let mut key_syllable_ids = Vec::new();
+    let mut key_code_offsets = vec![0u32];
+    let mut code_pool = Vec::new();
     let mut row_text_offsets = vec![0u32];
     let mut text_pool = Vec::new();
     let mut row_weights = Vec::new();
-    let mut row_reading_ids = Vec::new();
-    let mut authority_bitmap = Vec::new();
-    let mut reading_syllable_offsets = vec![0u32];
-    let mut reading_syllable_ids = Vec::new();
-    let mut reading_representative_rows = Vec::new();
-    let mut code_bucket_offsets = vec![0u32];
-    let mut literal_code_offsets = vec![0u32];
-    let mut literal_code_pool = Vec::new();
-    let mut literal_id_by_code = HashMap::<String, u32>::new();
-    let mut reading_id_by_sequence = HashMap::<Vec<u16>, u32>::new();
-    let mut single_syllable_ids = BTreeMap::<char, Vec<u32>>::new();
-    let mut spelling_builder = SyllableTrieBuilder::new();
-    let mut code_builder = ByteTrieBuilder::new();
     let mut total_weight = 0u64;
     let mut minimum_positive_weight = i32::MAX;
     let mut zero_weight_count = 0usize;
     let mut row_count = 0usize;
-    let mut code_count = 0usize;
+    let mut spelling_builder = SyllableTrieBuilder::new();
+    let mut codes_with_ids = Vec::<(String, u32)>::with_capacity(key_count);
 
-    for (code, rows) in &grouped {
-        let code_id = checked_u24(code_count)?;
-        let code_max_weight = rows.first().map_or(0, |entry| entry.weight);
-        code_builder.insert(code, code_id, code_max_weight)?;
-        for entry in rows {
-            let row_id =
-                u32::try_from(row_count).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
+    let keys = readings.iter().chain(literals.iter()).enumerate();
+    for (key_id, key) in keys {
+        let key_id = checked_u24(key_id)?;
+        key_max_weights.push(key.rows.first().map_or(0, |(_, weight)| *weight));
+        codes_with_ids.push((key.code.clone(), key_id));
+
+        if key_id < reading_count as u32 {
+            let ids: Vec<u16> = key
+                .syllables
+                .iter()
+                .map(|syllable| syllable_ids[syllable.as_str()])
+                .collect();
+            for &id in &ids {
+                key_syllable_ids.push(id);
+            }
+            key_syllable_offsets.push(
+                u32::try_from(key_syllable_ids.len())
+                    .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
+            );
+            spelling_builder.insert(
+                &ids,
+                key_id,
+                *key_max_weights.last().expect("key weight exists"),
+            )?;
+        }
+
+        let code_end = code_pool
+            .len()
+            .checked_add(key.code.len())
+            .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
+        code_pool.extend_from_slice(key.code.as_bytes());
+        key_code_offsets
+            .push(u32::try_from(code_end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?);
+
+        for (text, weight) in &key.rows {
             let text_end = text_pool
                 .len()
-                .checked_add(entry.text.len())
+                .checked_add(text.len())
                 .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-            text_pool.extend_from_slice(entry.text.as_bytes());
+            text_pool.extend_from_slice(text.as_bytes());
             row_text_offsets.push(
                 u32::try_from(text_end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
             );
-            row_weights.push(entry.weight);
-            if entry.weight > 0 {
-                total_weight = total_weight.saturating_add(entry.weight as u64);
-                minimum_positive_weight = minimum_positive_weight.min(entry.weight);
+            row_weights.push(*weight);
+            if *weight > 0 {
+                total_weight = total_weight.saturating_add(*weight as u64);
+                minimum_positive_weight = minimum_positive_weight.min(*weight);
             } else {
                 zero_weight_count += 1;
             }
-
-            if entry.reading_is_authoritative {
-                let ids: Vec<u16> = entry
-                    .syllables
-                    .iter()
-                    .map(|syllable| syllable_ids[syllable.as_str()])
-                    .collect();
-                let reading_id = if let Some(&reading_id) = reading_id_by_sequence.get(&ids) {
-                    reading_id
-                } else {
-                    let reading_id = checked_u24(reading_id_by_sequence.len())?;
-                    for &id in &ids {
-                        reading_syllable_ids.push(id);
-                    }
-                    let next = reading_syllable_ids.len();
-                    reading_syllable_offsets.push(
-                        u32::try_from(next)
-                            .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
-                    );
-                    reading_representative_rows.push(row_id);
-                    spelling_builder.insert(&ids, reading_id, code_max_weight)?;
-                    if ids.len() == 1 {
-                        let initial = syllables[usize::from(ids[0])]
-                            .chars()
-                            .next()
-                            .expect("validated pinyin syllables are nonempty");
-                        single_syllable_ids
-                            .entry(initial)
-                            .or_default()
-                            .push(code_id);
-                    }
-                    reading_id_by_sequence.insert(ids, reading_id);
-                    reading_id
-                };
-                row_reading_ids.push(reading_id);
-                set_bitmap(&mut authority_bitmap, row_count);
-            } else {
-                let literal_id = if let Some(&literal_id) = literal_id_by_code.get(&entry.code) {
-                    literal_id
-                } else {
-                    let literal_id = u32::try_from(literal_id_by_code.len())
-                        .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-                    let end = literal_code_pool
-                        .len()
-                        .checked_add(entry.code.len())
-                        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?;
-                    literal_code_pool.extend_from_slice(entry.code.as_bytes());
-                    literal_code_offsets.push(
-                        u32::try_from(end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
-                    );
-                    literal_id_by_code.insert(entry.code.clone(), literal_id);
-                    literal_id
-                };
-                row_reading_ids.push(literal_id);
-            }
             row_count += 1;
         }
-        code_bucket_offsets
+        key_row_offsets
             .push(u32::try_from(row_count).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?);
-        code_count += 1;
     }
 
-    authority_bitmap.resize(row_count.div_ceil(8), 0);
+    codes_with_ids.sort_by(|(left_code, left_id), (right_code, right_id)| {
+        left_code
+            .cmp(right_code)
+            .then_with(|| left_id.cmp(right_id))
+    });
+    let key_ids_by_code: Vec<u32> = codes_with_ids.into_iter().map(|(_, id)| id).collect();
 
-    let spelling_trie = spelling_builder.finish()?;
-    let code_trie = code_builder.finish()?;
     let mut syllable_offsets = vec![0u32];
     let mut syllable_pool = Vec::new();
     for syllable in &syllables {
@@ -145,38 +118,24 @@ pub(crate) fn compile_image(
         syllable_offsets
             .push(u32::try_from(end).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?);
     }
-    let mut single_syllable_offsets = vec![0u32; 27];
-    let mut single_syllable_code_ids = Vec::new();
-    for (index, initial) in ('a'..='z').enumerate() {
-        if let Some(ids) = single_syllable_ids.get(&initial) {
-            single_syllable_code_ids.extend_from_slice(ids);
-        }
-        single_syllable_offsets[index + 1] = u32::try_from(single_syllable_code_ids.len())
-            .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-    }
 
+    let spelling_trie = spelling_builder.finish()?;
     let sections = vec![
+        fixed_u32_section(&key_row_offsets),
+        fixed_i32_section(&key_max_weights),
+        fixed_u32_section(&key_syllable_offsets),
+        fixed_u16_section(&key_syllable_ids),
+        fixed_u32_section(&syllable_offsets),
+        byte_section(syllable_pool),
+        fixed_u32_section(&key_code_offsets),
+        byte_section(code_pool),
+        fixed_u32_section(&key_ids_by_code),
         fixed_u32_section(&row_text_offsets),
         byte_section(text_pool),
         fixed_i32_section(&row_weights),
-        fixed_u32_section(&row_reading_ids),
-        byte_section(authority_bitmap),
-        fixed_u32_section(&reading_syllable_offsets),
-        fixed_u16_section(&reading_syllable_ids),
-        fixed_u32_section(&reading_representative_rows),
-        fixed_u32_section(&syllable_offsets),
-        byte_section(syllable_pool),
-        fixed_u32_section(&code_bucket_offsets),
-        fixed_u32_section(&literal_code_offsets),
-        byte_section(literal_code_pool),
         node_section(&spelling_trie.nodes),
         fixed_u16_section(&spelling_trie.labels),
         u24_section(&spelling_trie.logical_ids)?,
-        node_section(&code_trie.nodes),
-        byte_section(code_trie.labels),
-        u24_section(&code_trie.logical_ids)?,
-        fixed_u32_section(&single_syllable_offsets),
-        fixed_u32_section(&single_syllable_code_ids),
     ];
     let mut output = vec![0u8; align_to_eight(HEADER_SIZE + SECTION_COUNT * SECTION_ENTRY_SIZE)];
     let mut section_records = Vec::with_capacity(SECTION_COUNT);
@@ -199,15 +158,15 @@ pub(crate) fn compile_image(
     if output.len() > u32::MAX as usize {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
+    let image_length = output.len();
     write_header(
         &mut output,
         row_count,
-        code_count,
-        reading_syllable_offsets.len() - 1,
+        key_count,
+        reading_count,
         syllables.len(),
-        literal_code_offsets.len() - 1,
         spelling_trie.nodes.len(),
-        code_trie.nodes.len(),
+        image_length,
         total_weight,
         if total_weight == 0 {
             0
@@ -222,74 +181,100 @@ pub(crate) fn compile_image(
 
 fn canonicalize(
     entries: impl IntoIterator<Item = DictionaryEntry>,
-) -> BTreeMap<String, Vec<DictionaryEntry>> {
-    let mut grouped = GroupedDictionaryRows::new();
+) -> (Vec<CompiledKey>, Vec<CompiledKey>) {
+    let mut readings = BTreeMap::<Vec<String>, BTreeMap<String, i32>>::new();
+    let mut literals = BTreeMap::<String, BTreeMap<String, i32>>::new();
     for mut entry in entries {
         if entry.text.is_empty() {
             continue;
         }
-        entry.syllables = entry
-            .syllables
-            .iter()
-            .map(|syllable| flatten_code(syllable))
-            .collect();
-        if (entry.syllables.is_empty() && entry.reading_is_authoritative)
-            || entry.syllables.iter().any(String::is_empty)
-            || (entry.reading_is_authoritative
-                && entry
+        entry.weight = entry.weight.max(0);
+        if entry.reading_is_authoritative {
+            entry.syllables = entry
+                .syllables
+                .iter()
+                .map(|syllable| flatten_code(syllable))
+                .collect();
+            if entry.syllables.is_empty()
+                || entry.syllables.iter().any(String::is_empty)
+                || entry
                     .syllables
                     .iter()
-                    .any(|syllable| !is_pinyin_syllable(syllable)))
-        {
-            continue;
-        }
-        entry.code = if entry.reading_is_authoritative {
-            entry.syllables.concat()
+                    .any(|syllable| !is_pinyin_syllable(syllable))
+            {
+                continue;
+            }
+            let code = entry.syllables.concat();
+            if code.is_empty() || is_erased_spelling(&code) || entry.code != code {
+                continue;
+            }
+            readings
+                .entry(entry.syllables)
+                .or_default()
+                .entry(entry.text)
+                .and_modify(|weight| *weight = (*weight).max(entry.weight))
+                .or_insert(entry.weight);
         } else {
-            flatten_code(&entry.code)
-        };
-        if !entry.syllables.is_empty() && entry.syllables.concat() != entry.code {
-            continue;
+            let code = flatten_code(&entry.code);
+            if code.is_empty() || is_erased_spelling(&code) {
+                continue;
+            }
+            literals
+                .entry(code)
+                .or_default()
+                .entry(entry.text)
+                .and_modify(|weight| *weight = (*weight).max(entry.weight))
+                .or_insert(entry.weight);
         }
-        if entry.code.is_empty() || is_erased_spelling(&entry.code) {
-            continue;
-        }
-        let key = (entry.syllables, entry.text);
-        grouped
-            .entry(entry.code)
-            .or_default()
-            .entry(key)
-            .and_modify(|(weight, authoritative)| {
-                *weight = (*weight).max(entry.weight);
-                *authoritative |= entry.reading_is_authoritative;
-            })
-            .or_insert((entry.weight.max(0), entry.reading_is_authoritative));
     }
-    grouped
+
+    let mut reading_keys: Vec<_> = readings
         .into_iter()
-        .map(|(code, candidates)| {
-            let mut values: Vec<_> = candidates
-                .into_iter()
-                .map(
-                    |((syllables, text), (weight, reading_is_authoritative))| DictionaryEntry {
-                        text,
-                        code: code.clone(),
-                        syllables,
-                        reading_is_authoritative,
-                        weight,
-                    },
-                )
-                .collect();
-            values.sort_by(|left, right| {
-                right
-                    .weight
-                    .cmp(&left.weight)
-                    .then_with(|| left.text.cmp(&right.text))
-                    .then_with(|| left.syllables.cmp(&right.syllables))
-            });
-            (code, values)
+        .map(|(syllables, rows)| {
+            let code = syllables.concat();
+            let mut rows: Vec<_> = rows.into_iter().collect();
+            sort_rows(&mut rows);
+            CompiledKey {
+                syllables,
+                code,
+                rows,
+            }
         })
-        .collect()
+        .collect();
+    reading_keys.sort_by(|left, right| {
+        left.code
+            .cmp(&right.code)
+            .then_with(|| left.syllables.cmp(&right.syllables))
+    });
+
+    let mut literal_keys: Vec<_> = literals
+        .into_iter()
+        .map(|(code, rows)| {
+            let mut rows: Vec<_> = rows.into_iter().collect();
+            sort_rows(&mut rows);
+            CompiledKey {
+                syllables: Vec::new(),
+                code,
+                rows,
+            }
+        })
+        .collect();
+    literal_keys.sort_by(|left, right| left.code.cmp(&right.code));
+    (reading_keys, literal_keys)
+}
+
+fn sort_rows(rows: &mut [(String, i32)]) {
+    rows.sort_by(|(left_text, left_weight), (right_text, right_weight)| {
+        right_weight
+            .cmp(left_weight)
+            .then_with(|| left_text.cmp(right_text))
+    });
+}
+
+struct CompiledKey {
+    syllables: Vec<String>,
+    code: String,
+    rows: Vec<(String, i32)>,
 }
 
 struct RawNode {
@@ -303,74 +288,10 @@ struct RawTrie {
     parent_symbols: Vec<(u32, u16)>,
 }
 
-struct BuiltTrie<L> {
-    pub(crate) nodes: Vec<[u8; NODE_SIZE]>,
-    pub(crate) labels: Vec<L>,
-    pub(crate) logical_ids: Vec<u32>,
-}
-
-struct ByteTrieBuilder {
-    nodes: Vec<RawNode>,
-    parent_symbols: Vec<(u32, u16)>,
-    code_path: Vec<u32>,
-    previous_code: String,
-}
-
-impl ByteTrieBuilder {
-    fn new() -> Self {
-        Self {
-            nodes: vec![RawNode {
-                child_count: 0,
-                terminal_id: None,
-                max_weight: 0,
-            }],
-            parent_symbols: Vec::new(),
-            code_path: vec![0],
-            previous_code: String::new(),
-        }
-    }
-
-    fn insert(&mut self, code: &str, code_id: u32, max_weight: i32) -> Result<(), YivacyError> {
-        let common_prefix = self
-            .previous_code
-            .bytes()
-            .zip(code.bytes())
-            .take_while(|(left, right)| left == right)
-            .count();
-        self.code_path.truncate(common_prefix + 1);
-        for &node_id in &self.code_path {
-            self.nodes[node_id as usize].max_weight =
-                self.nodes[node_id as usize].max_weight.max(max_weight);
-        }
-        for byte in code.bytes().skip(common_prefix) {
-            let parent = *self.code_path.last().expect("trie root remains in path");
-            let child = u32::try_from(self.nodes.len())
-                .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-            self.nodes[parent as usize].child_count += 1;
-            self.nodes.push(RawNode {
-                child_count: 0,
-                terminal_id: None,
-                max_weight,
-            });
-            self.parent_symbols.push((parent, u16::from(byte)));
-            self.code_path.push(child);
-        }
-        let terminal = *self.code_path.last().expect("trie root remains in path");
-        self.nodes[terminal as usize].terminal_id = Some(code_id);
-        self.previous_code.clear();
-        self.previous_code.push_str(code);
-        Ok(())
-    }
-
-    fn finish(self) -> Result<BuiltTrie<u8>, YivacyError> {
-        compress_trie(
-            RawTrie {
-                nodes: self.nodes,
-                parent_symbols: self.parent_symbols,
-            },
-            |symbol| symbol as u8,
-        )
-    }
+struct BuiltTrie {
+    nodes: Vec<[u8; NODE_SIZE]>,
+    labels: Vec<u16>,
+    logical_ids: Vec<u32>,
 }
 
 struct SyllableTrieBuilder {
@@ -395,11 +316,11 @@ impl SyllableTrieBuilder {
     fn insert(
         &mut self,
         syllables: &[u16],
-        reading_id: u32,
-        code_max_weight: i32,
+        key_id: u32,
+        key_max_weight: i32,
     ) -> Result<(), YivacyError> {
         let mut node_id = 0u32;
-        self.nodes[0].max_weight = self.nodes[0].max_weight.max(code_max_weight);
+        self.nodes[0].max_weight = self.nodes[0].max_weight.max(key_max_weight);
         for &syllable_id in syllables {
             let child = if let Some(&child) =
                 self.child_by_parent_and_symbol.get(&(node_id, syllable_id))
@@ -421,27 +342,24 @@ impl SyllableTrieBuilder {
             };
             node_id = child;
             self.nodes[node_id as usize].max_weight =
-                self.nodes[node_id as usize].max_weight.max(code_max_weight);
+                self.nodes[node_id as usize].max_weight.max(key_max_weight);
         }
-        self.nodes[node_id as usize].terminal_id = Some(reading_id);
+        if self.nodes[node_id as usize].terminal_id.is_some() {
+            return Err(YivacyError::new(ErrorCode::CorruptPack));
+        }
+        self.nodes[node_id as usize].terminal_id = Some(key_id);
         Ok(())
     }
 
-    fn finish(self) -> Result<BuiltTrie<u16>, YivacyError> {
-        compress_trie(
-            RawTrie {
-                nodes: self.nodes,
-                parent_symbols: self.parent_symbols,
-            },
-            |symbol| symbol,
-        )
+    fn finish(self) -> Result<BuiltTrie, YivacyError> {
+        compress_trie(RawTrie {
+            nodes: self.nodes,
+            parent_symbols: self.parent_symbols,
+        })
     }
 }
 
-fn compress_trie<L: Copy>(
-    raw: RawTrie,
-    decode_symbol: impl Fn(u16) -> L,
-) -> Result<BuiltTrie<L>, YivacyError> {
+fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
     let raw_count = raw.nodes.len();
     let mut child_offsets = Vec::with_capacity(raw_count + 1);
     child_offsets.push(0usize);
@@ -476,7 +394,7 @@ fn compress_trie<L: Copy>(
     let mut raw_to_compact = vec![u32::MAX; raw_count];
     raw_to_compact[0] = 0;
     let mut queue = vec![0usize];
-    let mut node_labels = vec![Vec::<L>::new()];
+    let mut node_labels = vec![Vec::<u16>::new()];
     let mut logical_ids = vec![0u32];
     let mut compact_nodes = vec![[0u8; NODE_SIZE]];
     let mut parent_cursor = 0usize;
@@ -517,7 +435,7 @@ fn compress_trie<L: Copy>(
                     let previous = run[label.len() - 1];
                     children[child_offsets[previous]].0
                 };
-                label.push(decode_symbol(symbol));
+                label.push(symbol);
             }
             node_labels.push(label);
             logical_ids.push(
@@ -616,33 +534,32 @@ fn canonical_header_number(count: usize) -> Result<u32, YivacyError> {
 fn write_header(
     output: &mut [u8],
     row_count: usize,
-    code_count: usize,
+    key_count: usize,
     reading_count: usize,
     syllable_count: usize,
-    literal_code_count: usize,
     spelling_node_count: usize,
-    code_node_count: usize,
+    image_length: usize,
     total_weight: u64,
     minimum_positive_weight: i32,
     zero_weight_count: usize,
     records: &[(usize, usize, usize, u32)],
 ) -> Result<(), YivacyError> {
+    let code_pool_len = records[section::CODE_POOL].1;
     output[0..4].copy_from_slice(MAGIC);
     output[4..6].copy_from_slice(&VERSION.to_le_bytes());
     output[6..8].copy_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
     output[8..10].copy_from_slice(&(SECTION_COUNT as u16).to_le_bytes());
     output[10..12].copy_from_slice(&0u16.to_le_bytes());
     write_header_u32(output, 12, row_count)?;
-    write_header_u32(output, 16, code_count)?;
+    write_header_u32(output, 16, key_count)?;
     write_header_u32(output, 20, reading_count)?;
     write_header_u32(output, 24, syllable_count)?;
-    write_header_u32(output, 28, literal_code_count)?;
-    write_header_u32(output, 32, spelling_node_count)?;
-    write_header_u32(output, 36, code_node_count)?;
+    write_header_u32(output, 28, spelling_node_count)?;
+    write_header_u32(output, 32, code_pool_len)?;
+    write_header_u32(output, 36, 0)?;
     output[40..48].copy_from_slice(&total_weight.to_le_bytes());
     output[48..52].copy_from_slice(&minimum_positive_weight.to_le_bytes());
     write_header_u32(output, 52, zero_weight_count)?;
-    let image_length = output.len();
     write_header_u32(output, 56, image_length)?;
     output[60..64].fill(0);
     let directory_offset = HEADER_SIZE;
@@ -721,14 +638,6 @@ fn node_section(values: &[[u8; NODE_SIZE]]) -> (Vec<u8>, usize) {
 fn byte_section(values: Vec<u8>) -> (Vec<u8>, usize) {
     let count = values.len();
     (values, count)
-}
-
-fn set_bitmap(bitmap: &mut Vec<u8>, bit: usize) {
-    let byte = bit / 8;
-    if bitmap.len() <= byte {
-        bitmap.resize(byte + 1, 0);
-    }
-    bitmap[byte] |= 1 << (bit % 8);
 }
 
 fn checked_u24(value: usize) -> Result<u32, YivacyError> {

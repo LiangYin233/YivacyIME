@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SpellingCodeMatch {
+    pub key_id: u32,
     pub code: String,
     pub syllables: Vec<String>,
     pub omitted_letters: usize,
@@ -14,6 +15,7 @@ pub struct SpellingCodeMatch {
 pub struct PinyinCodeMatch {
     pub start: usize,
     pub end: usize,
+    pub key_id: u32,
     pub code: String,
     pub syllables: Vec<String>,
     pub correction_edits: u8,
@@ -53,7 +55,7 @@ pub(crate) struct CachedPinyinStartMatches {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompactPinyinMatch {
     pub(crate) end: usize,
-    pub(crate) reading_index: usize,
+    pub(crate) key_id: usize,
     pub(crate) correction_edits: u8,
     pub(crate) correction_syllables: u8,
     pub(crate) match_penalty: i32,
@@ -170,14 +172,14 @@ impl Ord for RankedMatchHead<'_> {
 pub(crate) fn retain_graph_match(
     matches: &mut HashMap<(usize, usize, bool), (i32, u8, u8)>,
     end: usize,
-    reading_id: usize,
+    key_id: usize,
     is_partial: bool,
     match_penalty: i32,
     correction_edits: u8,
     correction_syllables: u8,
 ) {
     matches
-        .entry((end, reading_id, is_partial))
+        .entry((end, key_id, is_partial))
         .and_modify(|best| {
             *best = (*best).min((match_penalty, correction_edits, correction_syllables))
         })
@@ -228,17 +230,21 @@ pub(crate) fn compact_pinyin_match_order(
     right_start: usize,
 ) -> std::cmp::Ordering {
     dictionary
-        .reading_max_weight(right.reading_index)
-        .cmp(&dictionary.reading_max_weight(left.reading_index))
+        .key_max_weight(right.key_id as u32)
+        .cmp(&dictionary.key_max_weight(left.key_id as u32))
         .then_with(|| left.match_penalty.cmp(&right.match_penalty))
         .then_with(|| left.correction_edits.cmp(&right.correction_edits))
         .then_with(|| right.end.cmp(&left.end))
         .then_with(|| left_start.cmp(&right_start))
-        .then_with(|| dictionary.reading_code_cmp(left.reading_index, right.reading_index))
         .then_with(|| {
             dictionary
-                .reading_syllables(left.reading_index)
-                .cmp(dictionary.reading_syllables(right.reading_index))
+                .key_code(left.key_id as u32)
+                .cmp(dictionary.key_code(right.key_id as u32))
+        })
+        .then_with(|| {
+            dictionary
+                .key_syllables(left.key_id as u32)
+                .cmp(dictionary.key_syllables(right.key_id as u32))
         })
         .then_with(|| left.is_partial.cmp(&right.is_partial))
 }

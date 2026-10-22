@@ -9,54 +9,42 @@ pub(crate) const SECTION_ENTRY_SIZE: usize = 20;
 pub(crate) const NODE_SIZE: usize = 16;
 pub(crate) const U24_MAX: usize = 0x00ff_ffff;
 pub(crate) const EMPTY_ID: u32 = 0x00ff_ffff;
-pub(crate) const SECTION_COUNT: usize = 21;
+pub(crate) const SECTION_COUNT: usize = 15;
 
 pub(crate) mod section {
-    pub const ROW_TEXT_OFFSETS: usize = 0;
-    pub const TEXT_POOL: usize = 1;
-    pub const ROW_WEIGHTS: usize = 2;
-    pub const ROW_READING_IDS: usize = 3;
-    pub const AUTHORITY_BITMAP: usize = 4;
-    pub const READING_SYLLABLE_OFFSETS: usize = 5;
-    pub const READING_SYLLABLE_IDS: usize = 6;
-    pub const READING_REPRESENTATIVE_ROWS: usize = 7;
-    pub const SYLLABLE_OFFSETS: usize = 8;
-    pub const SYLLABLE_POOL: usize = 9;
-    pub const CODE_BUCKET_OFFSETS: usize = 10;
-    pub const LITERAL_CODE_OFFSETS: usize = 11;
-    pub const LITERAL_CODE_POOL: usize = 12;
-    pub const SPELLING_NODES: usize = 13;
-    pub const SPELLING_LABELS: usize = 14;
-    pub const SPELLING_LOGICAL_IDS: usize = 15;
-    pub const CODE_NODES: usize = 16;
-    pub const CODE_LABELS: usize = 17;
-    pub const CODE_LOGICAL_IDS: usize = 18;
-    pub const SINGLE_SYLLABLE_OFFSETS: usize = 19;
-    pub const SINGLE_SYLLABLE_CODE_IDS: usize = 20;
+    pub const KEY_ROW_OFFSETS: usize = 0;
+    pub const KEY_MAX_WEIGHTS: usize = 1;
+    pub const KEY_SYLLABLE_OFFSETS: usize = 2;
+    pub const KEY_SYLLABLE_IDS: usize = 3;
+    pub const SYLLABLE_OFFSETS: usize = 4;
+    pub const SYLLABLE_POOL: usize = 5;
+    pub const KEY_CODE_OFFSETS: usize = 6;
+    pub const CODE_POOL: usize = 7;
+    pub const KEY_IDS_BY_CODE: usize = 8;
+    pub const ROW_TEXT_OFFSETS: usize = 9;
+    pub const TEXT_POOL: usize = 10;
+    pub const ROW_WEIGHTS: usize = 11;
+    pub const SPELLING_NODES: usize = 12;
+    pub const SPELLING_LABELS: usize = 13;
+    pub const SPELLING_LOGICAL_IDS: usize = 14;
 }
 
 pub(crate) const SECTION_NAMES: [&str; SECTION_COUNT] = [
+    "key_row_offsets",
+    "key_max_weights",
+    "key_syllable_offsets",
+    "key_syllable_ids",
+    "syllable_offsets",
+    "syllable_pool",
+    "key_code_offsets",
+    "code_pool",
+    "key_ids_by_code",
     "row_text_offsets",
     "text_pool",
     "row_weights",
-    "row_reading_ids",
-    "authority_bitmap",
-    "reading_syllable_offsets",
-    "reading_syllable_ids",
-    "reading_representative_rows",
-    "syllable_offsets",
-    "syllable_pool",
-    "code_bucket_offsets",
-    "literal_code_offsets",
-    "literal_code_pool",
     "spelling_nodes",
     "spelling_labels",
     "spelling_logical_ids",
-    "code_nodes",
-    "code_labels",
-    "code_logical_ids",
-    "single_syllable_offsets",
-    "single_syllable_code_ids",
 ];
 
 pub(crate) fn corrupt() -> YivacyError {

@@ -516,6 +516,60 @@ fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
 }
 
 #[test]
+fn frozen_code_edges_preserve_sorted_branches_and_terminal_paths() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_literal_code("甲", "a", 10),
+        DictionaryEntry::from_literal_code("乙", "ab", 20),
+        DictionaryEntry::from_literal_code("庚", "abz", 20),
+        DictionaryEntry::from_literal_code("丙", "ac", 20),
+        DictionaryEntry::from_literal_code("丁", "b", 30),
+        DictionaryEntry::from_literal_code("戊", "ba", 30),
+        DictionaryEntry::from_literal_code("己", "猫", 40),
+    ]);
+
+    let mut edge_end = 0;
+    for (index, node) in dictionary.pinyin_code_index.iter().enumerate() {
+        assert_eq!(node.children.start, edge_end);
+        let edges = &dictionary.pinyin_code_edges[node.children.clone()];
+        assert!(edges.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(edges
+            .iter()
+            .all(|&(_, child)| index < child && child < dictionary.pinyin_code_index.len()));
+        edge_end = node.children.end;
+    }
+    assert_eq!(edge_end, dictionary.pinyin_code_edges.len());
+    assert_eq!(edge_end + 1, dictionary.pinyin_code_index.len());
+    assert_eq!(
+        dictionary.ranked_codes_with_prefix("a", 3, 3),
+        vec!["ab", "abz", "a"]
+    );
+
+    let mut pending = vec![(0, Vec::new())];
+    let mut terminal_codes = Vec::new();
+    while let Some((index, path)) = pending.pop() {
+        let node = &dictionary.pinyin_code_index[index];
+        if let Some(code) = &node.code {
+            assert_eq!(path, code.as_bytes());
+            terminal_codes.push(code.as_str());
+        }
+        for &(byte, child) in &dictionary.pinyin_code_edges[node.children.clone()] {
+            let mut child_path = path.clone();
+            child_path.push(byte);
+            pending.push((child, child_path));
+        }
+    }
+    terminal_codes.sort();
+    assert_eq!(
+        terminal_codes,
+        dictionary
+            .entries
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn code_prefix_trie_yields_exact_spans_and_reports_partial_input() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 10),

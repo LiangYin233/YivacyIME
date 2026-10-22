@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_pinyin::{
     canonicalize_code, for_each_abbreviation_prefix, is_erased_spelling, is_pinyin_syllable,
@@ -192,7 +193,8 @@ pub struct MemoryDictionary {
     spelling_index: Vec<SpellingNode>,
     syllable_id_by_text: HashMap<String, usize>,
     readings: Vec<IndexedReading>,
-    pinyin_code_index: Vec<PinyinCodeNode>,
+    pinyin_code_index: Box<[PinyinCodeNode]>,
+    pinyin_code_edges: Box<[(u8, usize)]>,
     single_syllable_codes_by_initial: BTreeMap<char, Vec<String>>,
     candidate_count: usize,
     total_weight: u64,
@@ -375,10 +377,20 @@ impl PinyinGraphSearchScratch {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct PinyinCodeNode {
-    children: BTreeMap<u8, usize>,
+    children: Range<usize>,
     code: Option<String>,
     terminal_weight: i32,
     max_weight: i32,
+}
+
+impl PinyinCodeNode {
+    fn child(&self, edges: &[(u8, usize)], byte: u8) -> Option<usize> {
+        let children = &edges[self.children.clone()];
+        let index = children
+            .binary_search_by_key(&byte, |&(byte, _)| byte)
+            .ok()?;
+        Some(children[index].1)
+    }
 }
 
 /// One exact dictionary code encountered while walking an input prefix.
@@ -409,9 +421,7 @@ impl<'a> Iterator for CodePrefixMatches<'a> {
             let byte = self.input.as_bytes()[self.byte_offset];
             let node_index = self.node_index?;
             let next_index = self.dictionary.pinyin_code_index[node_index]
-                .children
-                .get(&byte)
-                .copied()?;
+                .child(&self.dictionary.pinyin_code_edges, byte)?;
             self.byte_offset += 1;
             self.node_index = Some(next_index);
             if let Some(code) = self.dictionary.pinyin_code_index[next_index]
@@ -526,31 +536,41 @@ impl MemoryDictionary {
         let mut spelling_index = vec![SpellingNodeBuilder::default()];
         let mut readings = Vec::new();
         let mut pinyin_code_index = vec![PinyinCodeNode::default()];
+        let mut pinyin_code_parents = Vec::new();
+        let mut code_path = vec![0];
+        let mut previous_code = "";
         let mut single_syllable_codes_by_initial = BTreeMap::<char, Vec<String>>::new();
         for (code, values) in &entries {
             let max_weight = values[0].weight;
             {
-                let mut node_index = 0;
-                pinyin_code_index[0].max_weight = pinyin_code_index[0].max_weight.max(max_weight);
-                for byte in code.bytes() {
-                    let next_index = if let Some(next_index) =
-                        pinyin_code_index[node_index].children.get(&byte).copied()
-                    {
-                        next_index
-                    } else {
-                        let next_index = pinyin_code_index.len();
-                        pinyin_code_index.push(PinyinCodeNode::default());
-                        pinyin_code_index[node_index]
-                            .children
-                            .insert(byte, next_index);
-                        next_index
-                    };
-                    node_index = next_index;
+                // Sorted codes share the previous path up to their common byte prefix.
+                // New branches therefore retain the original node IDs and byte order.
+                let common_prefix = previous_code
+                    .bytes()
+                    .zip(code.bytes())
+                    .take_while(|(left, right)| left == right)
+                    .count();
+                code_path.truncate(common_prefix + 1);
+                for &node_index in &code_path {
                     pinyin_code_index[node_index].max_weight =
                         pinyin_code_index[node_index].max_weight.max(max_weight);
                 }
+                for byte in code.bytes().skip(common_prefix) {
+                    let parent = code_path[code_path.len() - 1];
+                    let node_index = pinyin_code_index.len();
+                    // Count children in the range end until edges are laid out below.
+                    pinyin_code_index[parent].children.end += 1;
+                    pinyin_code_index.push(PinyinCodeNode {
+                        max_weight,
+                        ..PinyinCodeNode::default()
+                    });
+                    pinyin_code_parents.push((parent, byte));
+                    code_path.push(node_index);
+                }
+                let node_index = code_path[code_path.len() - 1];
                 pinyin_code_index[node_index].code = Some(code.clone());
                 pinyin_code_index[node_index].terminal_weight = values[0].weight;
+                previous_code = code;
             }
             let mut indexed_readings = BTreeSet::new();
             for entry in values {
@@ -602,6 +622,18 @@ impl MemoryDictionary {
             codes.sort();
             codes.dedup();
         }
+        // Fill each child range backwards so its start becomes the final lower bound.
+        let mut edge_end = 0;
+        for node in &mut pinyin_code_index {
+            edge_end += node.children.end;
+            node.children = edge_end..edge_end;
+        }
+        let mut pinyin_code_edges = vec![(0, 0); pinyin_code_parents.len()];
+        for (index, (parent, byte)) in pinyin_code_parents.into_iter().enumerate().rev() {
+            let children = &mut pinyin_code_index[parent].children;
+            children.start -= 1;
+            pinyin_code_edges[children.start] = (byte, index + 1);
+        }
         let unique_syllables = spelling_index
             .iter()
             .flat_map(|node| node.children.keys().map(String::as_str))
@@ -632,7 +664,8 @@ impl MemoryDictionary {
             spelling_index,
             syllable_id_by_text,
             readings,
-            pinyin_code_index,
+            pinyin_code_index: pinyin_code_index.into_boxed_slice(),
+            pinyin_code_edges: pinyin_code_edges.into_boxed_slice(),
             single_syllable_codes_by_initial,
             candidate_count,
             total_weight,
@@ -1350,10 +1383,11 @@ impl MemoryDictionary {
         }
         let mut root = 0;
         for byte in prefix.bytes() {
-            let Some(child) = self.pinyin_code_index[root].children.get(&byte) else {
+            let Some(child) = self.pinyin_code_index[root].child(&self.pinyin_code_edges, byte)
+            else {
                 return Some(Vec::new());
             };
-            root = *child;
+            root = child;
         }
 
         let mut pending =
@@ -1383,7 +1417,7 @@ impl MemoryDictionary {
                     }
                 }
             }
-            for child in node.children.values().copied() {
+            for &(_, child) in &self.pinyin_code_edges[node.children.clone()] {
                 pending.push((self.pinyin_code_index[child].max_weight, Reverse(child)));
             }
             if result.len() == limit {

@@ -72,23 +72,9 @@ pub(super) fn merge_decoded_beam_results(
                 }
             } else {
                 let key = candidate_path_key(&decoded_candidate);
-                if let Some(index) = exact_candidates
-                    .iter()
-                    .position(|item| candidate_path_key(item) == key)
-                {
-                    if candidate_order(&decoded_candidate, &exact_candidates[index])
-                        == Ordering::Less
-                    {
-                        exact_candidates[index] = decoded_candidate;
-                        if !decoded.token_path.is_empty() {
-                            decoded_paths.insert(key, decoded.token_path);
-                        }
-                    }
-                } else {
-                    exact_candidates.push(decoded_candidate);
-                    if !decoded.token_path.is_empty() {
-                        decoded_paths.insert(key, decoded.token_path);
-                    }
+                exact_candidates.push(decoded_candidate);
+                if !decoded.token_path.is_empty() {
+                    decoded_paths.insert(key, decoded.token_path);
                 }
             }
         } else {

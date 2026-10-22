@@ -591,3 +591,34 @@ fn dictionary_readings_form_complete_syllables_and_reach_correction() {
             edge.end == 4 && edge.syllable.as_deref() == Some("shei") && edge.correction_edits == 1
         }));
 }
+
+#[test]
+fn covering_start_matches_keep_every_repeated_reading_position() {
+    let reading = vec!["ni".to_owned(), "hao".to_owned()];
+    let expected: std::collections::BTreeSet<usize> = [0, 5, 10, 15, 20].into_iter().collect();
+
+    let four = "nihao".repeat(4);
+    let four_matches = PinyinGraph::new(&four, 0)
+        .matches_reading_covering_starts(&reading, 0, 128, 1);
+    assert_eq!(
+        four_matches
+            .iter()
+            .map(|matched| matched.start)
+            .collect::<std::collections::BTreeSet<_>>(),
+        [0, 5, 10, 15].into_iter().collect()
+    );
+
+    let five = "nihao".repeat(5);
+    let five_matches = PinyinGraph::new(&five, 0)
+        .matches_reading_covering_starts(&reading, 0, 128, 1);
+    assert_eq!(
+        five_matches
+            .iter()
+            .map(|matched| matched.start)
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+
+    let capped = PinyinGraph::new(&five, 0).matches_reading(&reading, 0, 128, 4);
+    assert!(!capped.iter().any(|matched| matched.start == 0));
+}

@@ -244,7 +244,6 @@ pub fn beam_candidates_with_analysis(
                         &search_edge.edge,
                         &search_edge.shared_code,
                         scored.metadata,
-                        true,
                         search,
                         &mut prune_scratch,
                         cancellation,

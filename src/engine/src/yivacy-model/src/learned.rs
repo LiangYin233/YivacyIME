@@ -10,6 +10,9 @@ use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::decoder::{MAX_LEARNED_WORDS_PER_SEARCH, MAX_PINYIN_GRAPH_STATES_PER_START};
 use yivacy_types::SegmentKind;
 
+/// Best match kept for each start position of one learned reading.
+pub(super) const LEARNED_MATCHES_PER_START: usize = 1;
+
 pub(super) fn suppress_redundant_beam_abbreviations(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
     for edges in edges_by_start {
         let has_full_spelling = edges.iter().any(|edge| {
@@ -154,8 +157,12 @@ pub(super) fn add_learned_edges(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let matches =
-                graph.matches_reading(&group.reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4);
+            let matches = graph.matches_reading_covering_starts(
+                &group.reading,
+                0,
+                MAX_PINYIN_GRAPH_STATES_PER_START,
+                LEARNED_MATCHES_PER_START,
+            );
             if matches.is_empty() {
                 continue;
             }
@@ -177,7 +184,12 @@ pub(super) fn add_learned_edges(
             continue;
         };
         let matches = matched_readings.entry(reading.clone()).or_insert_with(|| {
-            graph.matches_reading(&reading, 0, MAX_PINYIN_GRAPH_STATES_PER_START, 4)
+            graph.matches_reading_covering_starts(
+                &reading,
+                0,
+                MAX_PINYIN_GRAPH_STATES_PER_START,
+                LEARNED_MATCHES_PER_START,
+            )
         });
         if !matches.is_empty() {
             retain_learned_match(&mut matched_learned_words, learned, reading, matches);

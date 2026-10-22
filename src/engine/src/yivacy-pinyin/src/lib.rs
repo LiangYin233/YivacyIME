@@ -334,6 +334,34 @@ impl PinyinGraph {
         result.truncate(limit);
         result
     }
+
+    /// Matches a reading and keeps at most `per_start` matches for each start.
+    ///
+    /// Unlike [`Self::matches_reading`], where `limit` caps the total number of
+    /// matches, this keeps the best matches per start so an earlier occurrence
+    /// of the same reading cannot be displaced by later occurrences.
+    pub fn matches_reading_covering_starts(
+        &self,
+        reading: &[String],
+        max_edits: u8,
+        max_states_per_start: usize,
+        per_start: usize,
+    ) -> Vec<PinyinGraphMatch> {
+        if per_start == 0 {
+            return Vec::new();
+        }
+        let mut matches = self.matches_reading(reading, max_edits, max_states_per_start, usize::MAX);
+        let mut counts = HashMap::<usize, usize>::new();
+        matches.retain(|matched| {
+            let count = counts.entry(matched.start).or_insert(0);
+            if *count >= per_start {
+                return false;
+            }
+            *count += 1;
+            true
+        });
+        matches
+    }
 }
 
 fn build_graph_edges_for_start(

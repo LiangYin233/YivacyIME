@@ -565,44 +565,35 @@ impl MemoryDictionary {
         })
     }
 
-    pub fn ranked_codes_with_prefix(
-        &self,
-        prefix: &str,
-        max_states: usize,
-        limit: usize,
-    ) -> Vec<String> {
-        self.ranked_codes_with_prefix_inner(prefix, max_states, limit, None)
+    pub fn ranked_codes_with_prefix(&self, prefix: &str, limit: usize) -> Vec<String> {
+        self.ranked_codes_with_prefix_inner(prefix, limit, None)
             .unwrap_or_default()
     }
 
     pub fn ranked_codes_with_prefix_cancellable(
         &self,
         prefix: &str,
-        max_states: usize,
         limit: usize,
         cancellation: &AtomicBool,
     ) -> Option<Vec<String>> {
-        self.ranked_codes_with_prefix_inner(prefix, max_states, limit, Some(cancellation))
+        self.ranked_codes_with_prefix_inner(prefix, limit, Some(cancellation))
     }
 
     fn ranked_codes_with_prefix_inner(
         &self,
         prefix: &str,
-        max_states: usize,
         limit: usize,
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<String>> {
         if is_cancelled(cancellation) {
             return None;
         }
-        if prefix.is_empty() || max_states == 0 || limit == 0 || self.layout.key_count == 0 {
+        if prefix.is_empty() || limit == 0 || self.layout.key_count == 0 {
             return Some(Vec::new());
         }
         let mut position = self.lower_bound_code(prefix);
-        let mut scanned = 0usize;
         let mut result = BinaryHeap::<Reverse<(i32, Reverse<String>)>>::new();
-        let mut previous_code: Option<&str> = None;
-        while position < self.layout.key_count && scanned < max_states {
+        while position < self.layout.key_count {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -611,24 +602,18 @@ impl MemoryDictionary {
             if !code.starts_with(prefix) {
                 break;
             }
-            scanned += 1;
-            if previous_code == Some(code) {
-                position += 1;
-                continue;
-            }
-            previous_code = Some(code);
+            // Key records are ordered by code, so every record of this code is
+            // contiguous; fold them into one weight before advancing.
             let mut weight = self.key_max_weight(key_id);
-            let mut lookahead = position + 1;
-            while lookahead < self.layout.key_count && scanned < max_states {
-                let next_key = self.layout.key_id_by_code(self.bytes(), lookahead);
+            position += 1;
+            while position < self.layout.key_count {
+                let next_key = self.layout.key_id_by_code(self.bytes(), position);
                 if self.key_code(next_key) != code {
                     break;
                 }
                 weight = weight.max(self.key_max_weight(next_key));
-                lookahead += 1;
-                scanned += 1;
+                position += 1;
             }
-            position = lookahead;
             if result.len() < limit {
                 result.push(Reverse((weight, Reverse(code.to_owned()))));
             } else if let Some(Reverse((worst_weight, Reverse(worst_code)))) = result.peek() {

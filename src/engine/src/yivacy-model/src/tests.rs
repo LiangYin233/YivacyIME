@@ -363,11 +363,11 @@ macro_rules! yivacy_tests {
                     let Some(reading) = crate::learned::learned_entry_reading(dictionary, word) else {
                         continue;
                     };
-                    let matches = graph.matches_reading(
+                    let matches = graph.matches_reading_covering_starts(
                         &reading,
                         0,
                         super::MAX_PINYIN_GRAPH_STATES_PER_START,
-                        4,
+                        crate::learned::LEARNED_MATCHES_PER_START,
                     );
                     if matches.is_empty() {
                         continue;
@@ -513,6 +513,57 @@ macro_rules! yivacy_tests {
                     indexed_rows(&dictionary, code, &words),
                     result_rows(&dictionary, code, &words),
                     "indexed learned recall must match the full scan for {code}"
+                );
+            }
+        }
+
+        #[test]
+        fn learned_matches_cover_every_repeated_start_position() {
+            struct LearnedOnly(yivacy_types::LearnedWordIndex);
+            impl ContextScoreSnapshot for LearnedOnly {
+                fn score_q16(&self, _previous: &str, _next: &str) -> i32 {
+                    0
+                }
+                fn learned_word_index(&self) -> &yivacy_types::LearnedWordIndex {
+                    &self.0
+                }
+            }
+
+            let scorer = LearnedOnly(yivacy_types::LearnedWordIndex::new(vec![
+                yivacy_types::LearnedWord {
+                    code: "nihao".to_owned(),
+                    text: "你好".to_owned(),
+                    reading: vec!["ni".to_owned(), "hao".to_owned()],
+                    preference_q16: 900,
+                    permanent: false,
+                },
+            ]));
+            let expected = "你好".repeat(5);
+            let dictionaries = [
+                MemoryDictionary::new(Vec::<DictionaryEntry>::new()),
+                MemoryDictionary::new([
+                    DictionaryEntry::from_syllables("你", ["ni"], 100),
+                    DictionaryEntry::from_syllables("好", ["hao"], 100),
+                ]),
+            ];
+            for dictionary in dictionaries {
+                let code = "nihao".repeat(5);
+                let analysis = SegmentationAnalysis::new(&dictionary, &code, 0);
+                let candidates = crate::beam_candidates_with_analysis(
+                    &dictionary,
+                    &analysis,
+                    BeamSearchSettings::new(64, 8),
+                    None,
+                    &[],
+                    Some(&scorer),
+                    None,
+                )
+                .unwrap();
+                assert!(
+                    candidates
+                        .iter()
+                        .any(|decoded| decoded.candidate.text == expected),
+                    "every learned start must remain reachable"
                 );
             }
         }
@@ -1576,7 +1627,11 @@ macro_rules! yivacy_tests {
                     let mut texts = std::collections::BTreeSet::new();
                     let mut kept = 0;
                     expected.retain(|path| {
-                        let context = (path.previous_word.to_string(), path.last_word.to_string());
+                        let context = (
+                            path.previous_word.to_string(),
+                            path.last_word.to_string(),
+                            path.correction_edits,
+                        );
                         let count = counts.entry(context.clone()).or_insert(0);
                         if kept >= width || *count >= quota.max(1) || !texts.insert((context, path.shared.full_text().to_owned())) {
                             return false;
@@ -1609,6 +1664,36 @@ macro_rules! yivacy_tests {
                     assert_eq!(view(&actual), view(&expected));
                 }
             }
+        }
+
+        #[test]
+        fn prune_preserves_low_scoring_path_with_correction_budget_left() {
+            let decode = |with_mi: bool, edits: u8| {
+                let mut rows = vec![
+                    DictionaryEntry::from_syllables("甲", ["ni"], 1),
+                    DictionaryEntry::from_syllables("乙", ["shi"], 1_000_000),
+                ];
+                if with_mi {
+                    rows.push(DictionaryEntry::from_syllables("甲", ["mi"], 1_000));
+                }
+                let dictionary = MemoryDictionary::new(rows);
+                let analysis = SegmentationAnalysis::new(&dictionary, "nisji", edits);
+                crate::beam_candidates_with_analysis(
+                    &dictionary,
+                    &analysis,
+                    BeamSearchSettings::new(64, 8),
+                    None,
+                    &[],
+                    None,
+                    None,
+                )
+                .unwrap()
+                .into_iter()
+                .any(|decoded| decoded.candidate.text == "甲乙")
+            };
+            assert!(decode(false, 1));
+            assert!(decode(true, 1));
+            assert!(decode(true, 2));
         }
 
         #[test]

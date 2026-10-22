@@ -196,13 +196,10 @@ pub fn prefix_candidates(
         match cancellation {
             Some(token) => dictionary.ranked_codes_with_prefix_cancellable(
                 code,
-                MAX_SPELLING_STATES,
                 MAX_PREFIX_CODES,
                 token,
             )?,
-            None => {
-                dictionary.ranked_codes_with_prefix(code, MAX_SPELLING_STATES, MAX_PREFIX_CODES)
-            }
+            None => dictionary.ranked_codes_with_prefix(code, MAX_PREFIX_CODES),
         }
     };
     for full_code in &full_codes {

@@ -125,7 +125,7 @@ impl HistorySnapshot {
 
 #[derive(Default)]
 pub(super) struct PruneScratch {
-    context_counts: HashMap<(usize, usize), PruneContext>,
+    context_counts: HashMap<(usize, usize, u8), PruneContext>,
     text_indices: Vec<(usize, Option<usize>)>,
     selected: Vec<usize>,
 }
@@ -233,7 +233,6 @@ pub(super) fn expand_beam_entry(
     edge: &SegmentEdge,
     shared_code: &Arc<str>,
     metadata: &PreparedEntryMetadata,
-    keep_learning_tokens: bool,
     search: BeamSearchSettings,
     prune_scratch: &mut PruneScratch,
     cancellation: Option<&AtomicBool>,
@@ -243,7 +242,7 @@ pub(super) fn expand_beam_entry(
         return None;
     }
     let end = edge.end;
-    let token = keep_learning_tokens.then(|| SharedLearningToken {
+    let token = Some(SharedLearningToken {
         code: Arc::clone(shared_code),
         reading: Arc::clone(&metadata.reading),
     });
@@ -370,7 +369,11 @@ pub(super) fn prune_paths(
     scratch.text_indices.clear();
     scratch.selected.clear();
     for (index, path) in paths.iter().enumerate() {
-        let context = (path.previous_word_id, path.last_word_id);
+        let context = (
+            path.previous_word_id,
+            path.last_word_id,
+            path.correction_edits,
+        );
         let group = scratch.context_counts.entry(context).or_default();
         if group.count >= paths_per_context {
             continue;

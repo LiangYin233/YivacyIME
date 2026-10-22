@@ -1,0 +1,155 @@
+//! Borrowed entry views and their stable identity.
+
+use super::*;
+
+static NEXT_ENTRY_OWNER_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn new_entry_owner_id() -> u64 {
+    NEXT_ENTRY_OWNER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct EntryIdentity {
+    pub owner_id: u64,
+    pub row_id: u32,
+}
+
+#[derive(Clone, Copy)]
+enum EntryViewSource<'a> {
+    Image {
+        dictionary: &'a MemoryDictionary,
+        row_id: u32,
+    },
+    Owned {
+        entry: &'a DictionaryEntry,
+        identity: EntryIdentity,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct DictionaryEntryView<'a> {
+    source: EntryViewSource<'a>,
+}
+
+impl DictionaryEntry {
+    pub fn view(&self, identity: EntryIdentity) -> DictionaryEntryView<'_> {
+        DictionaryEntryView {
+            source: EntryViewSource::Owned {
+                entry: self,
+                identity,
+            },
+        }
+    }
+}
+
+impl<'a> DictionaryEntryView<'a> {
+    pub(crate) fn from_image(dictionary: &'a MemoryDictionary, row_id: u32) -> Self {
+        Self {
+            source: EntryViewSource::Image { dictionary, row_id },
+        }
+    }
+
+    pub fn identity(self) -> EntryIdentity {
+        match self.source {
+            EntryViewSource::Image { dictionary, row_id } => EntryIdentity {
+                owner_id: dictionary.owner_id,
+                row_id,
+            },
+            EntryViewSource::Owned { identity, .. } => identity,
+        }
+    }
+
+    pub fn text(self) -> &'a str {
+        match self.source {
+            EntryViewSource::Image { dictionary, row_id } => dictionary.row_text(row_id as usize),
+            EntryViewSource::Owned { entry, .. } => entry.text.as_str(),
+        }
+    }
+
+    pub fn code(self) -> String {
+        match self.source {
+            EntryViewSource::Image { dictionary, row_id } => dictionary.row_code(row_id as usize),
+            EntryViewSource::Owned { entry, .. } => entry.code.clone(),
+        }
+    }
+
+    pub fn syllables(self) -> SyllableIter<'a> {
+        match self.source {
+            EntryViewSource::Image { dictionary, row_id } => {
+                dictionary.row_syllables(row_id as usize)
+            }
+            EntryViewSource::Owned { entry, .. } => SyllableIter {
+                source: SyllableIterSource::Owned(entry.syllables.iter()),
+                next: 0,
+                end: entry.syllables.len(),
+            },
+        }
+    }
+
+    pub fn weight(self) -> i32 {
+        match self.source {
+            EntryViewSource::Image { dictionary, row_id } => dictionary.row_weight(row_id as usize),
+            EntryViewSource::Owned { entry, .. } => entry.weight,
+        }
+    }
+
+    pub fn reading_is_authoritative(self) -> bool {
+        match self.source {
+            EntryViewSource::Image { dictionary, row_id } => {
+                dictionary.row_is_authoritative(row_id as usize)
+            }
+            EntryViewSource::Owned { entry, .. } => entry.reading_is_authoritative,
+        }
+    }
+
+    pub fn to_owned(self) -> DictionaryEntry {
+        let syllables: Vec<String> = self.syllables().map(str::to_owned).collect();
+        DictionaryEntry {
+            text: self.text().to_owned(),
+            code: self.code(),
+            syllables,
+            reading_is_authoritative: self.reading_is_authoritative(),
+            weight: self.weight(),
+        }
+    }
+}
+
+pub struct SyllableIter<'a> {
+    pub(crate) source: SyllableIterSource<'a>,
+    pub(crate) next: usize,
+    pub(crate) end: usize,
+}
+
+pub(crate) enum SyllableIterSource<'a> {
+    Image(&'a MemoryDictionary),
+    Owned(std::slice::Iter<'a, String>),
+}
+
+impl<'a> Iterator for SyllableIter<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next == self.end {
+            return None;
+        }
+        match self.source {
+            SyllableIterSource::Image(dictionary) => {
+                let syllable_id = dictionary.reading_syllable_id(self.next);
+                self.next += 1;
+                Some(dictionary.syllable_text(syllable_id as usize))
+            }
+            SyllableIterSource::Owned(ref mut iterator) => {
+                let syllable = iterator.next()?;
+                self.next += 1;
+                Some(syllable.as_str())
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.end - self.next;
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for SyllableIter<'_> {}

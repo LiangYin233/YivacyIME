@@ -6,6 +6,7 @@ import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { OctagramModelItem } from "../../types";
 import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
+import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function OctagramPage() {
@@ -13,7 +14,7 @@ export function OctagramPage() {
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const importOverlayRef = useRef<HTMLDivElement>(null);
-  const previewModels = settings.octagram_models ?? [];
+  const previewModels = settings.octagram_models;
 
   useEffect(() => {
     if (busyLabel) importOverlayRef.current?.focus();
@@ -108,11 +109,6 @@ export function OctagramPage() {
     });
   };
 
-  const handleOverlayKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-  };
-
   return (
     <>
       <div className="page-stack" aria-busy={busyLabel !== null} inert={busyLabel !== null}>
@@ -163,21 +159,12 @@ export function OctagramPage() {
       </div>
 
       {busyLabel ? (
-        <div
+        <ImportOverlay
           ref={importOverlayRef}
-          className="dictionary-import-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="octagram-operation-title"
-          tabIndex={-1}
-          onKeyDown={handleOverlayKeyDown}
-        >
-          <div className="dictionary-import-card">
-            <span className="dictionary-import-spinner" aria-hidden="true" />
-            <strong id="octagram-operation-title">{busyLabel}</strong>
-            <p>正在更新模型，请稍候。</p>
-          </div>
-        </div>
+          titleId="octagram-operation-title"
+          title={busyLabel}
+          description="正在更新模型，请稍候。"
+        />
       ) : null}
     </>
   );

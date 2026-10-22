@@ -114,20 +114,7 @@ impl EngineClient {
     /// Starts the monitor thread. Connection failures are not fatal: the bridge
     /// keeps passing keys to the host until the backend is available again.
     pub fn start(client_id: impl Into<String>) -> std::io::Result<Self> {
-        Self::start_with_timeout(client_id, request_timeout())
-    }
-
-    /// Starts the monitor thread with an explicit request budget.
-    ///
-    /// The TSF adapter uses [`Self::start`], where the budget is the key-press
-    /// deadline. A caller that drives the channel outside the input hot path -
-    /// a scripted test, or a tool - can wait longer instead of racing a loaded
-    /// machine.
-    pub fn start_with_timeout(
-        client_id: impl Into<String>,
-        request_timeout: Duration,
-    ) -> std::io::Result<Self> {
-        Self::start_on_pipe(client_id, request_timeout, ENGINE_PIPE_NAME.to_owned())
+        Self::start_on_pipe(client_id, request_timeout(), ENGINE_PIPE_NAME.to_owned())
     }
 
     fn start_on_pipe(

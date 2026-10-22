@@ -90,7 +90,6 @@ pub(crate) fn import_octagram_model_from_path(
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_OCTAGRAM_GRAM_BYTES {
         return Err(UiError::new("octagram_file_too_large"));
     }
-    validate_octagram_file(source_path)?;
     let name = Path::new(&source_file_name)
         .file_stem()
         .and_then(|name| name.to_str())

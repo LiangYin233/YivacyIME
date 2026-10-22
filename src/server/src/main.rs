@@ -46,6 +46,16 @@ struct Options {
     config_generation: u64,
 }
 
+fn runtime_settings_error(error: impl std::fmt::Debug) -> ExitCode {
+    eprintln!(
+        "{}",
+        log_timestamp::timestamped(&format!(
+            "yivacy-server: runtime settings are not usable ({error:?})"
+        ))
+    );
+    ExitCode::from(EXIT_USAGE)
+}
+
 fn main() -> ExitCode {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments
@@ -200,15 +210,7 @@ fn run(options: Options) -> ExitCode {
     {
         let root = match DataRoot::from_path(&data_dir) {
             Ok(root) => root,
-            Err(error) => {
-                eprintln!(
-                    "{}",
-                    log_timestamp::timestamped(&format!(
-                        "yivacy-server: runtime settings are not usable ({error:?})"
-                    ))
-                );
-                return ExitCode::from(EXIT_USAGE);
-            }
+            Err(error) => return runtime_settings_error(error),
         };
         match root.read_or_create_runtime_config() {
             Ok(config) => {
@@ -227,15 +229,7 @@ fn run(options: Options) -> ExitCode {
                     .map(server::engine_host::wire_key_mapping)
                     .collect();
             }
-            Err(error) => {
-                eprintln!(
-                    "{}",
-                    log_timestamp::timestamped(&format!(
-                        "yivacy-server: runtime settings are not usable ({error:?})"
-                    ))
-                );
-                return ExitCode::from(EXIT_USAGE);
-            }
+            Err(error) => return runtime_settings_error(error),
         }
     }
     let backend = match Backend::open(backend_options) {

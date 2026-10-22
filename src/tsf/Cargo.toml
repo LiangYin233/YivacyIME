@@ -11,7 +11,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 yivacy-host.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 yivacy-ipc.workspace = true
 yivacy-winpipe.workspace = true
 
@@ -20,10 +19,6 @@ yivacy-winpipe.workspace = true
 # `RegisterClassW`) the wake window needs, not a drawing dependency.
 windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 windows-core.workspace = true
-
-[dev-dependencies]
-yivacy-dict.workspace = true
-yivacy-pack.workspace = true
 
 [lints]
 workspace = true

@@ -93,27 +93,8 @@ pub enum CandidateMatchKind {
 impl SegmentationAnalysis {
     /// Builds one bounded analysis for independent model callers.
     pub fn new(dictionary: &MemoryDictionary, code: &str, max_correction_edits: u8) -> Self {
-        Self::new_inner(dictionary, code, max_correction_edits, None)
+        Self::new_incremental_inner(dictionary, code, max_correction_edits, None, None)
             .expect("analysis without cancellation always completes")
-    }
-
-    /// Builds one analysis and returns `None` when the refresh is cancelled.
-    pub fn new_cancellable(
-        dictionary: &MemoryDictionary,
-        code: &str,
-        max_correction_edits: u8,
-        cancellation: &AtomicBool,
-    ) -> Option<Self> {
-        Self::new_inner(dictionary, code, max_correction_edits, Some(cancellation))
-    }
-
-    fn new_inner(
-        dictionary: &MemoryDictionary,
-        code: &str,
-        max_correction_edits: u8,
-        cancellation: Option<&AtomicBool>,
-    ) -> Option<Self> {
-        Self::new_incremental_inner(dictionary, code, max_correction_edits, None, cancellation)
     }
 
     /// Builds a refresh analysis, reusing safe graph and dictionary-match prefixes.
@@ -228,13 +209,14 @@ impl SegmentationAnalysis {
                     .unwrap_or(CandidateMatchKind::PrefixCompletion);
             }
         }
+        let flattened_code = self.code().replace('\'', "");
         let mut abbreviated = false;
         for entry in dictionary
             .lookup(&candidate.code, usize::MAX)
             .filter(|entry| entry.text() == candidate.text)
         {
             if !entry.reading_is_authoritative() {
-                if entry.code() == self.code().replace('\'', "") {
+                if entry.code() == flattened_code {
                     return CandidateMatchKind::FullSpelling;
                 }
                 continue;
@@ -250,7 +232,7 @@ impl SegmentationAnalysis {
         }
         if abbreviated {
             CandidateMatchKind::Abbreviation
-        } else if candidate.code == self.code().replace('\'', "") {
+        } else if candidate.code == flattened_code {
             CandidateMatchKind::FullSpelling
         } else {
             CandidateMatchKind::PrefixCompletion

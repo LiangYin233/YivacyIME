@@ -201,25 +201,6 @@ impl MemoryDictionary {
         .unwrap_or_default()
     }
 
-    pub fn codes_matching_pinyin_graph_cancellable(
-        &self,
-        graph: &PinyinGraph,
-        max_edits: u8,
-        max_states_per_start: usize,
-        limit: usize,
-        cancellation: &AtomicBool,
-    ) -> Option<Vec<PinyinCodeMatch>> {
-        self.codes_matching_pinyin_graph_incremental_inner(
-            graph,
-            max_edits,
-            max_states_per_start,
-            limit,
-            Some(cancellation),
-            None,
-        )
-        .map(|(matches, _)| matches)
-    }
-
     #[doc(hidden)]
     pub fn codes_matching_pinyin_graph_incremental(
         &self,

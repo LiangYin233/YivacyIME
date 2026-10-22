@@ -24,6 +24,10 @@ struct Artifact {
     source: Vec<String>,
 }
 
+fn stop_on_failure(code: i32) -> Option<i32> {
+    (code != 0).then_some(code)
+}
+
 /// Builds every part and stages the product into one folder.
 ///
 /// The frontend is always built for production (`custom-protocol`), so the
@@ -48,16 +52,15 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     if !debug {
         backend_args.push("--release");
     }
-    let mut server_args = backend_args.clone();
-    server_args.extend(["-p", "yivacy-server", "-p", "yivacy-cli"]);
-    let code = run_cargo(root, &server_args)?;
-    if code != 0 {
-        return Ok(code);
-    }
-    let mut bridge_args = backend_args.clone();
-    bridge_args.extend(["-p", "yivacy-tsf"]);
-    let code = run_cargo(root, &bridge_args)?;
-    if code != 0 {
+    backend_args.extend([
+        "-p",
+        "yivacy-server",
+        "-p",
+        "yivacy-cli",
+        "-p",
+        "yivacy-tsf",
+    ]);
+    if let Some(code) = stop_on_failure(run_cargo(root, &backend_args)?) {
         return Ok(code);
     }
 
@@ -66,7 +69,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let code = run_in(&frontend, "npm.cmd", &["run", "build"]).map_err(|error| {
         format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
     })?;
-    if code != 0 {
+    if let Some(code) = stop_on_failure(code) {
         return Ok(code);
     }
     let mut window_args = vec![
@@ -81,8 +84,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     if !debug {
         window_args.push("--release");
     }
-    let code = run_cargo(root, &window_args)?;
-    if code != 0 {
+    if let Some(code) = stop_on_failure(run_cargo(root, &window_args)?) {
         return Ok(code);
     }
 

@@ -383,14 +383,14 @@ impl BeamModelSettings {
 }
 
 impl BeamScoringContext<'_> {
-    fn extension_score_q16(
+    fn extension_score_parts_q16(
         &self,
         path: &PartialPath,
         entry: DictionaryEntryView<'_>,
         ends_input: bool,
         settings: &BeamModelSettings,
         edge_penalty_q16: i32,
-    ) -> (i32, i32, i32) {
+    ) -> EntryScoreParts {
         let prepared_context = self.prepared_octagram_context(path);
         let prepared_entry = PreparedEntryMetadata::new(entry, settings, self.octagram);
         self.extension_score_parts_q16_cached(
@@ -404,7 +404,6 @@ impl BeamScoringContext<'_> {
             Some(&prepared_entry),
             None,
         )
-        .scores(path)
     }
 
     fn prepared_octagram_context(&self, path: &PartialPath) -> Option<PreparedOctagramContext> {
@@ -651,14 +650,9 @@ pub fn score_dictionary_entry_with_context(
     let path = PartialPath::root(initial_context);
     let mut settings = BeamModelSettings::new(search);
     settings.weight_scale = DictionaryWeightScale::new(dictionary);
-    let (score, octagram_score, _user_score) =
-        scoring.extension_score_q16(&path, entry, ends_input, &settings, 0);
-    let base_score = entry_score_q16_with_length_bonus(
-        entry.weight(),
-        entry.text(),
-        settings.length_bonus_per_character_q16,
-        settings.weight_scale,
-    );
+    let parts = scoring.extension_score_parts_q16(&path, entry, ends_input, &settings, 0);
+    let (score, octagram_score, _user_score) = parts.scores(&path);
+    let base_score = parts.base;
     (
         score.saturating_sub(base_score),
         candidate_annotations(

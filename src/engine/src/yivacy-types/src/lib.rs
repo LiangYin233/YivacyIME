@@ -46,41 +46,6 @@ impl ErrorCode {
     pub const fn as_u32(self) -> u32 {
         self as u32
     }
-
-    /// Returns the coarse error category recorded in diagnostics.
-    pub const fn class(self) -> ErrorClass {
-        match self {
-            Self::Ok => ErrorClass::None,
-            Self::InvalidInput | Self::InputTooLong | Self::CandidateOutOfRange => {
-                ErrorClass::Input
-            }
-            Self::NoComposition => ErrorClass::State,
-            Self::InvalidHandle | Self::BufferTooSmall => ErrorClass::Platform,
-            Self::ResourceLimit | Self::Io => ErrorClass::Resource,
-            Self::CorruptPack | Self::UnsupportedPack | Self::Parse => ErrorClass::Data,
-            Self::Internal => ErrorClass::Internal,
-        }
-    }
-}
-
-/// Coarse classification for internal diagnostics; never contains user input.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorClass {
-    /// Successful operation.
-    None,
-    /// Invalid or unsupported user action.
-    Input,
-    /// Invalid dictionary or pack data.
-    Data,
-    /// Platform or ABI boundary failure.
-    Platform,
-    /// Resource exhaustion or filesystem failure.
-    Resource,
-    /// Invalid or unavailable session state.
-    State,
-    /// Unexpected implementation failure.
-    Internal,
 }
 
 /// A privacy-safe, stable error value.

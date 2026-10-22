@@ -96,18 +96,15 @@ fn apply_dictionary_context_rank(
 }
 
 pub(super) fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
-    let extra_characters = candidate.text.chars().count().saturating_sub(1).min(8);
-    let penalty = i32::try_from(extra_characters)
-        .unwrap_or(i32::MAX)
-        .saturating_mul(ENGINE_RULES.runtime.multi_syllable_length_discount_q16);
+    let extra_characters = candidate.text.chars().count().saturating_sub(1).min(8) as i32;
+    let penalty =
+        extra_characters.saturating_mul(ENGINE_RULES.runtime.multi_syllable_length_discount_q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 
 fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_code_len: usize) {
-    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len));
-    let penalty = i32::try_from(uncovered)
-        .unwrap_or(i32::MAX)
-        .saturating_mul(ENGINE_RULES.runtime.incomplete_code_penalty_q16);
+    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len)) as i32;
+    let penalty = uncovered.saturating_mul(ENGINE_RULES.runtime.incomplete_code_penalty_q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 

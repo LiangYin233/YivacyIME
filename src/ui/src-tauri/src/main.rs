@@ -64,7 +64,6 @@ fn main() {
             settings::commands::settings_clear_user_dictionary,
             settings::commands::settings_reset_application_data,
             settings::commands::settings_export_user_data,
-            application::open_settings,
         ])
         .setup(move |app| {
             let state = app.state::<CandidateState>().inner().clone();

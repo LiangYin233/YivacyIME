@@ -87,10 +87,6 @@ impl MemoryDictionary {
         self.layout.key_count
     }
 
-    pub fn reading_count(&self) -> usize {
-        self.layout.reading_count
-    }
-
     pub fn total_weight(&self) -> u64 {
         self.layout.total_weight
     }
@@ -101,14 +97,6 @@ impl MemoryDictionary {
 
     pub fn zero_weight_count(&self) -> usize {
         self.layout.zero_weight_count
-    }
-
-    pub fn row_view(&self, row_id: u32) -> Option<DictionaryEntryView<'_>> {
-        if row_id as usize >= self.layout.candidate_count {
-            return None;
-        }
-        let key_id = self.key_for_row(row_id as usize);
-        Some(DictionaryEntryView::from_image(self, key_id, row_id))
     }
 
     pub fn key_is_authoritative(&self, key_id: u32) -> bool {
@@ -283,20 +271,6 @@ impl MemoryDictionary {
 
     pub(crate) fn key_row_end(&self, key_id: u32) -> usize {
         self.layout.key_row_end(self.bytes(), key_id as usize)
-    }
-
-    pub(crate) fn key_for_row(&self, row: usize) -> u32 {
-        let mut low = 0usize;
-        let mut high = self.layout.key_count;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.layout.key_row_end(self.bytes(), middle) <= row {
-                low = middle + 1;
-            } else {
-                high = middle;
-            }
-        }
-        low as u32
     }
 
     pub(crate) fn key_syllable_id(&self, position: usize) -> u16 {

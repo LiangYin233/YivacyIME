@@ -97,8 +97,6 @@ pub const COMPLETE_CODE_EXTENSION_PENALTY_Q16: i32 =
     DECODER_RULES.complete_code_extension_penalty_q16;
 pub const DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS: u8 =
     DECODER_RULES.default_segment_boundary_penalty_units;
-pub const SEGMENT_BOUNDARY_PENALTY_Q16: i32 =
-    DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS as i32 * DECODER_RULES.segment_boundary_q16_per_unit;
 pub const MAX_PINYIN_GRAPH_STATES_PER_START: usize =
     DECODER_RULES.max_pinyin_graph_states_per_start;
 pub const MAX_PINYIN_CODE_MATCHES: usize = DECODER_RULES.max_pinyin_code_matches;

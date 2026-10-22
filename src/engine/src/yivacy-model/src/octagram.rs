@@ -511,7 +511,7 @@ impl OctagramModel {
     }
 
     fn unit(&self, index: u32) -> Option<u32> {
-        let index = usize::try_from(index).ok()?;
+        let index = index as usize;
         if index >= self.array_units {
             return None;
         }

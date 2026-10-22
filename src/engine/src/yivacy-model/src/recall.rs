@@ -194,11 +194,9 @@ pub fn prefix_candidates(
             .collect::<Vec<_>>()
     } else {
         match cancellation {
-            Some(token) => dictionary.ranked_codes_with_prefix_cancellable(
-                code,
-                MAX_PREFIX_CODES,
-                token,
-            )?,
+            Some(token) => {
+                dictionary.ranked_codes_with_prefix_cancellable(code, MAX_PREFIX_CODES, token)?
+            }
             None => dictionary.ranked_codes_with_prefix(code, MAX_PREFIX_CODES),
         }
     };
@@ -318,11 +316,13 @@ fn sort_dedup_and_limit_candidates(candidates: &mut Vec<Candidate>, limit: usize
     retain_candidate_budget(candidates, limit);
 }
 
-pub(super) fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
+/// Orders candidates by descending score, then by the shared tie-breakers.
+pub fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
     right
         .score_q16
         .cmp(&left.score_q16)
         .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
         .then_with(|| left.text.cmp(&right.text))
         .then_with(|| left.code.cmp(&right.code))
+        .then_with(|| left.annotation.cmp(&right.annotation))
 }

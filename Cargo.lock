@@ -601,10 +601,8 @@ dependencies = [
 name = "yivacy-cli"
 version = "0.1.0"
 dependencies = [
- "serde",
  "serde_json",
  "sha2",
- "windows",
  "yivacy-dict",
  "yivacy-engine",
  "yivacy-host",
@@ -655,7 +653,6 @@ dependencies = [
  "serde_json",
  "yivacy-engine",
  "yivacy-host",
- "yivacy-ipc",
  "yivacy-tsf",
 ]
 
@@ -718,9 +715,7 @@ dependencies = [
 name = "yivacy-pinyin"
 version = "0.1.0"
 dependencies = [
- "serde",
  "yivacy-rules",
- "yivacy-types",
 ]
 
 [[package]]
@@ -756,8 +751,6 @@ dependencies = [
 name = "yivacy-server"
 version = "0.1.0"
 dependencies = [
- "serde",
- "serde_json",
  "yivacy-engine",
  "yivacy-host",
  "yivacy-ipc",
@@ -770,13 +763,10 @@ name = "yivacy-tsf"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
  "windows",
  "windows-core",
- "yivacy-dict",
  "yivacy-host",
  "yivacy-ipc",
- "yivacy-pack",
  "yivacy-winpipe",
 ]
 

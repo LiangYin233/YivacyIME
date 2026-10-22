@@ -269,11 +269,7 @@ export function CandidateApp() {
     const request = latestLimitsRequest.current;
     void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
       if (request !== latestLimitsRequest.current) return;
-      setWindowLimits((current) => updateCandidateWindowLimits(
-        current,
-        limits,
-        request === latestLimitsRequest.current,
-      ));
+      setWindowLimits((current) => updateCandidateWindowLimits(current, limits));
       setLimitsSnapshot(snapshot);
     });
   }, [snapshot]);

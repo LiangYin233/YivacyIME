@@ -19,8 +19,9 @@ pub use analysis::{
 pub use beam::{beam_candidates_with_analysis, BeamSearchSettings, DecodedCandidate};
 pub use beam_scoring::score_dictionary_entry_with_context;
 pub use recall::{
-    abbreviation_candidates, exact_candidates_with_analysis, exact_texts_with_analysis,
-    prefix_candidates, prefix_unit_candidates_with_ranking, retain_candidate_budget,
+    abbreviation_candidates, candidate_order, exact_candidates_with_analysis,
+    exact_texts_with_analysis, prefix_candidates, prefix_unit_candidates_with_ranking,
+    retain_candidate_budget,
 };
 
 #[cfg(test)]

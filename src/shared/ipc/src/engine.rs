@@ -548,7 +548,7 @@ impl SessionView {
                 .commit_utf16
                 .as_ref()
                 .is_some_and(|commit| commit.len() > MAX_COMMIT_UTF16)
-            || usize::try_from(self.cursor_utf16).unwrap_or(usize::MAX) > self.preedit_utf16.len()
+            || self.cursor_utf16 as usize > self.preedit_utf16.len()
         {
             return Err(ProtocolErrorCode::InvalidEngineMessage);
         }
@@ -579,19 +579,11 @@ impl EngineRequest {
                     || route.stroke.virtual_key > 0xff
                     || route.stroke.scan_code > 0xff
                     || (route.stroke.virtual_key == 0 && route.stroke.unicode.is_none())
-                    || route.context.viewport.as_ref().is_some_and(|viewport| {
-                        viewport.visible_ids.len() > 64
-                            || viewport
-                                .visible_ids
-                                .iter()
-                                .enumerate()
-                                .any(|(index, id)| viewport.visible_ids[..index].contains(id))
-                            || viewport.page_count == 0
-                            || viewport.page_index >= viewport.page_count
-                            || viewport
-                                .selected_id
-                                .is_some_and(|selected| !viewport.visible_ids.contains(&selected))
-                    })
+                    || route
+                        .context
+                        .viewport
+                        .as_ref()
+                        .is_some_and(|viewport| viewport.validate().is_err())
                 {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
                 }

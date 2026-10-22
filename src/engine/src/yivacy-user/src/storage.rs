@@ -5,9 +5,9 @@ use super::data::{
     UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
 use super::overlay::{
-    authoritative_reading, event_observation_weight, learning_phrase_code, updated_effective_count,
-    ContextCount, OverlayEntry, PermanentOverlayEntry, UserOverlay, DEFAULT_COUNT_LIMIT,
-    MAX_CONTEXT_ENTRIES,
+    authoritative_reading, event_observation_weight, learning_phrase_code, learning_tokens,
+    updated_effective_count, ContextCount, OverlayEntry, PermanentOverlayEntry, UserOverlay,
+    DEFAULT_COUNT_LIMIT, MAX_CONTEXT_ENTRIES,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::Path;
@@ -424,17 +424,7 @@ pub(super) fn write_event(
 ) -> Result<(), YivacyError> {
     let source = source_value(event.source);
     let transaction = connection.transaction().map_err(map_io)?;
-    let tokens: Vec<_> = event
-        .token_path
-        .iter()
-        .filter(|token| {
-            !token.code.is_empty()
-                && token.code.len() <= 256
-                && !token.text.is_empty()
-                && token.text.chars().count() <= 256
-        })
-        .take(32)
-        .collect();
+    let tokens = learning_tokens(event);
     let reading = authoritative_reading(&tokens);
     let code = learning_phrase_code(&event.code, &reading);
     let reading_json =
@@ -523,25 +513,6 @@ fn write_context_unigram(
     event_sequence: i64,
     observation_weight: f64,
 ) -> Result<(), YivacyError> {
-    let exists = transaction
-        .query_row(
-            "SELECT 1 FROM user_context_unigram WHERE word = ?1",
-            params![word],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(map_io)?
-        .is_some();
-    if !exists {
-        let count: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| {
-                row.get(0)
-            })
-            .map_err(map_io)?;
-        if count >= MAX_CONTEXT_ENTRIES as i64 {
-            return Ok(());
-        }
-    }
     let previous = transaction
         .query_row(
             "SELECT frequency, effective_frequency, last_sequence FROM user_context_unigram WHERE word = ?1",
@@ -550,13 +521,23 @@ fn write_context_unigram(
         )
         .optional()
         .map_err(map_io)?;
-    let (frequency, effective) =
-        previous.map_or((1, observation_weight), |(frequency, effective, last)| {
-            (
-                frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
-                updated_effective_count(effective, last, event_sequence, observation_weight),
-            )
-        });
+    let (frequency, effective) = match previous {
+        Some((frequency, effective, last)) => (
+            frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
+            updated_effective_count(effective, last, event_sequence, observation_weight),
+        ),
+        None => {
+            let count: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM user_context_unigram", [], |row| {
+                    row.get(0)
+                })
+                .map_err(map_io)?;
+            if count >= MAX_CONTEXT_ENTRIES as i64 {
+                return Ok(());
+            }
+            (1, observation_weight)
+        }
+    };
     transaction
         .execute(
             "INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) \
@@ -576,25 +557,6 @@ fn write_context_bigram(
     event_sequence: i64,
     observation_weight: f64,
 ) -> Result<(), YivacyError> {
-    let exists = transaction
-        .query_row(
-            "SELECT 1 FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
-            params![previous_word, next_word],
-            |_| Ok(()),
-        )
-        .optional()
-        .map_err(map_io)?
-        .is_some();
-    if !exists {
-        let count: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| {
-                row.get(0)
-            })
-            .map_err(map_io)?;
-        if count >= MAX_CONTEXT_ENTRIES as i64 {
-            return Ok(());
-        }
-    }
     let previous = transaction
         .query_row(
             "SELECT frequency, effective_frequency, last_sequence FROM user_context_bigram WHERE previous_word = ?1 AND next_word = ?2",
@@ -603,13 +565,23 @@ fn write_context_bigram(
         )
         .optional()
         .map_err(map_io)?;
-    let (frequency, effective) =
-        previous.map_or((1, observation_weight), |(frequency, effective, last)| {
-            (
-                frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
-                updated_effective_count(effective, last, event_sequence, observation_weight),
-            )
-        });
+    let (frequency, effective) = match previous {
+        Some((frequency, effective, last)) => (
+            frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
+            updated_effective_count(effective, last, event_sequence, observation_weight),
+        ),
+        None => {
+            let count: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM user_context_bigram", [], |row| {
+                    row.get(0)
+                })
+                .map_err(map_io)?;
+            if count >= MAX_CONTEXT_ENTRIES as i64 {
+                return Ok(());
+            }
+            (1, observation_weight)
+        }
+    };
     transaction
         .execute(
             "INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) \

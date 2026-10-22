@@ -7,6 +7,7 @@ import MoreHorizOutlinedIcon from "@mui/icons-material/MoreHorizOutlined";
 import type { DictionaryItem } from "../../types";
 import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
+import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function DictionariesPage() {
@@ -87,11 +88,6 @@ export function DictionariesPage() {
     );
   };
 
-  const handleOverlayKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-  };
-
   return (
     <>
       <div className="page-stack" aria-busy={importing} inert={importing}>
@@ -146,21 +142,12 @@ export function DictionariesPage() {
         </section>
       </div>
       {importing ? (
-        <div
+        <ImportOverlay
           ref={importOverlayRef}
-          className="dictionary-import-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="dictionary-import-title"
-          tabIndex={-1}
-          onKeyDown={handleOverlayKeyDown}
-        >
-          <div className="dictionary-import-card">
-            <span className="dictionary-import-spinner" aria-hidden="true" />
-            <strong id="dictionary-import-title">正在导入词库</strong>
-            <p>正在验证并安装词库，请稍候。</p>
-          </div>
-        </div>
+          titleId="dictionary-import-title"
+          title="正在导入词库"
+          description="正在验证并安装词库，请稍候。"
+        />
       ) : null}
     </>
   );

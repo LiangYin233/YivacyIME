@@ -22,6 +22,20 @@ pub fn activate_current_user() -> windows::core::Result<()> {
     unsafe { OleUninitialize() };
     result
 }
+/// Categories registered for the Yivacy text service in both directions.
+const TSF_CATEGORIES: [windows::core::GUID; 10] = [
+    GUID_TFCAT_CATEGORY_OF_TIP,
+    GUID_TFCAT_TIP_KEYBOARD,
+    GUID_TFCAT_TIPCAP_SECUREMODE,
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
+    GUID_TFCAT_TIPCAP_COMLESS,
+    GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
+    GUID_TFCAT_TIPCAP_DUALMODE,
+    GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+    GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+];
+
 /// Registers this DLL and a simplified Chinese keyboard profile for the current user.
 pub fn register_current_user() -> windows::core::Result<()> {
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
@@ -124,18 +138,7 @@ fn register_current_user_inner(
     let categories: ITfCategoryMgr = registration_step("create ITfCategoryMgr", unsafe {
         CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)
     })?;
-    for category in [
-        GUID_TFCAT_CATEGORY_OF_TIP,
-        GUID_TFCAT_TIP_KEYBOARD,
-        GUID_TFCAT_TIPCAP_SECUREMODE,
-        GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-        GUID_TFCAT_TIPCAP_COMLESS,
-        GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-        GUID_TFCAT_TIPCAP_DUALMODE,
-        GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-    ] {
+    for category in TSF_CATEGORIES {
         registration_step(
             "register TSF category",
             ignore_already_exists(unsafe {
@@ -225,18 +228,7 @@ pub fn unregister_current_user() -> windows::core::Result<()> {
         };
         let categories: ITfCategoryMgr =
             unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-        for category in [
-            GUID_TFCAT_CATEGORY_OF_TIP,
-            GUID_TFCAT_TIP_KEYBOARD,
-            GUID_TFCAT_TIPCAP_SECUREMODE,
-            GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-            GUID_TFCAT_TIPCAP_COMLESS,
-            GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-            GUID_TFCAT_TIPCAP_DUALMODE,
-            GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
-            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
-            GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-        ] {
+        for category in TSF_CATEGORIES {
             let _ = unsafe {
                 categories.UnregisterCategory(&CLSID_YIVACY_IME, &category, &CLSID_YIVACY_IME)
             };

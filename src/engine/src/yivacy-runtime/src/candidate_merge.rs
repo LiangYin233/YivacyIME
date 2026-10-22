@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{Candidate, LearningToken};
 
+pub(super) use yivacy_model::candidate_order;
+
 type CandidatePathKey = (u16, String);
 
 pub(super) fn merge_decoded_beam_results(
@@ -61,13 +63,11 @@ pub(super) fn merge_decoded_beam_results(
             if let Some(target) = exact_candidates.iter_mut().find(|candidate| {
                 candidate_path_key(candidate) == candidate_path_key(&decoded_candidate)
             }) {
-                let decoded_wins = candidate_order(&decoded_candidate, target) == Ordering::Less;
-                if decoded_wins {
+                let decoded_order = candidate_order(&decoded_candidate, target);
+                if decoded_order == Ordering::Less {
                     *target = decoded_candidate.clone();
                 }
-                if candidate_order(&decoded_candidate, target) != Ordering::Greater
-                    && !decoded.token_path.is_empty()
-                {
+                if decoded_order != Ordering::Greater && !decoded.token_path.is_empty() {
                     decoded_paths.insert(candidate_path_key(target), decoded.token_path);
                 }
             } else {
@@ -233,14 +233,4 @@ pub(super) fn append_correction_candidates(
     ranked.sort_by(candidate_order);
     yivacy_model::retain_candidate_budget(&mut ranked, limit);
     ranked
-}
-
-pub(super) fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
-    right
-        .score_q16
-        .cmp(&left.score_q16)
-        .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
-        .then_with(|| left.text.cmp(&right.text))
-        .then_with(|| left.code.cmp(&right.code))
-        .then_with(|| left.annotation.cmp(&right.annotation))
 }

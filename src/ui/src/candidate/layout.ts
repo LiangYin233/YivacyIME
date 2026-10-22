@@ -52,9 +52,8 @@ export function candidateNavigationForLayout(
 export function updateCandidateWindowLimits(
   current: CandidateWindowLimits,
   resolved: CandidateWindowLimits | null,
-  isLatestRequest: boolean,
 ): CandidateWindowLimits {
-  if (!isLatestRequest || !resolved) return current;
+  if (!resolved) return current;
   if (
     current.maxWindowWidth === resolved.maxWindowWidth
     && current.maxWindowHeight === resolved.maxWindowHeight
@@ -158,7 +157,7 @@ export function applyCandidateIntent(
 }
 
 /** Default window limit used by the browser preview before native bounds exist. */
-export const DEFAULT_SURFACE_MAX_WIDTH = 1024;
+const DEFAULT_SURFACE_MAX_WIDTH = 1024;
 /** `.candidate-frame { padding-left/right: 20px }`. */
 export const CANDIDATE_FRAME_PADDING_X = 40;
 /** `.candidate-surface { padding: 5px 8px 6px }` horizontal padding. */
@@ -170,9 +169,9 @@ const TOOLBAR_GAP = 7;
 /** Reserved width for the page indicator, which depends on the page count. */
 const INDICATOR_RESERVE = 48;
 /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
-export const ROW_GAP = 2;
+const ROW_GAP = 2;
 /** Candidate rows are numbered with the 1–7 selection keys. */
-export const MAX_CANDIDATES_PER_PAGE = 7;
+const MAX_CANDIDATES_PER_PAGE = 7;
 
 /** Widest candidate list that fits the supplied native window width. */
 export function candidateListBudget(maxWindowWidth: number): number {
@@ -184,7 +183,7 @@ export function candidateListBudget(maxWindowWidth: number): number {
 }
 
 export const DEFAULT_WINDOW_MAX_WIDTH = DEFAULT_SURFACE_MAX_WIDTH + CANDIDATE_FRAME_PADDING_X;
-export const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
+const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
 
 /**
  * Greedy page breaks over measured row widths.

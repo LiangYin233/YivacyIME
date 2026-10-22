@@ -127,7 +127,7 @@ pub fn beam_candidates_with_analysis(
             edges_by_start[edge.start].push(BeamEdge {
                 edge,
                 learned_entries: Vec::new(),
-                learned_bucket: LearnedBucket::new(Vec::new()),
+                learned_bucket: LearnedBucket::empty(),
                 learned_metadata: Vec::new(),
                 dictionary_entries: Arc::from([]),
                 shared_code,
@@ -154,7 +154,7 @@ pub fn beam_candidates_with_analysis(
             edges_by_start[edge.start].push(BeamEdge {
                 edge,
                 learned_entries: Vec::new(),
-                learned_bucket: LearnedBucket::new(Vec::new()),
+                learned_bucket: LearnedBucket::empty(),
                 learned_metadata: Vec::new(),
                 dictionary_entries: Arc::from([]),
                 shared_code,

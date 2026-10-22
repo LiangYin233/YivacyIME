@@ -36,10 +36,7 @@ impl From<io::Error> for PipeError {
 }
 
 pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeError> {
-    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
-        return Err(PipeError::FrameTooLarge);
-    }
-    let length = u32::try_from(payload.len()).map_err(|_| PipeError::FrameTooLarge)?;
+    let length = frame_length_for_write(payload)?;
     writer.write_all(&length.to_be_bytes())?;
     writer.write_all(payload)?;
     writer.flush()?;
@@ -51,10 +48,7 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<Vec<u8>>, PipeError>
     if !read_exact_or_eof(reader, &mut header)? {
         return Ok(None);
     }
-    let length = u32::from_be_bytes(header) as usize;
-    if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(PipeError::FrameTooLarge);
-    }
+    let length = frame_length_from_header(header)?;
     let mut payload = vec![0; length];
     if !read_exact_or_eof(reader, &mut payload)? {
         return Err(PipeError::InvalidFrame);
@@ -72,13 +66,10 @@ pub fn write_frame_timeout(
     payload: &[u8],
     timeout: Duration,
 ) -> Result<(), PipeError> {
-    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
-        return Err(PipeError::FrameTooLarge);
-    }
+    let length = frame_length_for_write(payload)?;
     #[cfg(windows)]
     {
         let deadline = InstantDeadline::after(timeout);
-        let length = u32::try_from(payload.len()).map_err(|_| PipeError::FrameTooLarge)?;
         let header = length.to_be_bytes();
         let result = writer
             .write_all_until(&header, deadline)
@@ -113,10 +104,7 @@ pub fn read_frame_timeout(
             if !read_exact_until(reader, &mut header, deadline)? {
                 return Ok(None);
             }
-            let length = u32::from_be_bytes(header) as usize;
-            if length == 0 || length > MAX_FRAME_BYTES {
-                return Err(PipeError::FrameTooLarge);
-            }
+            let length = frame_length_from_header(header)?;
             let mut payload = vec![0; length];
             if !read_exact_until(reader, &mut payload, deadline)? {
                 return Err(PipeError::InvalidFrame);
@@ -135,35 +123,41 @@ pub fn read_frame_timeout(
     }
 }
 
+fn frame_length_for_write(payload: &[u8]) -> Result<u32, PipeError> {
+    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
+        return Err(PipeError::FrameTooLarge);
+    }
+    u32::try_from(payload.len()).map_err(|_| PipeError::FrameTooLarge)
+}
+
+fn frame_length_from_header(header: [u8; FRAME_HEADER_BYTES]) -> Result<usize, PipeError> {
+    let length = u32::from_be_bytes(header) as usize;
+    if length == 0 || length > MAX_FRAME_BYTES {
+        return Err(PipeError::FrameTooLarge);
+    }
+    Ok(length)
+}
+
 #[cfg(windows)]
 fn read_exact_until(
     reader: &mut PipeStream,
     buffer: &mut [u8],
     deadline: InstantDeadline,
 ) -> Result<bool, PipeError> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match reader.read_until(&mut buffer[filled..], deadline) {
-            Ok(0) if filled == 0 => return Ok(false),
-            Ok(0) => return Err(PipeError::InvalidFrame),
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe && filled == 0 => {
-                return Ok(false);
-            }
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                return Err(PipeError::InvalidFrame);
-            }
-            Err(error) => return Err(PipeError::Io(error)),
-        }
-    }
-    Ok(true)
+    read_exact_with(|target| reader.read_until(target, deadline), buffer)
 }
 
 fn read_exact_or_eof<R: Read>(reader: &mut R, buffer: &mut [u8]) -> Result<bool, PipeError> {
+    read_exact_with(|target| reader.read(target), buffer)
+}
+
+fn read_exact_with(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    buffer: &mut [u8],
+) -> Result<bool, PipeError> {
     let mut filled = 0;
     while filled < buffer.len() {
-        match reader.read(&mut buffer[filled..]) {
+        match read(&mut buffer[filled..]) {
             Ok(0) if filled == 0 => return Ok(false),
             Ok(0) => return Err(PipeError::InvalidFrame),
             Ok(read) => filled += read,
@@ -390,12 +384,6 @@ mod windows_pipe {
                     }
                 }
             }
-        }
-
-        pub fn duplicate(&self) -> Result<Self, PipeError> {
-            // Duplicates share shutdown state so a reader and writer cannot
-            // leave one half blocked after the other half has disconnected.
-            Ok(self.clone())
         }
 
         /// Prevents new I/O and cancels any operation currently pending on this connection.
@@ -636,9 +624,6 @@ impl PipeStream {
         Err(PipeError::Unsupported)
     }
 
-    pub fn duplicate(&self) -> Result<Self, PipeError> {
-        Err(PipeError::Unsupported)
-    }
     pub fn server(_name: &str, _first_instance: bool) -> Result<Self, PipeError> {
         Err(PipeError::Unsupported)
     }
@@ -833,7 +818,7 @@ mod tests {
         #[test]
         fn shutdown_cancels_pending_read_and_prevents_new_operations() {
             let (server, _client) = pipe_pair();
-            let mut pending_reader = server.duplicate().unwrap();
+            let mut pending_reader = server.clone();
             let (done_tx, done_rx) = mpsc::channel();
             let reader = thread::spawn(move || {
                 let result = read_frame(&mut pending_reader);

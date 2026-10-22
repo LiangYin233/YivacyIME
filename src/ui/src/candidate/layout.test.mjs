@@ -188,17 +188,13 @@ test("the available work-area width reduces the candidate count per page", () =>
 test("candidate window limits remain stable until a current display response arrives", () => {
   const current = { maxWindowWidth: 1_200, maxWindowHeight: 800 };
 
-  assert.equal(updateCandidateWindowLimits(current, null, true), current);
+  assert.equal(updateCandidateWindowLimits(current, null), current);
   assert.equal(
-    updateCandidateWindowLimits(current, { maxWindowWidth: 320, maxWindowHeight: 360 }, false),
-    current,
-  );
-  assert.equal(
-    updateCandidateWindowLimits(current, { maxWindowWidth: 1_200, maxWindowHeight: 800 }, true),
+    updateCandidateWindowLimits(current, { maxWindowWidth: 1_200, maxWindowHeight: 800 }),
     current,
   );
   assert.deepEqual(
-    updateCandidateWindowLimits(current, { maxWindowWidth: 700, maxWindowHeight: 600 }, true),
+    updateCandidateWindowLimits(current, { maxWindowWidth: 700, maxWindowHeight: 600 }),
     { maxWindowWidth: 700, maxWindowHeight: 600 },
   );
 });

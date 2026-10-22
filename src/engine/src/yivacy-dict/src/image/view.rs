@@ -66,13 +66,6 @@ impl<'a> DictionaryEntryView<'a> {
         }
     }
 
-    pub fn key_id(self) -> Option<u32> {
-        match self.source {
-            EntryViewSource::Image { key_id, .. } => Some(key_id),
-            EntryViewSource::Owned { .. } => None,
-        }
-    }
-
     pub fn text(self) -> &'a str {
         match self.source {
             EntryViewSource::Image {

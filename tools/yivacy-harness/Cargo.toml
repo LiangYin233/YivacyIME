@@ -13,7 +13,6 @@ yivacy-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 yivacy-engine.workspace = true
-yivacy-ipc.workspace = true
 yivacy-tsf.workspace = true
 
 [lints]

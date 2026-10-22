@@ -7,7 +7,6 @@
   padding: 18px 20px 28px;
   background-color: transparent;
 
-  &.candidate-preparing { visibility: hidden; pointer-events: none; }
   &.candidate-entering .candidate-surface { animation: candidate-frame-enter var(--candidate-enter, 280ms) cubic-bezier(.2, .75, .25, 1) both; }
   &.candidate-exiting {
     pointer-events: none;

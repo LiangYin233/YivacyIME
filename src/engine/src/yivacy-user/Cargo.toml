@@ -5,9 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[features]
-recovery-tests = []
-
 [dependencies]
 rusqlite.workspace = true
 serde.workspace = true

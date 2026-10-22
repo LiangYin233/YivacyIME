@@ -114,7 +114,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 ));
             }
         }
-        self.thread_id.set(thread_id);
         tsf_debug("Activate completed");
         runtime::runtime_log("Activate completed");
         Ok(())

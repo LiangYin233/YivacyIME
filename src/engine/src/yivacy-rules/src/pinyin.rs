@@ -50,8 +50,6 @@ pub struct PinyinRuleSet {
     pub keyboard_rows: &'static [&'static [u8]],
     pub single_vowel_initials: &'static [&'static str],
     pub single_vowel_finals: &'static [&'static str],
-    pub min_abbreviation_syllables: usize,
-    pub max_abbreviation_syllables: usize,
 }
 
 pub const PINYIN_RULES: PinyinRuleSet = PinyinRuleSet {
@@ -108,8 +106,6 @@ pub const PINYIN_RULES: PinyinRuleSet = PinyinRuleSet {
     keyboard_rows: &[b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"],
     single_vowel_initials: PINYIN_INITIALS,
     single_vowel_finals: &["a", "o", "e", "i", "u", "v"],
-    min_abbreviation_syllables: 2,
-    max_abbreviation_syllables: 8,
 };
 
 const PINYIN_SYLLABLE_LIST: &[&str] = &[

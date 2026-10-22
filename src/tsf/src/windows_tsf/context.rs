@@ -212,15 +212,6 @@ impl SharedState {
 
     /// Attaches the one engine session on first use.
     pub(super) fn attach_context_for_key(&self, context: &ITfContext, key: usize) -> bool {
-        self.attach_context_with_budget(context, key, true)
-    }
-
-    pub(super) fn attach_context_with_budget(
-        &self,
-        context: &ITfContext,
-        key: usize,
-        key_path: bool,
-    ) -> bool {
         if let Err(error) = self.ensure_context(context, key) {
             tsf_error("AdviseSink(ITfTextLayoutSink)", &error);
             return false;
@@ -238,12 +229,7 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            let request = EngineRequest::Attach(AttachRequest {});
-            if key_path {
-                client.request_key_path(&request)
-            } else {
-                client.request(&request)
-            }
+            client.request_key_path(&EngineRequest::Attach(AttachRequest {}))
         };
         match response {
             Ok(EngineResponse::Update(update)) => {

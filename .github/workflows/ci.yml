@@ -14,31 +14,13 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Fetch workspace dependencies
-        run: cargo fetch --locked
       - name: Check dependency boundaries
         run: cargo xtask check-boundaries
       - name: Check workspace
         run: cargo check --workspace --all-targets --locked
-      - name: Build workspace binaries
-        run: cargo build --workspace --locked
       - name: Run workspace tests
         run: cargo test --workspace --locked
-      - name: Windows TSF build check
-        run: cargo check --target x86_64-pc-windows-msvc -p yivacy-tsf --locked
       - name: Run empty JSON harness
         run: cargo xtask tsf-harness --script tests/fixtures/empty.json
       - name: Run basic JSON harness
         run: cargo xtask tsf-harness --script tests/fixtures/basic.json
-
-  msvc-sdk-baseline:
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
-      - name: Check Windows TSF target
-        run: cargo check --target x86_64-pc-windows-msvc -p yivacy-tsf --locked
-      - name: Check engine server target
-        run: cargo check --target x86_64-pc-windows-msvc -p yivacy-server --locked

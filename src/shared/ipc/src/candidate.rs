@@ -47,7 +47,6 @@ pub struct CandidateItem {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
     /// Initial highlight requested by the TSF UIElement host.
-    #[serde(deserialize_with = "Option::<u32>::deserialize")]
     pub selected_id: Option<u32>,
     /// Permits the window to show a nonempty, measured candidate page.
     ///

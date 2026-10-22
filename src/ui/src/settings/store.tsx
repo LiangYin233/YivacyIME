@@ -46,12 +46,8 @@ function loadLocalSettings(): SettingsState {
     const stored = localStorage.getItem("yivacy-settings");
     if (stored) {
       const storedSettings = JSON.parse(stored) as Record<string, unknown>;
-      delete storedSettings.shortcut;
-      delete storedSettings.active_pack;
-      delete storedSettings.engine_status;
-      delete storedSettings.tsf_status;
       const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
-      if (!hasTauri || !merged.data_dir || merged.data_dir.includes("%LOCALAPPDATA%")) {
+      if (!hasTauri || !merged.data_dir) {
         merged.data_dir = previewDataDirectory;
       }
       merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));

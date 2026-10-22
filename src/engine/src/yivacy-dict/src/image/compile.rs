@@ -46,7 +46,7 @@ pub(crate) fn compile_image(
     let keys = readings.iter().chain(literals.iter()).enumerate();
     for (key_id, key) in keys {
         let key_id = checked_u24(key_id)?;
-        let key_max_weight = key.rows.first().map_or(0, |(_, weight)| *weight);
+        let key_max_weight = key.rows[0].1;
         codes_with_ids.push((key.code.clone(), key_id));
 
         if key_id < reading_count as u32 {
@@ -437,12 +437,7 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
             logical_ids.push(
                 u32::try_from(endpoint).map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?,
             );
-            compact_nodes.push(encode_node_header(
-                0,
-                0,
-                EMPTY_ID,
-                raw.nodes[endpoint].max_weight,
-            )?);
+            compact_nodes.push([0u8; NODE_SIZE]);
         }
         let children_count = queue.len() - children_start;
         encode_child_range(
@@ -470,19 +465,6 @@ fn compress_trie(raw: RawTrie) -> Result<BuiltTrie, YivacyError> {
         labels,
         logical_ids,
     })
-}
-
-fn encode_node_header(
-    child_start: usize,
-    child_count: usize,
-    terminal: u32,
-    max_weight: i32,
-) -> Result<[u8; NODE_SIZE], YivacyError> {
-    let mut node = [0u8; NODE_SIZE];
-    encode_child_range(&mut node, child_start, child_count)?;
-    set_node_terminal(&mut node, terminal)?;
-    set_node_weight(&mut node, max_weight);
-    Ok(node)
 }
 
 fn encode_child_range(

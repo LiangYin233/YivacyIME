@@ -1069,7 +1069,7 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
         let mut base_score = None;
         yivacy_model::exact_candidates_with_analysis(
             &dictionary,
-            &yivacy_model::SegmentationAnalysis::new(&dictionary, code, 0),
+            &yivacy_model::SegmentationAnalysis::new_incremental(&dictionary, code, 0, None),
             64,
             |candidate| {
                 if candidate.text == target {

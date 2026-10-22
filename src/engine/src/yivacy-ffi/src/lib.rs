@@ -315,11 +315,12 @@ impl OwnedSnapshot {
 }
 
 fn utf16_buffer(text: &str) -> Result<Vec<u16>, ErrorCode> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let required = units.len().checked_add(1).ok_or(ErrorCode::ResourceLimit)?;
+    let mut terminated: Vec<u16> = text.encode_utf16().collect();
+    let required = terminated
+        .len()
+        .checked_add(1)
+        .ok_or(ErrorCode::ResourceLimit)?;
     checked_u32(required)?;
-    let mut terminated = Vec::with_capacity(required);
-    terminated.extend(units);
     terminated.push(0);
     Ok(terminated)
 }

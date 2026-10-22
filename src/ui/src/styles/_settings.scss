@@ -40,14 +40,13 @@
 .compact-band { padding: 20px 24px; }
 .user-dictionary-actions { flex: 0 0 auto; white-space: nowrap; }
 .section-copy h2, .panel h2, .danger-zone h2 { margin: 5px 0 6px; color: tokens.$text-primary; font-size: tokens.$text-lg; letter-spacing: 0; }
-.section-copy p, .panel-note, .danger-zone p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
+.section-copy p, .danger-zone p { margin: 0; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
 select, input { border: 1px solid #d5e6dc; border-radius: tokens.$control-radius; outline: 0; color: tokens.$text-primary; background: #fff; }
 select:focus, input:focus { border-color: #69bb8b; box-shadow: 0 0 0 3px #e4f6eb; }
 #log-level { width: 100%; height: 36px; padding: 0 10px; font-size: tokens.$text-sm; }
 .panel { padding: 20px 22px; }
 .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .panel-meta { color: tokens.$text-muted; font-size: tokens.$text-xs; }
-.panel-note { margin-top: 15px; }
 .toggle {
   position: relative; display: inline-flex; flex: 0 0 auto;
   input { position: absolute; opacity: 0; pointer-events: none; }

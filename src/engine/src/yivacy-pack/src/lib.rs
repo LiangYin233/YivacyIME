@@ -68,9 +68,7 @@ pub fn decode_with_manifest(
     bytes: &[u8],
 ) -> Result<MemoryDictionary, YivacyError> {
     let image = parse_header(expected_manifest_hash, bytes)?;
-    let image: Arc<[u8]> = Arc::from(image);
-    let backing: Arc<dyn DictionaryBacking> = Arc::new(OwnedImageBacking { image });
-    MemoryDictionary::from_backing(backing)
+    MemoryDictionary::from_bytes(image.to_vec())
 }
 
 /// Opens a pack file through a read-only memory map and validates its image.
@@ -137,16 +135,6 @@ fn parse_header<'a>(
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
     Ok(&bytes[HEADER_SIZE..])
-}
-
-struct OwnedImageBacking {
-    image: Arc<[u8]>,
-}
-
-impl DictionaryBacking for OwnedImageBacking {
-    fn as_bytes(&self) -> &[u8] {
-        &self.image
-    }
 }
 
 struct MappedImageBacking {

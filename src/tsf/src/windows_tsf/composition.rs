@@ -194,14 +194,14 @@ impl SharedState {
             bottom: anchor.bottom,
         };
         let composing = view.composing;
-        let preedit_utf16 = view.preedit_utf16.clone();
+        let preedit_utf16_len = view.preedit_utf16.len();
         let cursor_utf16 = view.cursor_utf16;
         let candidate_refresh_pending = composing && !view.candidates_selectable;
         let mut snapshot = candidate_snapshot(&view, anchor);
         let input_changed = previous_input.as_ref().is_none_or(
             |(was_composing, previous_preedit, previous_cursor)| {
                 *was_composing != composing
-                    || *previous_preedit != preedit_utf16
+                    || *previous_preedit != view.preedit_utf16
                     || *previous_cursor != cursor_utf16
             },
         );
@@ -228,7 +228,7 @@ impl SharedState {
             snapshot.visible,
             snapshot.selectable,
             snapshot.candidates.len(),
-            preedit_utf16.len()
+            preedit_utf16_len
         ));
         self.send_candidate_snapshot(snapshot);
         if candidate_refresh_pending {

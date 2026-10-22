@@ -77,17 +77,7 @@ impl UserOverlay {
         self.event_sequence = self.event_sequence.saturating_add(1);
         let sequence = self.event_sequence;
         let observation_weight = event_observation_weight(event);
-        let tokens: Vec<_> = event
-            .token_path
-            .iter()
-            .filter(|token| {
-                !token.code.is_empty()
-                    && token.code.len() <= 256
-                    && !token.text.is_empty()
-                    && token.text.chars().count() <= 256
-            })
-            .take(32)
-            .collect();
+        let tokens = learning_tokens(event);
         let reading = authoritative_reading(&tokens);
         let code = learning_phrase_code(&event.code, &reading);
         let count = self
@@ -103,15 +93,15 @@ impl UserOverlay {
         count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
         count.last_sequence = sequence;
         count.source = event.source;
-        if !reading.is_empty() {
-            count.reading = reading;
-        }
         if event.permanent {
             self.permanent_entries
                 .entry((code, event.text.clone()))
                 .or_insert_with(|| PermanentOverlayEntry {
-                    reading: authoritative_reading(&tokens),
+                    reading: reading.clone(),
                 });
+        }
+        if !reading.is_empty() {
+            count.reading = reading;
         }
         for token in &tokens {
             increment_context_count(
@@ -147,10 +137,6 @@ impl UserOverlay {
             entry.last_sequence,
             self.event_sequence,
         )
-    }
-
-    pub fn len(&self) -> usize {
-        self.counts.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -436,6 +422,20 @@ pub(super) fn preference_q16(weighted_frequency: f64) -> i32 {
     ((1.0 + weighted_frequency.max(0.0)).log2() * CONTEXT_Q16_PER_LOG2_POINT)
         .round()
         .clamp(0.0, i32::MAX as f64) as i32
+}
+
+pub(super) fn learning_tokens(event: &LearningEvent) -> Vec<&LearningToken> {
+    event
+        .token_path
+        .iter()
+        .filter(|token| {
+            !token.code.is_empty()
+                && token.code.len() <= 256
+                && !token.text.is_empty()
+                && token.text.chars().count() <= 256
+        })
+        .take(32)
+        .collect()
 }
 
 pub(super) fn authoritative_reading(tokens: &[&LearningToken]) -> Vec<String> {

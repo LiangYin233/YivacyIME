@@ -251,10 +251,7 @@ impl Session {
         let mut selected_text = self.selected_text.clone();
         let mut selected_code = self.selected_code.clone();
         let mut selection_history = self.selection_history.clone();
-        let mut learning_selection_signals: Vec<_> = selection_history
-            .iter()
-            .map(|selection| selection.selection_signal)
-            .collect();
+        let mut learning_selection_signals = Vec::new();
         let mut next_candidate_id = self.next_candidate_id;
         let mut committed = None;
         let mut committed_is_correction = false;
@@ -298,6 +295,11 @@ impl Session {
                 if draft_input.is_empty() && selected_text.is_empty() {
                     return Err(YivacyError::new(ErrorCode::NoComposition));
                 }
+                learning_selection_signals.extend(
+                    selection_history
+                        .iter()
+                        .map(|selection| selection.selection_signal),
+                );
                 permanent_learning = !selection_history.is_empty();
                 let input_code = draft_input.as_string();
                 // Enter picks the first non-correction candidate that consumes

@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 yivacy-host.workspace = true
 serde_json.workspace = true
-serde.workspace = true
 sha2.workspace = true
 yivacy-dict.workspace = true
 yivacy-engine.workspace = true
@@ -23,7 +22,6 @@ yivacy-types.workspace = true
 yivacy-user.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows.workspace = true
 yivacy-tsf.workspace = true
 
 [lints]

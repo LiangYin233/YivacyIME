@@ -4,7 +4,7 @@ use super::analysis::{edge_order, is_cancelled, SegmentEdge};
 use super::beam_scoring::PreparedEntryMetadata;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use yivacy_dict::{new_entry_owner_id, DictionaryEntryView, EntryIdentity, MemoryDictionary};
 use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::decoder::{MAX_LEARNED_WORDS_PER_SEARCH, MAX_PINYIN_GRAPH_STATES_PER_START};
@@ -51,6 +51,12 @@ impl LearnedBucket {
             owner_id: new_entry_owner_id(),
             entries: entries.into_boxed_slice(),
         })
+    }
+
+    /// Shares one allocation across edges that have no learned rows.
+    pub(super) fn empty() -> Arc<Self> {
+        static EMPTY: OnceLock<Arc<LearnedBucket>> = OnceLock::new();
+        EMPTY.get_or_init(|| Self::new(Vec::new())).clone()
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = DictionaryEntryView<'_>> {
@@ -245,7 +251,7 @@ pub(super) fn add_learned_edges(
                 edges.push(BeamEdge {
                     edge,
                     learned_entries: vec![learned_entry],
-                    learned_bucket: LearnedBucket::new(Vec::new()),
+                    learned_bucket: LearnedBucket::empty(),
                     learned_metadata: Vec::new(),
                     dictionary_entries: Arc::from([]),
                     shared_code,
@@ -263,7 +269,7 @@ pub(super) fn share_learned_buckets(edges_by_start: &mut [Vec<BeamEdge<'_>>]) {
     let mut buckets = HashMap::<(String, Option<Vec<String>>), Arc<LearnedBucket>>::new();
     for edge in edges_by_start.iter_mut().flat_map(|edges| edges.iter_mut()) {
         if edge.learned_entries.is_empty() {
-            edge.learned_bucket = LearnedBucket::new(Vec::new());
+            edge.learned_bucket = LearnedBucket::empty();
             continue;
         }
         let key = (edge.edge.code.clone(), edge.edge.reading.clone());

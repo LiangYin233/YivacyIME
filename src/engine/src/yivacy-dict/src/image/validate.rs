@@ -14,13 +14,11 @@ impl ImageLayout {
         self.expect_shape(section::SPELLING_NODES, self.spelling_node_count, NODE_SIZE)?;
         self.expect_shape(section::SPELLING_LOGICAL_IDS, self.spelling_node_count, 3)?;
         let sections = &self.sections;
-        if sections[section::KEY_SYLLABLE_IDS].length % 2 != 0
-            || sections[section::KEY_SYLLABLE_IDS].count * 2
-                != sections[section::KEY_SYLLABLE_IDS].length
+        if sections[section::KEY_SYLLABLE_IDS].count * 2
+            != sections[section::KEY_SYLLABLE_IDS].length
             || sections[section::SYLLABLE_POOL].count != sections[section::SYLLABLE_POOL].length
             || sections[section::CODE_POOL].count != sections[section::CODE_POOL].length
             || sections[section::TEXT_POOL].count != sections[section::TEXT_POOL].length
-            || sections[section::SPELLING_LABELS].length % 2 != 0
             || sections[section::SPELLING_LABELS].count * 2
                 != sections[section::SPELLING_LABELS].length
         {
@@ -64,14 +62,24 @@ impl ImageLayout {
 
         let text_pool = self.section_bytes(bytes, section::TEXT_POOL);
         let syllable_pool = self.section_bytes(bytes, section::SYLLABLE_POOL);
+        let mut calculated_total = 0u64;
+        let mut calculated_zero = 0usize;
+        let mut calculated_minimum = i32::MAX;
         for row in 0..self.candidate_count {
             let start = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row) as usize;
             let end = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row + 1) as usize;
             if start == end || std::str::from_utf8(&text_pool[start..end]).is_err() {
                 return Err(corrupt());
             }
-            if self.i32_at(bytes, section::ROW_WEIGHTS, row) < 0 {
+            let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
+            if weight < 0 {
                 return Err(corrupt());
+            }
+            if weight > 0 {
+                calculated_total = calculated_total.saturating_add(weight as u64);
+                calculated_minimum = calculated_minimum.min(weight);
+            } else {
+                calculated_zero += 1;
             }
         }
         for syllable in 0..self.syllable_count {
@@ -90,18 +98,6 @@ impl ImageLayout {
             }
         }
 
-        let mut calculated_total = 0u64;
-        let mut calculated_zero = 0usize;
-        let mut calculated_minimum = i32::MAX;
-        for row in 0..self.candidate_count {
-            let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
-            if weight > 0 {
-                calculated_total = calculated_total.saturating_add(weight as u64);
-                calculated_minimum = calculated_minimum.min(weight);
-            } else {
-                calculated_zero += 1;
-            }
-        }
         if calculated_total != self.total_weight
             || calculated_zero != self.zero_weight_count
             || (calculated_total > 0 && calculated_minimum != self.minimum_positive_weight)

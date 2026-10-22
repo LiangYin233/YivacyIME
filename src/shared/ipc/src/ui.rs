@@ -15,10 +15,7 @@ impl UiMessage {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
             Self::Hello { client_id } => {
-                if client_id.is_empty()
-                    || client_id.len() > crate::MAX_REQUEST_ID_BYTES
-                    || !crate::validate_identifier(client_id)
-                {
+                if !crate::validate_identifier(client_id) {
                     return Err(ProtocolErrorCode::InvalidRequest);
                 }
                 Ok(())

@@ -370,7 +370,6 @@ pub(super) struct BucketRankStatus {
     #[cfg(test)]
     pub(super) cache_eligible: bool,
     pub(super) cache_hit: bool,
-    cache_capacity_miss: bool,
     pub(super) saturation_fallback: bool,
     pub(super) scanned_rows: usize,
 }
@@ -517,8 +516,6 @@ where
                         maximum_relative_total,
                     },
                 );
-            } else {
-                status.cache_capacity_miss = true;
             }
         }
         ranked_entries.extend(relative_entries.iter().map(|entry| ScoredBeamEntry {

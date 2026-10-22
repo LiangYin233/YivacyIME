@@ -29,10 +29,6 @@ use super::view;
 /// connection for the lifetime of the process.
 pub type ConnectionId = u64;
 
-struct ClientRecord {
-    client_id: String,
-}
-
 struct ActiveSession {
     owner: ConnectionId,
     session: EngineSession,
@@ -45,7 +41,7 @@ pub struct EngineHost {
     engine_commit: String,
     started_ms: u64,
     session: Option<ActiveSession>,
-    clients: HashMap<ConnectionId, ClientRecord>,
+    clients: HashMap<ConnectionId, String>,
     key_mappings: Vec<ConfigKeyMapping>,
 }
 
@@ -101,14 +97,14 @@ impl EngineHost {
             EngineRequest::RefreshCandidates { .. } => {
                 self.refresh_candidates(connection, cancellation.as_deref())
             }
-            EngineRequest::InputInterrupt(_) => error(error_code::INVALID_INPUT),
             EngineRequest::Status => EngineResponse::Status(StatusResponse {
                 status: self.status(),
             }),
             EngineRequest::Shutdown => EngineResponse::Shutdown,
             // Configuration assembly is owned by Backend.
             EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
-            EngineRequest::UserDictionaryPage(_)
+            EngineRequest::InputInterrupt(_)
+            | EngineRequest::UserDictionaryPage(_)
             | EngineRequest::UserDictionaryDelete(_)
             | EngineRequest::UserDictionaryClear(_)
             | EngineRequest::UserDataExport(_) => error(error_code::INVALID_INPUT),
@@ -143,8 +139,8 @@ impl EngineHost {
             clients: self
                 .clients
                 .values()
-                .map(|record| ClientStatus {
-                    client_id: record.client_id.clone(),
+                .map(|client_id| ClientStatus {
+                    client_id: client_id.clone(),
                 })
                 .collect(),
         }
@@ -154,12 +150,7 @@ impl EngineHost {
         // A repeated hello means the connection is reusing its identity after
         // a restart. A session never survives re-registration by its owner.
         self.disconnect(connection);
-        self.clients.insert(
-            connection,
-            ClientRecord {
-                client_id: hello.client_id,
-            },
-        );
+        self.clients.insert(connection, hello.client_id);
         EngineResponse::Hello(HelloResponse {
             started_ms: self.started_ms,
         })

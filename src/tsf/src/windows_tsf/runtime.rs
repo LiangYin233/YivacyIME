@@ -95,8 +95,28 @@ fn engine_pipe_ready() -> bool {
     matches!(decode_engine_response(&frame), Ok(EngineResponse::Hello(_)))
 }
 
-fn runtime_pipe_ready(name: &str) -> bool {
-    PipeStream::connect(name, Duration::from_millis(50)).is_ok()
+fn spawn_logged(
+    executable: &std::path::Path,
+    directory: &std::path::Path,
+    log_path: &std::path::Path,
+    args: &[&std::ffi::OsStr],
+) -> std::io::Result<std::process::Child> {
+    let stdout = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    let stderr = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    Command::new(executable)
+        .args(args)
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .creation_flags(0x0800_0000)
+        .spawn()
 }
 
 /// Writes startup diagnostics even when opt-in TSF tracing is disabled.
@@ -183,32 +203,13 @@ pub(super) fn ensure_runtime_processes() {
     ));
     if !engine_ready && server_path.is_file() {
         let log_path = crate::data::logs_dir(&logs_dir).join("server.log");
-        let stdout = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path);
-        let stderr = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path);
-        let result = match (stdout, stderr) {
-            (Ok(stdout), Ok(stderr)) => {
-                let mut command = Command::new(&server_path);
-                command
-                    .arg("--log")
-                    .arg(&log_path)
-                    .arg("--data-dir")
-                    .arg(logs_dir.as_path());
-                command
-                    .current_dir(directory)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(stdout))
-                    .stderr(Stdio::from(stderr))
-                    .creation_flags(0x0800_0000)
-                    .spawn()
-            }
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        };
+        let args = [
+            std::ffi::OsStr::new("--log"),
+            log_path.as_os_str(),
+            std::ffi::OsStr::new("--data-dir"),
+            logs_dir.as_os_str(),
+        ];
+        let result = spawn_logged(&server_path, directory, &log_path, &args);
         match result {
             Ok(child) => {
                 runtime_log(&format!(
@@ -227,7 +228,7 @@ pub(super) fn ensure_runtime_processes() {
         runtime_log("engine start skipped: executable missing");
     }
 
-    let candidate_ready = runtime_pipe_ready(UI_PIPE_NAME);
+    let candidate_ready = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(50)).is_ok();
     let window_path = directory.join("yivacy-ui.exe");
     runtime_log(&format!(
         "ui path={} exists={} endpoint_ready={}",
@@ -241,24 +242,7 @@ pub(super) fn ensure_runtime_processes() {
             tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
         } else if window_path.is_file() {
             let log_path = crate::data::logs_dir(&logs_dir).join("ui.log");
-            let stdout = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path);
-            let stderr = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path);
-            let result = match (stdout, stderr) {
-                (Ok(stdout), Ok(stderr)) => Command::new(&window_path)
-                    .current_dir(directory)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::from(stdout))
-                    .stderr(Stdio::from(stderr))
-                    .creation_flags(0x0800_0000)
-                    .spawn(),
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            };
+            let result = spawn_logged(&window_path, directory, &log_path, &[]);
             match result {
                 Ok(child) => {
                     runtime_log(&format!(

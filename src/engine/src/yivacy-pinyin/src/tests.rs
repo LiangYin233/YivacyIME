@@ -1,7 +1,6 @@
 use super::{
-    abbreviation_forms, canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path,
-    is_pinyin_syllable, is_single_vowel_syllable, legacy_alias_code, split_pinyin,
-    split_pinyin_paths, PinyinGraph,
+    canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path, is_pinyin_syllable,
+    is_single_vowel_syllable, legacy_alias_code, split_pinyin, split_pinyin_paths, PinyinGraph,
 };
 
 fn legacy_matches_reading(
@@ -218,21 +217,6 @@ fn matches_reading_reuses_start_state_without_changing_legacy_results() {
             }
         }
     }
-}
-
-#[test]
-fn pinyin_abbreviation_forms_cover_initial_and_hybrid_queries() {
-    assert_eq!(
-        split_pinyin("nihao"),
-        Some(vec!["ni".to_owned(), "hao".to_owned()])
-    );
-    let forms = abbreviation_forms("nihao");
-    assert!(forms.contains(&"nh".to_owned()));
-    assert!(forms.contains(&"nhao".to_owned()));
-    assert_eq!(abbreviation_forms("woa"), vec!["wa".to_owned()]);
-    assert!(abbreviation_forms("zhihui").contains(&"zhh".to_owned()));
-    assert!(abbreviation_forms("chengshi").contains(&"chsh".to_owned()));
-    assert!(abbreviation_forms("xian").contains(&"xa".to_owned()));
 }
 
 #[test]
@@ -598,8 +582,8 @@ fn covering_start_matches_keep_every_repeated_reading_position() {
     let expected: std::collections::BTreeSet<usize> = [0, 5, 10, 15, 20].into_iter().collect();
 
     let four = "nihao".repeat(4);
-    let four_matches = PinyinGraph::new(&four, 0)
-        .matches_reading_covering_starts(&reading, 0, 128, 1);
+    let four_matches =
+        PinyinGraph::new(&four, 0).matches_reading_covering_starts(&reading, 0, 128, 1);
     assert_eq!(
         four_matches
             .iter()
@@ -609,8 +593,8 @@ fn covering_start_matches_keep_every_repeated_reading_position() {
     );
 
     let five = "nihao".repeat(5);
-    let five_matches = PinyinGraph::new(&five, 0)
-        .matches_reading_covering_starts(&reading, 0, 128, 1);
+    let five_matches =
+        PinyinGraph::new(&five, 0).matches_reading_covering_starts(&reading, 0, 128, 1);
     assert_eq!(
         five_matches
             .iter()

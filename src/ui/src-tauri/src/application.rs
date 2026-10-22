@@ -90,8 +90,3 @@ pub(crate) fn show_settings_window(app: &AppHandle) -> Result<(), UiError> {
         .set_focus()
         .map_err(|_| UiError::new("settings_focus_failed"))
 }
-
-#[tauri::command]
-pub(crate) fn open_settings(app: AppHandle) -> Result<(), UiError> {
-    show_settings_window(&app)
-}

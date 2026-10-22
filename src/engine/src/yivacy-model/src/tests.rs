@@ -595,10 +595,11 @@ macro_rules! yivacy_tests {
             )
             .is_none());
 
-            assert!(crate::SegmentationAnalysis::new_cancellable(
+            assert!(crate::SegmentationAnalysis::new_incremental_cancellable(
                 &dictionary,
                 "zhongguo",
                 0,
+                None,
                 &cancellation
             )
             .map(|analysis| analysis.edges)

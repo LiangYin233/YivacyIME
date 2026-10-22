@@ -49,7 +49,6 @@ export function OverviewPage() {
                     aria-valuetext={settings.max_correction_edits === 0 ? "关闭" : `最多替换 ${settings.max_correction_edits} 处`}
                     onChange={(event) => {
                       const maxCorrectionEdits = event.currentTarget.valueAsNumber;
-                      if (!Number.isInteger(maxCorrectionEdits) || maxCorrectionEdits < 0 || maxCorrectionEdits > 2) return;
                       void update("settings_set_max_correction_edits", { maxCorrectionEdits }, (draft) => {
                         draft.max_correction_edits = maxCorrectionEdits;
                       }, "拼音错拼纠正设置已保存，重启引擎后生效");

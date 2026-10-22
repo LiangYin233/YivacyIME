@@ -281,14 +281,19 @@ impl Backend {
             return failure(error_code::RESOURCE_LIMIT);
         };
         let options = BackendOptions {
-            dictionary_ids: config.dictionary_ids.clone(),
-            default_dictionary_enabled: config.default_dictionary_enabled,
             pack: None,
+            default_pack: self.options.default_pack.clone(),
+            default_dictionary_enabled: config.default_dictionary_enabled,
+            data_dir: self.options.data_dir.clone(),
+            dictionary_ids: config.dictionary_ids.clone(),
+            octagram_model_id: self.options.octagram_model_id.clone(),
             config_generation: generation,
             learning_enabled: config.learning_enabled,
+            user_context_weight_percent: self.options.user_context_weight_percent,
+            boundary_penalty_units: self.options.boundary_penalty_units,
             max_correction_edits: config.max_correction_edits,
             key_mappings: config.key_mappings.iter().map(wire_key_mapping).collect(),
-            ..self.options.clone()
+            engine_commit: self.options.engine_commit.clone(),
         };
         // Build and validate before touching either live sessions or persisted settings.
         let dictionary = match load_dictionary(&options, &self.root) {
@@ -329,9 +334,13 @@ impl Backend {
         if self.learning.is_none() && options.learning_enabled {
             self.learning = learning;
         }
-        self.host = EngineHost::new(engine, loaded_pack_id(&options), &options.engine_commit)
-            .with_key_mappings(options.key_mappings.clone());
         self.options = options;
+        self.host = EngineHost::new(
+            engine,
+            loaded_pack_id(&self.options),
+            &self.options.engine_commit,
+        )
+        .with_key_mappings(self.options.key_mappings.clone());
         self.config_generation = generation;
         // Old connections must greet again. This uses the same reconnection path
         // as a process restart, including ending pending TSF compositions.

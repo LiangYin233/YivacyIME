@@ -63,9 +63,6 @@ impl LanguageBarState {
             InputMode::Chinese => InputMode::English,
             InputMode::English => InputMode::Chinese,
         };
-        if next == self.mode() {
-            return Ok(());
-        }
         let conversion = match next {
             InputMode::Chinese => TF_CONVERSIONMODE_NATIVE,
             InputMode::English => TF_CONVERSIONMODE_ALPHANUMERIC,

@@ -350,7 +350,8 @@ impl PinyinGraph {
         if per_start == 0 {
             return Vec::new();
         }
-        let mut matches = self.matches_reading(reading, max_edits, max_states_per_start, usize::MAX);
+        let mut matches =
+            self.matches_reading(reading, max_edits, max_states_per_start, usize::MAX);
         let mut counts = HashMap::<usize, usize>::new();
         matches.retain(|matched| {
             let count = counts.entry(matched.start).or_insert(0);
@@ -798,67 +799,6 @@ pub fn has_multi_syllable_path(code: &str) -> bool {
         }
     }
     reachable[graph.input_len()][2]
-}
-
-/// Returns bounded abbreviation forms: initials and initial-plus-tail hybrids.
-pub fn abbreviation_forms(code: &str) -> Vec<String> {
-    let mut forms = Vec::new();
-    for syllables in split_pinyin_paths(code) {
-        if syllables.len() < ENGINE_RULES.pinyin.min_abbreviation_syllables
-            || syllables.len() > ENGINE_RULES.pinyin.max_abbreviation_syllables
-        {
-            continue;
-        }
-        for split in 1..=syllables.len() {
-            let mut prefixes = vec![String::new()];
-            for syllable in syllables.iter().take(split) {
-                let initials = abbreviation_initials(syllable);
-                let initials = if initials.is_empty() {
-                    vec![syllable.as_str()]
-                } else {
-                    initials
-                };
-                let mut next_prefixes = Vec::with_capacity(prefixes.len() * initials.len());
-                for prefix in &prefixes {
-                    for initial in &initials {
-                        let mut next = prefix.clone();
-                        next.push_str(initial);
-                        next_prefixes.push(next);
-                    }
-                }
-                prefixes = next_prefixes;
-            }
-            let suffix = syllables[split..].concat();
-            for mut form in prefixes {
-                form.push_str(&suffix);
-                if !forms.contains(&form) {
-                    forms.push(form);
-                }
-            }
-        }
-    }
-    forms
-}
-
-fn abbreviation_initials(syllable: &str) -> Vec<&str> {
-    if !syllable.is_ascii() {
-        return Vec::new();
-    }
-    let mut initials = Vec::new();
-    for rule in ENGINE_RULES.pinyin.abbreviations {
-        match rule {
-            AbbreviationRule::FirstLetter if syllable.len() > 1 => {
-                initials.push(&syllable[..1]);
-            }
-            AbbreviationRule::InitialPrefixes(prefixes) => {
-                initials.extend(prefixes.iter().copied().filter(|prefix| {
-                    syllable.len() > prefix.len() && syllable.starts_with(prefix)
-                }));
-            }
-            _ => {}
-        }
-    }
-    initials
 }
 
 /// Visits input-prefix lengths accepted by the built-in abbreviation rules for one syllable.

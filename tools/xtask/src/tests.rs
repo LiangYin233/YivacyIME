@@ -244,7 +244,7 @@ fn the_server_manifest_links_only_the_engine_ipc_and_host_facades() {
     super::check_manifest_dependencies(&manifest, super::SERVER_ALLOWED, "the engine server")
         .expect("the server links the engine, IPC, and host facades only");
     assert!(
-        root.join("src/server/src/main.rs").is_file(),
+        root.join("packages/server/src/main.rs").is_file(),
         "the server keeps its binary entry point"
     );
 }

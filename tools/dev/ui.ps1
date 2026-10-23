@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Stages and optionally rebuilds only the Yivacy candidate window (src\ui\,
+    Stages and optionally rebuilds only the Yivacy candidate window (packages\ui\,
     Tauri/WebView2) as artifacts\yivacy-ui.exe.
 
 .DESCRIPTION
@@ -8,7 +8,7 @@
     Pass -Build after changing the frontend or Rust code; without it, the script
     stages the existing build. The script never touches ctfmon or the server.
 
-    With -Build, it builds the Vite page into src\ui\dist, then enables Tauri
+    With -Build, it builds the Vite page into packages\ui\dist, then enables Tauri
     custom-protocol so the staged executable loads that page without a dev server.
     `cargo xtask package` stages the production release window the same way.
 
@@ -28,7 +28,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$uiRoot = Join-Path $root "src\ui"
+$uiRoot = Join-Path $root "packages\ui"
 $artifacts = Join-Path $root "artifacts"
 $exe = Join-Path $artifacts "yivacy-ui.exe"
 

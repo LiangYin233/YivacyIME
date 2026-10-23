@@ -1,9 +1,9 @@
 # 通用忽略规则。各部件自己的产物由所在目录的 .gitignore 负责：
-#   src/ui/.gitignore        前端依赖与打包产物
+#   packages/ui/.gitignore        前端依赖与打包产物
 #   artifacts/.gitignore     打包交付物
 #   build/.gitignore         本机临时目录（pack、日志、验收报告）
 
-# Rust workspace 目标目录：src/engine 与 src/tsf 的产物都落在这里
+# Rust workspace 目标目录：packages/engine 与 packages/tsf 的产物都落在这里
 /target/
 
 # 本机运行产物

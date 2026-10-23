@@ -4,7 +4,7 @@
  * settings swatches and the real candidate window read the same variables.
  *
  * A palette is added in three places: this list, that stylesheet, and
- * `CANDIDATE_THEME_IDS` in `src/ui/src-tauri/src/ui_preferences.rs`, which
+ * `CANDIDATE_THEME_IDS` in `packages/ui/src-tauri/src/ui_preferences.rs`, which
  * validates the id when it is saved. Light palettes come first so the grid
  * keeps 青绿 in the first slot and groups the dark schemes together.
  */

@@ -18,7 +18,7 @@
 
 候选结果按传输页发送，每页最多 64 条，单帧上限仍为 65,536 字节。词句候选总计最多 32 项，匹配单字额外保留；传输页大小与候选预算、显示页大小分别独立。超过一页时，server 先连续发送 `candidate-page` 示例所示的 `candidate_page` 响应，最后发送带剩余候选及会话状态的 Update 或 KeyDecision。TSF 在同一次请求的连接锁和超时预算内读取整组帧，按顺序合并后应用视图；其他请求不会插入页序列。断线或终止响应错误会丢弃未完成结果。
 
-`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down 和 key-up（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKeyEvent；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。`src/engine` 中的 `EngineSession` 根据阶段和映射决定消费或交还宿主、提交视图、模式切换或候选导航；server 只适配 IPC 请求与响应。key-up 可执行 key-down 时匹配的 Tap 映射，其 KeyDecision 可携带提交或预编辑视图；普通抬键沿用按下时的消费结果。候选排序仍由 RefreshCandidates 更新。
+`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down 和 key-up（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKeyEvent；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。`packages/engine` 中的 `EngineSession` 根据阶段和映射决定消费或交还宿主、提交视图、模式切换或候选导航；server 只适配 IPC 请求与响应。key-up 可执行 key-down 时匹配的 Tap 映射，其 KeyDecision 可携带提交或预编辑视图；普通抬键沿用按下时的消费结果。候选排序仍由 RefreshCandidates 更新。
 
 Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 
@@ -32,7 +32,7 @@ Apply 的 generation 由 server 分配；成功后现有连接需要重新 Hello
 
 TSF 在四个按键回调和候选唤醒入口检查 context 的 `GUID_COMPARTMENT_KEYBOARD_DISABLED` 和 `GUID_COMPARTMENT_EMPTYCONTEXT`。任一非零时放行原按键、取消旧组合、隐藏候选并释放本地会话及待处理动作；迟到刷新不能恢复已取消的视图。缺失或未设置的 compartment 不禁用普通编辑器，空焦点沿用原有焦点离开处理。
 
-RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode 和修饰键。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`src/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队安全的文本按键阶段。组字时，Commit/SelectCandidate 的 Down 映射在待确认期间由引擎消费且不执行；这些映射以 Tap 触发时，按下同样先消费 key-down 但保留配对，key-up 按届时的导航状态处理：仍待确认则不执行，已确认则按最新 viewport 执行。无组合时这些映射仍透传。
+RouteKeyEvent 的 stroke 保留虚拟键、扫描码、扩展键、重复状态、CapsLock、Unicode 和修饰键。`KeyDecision` 的 `consume` 会由 TSF 吃掉当前按键；`pass_through` 会把原按键交给宿主。若宿主需要接收文本键，而 session 正在组字，`packages/engine` 先在结果中附带提交原始预编辑的 view；快捷键和 F1 等非文本键不会因此提交预编辑。候选导航通过 KeyEffect 交给现有候选 UI；TSF 只把 UI 已确认 navigation_id 的 viewport 发回引擎，用可见候选 ID 解析数字选词。候选窗口确认导航期间，TSF 按原顺序排队安全的文本按键阶段。组字时，Commit/SelectCandidate 的 Down 映射在待确认期间由引擎消费且不执行；这些映射以 Tap 触发时，按下同样先消费 key-down 但保留配对，key-up 按届时的导航状态处理：仍待确认则不执行，已确认则按最新 viewport 执行。无组合时这些映射仍透传。
 
 候选窗口每页最多显示 7 项，仍按可用宽度提前分页。中文组字期间，不带修饰键的 1–7 按当前页编号选词，8、9、0（含数字小键盘）被消费并忽略；候选刷新或导航等待期间同样忽略，按键抬起沿用按下时的消费结果。组合外的数字、Shift 符号和宿主快捷键沿用正常路由；用户自定义映射仍优先匹配。
 
@@ -129,11 +129,11 @@ TSF 用当前预编辑光标范围提供锚点，并在活动 context 的布局�
 
 ## 契约与处理入口
 
-- [引擎消息](../../../../src/shared/ipc/src/engine.rs)与 [engine host](../../../../src/server/src/engine_host/backend.rs)。
+- [引擎消息](../../../../packages/shared/ipc/src/engine.rs)与 [engine host](../../../../packages/server/src/engine_host/backend.rs)。
 
-- [UI 包装](../../../../src/shared/ipc/src/ui.rs)、[候选消息](../../../../src/shared/ipc/src/candidate.rs)与 [UI 路由](../../../../src/ui/src-tauri/src/candidate_pipe.rs)。
+- [UI 包装](../../../../packages/shared/ipc/src/ui.rs)、[候选消息](../../../../packages/shared/ipc/src/candidate.rs)与 [UI 路由](../../../../packages/ui/src-tauri/src/candidate_pipe.rs)。
 
-- [公共帧收发](../../../../src/shared/winpipe/src/lib.rs)、[候选窗口命令](../../../../src/ui/src-tauri/src/candidate_window.rs)、[设置命令](../../../../src/ui/src-tauri/src/settings/commands.rs)与 [Tauri 命令注册](../../../../src/ui/src-tauri/src/main.rs)。
+- [公共帧收发](../../../../packages/shared/winpipe/src/lib.rs)、[候选窗口命令](../../../../packages/ui/src-tauri/src/candidate_window.rs)、[设置命令](../../../../packages/ui/src-tauri/src/settings/commands.rs)与 [Tauri 命令注册](../../../../packages/ui/src-tauri/src/main.rs)。
 
 ### 候选框外观配置
 

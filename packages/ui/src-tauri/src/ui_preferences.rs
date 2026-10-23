@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use yivacy_host::{atomic_write_json, DataError, DataRoot};
 
 /// Palettes the settings page can offer. Keep in sync with
-/// `src/ui/src/themes.ts` and `src/ui/src/styles/_candidate.scss`.
+/// `packages/ui/src/themes.ts` and `packages/ui/src/styles/_candidate.scss`.
 pub const CANDIDATE_THEME_IDS: &[&str] = &[
     "green", "blue", "sage", "indigo", "autumn", "lilac", "apricot", "glacier", "coral", "dark",
     "ocean", "plum",

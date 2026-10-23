@@ -1,22 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
-    "src/shared/ipc",
-    "src/shared/host",
-    "src/shared/winpipe",
-    "src/engine/src/yivacy-types",
-    "src/engine/src/yivacy-rules",
-    "src/engine/src/yivacy-user",
-    "src/engine/src/yivacy-pinyin",
-    "src/engine/src/yivacy-input",
-    "src/engine/src/yivacy-dict",
-    "src/engine/src/yivacy-model",
-    "src/engine/src/yivacy-pack",
-    "src/engine/src/yivacy-runtime",
-    "src/engine/src/yivacy-ffi",
-    "src/engine",
-    "src/server",
-    "src/tsf",
+    "packages/shared/ipc",
+    "packages/shared/host",
+    "packages/shared/winpipe",
+    "packages/engine/src/yivacy-types",
+    "packages/engine/src/yivacy-rules",
+    "packages/engine/src/yivacy-user",
+    "packages/engine/src/yivacy-pinyin",
+    "packages/engine/src/yivacy-input",
+    "packages/engine/src/yivacy-dict",
+    "packages/engine/src/yivacy-model",
+    "packages/engine/src/yivacy-pack",
+    "packages/engine/src/yivacy-runtime",
+    "packages/engine/src/yivacy-ffi",
+    "packages/engine",
+    "packages/server",
+    "packages/tsf",
     "tools/yivacy-harness",
     "tools/yivacy-harness-cli",
     "tools/yivacy-rime-import",
@@ -31,22 +31,22 @@ rust-version = "1.82"
 license = "MIT"
 
 [workspace.dependencies]
-yivacy-host = { path = "src/shared/host", version = "0.1.0" }
-yivacy-types = { path = "src/engine/src/yivacy-types", version = "0.1.0" }
-yivacy-rules = { path = "src/engine/src/yivacy-rules", version = "0.1.0" }
-yivacy-pinyin = { path = "src/engine/src/yivacy-pinyin", version = "0.1.0" }
-yivacy-input = { path = "src/engine/src/yivacy-input", version = "0.1.0" }
-yivacy-dict = { path = "src/engine/src/yivacy-dict", version = "0.1.0" }
-yivacy-model = { path = "src/engine/src/yivacy-model", version = "0.1.0" }
-yivacy-pack = { path = "src/engine/src/yivacy-pack", version = "0.1.0" }
-yivacy-runtime = { path = "src/engine/src/yivacy-runtime", version = "0.1.0" }
-yivacy-user = { path = "src/engine/src/yivacy-user", version = "0.1.0" }
-yivacy-ffi = { path = "src/engine/src/yivacy-ffi", version = "0.1.0" }
-yivacy-engine = { path = "src/engine", version = "0.1.0" }
-yivacy-server = { path = "src/server", version = "0.1.0" }
-yivacy-tsf = { path = "src/tsf", version = "0.1.0" }
-yivacy-ipc = { path = "src/shared/ipc", version = "0.1.0" }
-yivacy-winpipe = { path = "src/shared/winpipe", version = "0.1.0" }
+yivacy-host = { path = "packages/shared/host", version = "0.1.0" }
+yivacy-types = { path = "packages/engine/src/yivacy-types", version = "0.1.0" }
+yivacy-rules = { path = "packages/engine/src/yivacy-rules", version = "0.1.0" }
+yivacy-pinyin = { path = "packages/engine/src/yivacy-pinyin", version = "0.1.0" }
+yivacy-input = { path = "packages/engine/src/yivacy-input", version = "0.1.0" }
+yivacy-dict = { path = "packages/engine/src/yivacy-dict", version = "0.1.0" }
+yivacy-model = { path = "packages/engine/src/yivacy-model", version = "0.1.0" }
+yivacy-pack = { path = "packages/engine/src/yivacy-pack", version = "0.1.0" }
+yivacy-runtime = { path = "packages/engine/src/yivacy-runtime", version = "0.1.0" }
+yivacy-user = { path = "packages/engine/src/yivacy-user", version = "0.1.0" }
+yivacy-ffi = { path = "packages/engine/src/yivacy-ffi", version = "0.1.0" }
+yivacy-engine = { path = "packages/engine", version = "0.1.0" }
+yivacy-server = { path = "packages/server", version = "0.1.0" }
+yivacy-tsf = { path = "packages/tsf", version = "0.1.0" }
+yivacy-ipc = { path = "packages/shared/ipc", version = "0.1.0" }
+yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.1.0" }
 yivacy-harness = { path = "tools/yivacy-harness", version = "0.1.0" }
 yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.1.0" }
 serde = { version = "=1.0.228", features = ["derive"] }

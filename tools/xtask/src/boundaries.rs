@@ -3,18 +3,18 @@ use std::path::Path;
 use std::process::Command;
 
 /// Windows engine server manifest: engine, IPC, shared host services, and JSON.
-const SERVER_MANIFEST: &str = "src/server/Cargo.toml";
+const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
 /// Engine facade manifest: portable runtime and host-facing components.
-const CORE_MANIFEST: &str = "src/engine/Cargo.toml";
-const HOST_MANIFEST: &str = "src/shared/host/Cargo.toml";
+const CORE_MANIFEST: &str = "packages/engine/Cargo.toml";
+const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
 const HOST_ALLOWED: &[&str] = &["serde", "serde_json", "yivacy-ipc", "windows"];
 
 /// Host component source roots whose modules stay inside their owning crates.
 const HOST_COMPONENTS: &[&str] = &[
-    "src/server",
-    "src/tsf",
-    "src/ui/src-tauri",
-    "src/shared/host",
+    "packages/server",
+    "packages/tsf",
+    "packages/ui/src-tauri",
+    "packages/shared/host",
     "tools/yivacy-cli",
     "tools/yivacy-harness",
 ];
@@ -202,7 +202,7 @@ fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
 }
 
 fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
-    let engine_root = root.join("src/engine");
+    let engine_root = root.join("packages/engine");
     let mut pending = vec![engine_root.clone()];
     while let Some(directory) = pending.pop() {
         let entries = std::fs::read_dir(&directory)

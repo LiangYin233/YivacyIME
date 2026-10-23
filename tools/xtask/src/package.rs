@@ -7,7 +7,7 @@ use std::process::Command;
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
 /// Frontend root (Tauri project plus Vite sources).
-const FRONTEND_DIR: &str = "src/ui";
+const FRONTEND_DIR: &str = "packages/ui";
 /// Register/install/run script copied into the packaged folder.
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 /// Name the install script gets inside the packaged folder.
@@ -64,7 +64,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
         return Ok(code);
     }
 
-    // The window embeds `src/ui/dist`, so the page bundle has to exist first.
+    // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
     // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
     let code = run_in(&frontend, "npm.cmd", &["run", "build"]).map_err(|error| {
         format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")

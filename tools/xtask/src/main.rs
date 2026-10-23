@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 /// Frontend manifest checked by the dependency boundary guard.
-const FRONTEND_MANIFEST: &str = "src/ui/src-tauri/Cargo.toml";
+const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {

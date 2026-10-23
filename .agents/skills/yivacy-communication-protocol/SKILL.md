@@ -12,15 +12,15 @@ Use this skill for work on messages exchanged by the engine server, TSF bridge, 
 
 ## Contract locations
 
-- Engine messages: `src/shared/ipc/src/engine.rs`
-- Candidate messages: `src/shared/ipc/src/candidate.rs`
-- UI/engine wrappers: `src/shared/ipc/src/ui.rs`
-- Framing and named-pipe transport: `src/shared/winpipe/src/lib.rs`
-- Engine session ownership and routing: `src/server/src/engine_host/`
-- Candidate routing: `src/ui/src-tauri/src/candidate_pipe.rs`
-- WebView candidate commands and events: `src/ui/src-tauri/src/candidate_window.rs`
-- WebView settings commands: `src/ui/src-tauri/src/settings/commands.rs`, `settings/dictionaries.rs`, and `settings/octagram.rs`
-- Tauri command registration: `src/ui/src-tauri/src/main.rs`
+- Engine messages: `packages/shared/ipc/src/engine.rs`
+- Candidate messages: `packages/shared/ipc/src/candidate.rs`
+- UI/engine wrappers: `packages/shared/ipc/src/ui.rs`
+- Framing and named-pipe transport: `packages/shared/winpipe/src/lib.rs`
+- Engine session ownership and routing: `packages/server/src/engine_host/`
+- Candidate routing: `packages/ui/src-tauri/src/candidate_pipe.rs`
+- WebView candidate commands and events: `packages/ui/src-tauri/src/candidate_window.rs`
+- WebView settings commands: `packages/ui/src-tauri/src/settings/commands.rs`, `settings/dictionaries.rs`, and `settings/octagram.rs`
+- Tauri command registration: `packages/ui/src-tauri/src/main.rs`
 
 ## Current protocol invariants
 

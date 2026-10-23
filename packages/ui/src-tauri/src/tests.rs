@@ -825,7 +825,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn every_declared_candidate_theme_id_is_accepted() {
             // Tripwire for the three lists that move together: this constant,
-            // `src/ui/src/themes.ts`, and `src/ui/src/styles/_candidate.scss`.
+            // `packages/ui/src/themes.ts`, and `packages/ui/src/styles/_candidate.scss`.
             assert_eq!(ui_preferences::CANDIDATE_THEME_IDS.len(), 12);
             let unique: std::collections::HashSet<&str> =
                 ui_preferences::CANDIDATE_THEME_IDS.iter().copied().collect();

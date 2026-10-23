@@ -10,7 +10,7 @@ Turning Rime YAML into a `.yvp` pack is easy to run and easy to misread. This sk
 ## Scope
 
 - Rime YAML is an import-time input. The runtime loads only the compiled pack.
-- The parser and the sidecar generator live in `tools/yivacy-rime-import`; `tools/dev/import-rime.ps1` is the entry point. Keep Rime YAML parsing out of `src/engine`.
+- The parser and the sidecar generator live in `tools/yivacy-rime-import`; `tools/dev/import-rime.ps1` is the entry point. Keep Rime YAML parsing out of `packages/engine`.
 - Use `build/` for local staging and generated packs. The importer accepts any caller-selected path and does not check that the path is ignored.
 - Do not commit third-party source checkouts or generated dictionary data. Importer code, tests, documentation, and tooling are fine to commit.
 

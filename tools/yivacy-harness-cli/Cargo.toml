@@ -15,3 +15,6 @@ benchmark-timings = ["yivacy-harness/benchmark-timings"]
 [dependencies]
 serde_json.workspace = true
 yivacy-harness.workspace = true
+
+[lints]
+workspace = true

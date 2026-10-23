@@ -7,7 +7,7 @@ use crate::settings::persistence::{default_data_root, default_settings};
 use crate::settings::{OctagramMetadata, OctagramModelItem, SettingsState, SettingsStateStore};
 use std::path::Path;
 use tauri::State;
-use yivacy_host::{files as host_file, DataRoot};
+use yivacy_host::{default_runtime_config, files as host_file, DataRoot};
 
 #[tauri::command]
 pub(crate) async fn settings_set_octagram_model_enabled(
@@ -104,9 +104,15 @@ pub(crate) fn import_octagram_model_from_path(
     let original_state = settings_state.get_or_insert_with(default_settings).clone();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("octagram_config_read_failed"))?;
+    let mut runtime_config = match root
+        .read_runtime_config()
+        .map_err(|_| UiError::new("octagram_config_read_failed"))?
+    {
+        Some(config) => config,
+        None => {
+            default_runtime_config().map_err(|_| UiError::new("octagram_config_read_failed"))?
+        }
+    };
 
     let mut serial = 1u64;
     let (id, target) = loop {

@@ -1,4 +1,4 @@
-name: Rust workspace
+name: Workspace checks
 
 on:
   push:
@@ -24,3 +24,31 @@ jobs:
         run: cargo xtask tsf-harness --script tests/fixtures/empty.json
       - name: Run basic JSON harness
         run: cargo xtask tsf-harness --script tests/fixtures/basic.json
+
+  ui:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: packages/ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Check frontend types
+        run: npm run typecheck
+      - name: Run frontend tests
+        run: npm test
+      - name: Build frontend
+        run: npm run build
+      - name: Check Tauri formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - name: Check Tauri targets
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets --features custom-protocol --locked
+      - name: Run Tauri tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --features custom-protocol --locked

@@ -300,6 +300,7 @@
         "kind": "status",
         "payload": {
           "status": {
+            "engine_version": "0.1.0",
             "engine_commit": "abcdef0",
             "started_ms": 1791799200000,
             "config_generation": 7,
@@ -1150,6 +1151,7 @@
         }
       },
       "result": {
+        "engine_version": "0.1.0",
         "engine_commit": "abcdef0",
         "started_ms": 1791799200000,
         "config_generation": 8,

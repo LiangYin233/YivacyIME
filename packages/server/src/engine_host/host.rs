@@ -126,6 +126,7 @@ impl EngineHost {
     /// Reports backend identity and health without exposing user text.
     pub fn status(&self) -> EngineStatus {
         EngineStatus {
+            engine_version: yivacy_engine::VERSION.to_owned(),
             engine_commit: self.engine_commit.clone(),
             started_ms: self.started_ms,
             config_generation: 0,

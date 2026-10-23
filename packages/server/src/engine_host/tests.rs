@@ -122,6 +122,7 @@ fn default_options_open_the_builtin_dictionary() {
 
     let status = backend.status();
     assert_eq!(status.pack_id, None);
+    assert_eq!(status.engine_version, yivacy_engine::VERSION);
     assert_eq!(status.engine_commit, env!("YIVACY_ENGINE_COMMIT"));
     assert_eq!(status.dictionary_size, built_in_entries().entries().count());
     assert_eq!(status.session_count, 0);
@@ -133,6 +134,7 @@ fn default_options_open_the_builtin_dictionary() {
     };
     assert_eq!(reported.started_ms, status.started_ms);
     assert_eq!(reported.dictionary_size, status.dictionary_size);
+    assert_eq!(reported.engine_version, status.engine_version);
     assert_eq!(reported.engine_commit, status.engine_commit);
 }
 
@@ -793,6 +795,7 @@ fn hello_registers_the_client_and_reports_identity() {
     let status = host.status();
     assert_eq!(status.clients.len(), 1);
     assert_eq!(status.clients[0].client_id, "client-1");
+    assert_eq!(status.engine_version, yivacy_engine::VERSION);
     assert_eq!(status.engine_commit, "abcdef0");
     assert!(status.dictionary_size > 0);
 }

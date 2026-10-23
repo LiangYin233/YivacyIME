@@ -12,7 +12,7 @@ What each fixture is, how it was built, and what it may and may not be used to c
 | `decoder-1000.metadata.json` | — | Provenance record for the two decoder sets |
 | `golden.json` + `golden.expected.json` | 12 actions | Engine action script and expected snapshot; a different schema entirely |
 
-`golden.json` is not an evaluation input. It feeds `golden_fixture_matches_final_snapshot_contract`, which compares six snapshot fields against `golden.expected.json`. Because that test is an ordinary `#[test]`, `cargo test --workspace` runs it, and so does CI.
+`golden.json` is not an evaluation input. It feeds `golden_fixture_matches_final_snapshot_contract`, which compares six snapshot fields against `golden.expected.json`. Because that test is an ordinary `#[test]`, both `cargo test --workspace` and `cargo xtask verify` run it.
 
 ## Tag directories
 

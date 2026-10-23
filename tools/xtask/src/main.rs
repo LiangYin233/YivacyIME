@@ -1,5 +1,7 @@
 mod boundaries;
 mod package;
+mod release;
+mod versions;
 
 use boundaries::check_boundaries_inner;
 use package::package;
@@ -22,14 +24,7 @@ fn main() -> ExitCode {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let root = workspace_root()?;
     match args.as_slice() {
-        [command] if command == "check" => {
-            run_cargo(&root, &["fmt", "--all", "--", "--check"])?;
-            check_boundaries_inner(&root)?;
-            run_cargo(
-                &root,
-                &["check", "--workspace", "--all-targets", "--locked", "--offline"],
-            )
-        }
+        [command] if command == "check" => check_workspace(&root),
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
             println!("dependency boundaries hold: hosts share yivacy-host, source modules stay inside their crates, and the engine stays platform-neutral");
@@ -133,9 +128,31 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         }
         [command] if command == "package" => package(&root, false),
         [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
-        [] => Err("expected task name: check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [command, rest @ ..] if command == "version" => versions::run(&root, rest),
+        [command] if command == "verify" => release::verify(&root),
+        [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
+        [] => Err("expected task name: version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
+}
+
+fn check_workspace(root: &Path) -> Result<i32, String> {
+    versions::check(root)?;
+    check_boundaries_inner(root)?;
+    let code = run_cargo(root, &["fmt", "--all", "--", "--check"])?;
+    if code != 0 {
+        return Ok(code);
+    }
+    run_cargo(
+        root,
+        &[
+            "check",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--offline",
+        ],
+    )
 }
 
 fn argument_value(args: &[String], key: &str) -> Option<String> {
@@ -164,12 +181,7 @@ fn workspace_root() -> Result<PathBuf, String> {
 }
 
 fn run_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
-    let status = Command::new("cargo")
-        .args(arguments)
-        .current_dir(root)
-        .status()
-        .map_err(|error| format!("could not start cargo: {error}"))?;
-    Ok(status.code().unwrap_or(1))
+    run_in(root, "cargo", arguments)
 }
 
 fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<i32, String> {

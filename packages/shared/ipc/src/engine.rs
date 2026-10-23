@@ -513,6 +513,7 @@ pub struct SessionView {
 /// Backend health and identity, returned for [`EngineRequest::Status`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EngineStatus {
+    pub engine_version: String,
     pub engine_commit: String,
     pub started_ms: u64,
     pub config_generation: u64,

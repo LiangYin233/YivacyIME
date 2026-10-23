@@ -70,7 +70,7 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 - `--incremental` refreshes once per character: 1000 cases produce about 6484 refreshes instead of 1000, and the latency distribution changes with it.
 - A different pack means a different score. A report is only interpretable next to the pack it came from.
 - `cargo xtask benchmark` builds synthetic dictionaries and times index construction and one lookup. Its `lookup_us` swings by more than an order of magnitude between runs and says nothing about ranking quality.
-- CI runs neither `--evaluate` nor the benchmark, and does not verify fixture hashes. A green pipeline is not evidence that ranking held.
+- `cargo xtask verify` runs unit and integration tests. Ranking quality and fixture hashes are checked separately with the evaluation commands below.
 
 ## Datasets
 

@@ -603,6 +603,7 @@ macro_rules! yivacy_tests {
 
             let status = EngineResponse::Status(StatusResponse {
                 status: EngineStatus {
+                    engine_version: "0.1.0".to_owned(),
                     engine_commit: "abcdef0".to_owned(),
                     started_ms: 42,
                     config_generation: 0,
@@ -620,6 +621,7 @@ macro_rules! yivacy_tests {
             });
             let encoded = encode_engine_response(&status).expect("status should encode");
             let status_json = String::from_utf8(encoded.clone()).unwrap();
+            assert!(status_json.contains(r#""engine_version":"0.1.0""#));
             assert!(status_json.contains(r#""engine_commit":"abcdef0""#));
             assert!(!status_json.contains("protocol_version"));
             assert!(!status_json.contains("engine_build"));
@@ -797,7 +799,7 @@ macro_rules! yivacy_tests {
         fn protocol_reference_examples_match_the_current_encoders() {
             use crate::engine::{decode_engine_request, decode_engine_response, encode_engine_request, encode_engine_response};
             let references: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../../.agents/skills/yivacy-communication-protocol/references/protocol-examples.json"
+                "../../../../tests/fixtures/protocol-examples.json"
             )).unwrap();
             assert_eq!(references["ui_pipe"], crate::UI_PIPE_NAME);
             assert_eq!(references["engine_pipe"], crate::engine::ENGINE_PIPE_NAME);

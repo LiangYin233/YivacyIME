@@ -84,6 +84,7 @@ export type UserDictionaryCounts = {
 };
 
 export type EngineRuntimeStatus = {
+  engine_version: string;
   engine_commit: string;
   config_generation: number;
   dictionary_size: number;

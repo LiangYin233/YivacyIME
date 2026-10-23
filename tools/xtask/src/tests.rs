@@ -1,4 +1,159 @@
 macro_rules! tests {
+    (version_fixture) => {
+        struct VersionFixture(std::path::PathBuf);
+
+        impl VersionFixture {
+            fn new() -> Self {
+                static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let fixture = Self(std::env::temp_dir().join(format!("yivacy-{}-{}-{id}", module_path!().replace("::", "-"), std::process::id())));
+                fixture.write("Cargo.toml", r#"
+[workspace]
+resolver = "2"
+members = ["packages/engine", "packages/engine/src/yivacy-pack", "packages/server", "packages/tsf"]
+[workspace.package]
+version = "0.1.0"
+[workspace.dependencies]
+yivacy-engine = { path = "packages/engine", version = "0.1.0" }
+yivacy-pack = { path = "packages/engine/src/yivacy-pack", version = "0.1.0" }
+yivacy-tsf = { path = "packages/tsf", version = "0.1.0" }
+"#);
+                for (path, name, engine) in [
+                    ("packages/engine", "yivacy-engine", true),
+                    ("packages/engine/src/yivacy-pack", "yivacy-pack", true),
+                    ("packages/server", "yivacy-server", true),
+                    ("packages/tsf", "yivacy-tsf", false),
+                ] {
+                    let version = if engine { "version = \"0.1.0\"" } else { "version.workspace = true" };
+                    fixture.write(&format!("{path}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"));
+                    fixture.write(&format!("{path}/src/lib.rs"), "");
+                }
+                fixture.write("packages/ui/src-tauri/Cargo.toml", r#"
+[package]
+name = "yivacy-ui"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+yivacy-pack = { path = "../../engine/src/yivacy-pack" }
+[workspace]
+"#);
+                fixture.write("packages/ui/src-tauri/src/lib.rs", "");
+                fixture.write("packages/ui/package.json", "{\"name\":\"yivacy-ui\",\"version\":\"0.1.0\",\"private\":true}\n");
+                fixture.write("packages/ui/package-lock.json", "{\"name\":\"yivacy-ui\",\"version\":\"0.1.0\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"yivacy-ui\",\"version\":\"0.1.0\"}}}\n");
+                fixture.write("packages/ui/src-tauri/tauri.conf.json", "{\"version\":\"0.1.0\"}\n");
+                for manifest in ["Cargo.toml", "packages/ui/src-tauri/Cargo.toml"] {
+                    assert_eq!(crate::run_cargo(&fixture.0, &["generate-lockfile", "--offline", "--manifest-path", manifest]).unwrap(), 0);
+                }
+                fixture
+            }
+
+            fn write(&self, relative: &str, content: &str) {
+                let path = self.0.join(relative);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+
+        }
+
+        impl Drop for VersionFixture {
+            fn drop(&mut self) {
+                // The path was created by this fixture under the system temp directory.
+                std::fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+    };
+    (versions) => {
+        tests!(version_fixture);
+
+        impl VersionFixture {
+            fn read(&self, relative: &str) -> String {
+                std::fs::read_to_string(self.0.join(relative)).unwrap()
+            }
+        }
+
+        #[test]
+        fn engine_bump_preserves_app_and_updates_both_cargo_locks() {
+            let fixture = VersionFixture::new();
+            let npm_before = fixture.read("packages/ui/package-lock.json");
+            let versions = super::bump(&fixture.0, super::Group::Engine, "patch").unwrap();
+            assert_eq!(versions.engine.to_string(), "0.1.1");
+            assert_eq!(versions.app.to_string(), "0.1.0");
+            assert_eq!(fixture.read("packages/ui/package-lock.json"), npm_before);
+            assert!(fixture.read("packages/ui/src-tauri/Cargo.lock").contains("version = \"0.1.1\""));
+            assert!(fixture.read("packages/server/Cargo.toml").contains("version = \"0.1.1\""));
+        }
+
+        #[test]
+        fn app_bump_synchronizes_cargo_npm_and_tauri_without_bumping_engine() {
+            let fixture = VersionFixture::new();
+            let engine_before = fixture.read("packages/engine/Cargo.toml");
+            let versions = super::bump(&fixture.0, super::Group::App, "minor").unwrap();
+            assert_eq!(versions.app.to_string(), "0.2.0");
+            assert_eq!(versions.engine.to_string(), "0.1.0");
+            assert_eq!(fixture.read("packages/engine/Cargo.toml"), engine_before);
+            assert!(fixture.read("packages/ui/package-lock.json").contains("\"version\": \"0.2.0\""));
+            assert!(fixture.read("packages/ui/src-tauri/tauri.conf.json").contains("\"version\": \"0.2.0\""));
+        }
+
+        #[test]
+        fn both_bumps_apply_to_each_groups_current_version() {
+            let fixture = VersionFixture::new();
+            super::bump(&fixture.0, super::Group::Engine, "minor").unwrap();
+            let versions = super::bump(&fixture.0, super::Group::Both, "patch").unwrap();
+            assert_eq!(versions.engine.to_string(), "0.2.1");
+            assert_eq!(versions.app.to_string(), "0.1.1");
+            let versions = super::bump(&fixture.0, super::Group::Both, "major").unwrap();
+            assert_eq!(versions.engine.to_string(), "1.0.0");
+            assert_eq!(versions.app.to_string(), "1.0.0");
+        }
+
+        #[test]
+        fn version_check_detects_manifest_dependency_and_lockfile_drift() {
+            for (path, before, after) in [
+                ("packages/engine/src/yivacy-pack/Cargo.toml", "0.1.0", "0.9.0"),
+                ("packages/tsf/Cargo.toml", "version.workspace = true", "version = \"0.1.0\""),
+                ("Cargo.toml", "version = \"0.1.0\" }", "version = \"0.9.0\" }"),
+                ("packages/ui/package-lock.json", "0.1.0", "0.9.0"),
+                ("packages/ui/src-tauri/tauri.conf.json", "0.1.0", "0.9.0"),
+                ("Cargo.lock", "0.1.0", "0.9.0"),
+                ("packages/ui/src-tauri/Cargo.lock", "0.1.0", "0.9.0"),
+            ] {
+                let fixture = VersionFixture::new();
+                let changed = fixture.read(path).replace(before, after);
+                fixture.write(path, &changed);
+                assert!(super::check(&fixture.0).is_err(), "undetected drift in {path}");
+            }
+        }
+
+        #[test]
+        fn versions_use_three_numeric_components_and_invalid_bumps_do_not_write() {
+            for input in ["1.2", "1.2.3-beta.1", "1.2.3+build.4"] {
+                assert!(super::parse_version(Some(input), "test").is_err());
+            }
+            let fixture = VersionFixture::new();
+            let before = fixture.read("Cargo.toml");
+            assert!(super::bump(&fixture.0, super::Group::Both, "invalid").is_err());
+            assert_eq!(fixture.read("Cargo.toml"), before);
+        }
+    };
+    (release) => {
+        tests!(version_fixture);
+
+        #[test]
+        fn release_requires_committed_versions_and_unique_group_tags() {
+            let fixture = VersionFixture::new();
+            super::git(&fixture.0, &["init", "--quiet"]).unwrap();
+            assert!(super::release_tags(&fixture.0, crate::versions::Group::Engine).is_err());
+            super::git(&fixture.0, &["config", "user.name", "Version test"]).unwrap();
+            super::git(&fixture.0, &["config", "user.email", "versions@example.test"]).unwrap();
+            super::git(&fixture.0, &["add", "."]).unwrap();
+            super::git(&fixture.0, &["commit", "--quiet", "-m", "Release fixture"]).unwrap();
+            assert_eq!(super::release_tags(&fixture.0, crate::versions::Group::Both).unwrap(), ["engine-v0.1.0", "app-v0.1.0"]);
+            super::git(&fixture.0, &["tag", "engine-v0.1.0"]).unwrap();
+            assert!(super::release_tags(&fixture.0, crate::versions::Group::Engine).is_err());
+            assert_eq!(super::release_tags(&fixture.0, crate::versions::Group::App).unwrap(), ["app-v0.1.0"]);
+        }
+    };
     (package) => {
 use crate::workspace_root;
 use super::{manifest_value, now_ms, utc_timestamp, ArtifactEntry};
@@ -21,6 +176,10 @@ fn manifest_records_profile_and_files_without_protocol_versions() {
     ];
     let built_ms = now_ms();
     let manifest = manifest_value(
+        &crate::versions::Versions {
+            app: semver::Version::new(1, 2, 3),
+            engine: semver::Version::new(2, 3, 4),
+        },
         "release",
         built_ms,
         &utc_timestamp(built_ms),
@@ -29,6 +188,8 @@ fn manifest_records_profile_and_files_without_protocol_versions() {
         true,
     );
     assert_eq!(manifest["product"], "Yivacy IME");
+    assert_eq!(manifest["app_version"], "1.2.3");
+    assert_eq!(manifest["engine_version"], "2.3.4");
     assert_eq!(manifest["profile"], "release");
     assert!(manifest.get("protocols").is_none());
     assert_eq!(manifest["files"][1]["path"], "yivacy_tsf.dll");

@@ -253,7 +253,8 @@ fn run(options: Options) -> ExitCode {
     println!(
         "{}",
         log_timestamp::timestamped(&format!(
-            "yivacy-server commit {} generation {} dictionary {} pack {} learning_available {} pending {}",
+            "yivacy-server version {} commit {} generation {} dictionary {} pack {} learning_available {} pending {}",
+            status.engine_version,
             status.engine_commit,
             backend.config_generation(),
             status.dictionary_size,

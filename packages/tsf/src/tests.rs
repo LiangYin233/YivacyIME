@@ -547,6 +547,7 @@ macro_rules! yivacy_tests {
         fn status(generation: u64) -> EngineResponse {
             EngineResponse::Status(StatusResponse {
                 status: EngineStatus {
+                    engine_version: "0.1.0".to_owned(),
                     engine_commit: "abcdef0".to_owned(),
                     started_ms: 1,
                     config_generation: generation,

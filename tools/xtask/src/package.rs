@@ -33,6 +33,7 @@ fn stop_on_failure(code: i32) -> Option<i32> {
 /// The frontend is always built for production (`custom-protocol`), so the
 /// staged window embeds its page and never needs the Vite dev server.
 pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
+    let versions = super::versions::check(root)?;
     if !cfg!(windows) {
         return Err(
             "packaging builds the Windows TSF bridge and the WebView2 window; run it on Windows"
@@ -184,6 +185,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     });
 
     let manifest = manifest_value(
+        &versions,
         profile,
         built_ms,
         &built_utc,
@@ -376,6 +378,7 @@ struct ArtifactEntry {
 }
 
 fn manifest_value(
+    versions: &super::versions::Versions,
     profile: &str,
     built_ms: u64,
     built_utc: &str,
@@ -385,6 +388,8 @@ fn manifest_value(
 ) -> serde_json::Value {
     serde_json::json!({
         "product": "Yivacy IME",
+        "app_version": versions.app.to_string(),
+        "engine_version": versions.engine.to_string(),
         "profile": profile,
         "built_ms": built_ms,
         "built_utc": built_utc,

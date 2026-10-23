@@ -55,6 +55,8 @@ serde_yaml = "=0.9.34"
 crc32fast = { version = "=1.5.0" }
 memmap2 = { version = "=0.9.11" }
 sha2 = { version = "=0.10.9" }
+semver = "=1.0.28"
+toml_edit = "=0.20.2"
 rusqlite = { version = "=0.40.2", features = ["bundled"] }
 windows = { version = "=0.62.2", features = [
     "Win32_Foundation",

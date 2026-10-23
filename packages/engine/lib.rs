@@ -5,6 +5,9 @@
 //! primitives. Data storage, protocol handling, and process lifecycle belong
 //! to the host.
 
+/// Semantic version of the engine release group.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use yivacy_dict::{built_in_entries, DictionaryEntry, DictionaryEntryView, MemoryDictionary};
 pub use yivacy_model::{validate_octagram_file, OctagramModel};
 pub use yivacy_pack::load_file as load_dictionary_pack;

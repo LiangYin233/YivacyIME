@@ -6,6 +6,10 @@ Do not modify code, configuration, documentation, tests, or packaged files when 
 
 Only edit files when the user explicitly asks to modify, implement, fix, add, remove, or execute a change (修改、实施、执行、修复、添加、删除). If the intent is ambiguous, finish the read-only analysis and ask whether to make the change.
 
+## README changes require user permission
+
+Do not create, modify, rename, or delete any `README` or `README.*` file without explicit user permission for that README change. General requests to implement, fix, refactor, clean up, or update documentation do not grant permission to change README files. If a README change is necessary, ask first.
+
 ## No speculative compatibility or defensive code
 
 Unless the user explicitly asks for it, do not add compatibility layers, legacy or migration shims, fallback paths, or defensive guards for inputs and states the current code cannot produce. Implement the requested behavior directly and keep the change to what was asked. If a real caller, stored format, or platform constraint genuinely requires handling, report it and ask before writing that code.
@@ -46,6 +50,25 @@ Keep the packaged UI and icon resources inside the staged runtime folder, with t
 ## Rust unit test organization
 
 Keep unit tests in the source directory rather than creating a child directory that contains only `tests.rs`. When sibling modules have separate unit test suites, consolidate them into that directory's single `tests.rs` and give each owning module a named macro arm. Each module's `#[cfg(test)] mod tests` should include the shared file and expand its own arm, so the suite remains in the owning module's scope and can access its private implementation. Keep each suite grouped by its owning module.
+
+## Software version management
+
+ENGINE and APP use independent `x.x.x` semantic versions:
+
+| Group | Scope | Canonical version | Local release tag |
+| --- | --- | --- | --- |
+| ENGINE | `packages/engine`, its child crates, and `packages/server` | `packages/engine/Cargo.toml`: `package.version` | `engine-vX.Y.Z` |
+| APP | `packages/shared`, `packages/tsf`, `tools`, and `packages/ui` | Root `Cargo.toml`: `workspace.package.version` | `app-vX.Y.Z` |
+
+ENGINE members declare the same explicit version. Other main workspace members inherit the APP version; the separate UI Cargo workspace, npm package and lockfile, and Tauri configuration also use APP.
+
+Routine edits and builds keep current versions. When a version bump is requested, use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize manifests, internal dependency constraints, and both Cargo lockfiles. Updating one group keeps the other group's version unchanged. Do not update version fields independently by hand.
+
+Use `cargo xtask version show` to read current versions and `cargo xtask version check` to check consistency. Both `cargo xtask check` and `cargo xtask package` include the version check. Use `cargo xtask verify` for the complete local checks and tests.
+
+When the user requests a release, commit the release changes first, then run `cargo xtask release <engine|app|both>`. This command requires a clean working tree and unused target tags, runs validation and one complete package build, and creates local annotated tags after success. Verification and releases run through local xtask commands.
+
+`EngineStatus.engine_version` comes from `yivacy-engine`'s package version; `engine_commit` is build provenance. Keep Git hashes separate from semantic versions. The packaged `artifacts/manifest.json` records `app_version`, `engine_version`, and Git build metadata.
 
 ## Version and packaging boundaries
 

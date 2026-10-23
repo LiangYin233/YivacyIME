@@ -132,6 +132,80 @@ fn permanent_dictionary_rows_are_recalled_by_the_engine() {
 }
 
 #[test]
+fn long_decoded_paths_keep_complete_readings_after_restart() {
+    for token_count in [32, 33, 64] {
+        let db_path = std::env::temp_dir().join(format!(
+            "yivacy-engine-long-path-{}-{}.db",
+            std::process::id(),
+            NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let dictionary =
+            || MemoryDictionary::new([DictionaryEntry::from_syllables("啊", ["a"], 100)]);
+        let code = "a".repeat(token_count);
+        let text = "啊".repeat(token_count);
+        let learning = LearningSinkAdapter::new(LearningStore::open(&db_path).unwrap());
+        let engine = Engine::with_dictionary(dictionary()).with_learning_sink(learning.clone());
+        let mut session = engine.new_session().unwrap();
+        for ch in code.chars() {
+            session.edit(Action::Key(KeyStroke::text(ch))).unwrap();
+        }
+        session.refresh_candidates().unwrap();
+        let id = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| {
+                candidate.text == text && usize::from(candidate.consumed_code_len) == token_count
+            })
+            .unwrap()
+            .id;
+        assert_eq!(
+            session
+                .commit_candidate(id)
+                .unwrap()
+                .committed
+                .unwrap()
+                .text,
+            text
+        );
+        learning.flush().unwrap();
+        let snapshot = learning.context_score_snapshot().unwrap();
+        assert!(snapshot.learned_word_index().groups().iter().any(|group| {
+            group.reading == vec!["a"; token_count]
+                && group
+                    .words
+                    .iter()
+                    .any(|word| word.code == code && word.text == text)
+        }));
+        drop(session);
+        drop(engine);
+        drop(learning);
+
+        let store = LearningStore::open(&db_path).unwrap();
+        let shorter_code = "a".repeat(token_count - 1);
+        assert_eq!(store.overlay().frequency(&code, &text), 1);
+        assert_eq!(store.overlay().frequency(&shorter_code, &text), 0);
+        let engine = Engine::with_dictionary(dictionary())
+            .with_learning_sink(LearningSinkAdapter::new(store));
+        let mut session = engine.new_session().unwrap();
+        session.handle(Action::InsertText(code)).unwrap();
+        assert!(session.snapshot().candidates.iter().any(|candidate| {
+            candidate.text == text && usize::from(candidate.consumed_code_len) == token_count
+        }));
+        session.handle(Action::Reset).unwrap();
+        session.handle(Action::InsertText(shorter_code)).unwrap();
+        assert!(!session.snapshot().candidates.iter().any(|candidate| {
+            candidate.text == text && usize::from(candidate.consumed_code_len) == token_count - 1
+        }));
+        drop(session);
+        drop(engine);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+    }
+}
+
+#[test]
 fn core_session_applies_actions_in_arrival_order() {
     let engine = Engine::default();
     let mut session = engine.new_session().expect("session should create");
@@ -503,8 +577,15 @@ fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
 }
 
 #[test]
-fn ignored_candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
+fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
     for (vk, digit) in [
+        (0x31, '1'),
+        (0x32, '2'),
+        (0x33, '3'),
+        (0x34, '4'),
+        (0x35, '5'),
+        (0x36, '6'),
+        (0x37, '7'),
         (0x38, '8'),
         (0x39, '9'),
         (0x30, '0'),
@@ -520,16 +601,21 @@ fn ignored_candidate_digits_route_normally_outside_composition_and_for_shortcuts
         assert_eq!(decision.disposition, KeyDisposition::PassThrough);
         session.handle(Action::InsertText("shi".into())).unwrap();
         let before = session.snapshot().clone();
-        for modifiers in [2, 4, 8] {
-            let decision = session
-                .route_key_event(
-                    key_event(KeyEventPhase::Down, vk, Some(digit), modifiers),
-                    &context,
-                )
-                .unwrap();
-            assert_eq!(decision.disposition, KeyDisposition::PassThrough);
-            assert!(decision.snapshot.is_none());
-            assert_eq!(session.snapshot(), &before);
+        for pending in [false, true] {
+            let context = KeyRoutingContext {
+                navigation_pending: pending,
+                ..routing_context()
+            };
+            for modifiers in [2, 4, 8] {
+                for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                    let decision = session
+                        .route_key_event(key_event(phase, vk, Some(digit), modifiers), &context)
+                        .unwrap();
+                    assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+                    assert!(decision.snapshot.is_none());
+                    assert_eq!(session.snapshot(), &before);
+                }
+            }
         }
     }
     for (vk, symbol) in [(0x38, '*'), (0x39, '('), (0x30, ')')] {

@@ -551,6 +551,48 @@ fn cursor_move_preserves_candidate_snapshot_and_freshness() {
 }
 
 #[test]
+fn partial_selection_segments_keep_their_ranges_when_reused() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+        DictionaryEntry::from_syllables("你", ["ni"], 90),
+    ]));
+    let mut session = engine.new_session().unwrap();
+    type_code(&mut session, "womenni");
+    let partial = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "我们" && candidate.consumed_code_len == 5)
+        .unwrap()
+        .id;
+    session.commit_candidate(partial).unwrap();
+    let segments = session.snapshot().segments.clone();
+    let candidates = session.snapshot().candidates.clone();
+    assert_eq!(segments.len(), 1);
+    assert_eq!((segments[0].start, segments[0].end), (2, 4));
+
+    for action in [
+        Action::MoveCursor { delta: 0 },
+        Action::MoveCursor { delta: -1 },
+        Action::MoveCursor { delta: 1 },
+        Action::Delete,
+        Action::InsertText(String::new()),
+    ] {
+        let result = session.handle(action).unwrap();
+        assert_eq!(result.snapshot.preedit, "我们ni");
+        assert_eq!(result.snapshot.segments, segments);
+        assert_eq!(result.snapshot.candidates, candidates);
+    }
+    session.refresh_candidates().unwrap();
+    assert_eq!(session.snapshot().segments, segments);
+    session.handle(Action::MoveCursor { delta: -2 }).unwrap();
+    session.handle(Action::Backspace).unwrap();
+    assert_eq!(session.snapshot().preedit, "womenni");
+    assert_eq!(session.snapshot().segments.first().unwrap().start, 0);
+    assert_eq!(session.snapshot().segments.last().unwrap().end, 7);
+}
+
+#[test]
 fn edits_defer_segmentation_until_the_requested_refresh() {
     let engine = dictionary_engine();
     let mut session = engine.new_session().expect("session should create");

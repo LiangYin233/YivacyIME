@@ -18,7 +18,7 @@
 
 候选结果按传输页发送，每页最多 64 条，单帧上限仍为 65,536 字节。词句候选总计最多 32 项，匹配单字额外保留；传输页大小与候选预算、显示页大小分别独立。超过一页时，server 先连续发送 `candidate-page` 示例所示的 `candidate_page` 响应，最后发送带剩余候选及会话状态的 Update 或 KeyDecision。TSF 在同一次请求的连接锁和超时预算内读取整组帧，按顺序合并后应用视图；其他请求不会插入页序列。断线或终止响应错误会丢弃未完成结果。
 
-`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down 和 key-up（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKeyEvent；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。`src/engine` 中的 `EngineSession` 根据阶段和映射决定消费或交还宿主、提交视图、模式切换或候选导航；server 只适配 IPC 请求与响应。key-up 不匹配 JSON 映射也不生成文本输出。候选排序仍由 RefreshCandidates 更新。
+`\\.\pipe\YivacyIme.Engine` 由 server 监听。TSF 使用长连接，设置 UI 和工具也可直接连接；每条连接先发送 Hello 并等待 Hello 响应，再按一请求、一响应的顺序通信。引擎服务全局只保留一个活动 session；任一连接成功 Attach 后取得活动 session 的所有权，旧连接的输入会被拒绝。TSF 的每个 key-down 和 key-up（包括字母、编辑键、方向键和快捷键）都会同步发送 RouteKeyEvent；OnTestKeyDown 不做 IPC，只确保随后调用 OnKeyDown。`src/engine` 中的 `EngineSession` 根据阶段和映射决定消费或交还宿主、提交视图、模式切换或候选导航；server 只适配 IPC 请求与响应。key-up 可执行 key-down 时匹配的 Tap 映射，其 KeyDecision 可携带提交或预编辑视图；普通抬键沿用按下时的消费结果。候选排序仍由 RefreshCandidates 更新。
 
 Attach 创建唯一活动 session 并返回当前状态。输入、编辑、刷新和提交按连接上的请求顺序作用于当前 session；候选提交还要通过当前候选可选状态与候选 ID 检查。没有活动组合时提交返回 `NoComposition`。UTF-16 数组 `[115,104,117]` 表示 `shu`，`[20070]` 表示 `书`。
 

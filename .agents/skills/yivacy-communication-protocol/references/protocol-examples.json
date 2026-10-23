@@ -765,6 +765,27 @@
       }
     },
     {
+      "label": "key-decision-tap-commit",
+      "channel": "engine",
+      "direction": "server -> TSF",
+      "message": {
+        "kind": "key_decision",
+        "payload": {
+          "disposition": "consume",
+          "effect": null,
+          "view": {
+            "composing": false,
+            "preedit_utf16": [],
+            "cursor_utf16": 0,
+            "commit_utf16": [20320],
+            "end_composition": true,
+            "candidates_selectable": true,
+            "candidates": []
+          }
+        }
+      }
+    },
+    {
       "label": "key-decision-navigate",
       "channel": "engine",
       "direction": "server -> TSF",

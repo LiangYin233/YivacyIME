@@ -437,10 +437,8 @@ fn validate_response(
         | (EngineRequest::Detach | EngineRequest::ResetKeyState, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
         | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
+        | (EngineRequest::RouteKeyEvent(_), EngineResponse::KeyDecision(_))
         | (EngineRequest::Shutdown, EngineResponse::Shutdown) => true,
-        (EngineRequest::RouteKeyEvent(route), EngineResponse::KeyDecision(decision)) => {
-            route.phase == yivacy_ipc::engine::KeyEventPhase::Down || decision.view.is_none()
-        }
         _ => false,
     };
     if valid {

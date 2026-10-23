@@ -224,7 +224,7 @@ impl Session {
         }
         let canonical_code = canonicalize_code(code);
         let single_final_query = is_single_final_query(code, &canonical_code);
-        let Some(segments) = measure_stage!(&mut timings, segments_ns, {
+        let Some(mut segments) = measure_stage!(&mut timings, segments_ns, {
             yivacy_model::best_segments_with_analysis_settings(
                 analysis,
                 self.boundary_penalty_units,
@@ -529,6 +529,17 @@ impl Session {
             next_candidate_id = next_candidate_id
                 .checked_add(1)
                 .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+        }
+        let segment_offset = u16::try_from(
+            prior_selections
+                .iter()
+                .map(|selection| selection.text.chars().count())
+                .sum::<usize>(),
+        )
+        .unwrap_or(u16::MAX);
+        for segment in &mut segments {
+            segment.start = segment.start.saturating_add(segment_offset);
+            segment.end = segment.end.saturating_add(segment_offset);
         }
         Ok(Some(RankedCandidates {
             #[cfg(feature = "benchmark-timings")]

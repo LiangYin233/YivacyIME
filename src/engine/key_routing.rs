@@ -210,7 +210,7 @@ impl EngineSession {
             }
             None if context.navigation_pending
                 && (0x31..=0x37).contains(&stroke.virtual_key)
-                && stroke.modifiers & SHIFT == 0 =>
+                && stroke.modifiers == 0 =>
             {
                 self.decision(KeyDisposition::Consume, None, None)
             }

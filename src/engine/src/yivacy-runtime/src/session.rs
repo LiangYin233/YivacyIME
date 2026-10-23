@@ -66,17 +66,12 @@ pub(super) struct PartialSelection {
 pub(super) fn make_snapshot(
     selected_text: &str,
     input: &InputBuffer,
-    mut segments: Vec<yivacy_types::Segment>,
+    segments: Vec<yivacy_types::Segment>,
     candidates: Vec<Candidate>,
     status: SnapshotStatus,
     committed: Option<CommitResult>,
 ) -> Snapshot {
     let selected_utf16 = u32::try_from(selected_text.encode_utf16().count()).unwrap_or(u32::MAX);
-    let segment_offset = u16::try_from(selected_text.chars().count()).unwrap_or(u16::MAX);
-    for segment in &mut segments {
-        segment.start = segment.start.saturating_add(segment_offset);
-        segment.end = segment.end.saturating_add(segment_offset);
-    }
     Snapshot {
         preedit: format!("{}{}", selected_text, input.as_string()),
         cursor_utf16: selected_utf16.saturating_add(input.cursor_utf16()),

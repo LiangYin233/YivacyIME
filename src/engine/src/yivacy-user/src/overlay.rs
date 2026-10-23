@@ -434,7 +434,6 @@ pub(super) fn learning_tokens(event: &LearningEvent) -> Vec<&LearningToken> {
                 && !token.text.is_empty()
                 && token.text.chars().count() <= 256
         })
-        .take(32)
         .collect()
 }
 

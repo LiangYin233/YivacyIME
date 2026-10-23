@@ -618,22 +618,30 @@ macro_rules! yivacy_tests {
                     },
                 })
             };
-            let server_down = make_request(KeyEventPhase::Down);
-            let server_up = make_request(KeyEventPhase::Up);
+            let decision = |phase| {
+                EngineResponse::KeyDecision(KeyDecisionResponse {
+                    disposition: KeyDisposition::Consume,
+                    effect: None,
+                    view: (phase == KeyEventPhase::Up).then_some(SessionView {
+                        composing: false,
+                        preedit_utf16: Vec::new(),
+                        cursor_utf16: 0,
+                        commit_utf16: Some(vec![20320]),
+                        end_composition: true,
+                        candidates_selectable: true,
+                        candidates: Vec::new(),
+                    }),
+                })
+            };
             let server = thread::spawn(move || {
                 let mut stream = accept(&server_name, true);
                 greet(&mut stream);
-                for expected in [server_down, server_up] {
-                    assert_eq!(read_request(&mut stream), expected);
-                    write_response(
-                        &mut stream,
-                        &EngineResponse::KeyDecision(KeyDecisionResponse {
-                            disposition: KeyDisposition::Consume,
-                            effect: None,
-                            view: None,
-                        }),
-                    );
+                for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                    assert_eq!(read_request(&mut stream), make_request(phase));
+                    write_response(&mut stream, &decision(phase));
                 }
+                assert_eq!(read_request(&mut stream), EngineRequest::Status);
+                write_response(&mut stream, &status(0));
             });
 
             let client = EngineClient::start_on_pipe(
@@ -646,13 +654,11 @@ macro_rules! yivacy_tests {
             for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
                 assert_eq!(
                     client.route_key(&make_request(phase)).unwrap(),
-                    EngineResponse::KeyDecision(KeyDecisionResponse {
-                        disposition: KeyDisposition::Consume,
-                        effect: None,
-                        view: None,
-                    })
+                    decision(phase)
                 );
             }
+            assert!(client.health().connected);
+            assert_eq!(client.request(&EngineRequest::Status).unwrap(), status(0));
 
             drop(client);
             server.join().unwrap();

@@ -129,7 +129,7 @@ export function DictionariesPage() {
                   const target = draft.dictionaries.find((dictionary) => dictionary.id === item.id);
                   if (target) target.enabled = enabled;
                 }, enabled ? "词库已启用，请重启引擎后生效" : "词库已停用，请重启引擎后生效")}
-                onInfo={() => showToast(`${item.name} · ${item.hash}`)}
+                onInfo={() => showToast(`${item.name} · 包文件 ${item.hash}`)}
                 onRemove={() => void removeDictionary(item)}
               />
             ))}
@@ -137,8 +137,8 @@ export function DictionariesPage() {
         </section>
         <section className="callout">
           <span className="callout-icon"><InfoOutlinedIcon fontSize="inherit" /></span>
-          <div><strong>导入前检查</strong><p>支持经过校验的 YVP 词库包。来源 hash 和许可证信息会随包一起记录。</p></div>
-          <button className="text-button" onClick={() => showToast("YVP 词库包需包含来源 hash 和许可证信息")}>了解格式 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
+          <div><strong>导入前检查</strong><p>支持经过校验的 YVP 词库包。导入后保存文件名与包文件 SHA-256；许可证信息请向词库提供方确认。</p></div>
+          <button className="text-button" onClick={() => showToast("包文件 SHA-256 用于识别导入文件；来源清单与许可证由词库提供方说明")}>了解格式 <ArrowForwardOutlinedIcon fontSize="inherit" /></button>
         </section>
       </div>
       {importing ? (

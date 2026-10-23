@@ -30,6 +30,12 @@ pub(crate) struct DictionaryItem {
     source: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct DictionaryMetadata {
+    name: String,
+    source: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct OctagramModelItem {
     id: String,

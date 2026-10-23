@@ -482,6 +482,7 @@ fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
     backend.handle(1, hello());
 
     let export_path = path.join("backup.json");
+    std::fs::write(&export_path, b"previous backup").unwrap();
     assert_eq!(
         backend.handle(
             1,
@@ -495,12 +496,13 @@ fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
         std::fs::read(&export_path).expect("export file should be complete"),
         expected_export
     );
+    std::fs::write(path.join("blocked-parent"), b"keep").unwrap();
     assert!(matches!(
         backend.handle(
             1,
             EngineRequest::UserDataExport(UserDataExportRequest {
                 path: path
-                    .join("missing-parent")
+                    .join("blocked-parent")
                     .join("backup.json")
                     .to_string_lossy()
                     .into_owned(),

@@ -131,9 +131,45 @@ fn retain_learned_match<'a>(
     }
 }
 
+fn learned_matches(
+    graph: &PinyinGraph,
+    correction_graph: Option<&PinyinGraph>,
+    reading: &[String],
+) -> Vec<yivacy_pinyin::PinyinGraphMatch> {
+    let mut matches = graph.matches_reading_covering_starts(
+        reading,
+        0,
+        MAX_PINYIN_GRAPH_STATES_PER_START,
+        LEARNED_MATCHES_PER_START,
+    );
+    if let Some(graph) = correction_graph {
+        let mut corrected = graph.matches_reading(
+            reading,
+            graph.max_correction_edits(),
+            MAX_PINYIN_GRAPH_STATES_PER_START,
+            usize::MAX,
+        );
+        corrected.retain(|matched| matched.correction_edits > 0);
+        corrected.sort_by_key(|matched| {
+            matched.match_penalty.saturating_add(
+                i32::from(matched.correction_syllables)
+                    .saturating_mul(yivacy_rules::decoder::CORRECTION_EDIT_PENALTY_Q16),
+            )
+        });
+        let mut starts = BTreeSet::new();
+        matches.extend(
+            corrected
+                .into_iter()
+                .filter(|matched| starts.insert(matched.start)),
+        );
+    }
+    matches
+}
+
 pub(super) fn add_learned_edges(
     dictionary: &MemoryDictionary,
     graph: &PinyinGraph,
+    correction_graph: Option<&PinyinGraph>,
     learned_index: &yivacy_types::LearnedWordIndex,
     edges_by_start: &mut [Vec<BeamEdge<'_>>],
     cancellation: Option<&AtomicBool>,
@@ -142,15 +178,17 @@ pub(super) fn add_learned_edges(
         return Some(());
     }
     let mut possible_first_syllables = BTreeSet::new();
-    for position in 0..graph.input_len() {
-        if is_cancelled(cancellation) {
-            return None;
+    for matching_graph in std::iter::once(graph).chain(correction_graph) {
+        for position in 0..matching_graph.input_len() {
+            if is_cancelled(cancellation) {
+                return None;
+            }
+            possible_first_syllables.extend(
+                matching_graph
+                    .matching_edges_from(position)
+                    .filter_map(|edge| edge.syllable.as_deref()),
+            );
         }
-        possible_first_syllables.extend(
-            graph
-                .matching_edges_from(position)
-                .filter_map(|edge| edge.syllable.as_deref()),
-        );
     }
     let mut matched_learned_words = Vec::<(
         &yivacy_types::LearnedWord,
@@ -163,12 +201,7 @@ pub(super) fn add_learned_edges(
             if is_cancelled(cancellation) {
                 return None;
             }
-            let matches = graph.matches_reading_covering_starts(
-                &group.reading,
-                0,
-                MAX_PINYIN_GRAPH_STATES_PER_START,
-                LEARNED_MATCHES_PER_START,
-            );
+            let matches = learned_matches(graph, correction_graph, &group.reading);
             if matches.is_empty() {
                 continue;
             }
@@ -189,14 +222,9 @@ pub(super) fn add_learned_edges(
         let Some(reading) = learned_entry_reading(dictionary, learned) else {
             continue;
         };
-        let matches = matched_readings.entry(reading.clone()).or_insert_with(|| {
-            graph.matches_reading_covering_starts(
-                &reading,
-                0,
-                MAX_PINYIN_GRAPH_STATES_PER_START,
-                LEARNED_MATCHES_PER_START,
-            )
-        });
+        let matches = matched_readings
+            .entry(reading.clone())
+            .or_insert_with(|| learned_matches(graph, correction_graph, &reading));
         if !matches.is_empty() {
             retain_learned_match(&mut matched_learned_words, learned, reading, matches);
         }
@@ -220,7 +248,10 @@ pub(super) fn add_learned_edges(
                 } else {
                     SegmentKind::Exact
                 },
-                penalty_q16: matched.match_penalty,
+                penalty_q16: matched.match_penalty.saturating_add(
+                    i32::from(matched.correction_syllables)
+                        .saturating_mul(yivacy_rules::decoder::CORRECTION_EDIT_PENALTY_Q16),
+                ),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,
             };

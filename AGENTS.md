@@ -62,7 +62,11 @@ ENGINE and APP use independent `x.x.x` semantic versions:
 
 ENGINE members declare the same explicit version. Other main workspace members inherit the APP version; the separate UI Cargo workspace, npm package and lockfile, and Tauri configuration also use APP.
 
-Routine edits and builds keep current versions. When a version bump is requested, use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize manifests, internal dependency constraints, and both Cargo lockfiles. Updating one group keeps the other group's version unchanged. Do not update version fields independently by hand.
+For implementation tasks, autonomously assess the completed changes and update the affected ENGINE and/or APP version before committing or handing off the result. Do not wait for a separate version-bump request. Use a patch increment for fixes and internal refactors, a minor increment for backward-compatible features, and a major increment for breaking changes. Honor any version or increment explicitly specified by the user.
+
+Bump each affected group once per coherent task, after the implementation is settled; do not bump again for intermediate edits, tests, builds, or packaging. Documentation-only, test-only, and commit-only tasks keep current versions unless the user requests a bump.
+
+Use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize manifests, internal dependency constraints, and both Cargo lockfiles. Updating one group keeps the other group's version unchanged. Do not update version fields independently by hand.
 
 Use `cargo xtask version show` to read current versions and `cargo xtask version check` to check consistency. Both `cargo xtask check` and `cargo xtask package` include the version check. Use `cargo xtask verify` for the complete local checks and tests.
 

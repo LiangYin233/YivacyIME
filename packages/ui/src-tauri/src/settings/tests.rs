@@ -108,6 +108,37 @@ macro_rules! yivacy_tests {
                 .expect("runtime config should be readable")
                 .expect("runtime config should be persisted");
             assert_eq!(config.dictionary_ids, vec!["import-1"]);
+            let rediscovered = discover_imported_dictionaries(&temporary.root, &config.dictionary_ids);
+            assert_eq!(rediscovered.len(), 1);
+            assert_eq!(rediscovered[0].name, updated.dictionaries[0].name);
+            assert_eq!(rediscovered[0].source, "sample.yvp");
+            assert_eq!(rediscovered[0].hash, updated.dictionaries[0].hash);
+            assert_eq!(rediscovered[0].license, "待确认");
+        }
+
+        #[test]
+        #[cfg(windows)]
+        fn failed_dictionary_config_write_removes_pack_and_metadata() {
+            use std::os::windows::fs::OpenOptionsExt;
+
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let source = temporary.path.join("rollback.yvp");
+            std::fs::write(&source, valid_dictionary_pack()).unwrap();
+            let config = temporary.root.read_or_create_runtime_config().unwrap();
+            let locked = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(temporary.root.desired_config_path())
+                .unwrap();
+
+            let error = import_dictionary_from_path(&temporary.root, &settings, &source).unwrap_err();
+
+            assert_eq!(error.code, "dictionary_config_write_failed");
+            assert!(!temporary.root.dictionaries_dir().join("import-1").exists());
+            assert!(settings.get().unwrap().dictionaries.is_empty());
+            assert_eq!(temporary.root.read_runtime_config().unwrap(), Some(config));
+            drop(locked);
         }
 
         #[test]
@@ -246,6 +277,7 @@ macro_rules! yivacy_tests {
                 .expect("installed pack should be removed");
 
             assert!(!pack.exists());
+            assert!(!pack.parent().unwrap().exists());
             assert!(updated.dictionaries.is_empty());
             let config = temporary
                 .root

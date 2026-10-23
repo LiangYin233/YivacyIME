@@ -157,6 +157,82 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn abbreviation_scores_every_matched_key_and_deduplicates_before_limiting() {
+            let syllables = ["na", "ne", "ni", "nu", "nv", "nao", "nei", "nan", "nang"];
+            let mut entries = (0..80).map(|index| DictionaryEntry::from_syllables(
+                "重复词", ["ni", syllables[index / 9], syllables[index % 9]], 1_000,
+            )).collect::<Vec<_>>();
+            entries.push(DictionaryEntry::from_syllables("偏好词", ["ni", "nian", "ning"], 1));
+            entries.push(DictionaryEntry::from_syllables("普通词", ["ni", "ning", "nian"], 50));
+            let dictionary = MemoryDictionary::new(entries);
+            let candidates = crate::abbreviation_candidates(&dictionary, "nnn", 16, |candidate| {
+                if candidate.text == "偏好词" {
+                    candidate.score_q16 += 81_920;
+                }
+            }, None).unwrap();
+            assert_eq!(candidates[0].text, "偏好词");
+            assert_eq!(candidates.len(), 3);
+        }
+
+        #[test]
+        fn recall_cancellation_during_ranking_discards_partial_results() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100),
+            ]);
+            let cancellation = AtomicBool::new(false);
+            assert!(crate::prefix_candidates(&dictionary, "ni", 16, |_| {
+                cancellation.store(true, std::sync::atomic::Ordering::Release);
+            }, Some(&cancellation)).is_none());
+            cancellation.store(false, std::sync::atomic::Ordering::Release);
+            assert!(crate::abbreviation_candidates(&dictionary, "nh", 16, |_| {
+                cancellation.store(true, std::sync::atomic::Ordering::Release);
+            }, Some(&cancellation)).is_none());
+        }
+
+        #[test]
+        fn learned_words_decode_corrected_readings_with_the_shared_edit_budget() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("中", ["zhong"], 100),
+            ]);
+            let snapshot = LearnedWordSnapshot(yivacy_types::LearnedWordIndex::new(vec![
+                yivacy_types::LearnedWord {
+                    code: "shuru".to_owned(),
+                    text: "书入".to_owned(),
+                    reading: vec!["shu".to_owned(), "ru".to_owned()],
+                    preference_q16: 40_960,
+                    permanent: true,
+                },
+                yivacy_types::LearnedWord {
+                    code: "shi".to_owned(),
+                    text: "事".to_owned(),
+                    reading: vec!["shi".to_owned()],
+                    preference_q16: 40_960,
+                    permanent: true,
+                },
+            ]));
+            let settings = BeamSearchSettings::new(48, 32);
+            let decode = |code, edits| {
+                crate::beam_candidates_with_analysis(
+                    &dictionary, &SegmentationAnalysis::new(&dictionary, code, edits),
+                    settings, None, &[], Some(&snapshot), None,
+                ).unwrap()
+            };
+            let normal = decode("shuru", 0).into_iter().find(|row| row.candidate.text == "书入").unwrap();
+            for code in ["sjuru", "shueu"] {
+                assert!(!decode(code, 0).iter().any(|row| row.candidate.text == "书入"));
+                let corrected = decode(code, 1).into_iter().find(|row| row.candidate.text == "书入")
+                    .expect("a learned word must match the correction graph");
+                assert!(corrected.candidate.annotation.as_deref().unwrap().contains("纠错"));
+                assert_eq!(corrected.token_path, normal.token_path);
+                assert_eq!(corrected.candidate.score_q16, normal.candidate.score_q16 - crate::CORRECTION_EDIT_PENALTY_Q16);
+            }
+            assert!(!decode("sjueu", 1).iter().any(|row| row.candidate.text == "书入"));
+            assert!(decode("sjueu", 2).iter().any(|row| row.candidate.text == "书入"));
+            assert!(decode("zhongsjuru", 1).iter().any(|row| row.candidate.text == "中书入"));
+            assert!(decode("shii", 1).iter().any(|row| row.candidate.text == "事"));
+        }
+
+        #[test]
         fn learned_phrase_reading_can_differ_from_raw_input_code() {
             let dictionary = MemoryDictionary::new(std::iter::empty::<DictionaryEntry>());
             let snapshot = LearnedWordSnapshot(yivacy_types::LearnedWordIndex::new(vec![
@@ -411,7 +487,7 @@ macro_rules! yivacy_tests {
                 let index = yivacy_types::LearnedWordIndex::new(words.to_vec());
                 let mut edges: Vec<Vec<crate::learned::BeamEdge<'_>>> =
                     (0..code.chars().count()).map(|_| Vec::new()).collect();
-                crate::learned::add_learned_edges(dictionary, &PinyinGraph::new(code, 0), &index, &mut edges, None)
+                crate::learned::add_learned_edges(dictionary, &PinyinGraph::new(code, 0), None, &index, &mut edges, None)
                     .expect("uncancelled learned lookup should complete");
                 let mut rows = edges
                     .into_iter()
@@ -589,6 +665,7 @@ macro_rules! yivacy_tests {
             assert!(crate::learned::add_learned_edges(
                 &dictionary,
                 &yivacy_pinyin::PinyinGraph::new("zhongguo", 0),
+                None,
                 &learned_index,
                 &mut learned_edges,
                 Some(&cancellation),
@@ -805,7 +882,7 @@ macro_rules! yivacy_tests {
                 ["ni", "hao"],
                 332_885,
             )]);
-            let candidates = crate::abbreviation_candidates(&dictionary, "nh", 16, None).unwrap();
+            let candidates = crate::abbreviation_candidates(&dictionary, "nh", 16, |_| {}, None).unwrap();
             assert_eq!(candidates[0].text, "你好");
             assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
             assert!(candidates[0].score_q16 < i32::MAX);
@@ -822,7 +899,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("当年也是", ["dang", "nian", "ye", "shi"], 100_000),
             ]);
 
-            let mixed = crate::abbreviation_candidates(&dictionary, "jtchishenme", 16, None).unwrap();
+            let mixed = crate::abbreviation_candidates(&dictionary, "jtchishenme", 16, |_| {}, None).unwrap();
             let mixed_candidate = mixed
                 .iter()
                 .find(|candidate| candidate.text == "今天吃什么")
@@ -848,7 +925,7 @@ macro_rules! yivacy_tests {
                 crate::weights::entry_score_q16(&dictionary, 100_000, "今天吃什么") - mixed_edge.penalty_q16
             );
 
-            let initials = crate::abbreviation_candidates(&dictionary, "dnys", 16, None).unwrap();
+            let initials = crate::abbreviation_candidates(&dictionary, "dnys", 16, |_| {}, None).unwrap();
             assert_eq!(initials[0].text, "当年也是");
             assert_eq!(initials[0].code, "dangnianyeshi");
             assert_eq!(
@@ -856,6 +933,32 @@ macro_rules! yivacy_tests {
                 crate::weights::entry_score_q16(&dictionary, 100_000, "当年也是")
                     - 4 * super::SPELLING_ABBREVIATION_PENALTY_Q16
             );
+        }
+
+        #[test]
+        fn homophone_match_kinds_preserve_reading_boundaries_and_text_union() {
+            use crate::CandidateMatchKind::{Abbreviation, FullSpelling, PrefixCompletion};
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("先", ["xian"], 100),
+                DictionaryEntry::from_syllables("西安", ["xi", "an"], 100),
+                DictionaryEntry::from_syllables("同文", ["xian"], 1_000),
+                DictionaryEntry::from_syllables("同文", ["xi", "an"], 1),
+                DictionaryEntry::from_literal_code("快捷", "xian", 100),
+            ]);
+            for (input, expected) in [
+                ("x", [Abbreviation, PrefixCompletion, Abbreviation, PrefixCompletion]),
+                ("xan", [PrefixCompletion, Abbreviation, Abbreviation, PrefixCompletion]),
+                ("x'an", [PrefixCompletion, Abbreviation, Abbreviation, PrefixCompletion]),
+                ("xian", [FullSpelling, FullSpelling, FullSpelling, FullSpelling]),
+                ("xi'an", [FullSpelling, FullSpelling, FullSpelling, FullSpelling]),
+                ("xia", [PrefixCompletion, Abbreviation, Abbreviation, PrefixCompletion]),
+            ] {
+                let analysis = SegmentationAnalysis::new(&dictionary, input, 0);
+                let kinds = analysis.dictionary_match_kinds("xian", dictionary.lookup("xian", usize::MAX));
+                for (text, kind) in ["先", "西安", "同文", "快捷"].into_iter().zip(expected) {
+                    assert_eq!(kinds[text], kind, "{input}/{text}");
+                }
+            }
         }
 
         #[test]
@@ -891,7 +994,7 @@ macro_rules! yivacy_tests {
             );
 
             let abbreviation_analysis = SegmentationAnalysis::new(&dictionary, "nh", 0);
-            let direct = crate::abbreviation_candidates(&dictionary, "nh", 8, None)
+            let direct = crate::abbreviation_candidates(&dictionary, "nh", 8, |_| {}, None)
                 .unwrap()
                 .into_iter()
                 .find(|candidate| candidate.text == "你好")
@@ -975,7 +1078,7 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_syllables("书", ["shu"], 10),
                 DictionaryEntry::from_syllables("数", ["shua"], 1_000),
             ]);
-            let candidates = crate::prefix_candidates(&dictionary, "sh", 16, None).unwrap();
+            let candidates = crate::prefix_candidates(&dictionary, "sh", 16, |_| {}, None).unwrap();
             assert_eq!(candidates[0].text, "数");
             assert!(crate::SegmentationAnalysis::new(&dictionary, "sh", 0)
                 .edges
@@ -1012,11 +1115,11 @@ macro_rules! yivacy_tests {
                 DictionaryEntry::from_literal_code("直挂云帆济沧海", "zgyfjch", 1_000),
             ]);
             assert_eq!(
-                crate::abbreviation_candidates(&dictionary, "zg", 16, None).unwrap()[0].text,
+                crate::abbreviation_candidates(&dictionary, "zg", 16, |_| {}, None).unwrap()[0].text,
                 "中国"
             );
             assert_eq!(
-                crate::prefix_candidates(&dictionary, "zhongg", 16, None).unwrap()[0].text,
+                crate::prefix_candidates(&dictionary, "zhongg", 16, |_| {}, None).unwrap()[0].text,
                 "中国"
             );
         }
@@ -1393,8 +1496,8 @@ macro_rules! yivacy_tests {
                 })
             });
             let dictionary = MemoryDictionary::new(entries);
-            let candidates = crate::prefix_candidates(&dictionary, "w", 16, None).unwrap();
-            let abbreviated = crate::abbreviation_candidates(&dictionary, "w", 16, None).unwrap();
+            let candidates = crate::prefix_candidates(&dictionary, "w", 16, |_| {}, None).unwrap();
+            let abbreviated = crate::abbreviation_candidates(&dictionary, "w", 16, |_| {}, None).unwrap();
 
             assert!(candidates.len() > 64);
             assert!(abbreviated.len() > 64);

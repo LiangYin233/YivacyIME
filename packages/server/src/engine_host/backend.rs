@@ -262,7 +262,7 @@ impl Backend {
             Ok(bytes) => bytes,
             Err(error) => return failure(error.code().as_u32()),
         };
-        match std::fs::write(request.path, bytes) {
+        match yivacy_host::files::write_atomic(std::path::Path::new(&request.path), &bytes) {
             Ok(()) => EngineResponse::Ack,
             Err(_) => failure(error_code::INTERNAL),
         }

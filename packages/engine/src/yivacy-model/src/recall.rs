@@ -83,6 +83,7 @@ pub fn abbreviation_candidates(
     dictionary: &MemoryDictionary,
     abbreviation: &str,
     limit: usize,
+    mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let limit = limit.min(MAX_PREFIX_ENTRIES);
@@ -93,7 +94,10 @@ pub fn abbreviation_candidates(
         return None;
     }
     let mut candidates = Vec::new();
-    if abbreviation.chars().count() == 1 {
+    let input_len = abbreviation.chars().count();
+    let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
+    let single_initial = input_len == 1;
+    if single_initial {
         if let Some(initial) = abbreviation.chars().next() {
             for code in dictionary
                 .single_syllable_codes_for_initial(initial)
@@ -110,17 +114,18 @@ pub fn abbreviation_candidates(
                     if entry.text().chars().count() != 1 {
                         continue;
                     }
-                    candidates.push(Candidate {
+                    let mut candidate = Candidate {
                         id: 0,
                         text: entry.text().to_owned(),
-                        consumed_code_len: u16::try_from(abbreviation.chars().count())
-                            .unwrap_or(u16::MAX),
+                        consumed_code_len,
                         code: code.to_owned(),
                         source: CandidateSource::Dictionary,
                         score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                             .saturating_sub(spelling_penalty),
                         annotation: Some("abbrev".to_owned()),
-                    });
+                    };
+                    rank(&mut candidate);
+                    candidates.push(candidate);
                 }
             }
         }
@@ -129,14 +134,10 @@ pub fn abbreviation_candidates(
         Some(token) => dictionary.codes_matching_spelling_cancellable(
             abbreviation,
             MAX_SPELLING_STATES,
-            MAX_ABBREVIATION_CODES,
+            usize::MAX,
             token,
         )?,
-        None => dictionary.codes_matching_spelling(
-            abbreviation,
-            MAX_SPELLING_STATES,
-            MAX_ABBREVIATION_CODES,
-        ),
+        None => dictionary.codes_matching_spelling(abbreviation, MAX_SPELLING_STATES, usize::MAX),
     };
     if is_cancelled(cancellation) {
         return None;
@@ -150,24 +151,25 @@ pub fn abbreviation_candidates(
             if is_cancelled(cancellation) {
                 return None;
             }
-            if abbreviation.chars().count() == 1 && entry.text().chars().count() != 1 {
+            if single_initial && entry.text().chars().count() != 1 {
                 continue;
             }
-            candidates.push(Candidate {
+            let mut candidate = Candidate {
                 id: 0,
                 text: entry.text().to_owned(),
-                consumed_code_len: u16::try_from(abbreviation.chars().count()).unwrap_or(u16::MAX),
+                consumed_code_len,
                 code: spelling_match.code.clone(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(spelling_penalty),
                 annotation: Some("abbrev".to_owned()),
-            });
+            };
+            rank(&mut candidate);
+            candidates.push(candidate);
         }
     }
-    candidates.sort_by(candidate_order);
-    retain_candidate_budget(&mut candidates, limit);
-    Some(candidates)
+    sort_dedup_and_limit_candidates(&mut candidates, limit);
+    (!is_cancelled(cancellation)).then_some(candidates)
 }
 
 /// Recalls entries whose code begins with an unfinished query.
@@ -175,6 +177,7 @@ pub fn prefix_candidates(
     dictionary: &MemoryDictionary,
     code: &str,
     limit: usize,
+    mut rank: impl FnMut(&mut Candidate),
     cancellation: Option<&AtomicBool>,
 ) -> Option<Vec<Candidate>> {
     let limit = limit.min(MAX_PREFIX_ENTRIES);
@@ -186,56 +189,49 @@ pub fn prefix_candidates(
     }
 
     let mut candidates = Vec::new();
-    let single_initial = code.chars().count() == 1;
-    let full_codes = if single_initial {
-        dictionary
-            .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
-            .take(MAX_PREFIX_CODES)
-            .collect::<Vec<_>>()
+    let input_len = code.chars().count();
+    let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
+    let single_initial = input_len == 1;
+    let full_codes: Box<dyn Iterator<Item = String> + '_> = if single_initial {
+        Box::new(
+            dictionary
+                .single_syllable_codes_for_initial(code.chars().next().expect("single char exists"))
+                .take(MAX_PREFIX_CODES),
+        )
     } else {
-        match cancellation {
-            Some(token) => {
-                dictionary.ranked_codes_with_prefix_cancellable(code, MAX_PREFIX_CODES, token)?
-            }
-            None => dictionary.ranked_codes_with_prefix(code, MAX_PREFIX_CODES),
-        }
+        Box::new(dictionary.codes_with_prefix(code))
     };
-    for full_code in &full_codes {
+    for full_code in full_codes {
         if is_cancelled(cancellation) {
             return None;
         }
-        for entry in dictionary.lookup(full_code, usize::MAX) {
+        for entry in dictionary.lookup(&full_code, usize::MAX) {
             if is_cancelled(cancellation) {
                 return None;
             }
             if single_initial && entry.text().chars().count() != 1 {
                 continue;
             }
-            candidates.push(Candidate {
+            let mut candidate = Candidate {
                 id: 0,
                 text: entry.text().to_owned(),
-                consumed_code_len: u16::try_from(code.chars().count()).unwrap_or(u16::MAX),
+                consumed_code_len,
                 code: entry.code().to_owned(),
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(
-                        i32::try_from(
-                            entry
-                                .code()
-                                .chars()
-                                .count()
-                                .saturating_sub(code.chars().count()),
-                        )
-                        .unwrap_or(i32::MAX)
-                        .saturating_mul(PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16),
+                        i32::try_from(entry.code().chars().count().saturating_sub(input_len))
+                            .unwrap_or(i32::MAX)
+                            .saturating_mul(PREFIX_COMPLETION_PENALTY_PER_LETTER_Q16),
                     ),
                 annotation: None,
-            });
+            };
+            rank(&mut candidate);
+            candidates.push(candidate);
         }
     }
-    candidates.sort_by(candidate_order);
-    retain_candidate_budget(&mut candidates, limit);
-    Some(candidates)
+    sort_dedup_and_limit_candidates(&mut candidates, limit);
+    (!is_cancelled(cancellation)).then_some(candidates)
 }
 
 /// Scores leading choices from the refresh's shared analysis before pruning.

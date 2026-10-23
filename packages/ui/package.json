@@ -1,12 +1,17 @@
 {
   "name": "yivacy-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
+  "packageManager": "npm@12.1.0",
+  "engines": {
+    "node": "24.18.x",
+    "npm": "12.1.x"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "test": "node --experimental-strip-types --test src/candidate/layout.test.mjs src/candidate/CandidateApp.test.mjs src/themes.test.mjs",
+    "test": "node --experimental-strip-types --test src/candidate/layout.test.mjs src/candidate/CandidateApp.test.mjs src/settings/DecodingSettings.test.mjs src/themes.test.mjs",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri"

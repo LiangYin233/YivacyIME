@@ -36,7 +36,6 @@ pub(super) struct CandidateRankingContext<'a> {
     legacy_code: Option<&'a str>,
     user_context: Option<&'a dyn yivacy_types::ContextScoreSnapshot>,
     legacy_learning_sink: Option<&'a dyn LearningSink>,
-    pub(super) multi_syllable_query: bool,
     pub(super) flattened_code_len: usize,
     pub(super) best_complete_score: Option<i32>,
 }
@@ -95,7 +94,7 @@ fn apply_dictionary_context_rank(
     }
 }
 
-pub(super) fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
+fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
     let extra_characters = candidate.text.chars().count().saturating_sub(1).min(8) as i32;
     let penalty =
         extra_characters.saturating_mul(ENGINE_RULES.runtime.multi_syllable_length_discount_q16);
@@ -299,10 +298,56 @@ impl Session {
         let direct_texts = measure_stage!(&mut timings, direct_texts_ns, {
             yivacy_model::exact_texts_with_analysis(&self.dictionary, analysis)
         });
+        let decoded_sentences = measure_stage!(&mut timings, decode_beam_ns, {
+            yivacy_model::beam_candidates_with_analysis(
+                &self.dictionary,
+                analysis,
+                beam_settings,
+                self.octagram_model.as_deref(),
+                &initial_context,
+                user_context_for_ranking,
+                cancellation,
+            )
+        });
+        let Some(mut decoded_sentences) = decoded_sentences else {
+            return Ok(None);
+        };
+        if multi_syllable_query {
+            for decoded in &mut decoded_sentences {
+                apply_multi_syllable_length_discount(&mut decoded.candidate);
+            }
+        }
+        let mut dictionary_match_kinds = BTreeMap::new();
+        let mut match_kind = |candidate: &Candidate, path: Option<&[LearningToken]>| {
+            if path.is_some() {
+                return analysis.candidate_match_kind(&self.dictionary, candidate, path);
+            }
+            let kinds = dictionary_match_kinds
+                .entry(candidate.code.clone())
+                .or_insert_with(|| {
+                    analysis.dictionary_match_kinds(
+                        &candidate.code,
+                        self.dictionary.lookup(&candidate.code, usize::MAX),
+                    )
+                });
+            kinds[&candidate.text]
+        };
+        let mut full_spelling_score = |candidate: &Candidate, path: Option<&[LearningToken]>| {
+            (!has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            ) && match_kind(candidate, path) == yivacy_model::CandidateMatchKind::FullSpelling)
+                .then_some(candidate.score_q16)
+        };
         let best_complete_score = exact_candidates
             .iter()
-            .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"))
-            .map(|candidate| candidate.score_q16)
+            .map(|candidate| (candidate, None))
+            .chain(
+                decoded_sentences
+                    .iter()
+                    .map(|decoded| (&decoded.candidate, Some(decoded.token_path.as_slice()))),
+            )
+            .filter_map(|(candidate, path)| full_spelling_score(candidate, path))
             .max();
         let ranking_context = CandidateRankingContext {
             dictionary: &self.dictionary,
@@ -316,31 +361,65 @@ impl Session {
                 .is_none()
                 .then_some(self.learning_sink.as_deref())
                 .flatten(),
-            multi_syllable_query,
             flattened_code_len,
             best_complete_score,
         };
-        let decoded_sentences = measure_stage!(&mut timings, decode_beam_ns, {
-            yivacy_model::beam_candidates_with_analysis(
-                &self.dictionary,
-                analysis,
-                beam_settings,
-                self.octagram_model.as_deref(),
-                &initial_context,
-                user_context_for_ranking,
-                cancellation,
-            )
-        });
-        let Some(decoded_sentences) = decoded_sentences else {
-            return Ok(None);
-        };
         let (mut decoded_paths, mut supplemental_candidates) =
             merge_decoded_beam_results(decoded_sentences, &ranking_context, &mut exact_candidates);
+        let best_full_pinyin_score = supplemental_candidates
+            .iter()
+            .filter(|candidate| candidate.code == canonical_code)
+            .filter_map(|candidate| {
+                full_spelling_score(
+                    candidate,
+                    decoded_paths
+                        .get(&candidate_path_key(candidate))
+                        .map(Vec::as_slice),
+                )
+            })
+            .max();
+        let mut cap_supplemental =
+            |candidate: &mut Candidate,
+             path: Option<&[LearningToken]>,
+             complete_score: Option<i32>| {
+                let complete_score = complete_score.filter(|score| candidate.score_q16 >= *score);
+                let full_pinyin_score =
+                    best_full_pinyin_score.filter(|score| candidate.score_q16 >= *score);
+                if complete_score.is_none() && full_pinyin_score.is_none() {
+                    return;
+                }
+                let limit = match match_kind(candidate, path) {
+                    yivacy_model::CandidateMatchKind::PrefixCompletion => full_pinyin_score
+                        .into_iter()
+                        .chain(complete_score.filter(|_| {
+                            !candidate_has_learning_preference(candidate, path, &ranking_context)
+                        }))
+                        .min(),
+                    yivacy_model::CandidateMatchKind::Abbreviation => full_pinyin_score,
+                    _ => None,
+                };
+                if let Some(score) = limit {
+                    candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
+                }
+            };
+        for candidate in &mut supplemental_candidates {
+            cap_supplemental(
+                candidate,
+                decoded_paths
+                    .get(&candidate_path_key(candidate))
+                    .map(Vec::as_slice),
+                None,
+            );
+        }
         let Some(abbreviations) = measure_stage!(&mut timings, abbreviation_ns, {
             yivacy_model::abbreviation_candidates(
                 &self.dictionary,
                 code,
                 yivacy_model::MAX_PREFIX_ENTRIES,
+                |candidate| {
+                    rank_dictionary_candidate(candidate);
+                    cap_supplemental(candidate, None, None);
+                },
                 cancellation,
             )
         }) else {
@@ -354,50 +433,36 @@ impl Session {
             }
         }
         supplemental_candidates.extend(abbreviations);
-        let Some(mut prefixes) = measure_stage!(&mut timings, prefix_recall_ns, {
+        let complete_code_exists = exact_candidates
+            .iter()
+            .any(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"));
+        let Some(prefixes) = measure_stage!(&mut timings, prefix_recall_ns, {
             yivacy_model::prefix_candidates(
                 &self.dictionary,
                 analysis.code(),
                 yivacy_model::MAX_PREFIX_ENTRIES,
+                |candidate| {
+                    rank_dictionary_candidate(candidate);
+                    candidate.score_q16 = candidate
+                        .score_q16
+                        .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
+                    let extends_input = candidate.code.chars().count() > flattened_code_len;
+                    if complete_code_exists && extends_input {
+                        candidate.score_q16 = candidate
+                            .score_q16
+                            .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
+                    }
+                    cap_supplemental(
+                        candidate,
+                        None,
+                        best_complete_score.filter(|_| extends_input),
+                    );
+                },
                 cancellation,
             )
         }) else {
             return Ok(None);
         };
-        let complete_code_exists = exact_candidates
-            .iter()
-            .any(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"));
-        for candidate in &mut prefixes {
-            rank_dictionary_candidate(candidate);
-            candidate.score_q16 = candidate
-                .score_q16
-                .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
-            if complete_code_exists && candidate.code.chars().count() > flattened_code_len {
-                candidate.score_q16 = candidate
-                    .score_q16
-                    .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
-            }
-            if analysis.candidate_match_kind(&self.dictionary, candidate, None)
-                == yivacy_model::CandidateMatchKind::PrefixCompletion
-            {
-                let has_learning_preference =
-                    candidate_has_learning_preference(candidate, None, &ranking_context);
-                cap_completion_score(
-                    candidate,
-                    flattened_code_len,
-                    best_complete_score,
-                    has_learning_preference,
-                );
-            }
-        }
-        if multi_syllable_query {
-            for candidate in supplemental_candidates.iter_mut() {
-                if is_cancelled(cancellation) {
-                    return Ok(None);
-                }
-                apply_multi_syllable_length_discount(candidate);
-            }
-        }
         supplemental_candidates.extend(prefixes);
         let input_code_len = analysis.code().chars().count();
         supplemental_candidates.retain(|candidate| {
@@ -424,40 +489,6 @@ impl Session {
                     &ranking_context,
                 )
             });
-        }
-        if let Some(best_full_pinyin_score) = supplemental_candidates
-            .iter()
-            .filter(|candidate| {
-                candidate.code == canonical_code
-                    && analysis.candidate_match_kind(
-                        &self.dictionary,
-                        candidate,
-                        decoded_paths
-                            .get(&candidate_path_key(candidate))
-                            .map(Vec::as_slice),
-                    ) == yivacy_model::CandidateMatchKind::FullSpelling
-            })
-            .map(|candidate| candidate.score_q16)
-            .max()
-        {
-            for candidate in &mut supplemental_candidates {
-                let match_kind = analysis.candidate_match_kind(
-                    &self.dictionary,
-                    candidate,
-                    decoded_paths
-                        .get(&candidate_path_key(candidate))
-                        .map(Vec::as_slice),
-                );
-                if matches!(
-                    match_kind,
-                    yivacy_model::CandidateMatchKind::PrefixCompletion
-                        | yivacy_model::CandidateMatchKind::Abbreviation
-                ) {
-                    candidate.score_q16 = candidate
-                        .score_q16
-                        .min(best_full_pinyin_score.saturating_sub(1));
-                }
-            }
         }
         if exact_candidates.is_empty() && supplemental_candidates.is_empty() {
             supplemental_candidates.push(Candidate {

@@ -9,6 +9,19 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
+    let code = run_cargo(
+        root,
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--offline",
+        ],
+    )?;
+    if code != 0 {
+        return Ok(code);
+    }
     let code = run_cargo(root, &["test", "--workspace", "--locked", "--offline"])?;
     if code != 0 {
         return Ok(code);
@@ -41,7 +54,7 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
     for arguments in [
         &["fmt", "--manifest-path", FRONTEND_MANIFEST, "--", "--check"][..],
         &[
-            "check",
+            "clippy",
             "--manifest-path",
             FRONTEND_MANIFEST,
             "--all-targets",
@@ -64,6 +77,19 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
         if code != 0 {
             return Ok(code);
         }
+    }
+    if cfg!(windows) {
+        return run_in(
+            root,
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "tools/packaging/tests.ps1",
+            ],
+        );
     }
     Ok(0)
 }

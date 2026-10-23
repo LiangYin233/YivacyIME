@@ -1157,6 +1157,43 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
 }
 
 #[test]
+fn personalized_completions_survive_word_and_code_recall_limits() {
+    for distinct_codes in [false, true] {
+        let syllables = ["ba", "bo", "bi", "bu", "ma", "mo", "mi", "mu", "fa"];
+        let mut entries = (0..80)
+            .map(|index| {
+                let reading = if distinct_codes {
+                    vec!["ni", syllables[index / 9], syllables[index % 9]]
+                } else {
+                    vec!["ni", "hao", "ma"]
+                };
+                DictionaryEntry::from_syllables(format!("补全{index}"), reading, 1_000)
+            })
+            .collect::<Vec<_>>();
+        entries.push(DictionaryEntry::from_syllables(
+            "偏好词",
+            ["ni", "hao", "ma"],
+            1,
+        ));
+        let engine = Engine::with_dictionary(MemoryDictionary::new(entries))
+            .with_max_correction_edits(0)
+            .with_learning_sink(Arc::new(RankBonusSink {
+                code: None,
+                texts: &["偏好词"],
+                bonus_q16: 81_920,
+            }));
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "ni");
+        assert_eq!(
+            session.snapshot().candidates[0].text,
+            "偏好词",
+            "distinct_codes={distinct_codes}"
+        );
+        assert_word_candidate_budget(&session.snapshot().candidates);
+    }
+}
+
+#[test]
 fn adaptive_word_frequency_ranking_is_scale_invariant_and_keeps_learning_paths() {
     let cases = [
         (
@@ -3382,17 +3419,35 @@ impl ContextScoreSnapshot for ContextHistoryRecorder {
 #[test]
 fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after_commit() {
     let recorder = Arc::new(ContextHistoryRecorder::default());
-    let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你", ["ni"], 9_000),
-        DictionaryEntry::from_syllables("好", ["hao"], 9_000),
-        DictionaryEntry::from_syllables("号", ["hao"], 9_000),
-        DictionaryEntry::from_syllables("好吧", ["hao", "ba"], 9_000),
-    ]))
+    let engine = Engine::with_dictionary(MemoryDictionary::new(
+        [
+            DictionaryEntry::from_syllables("你", ["ni"], 9_000),
+            DictionaryEntry::from_syllables("好", ["hao"], 9_000),
+            DictionaryEntry::from_syllables("号", ["hao"], 9_000),
+            DictionaryEntry::from_syllables("好吧", ["hao", "ba"], 9_000),
+        ]
+        .into_iter()
+        .chain((0..20).map(|index| {
+            DictionaryEntry::from_syllables(format!("补全{index}"), ["hao", "ba"], 20_000)
+        })),
+    ))
     .with_max_correction_edits(0)
     .with_learning_sink(Arc::new(SnapshotSink(Arc::clone(&recorder))));
 
     let mut partial = engine.new_session().expect("session should create");
     type_code(&mut partial, "nihao");
+    let original_candidates = partial
+        .snapshot()
+        .candidates
+        .iter()
+        .map(|candidate| {
+            (
+                candidate.text.clone(),
+                candidate.score_q16,
+                candidate.consumed_code_len,
+            )
+        })
+        .collect::<Vec<_>>();
     let selected_you = partial
         .snapshot()
         .candidates
@@ -3431,6 +3486,23 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
         .iter()
         .any(|(history, next)| history == &["你"] && next == "好吧"));
     drop(calls);
+
+    partial.handle(Action::MoveCursor { delta: -3 }).unwrap();
+    partial.handle(Action::Backspace).unwrap();
+    assert_eq!(partial.snapshot().preedit, "nihao");
+    assert_eq!(
+        partial
+            .snapshot()
+            .candidates
+            .iter()
+            .map(|candidate| (
+                candidate.text.clone(),
+                candidate.score_q16,
+                candidate.consumed_code_len
+            ))
+            .collect::<Vec<_>>(),
+        original_candidates
+    );
 
     let mut whole = engine.new_session().expect("second session should create");
     type_code(&mut whole, "nihao");

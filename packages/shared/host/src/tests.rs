@@ -346,6 +346,19 @@ macro_rules! tests {
             );
             let _ = std::fs::remove_file(path);
         }
+
+        #[cfg(windows)]
+        #[test]
+        fn failed_atomic_replacement_preserves_an_existing_backup() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let path = temporary_path();
+            std::fs::write(&path, b"complete previous backup").unwrap();
+            let locked = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            assert!(write_atomic(&path, b"new backup").is_err());
+            drop(locked);
+            assert_eq!(std::fs::read(&path).unwrap(), b"complete previous backup");
+            std::fs::remove_file(path).unwrap();
+        }
     };
     (debug_log) => {
         use super::{enabled, CACHE_WINDOW};

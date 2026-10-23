@@ -1,0 +1,74 @@
+[
+  {
+    "id": "calibration-sentence-01",
+    "tag": "calibration-authored-sentence",
+    "code": "womenxiawuqutushuguan",
+    "expected": "我们下午去图书馆"
+  },
+  {
+    "id": "calibration-sentence-02",
+    "tag": "calibration-authored-sentence",
+    "code": "qingbahuiyianpaizaizhousi",
+    "expected": "请把会议安排在周四"
+  },
+  {
+    "id": "calibration-sentence-03",
+    "tag": "calibration-authored-sentence",
+    "code": "zhegefanganhaixuyaotaolun",
+    "expected": "这个方案还需要讨论"
+  },
+  {
+    "id": "calibration-sentence-04",
+    "tag": "calibration-authored-sentence",
+    "code": "tazhengzaizhenglishiyanshuju",
+    "expected": "他正在整理实验数据"
+  },
+  {
+    "id": "calibration-sentence-05",
+    "tag": "calibration-authored-sentence",
+    "code": "woxiangxiugaizhefenwenjian",
+    "expected": "我想修改这份文件"
+  },
+  {
+    "id": "calibration-sentence-06",
+    "tag": "calibration-authored-sentence",
+    "code": "xiabanyihouyiqichifan",
+    "expected": "下班以后一起吃饭"
+  },
+  {
+    "id": "calibration-sentence-07",
+    "tag": "calibration-authored-sentence",
+    "code": "jintiandetianqishihesanbu",
+    "expected": "今天的天气适合散步"
+  },
+  {
+    "id": "calibration-sentence-08",
+    "tag": "calibration-authored-sentence",
+    "code": "qingquerenshoujianrendedizhi",
+    "expected": "请确认收件人的地址"
+  },
+  {
+    "id": "calibration-sentence-09",
+    "tag": "calibration-authored-sentence",
+    "code": "zhetiaoxiaoxizanshibuyonghuifu",
+    "expected": "这条消息暂时不用回复"
+  },
+  {
+    "id": "calibration-sentence-10",
+    "tag": "calibration-authored-sentence",
+    "code": "womenmingtianjixutaolunzhegewenti",
+    "expected": "我们明天继续讨论这个问题"
+  },
+  {
+    "id": "calibration-sentence-11",
+    "tag": "calibration-authored-sentence",
+    "code": "yonghucikuyinggaibaocunzaibendi",
+    "expected": "用户词库应该保存在本地"
+  },
+  {
+    "id": "calibration-sentence-12",
+    "tag": "calibration-authored-sentence",
+    "code": "fenciyihoujixushurushengyuneirong",
+    "expected": "分词以后继续输入剩余内容"
+  }
+]

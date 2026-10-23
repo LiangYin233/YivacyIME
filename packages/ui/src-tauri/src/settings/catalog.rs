@@ -3,7 +3,7 @@
 use crate::error::UiError;
 #[cfg(not(test))]
 use crate::settings::lifecycle::engine_server_path;
-use crate::settings::{DictionaryItem, OctagramMetadata, OctagramModelItem};
+use crate::settings::{DictionaryItem, DictionaryMetadata, OctagramMetadata, OctagramModelItem};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
@@ -42,7 +42,7 @@ pub(crate) fn discover_imported_dictionaries(
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        dictionaries.push(DictionaryItem {
+        let mut item = DictionaryItem {
             id: id.to_owned(),
             name: id.trim_start_matches("import-").to_owned(),
             entries: u64::try_from(entries.candidate_count()).unwrap_or(u64::MAX),
@@ -50,7 +50,15 @@ pub(crate) fn discover_imported_dictionaries(
             license: "待确认".to_owned(),
             enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
             source: "本地导入".to_owned(),
-        });
+        };
+        if let Some(metadata) = std::fs::read(path.join("metadata.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<DictionaryMetadata>(&bytes).ok())
+        {
+            item.name = metadata.name;
+            item.source = metadata.source;
+        }
+        dictionaries.push(item);
     }
     dictionaries.sort_by(|left, right| left.id.cmp(&right.id));
     dictionaries

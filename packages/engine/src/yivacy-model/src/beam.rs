@@ -165,6 +165,7 @@ pub fn beam_candidates_with_analysis(
         add_learned_edges(
             dictionary,
             &analysis.pinyin_graph,
+            analysis.correction_graph.as_ref(),
             user_context.learned_word_index(),
             &mut edges_by_start,
             cancellation,

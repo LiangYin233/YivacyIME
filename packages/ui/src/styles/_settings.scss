@@ -199,6 +199,8 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .key-mapping-unavailable { padding: 11px 12px; border-style: solid; text-align: left; }
 
 .decode-setting-list { margin-top: 8px; }
+.decode-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.decode-actions { display: flex; align-items: center; gap: 14px; margin-top: 20px; }
 .correction-setting { min-height: 78px; }
 .correction-control { flex: 0 1 240px; min-width: 180px; }
 .correction-slider-row { display: flex; align-items: center; gap: 9px; }

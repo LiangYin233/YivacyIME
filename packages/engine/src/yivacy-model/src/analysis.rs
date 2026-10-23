@@ -3,7 +3,7 @@
 use super::beam::has_zero_penalty_full_spelling_path;
 use super::weights::entry_score_q16;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_dict::{DictionaryEntryIter, DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::PinyinGraph;
@@ -209,30 +209,49 @@ impl SegmentationAnalysis {
                     .unwrap_or(CandidateMatchKind::PrefixCompletion);
             }
         }
-        let flattened_code = self.code().replace('\'', "");
-        let mut abbreviated = false;
-        for entry in dictionary
-            .lookup(&candidate.code, usize::MAX)
-            .filter(|entry| entry.text() == candidate.text)
-        {
-            if !entry.reading_is_authoritative() {
-                if entry.code() == flattened_code {
-                    return CandidateMatchKind::FullSpelling;
-                }
-                continue;
-            }
-            match self.reading_match_kind(&entry.syllables().map(str::to_owned).collect::<Vec<_>>())
-            {
-                Some(CandidateMatchKind::FullSpelling) => {
-                    return CandidateMatchKind::FullSpelling;
-                }
-                Some(CandidateMatchKind::Abbreviation) => abbreviated = true,
-                _ => {}
+        self.dictionary_match_kinds(
+            &candidate.code,
+            dictionary
+                .lookup(&candidate.code, usize::MAX)
+                .filter(|entry| entry.text() == candidate.text),
+        )
+        .get(&candidate.text)
+        .copied()
+        .unwrap_or_else(|| self.code_match_kind(&candidate.code))
+    }
+
+    /// Classifies a homophone bucket, matching each distinct reading once.
+    pub fn dictionary_match_kinds<'a>(
+        &self,
+        code: &str,
+        entries: impl Iterator<Item = DictionaryEntryView<'a>>,
+    ) -> BTreeMap<String, CandidateMatchKind> {
+        let fallback = self.code_match_kind(code);
+        let mut readings = BTreeMap::new();
+        let mut kinds = BTreeMap::new();
+        for entry in entries {
+            let kind = if entry.reading_is_authoritative() {
+                let reading = entry.syllables().map(str::to_owned).collect::<Vec<_>>();
+                *readings
+                    .entry(reading)
+                    .or_insert_with_key(|reading| self.reading_match_kind(reading))
+            } else {
+                (fallback == CandidateMatchKind::FullSpelling)
+                    .then_some(CandidateMatchKind::FullSpelling)
+            };
+            let current = kinds.entry(entry.text().to_owned()).or_insert(None);
+            if *current != Some(CandidateMatchKind::FullSpelling) && kind.is_some() {
+                *current = kind;
             }
         }
-        if abbreviated {
-            CandidateMatchKind::Abbreviation
-        } else if candidate.code == flattened_code {
+        kinds
+            .into_iter()
+            .map(|(text, kind)| (text, kind.unwrap_or(fallback)))
+            .collect()
+    }
+
+    fn code_match_kind(&self, code: &str) -> CandidateMatchKind {
+        if code == self.code().replace('\'', "") {
             CandidateMatchKind::FullSpelling
         } else {
             CandidateMatchKind::PrefixCompletion
@@ -240,6 +259,10 @@ impl SegmentationAnalysis {
     }
 
     fn reading_match_kind(&self, reading: &[String]) -> Option<CandidateMatchKind> {
+        // Every syllable consumes at least one input character.
+        if reading.len() > self.pinyin_graph.input_len() {
+            return None;
+        }
         let mut best = None;
         for matched in self.pinyin_graph.matches_reading(
             reading,

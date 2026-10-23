@@ -4,6 +4,32 @@ use yivacy_engine::{Action, Candidate, CommitResult, KeyStroke, Segment, Snapsho
 use yivacy_tsf::{virtual_key, TsfKeyEvent};
 
 #[test]
+fn sentence_calibration_is_disjoint_from_decoder_fixtures() {
+    use super::evaluation::EvaluationCase;
+    use std::collections::BTreeSet;
+    let sentences: Vec<EvaluationCase> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/decoder-sentence-calibration.json"
+    ))
+    .unwrap();
+    let mut texts = BTreeSet::new();
+    let mut codes = BTreeSet::new();
+    for case in &sentences {
+        assert!(texts.insert(case.expected.as_str()));
+        assert!(codes.insert(case.code.as_str()));
+    }
+    for fixture in [
+        include_str!("../../../tests/fixtures/decoder-1000.json"),
+        include_str!("../../../tests/fixtures/decoder-calibration-100.json"),
+    ] {
+        let cases: Vec<EvaluationCase> = serde_json::from_str(fixture).unwrap();
+        for case in cases {
+            assert!(!texts.contains(case.expected.as_str()));
+            assert!(!codes.contains(case.code.as_str()));
+        }
+    }
+}
+
+#[test]
 fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
     use super::evaluation::{evaluate_engine, EvaluationCase};
     use yivacy_engine::{DictionaryEntry, Engine, MemoryDictionary};

@@ -3,7 +3,7 @@
 use crate::error::UiError;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
 use crate::settings::persistence::default_data_root;
-use crate::settings::{DictionaryItem, SettingsState, SettingsStateStore};
+use crate::settings::{DictionaryItem, DictionaryMetadata, SettingsState, SettingsStateStore};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
@@ -101,28 +101,40 @@ pub(crate) fn import_dictionary_from_path(
     host_file::write_atomic(&target, &contents)
         .map_err(|_| UiError::new("dictionary_write_failed"))?;
 
+    let metadata = DictionaryMetadata {
+        name: source_path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("导入词库")
+            .to_owned(),
+        source: source_name,
+    };
+    let metadata_path = target.with_file_name("metadata.json");
     runtime_config.dictionary_ids.push(id.clone());
-    if root.write_runtime_config(&runtime_config).is_err() {
+    let persist_result = yivacy_host::atomic_write_json(&metadata_path, &metadata)
+        .map_err(|_| UiError::new("dictionary_metadata_write_failed"))
+        .and_then(|()| {
+            root.write_runtime_config(&runtime_config)
+                .map_err(|_| UiError::new("dictionary_config_write_failed"))
+        });
+    if let Err(error) = persist_result {
+        let _ = std::fs::remove_file(&metadata_path);
         let _ = std::fs::remove_file(&target);
         if let Some(parent) = target.parent() {
             let _ = std::fs::remove_dir(parent);
         }
-        return Err(UiError::new("dictionary_config_write_failed"));
+        return Err(error);
     }
 
     settings.update(|state| {
         let item = DictionaryItem {
             id: id.clone(),
-            name: source_path
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("导入词库")
-                .to_owned(),
+            name: metadata.name,
             entries: u64::try_from(entry_count).unwrap_or(u64::MAX),
             hash: format!("sha256: {}…", &hash[..12]),
             license: "待确认".to_owned(),
             enabled: true,
-            source: source_name,
+            source: metadata.source,
         };
         if let Some(existing) = state.dictionaries.iter_mut().find(|entry| entry.id == id) {
             *existing = item;

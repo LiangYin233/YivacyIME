@@ -1,8 +1,7 @@
 //! Candidate deduplication, merging, annotations, and final ordering.
 
 use super::candidates::{
-    apply_multi_syllable_length_discount, candidate_has_learning_preference, cap_completion_score,
-    CandidateRankingContext,
+    candidate_has_learning_preference, cap_completion_score, CandidateRankingContext,
 };
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
@@ -38,9 +37,6 @@ pub(super) fn merge_decoded_beam_results(
                 if let [token] = decoded.token_path.as_slice() {
                     decoded_candidate.code = token.code.clone();
                 }
-            }
-            if context.multi_syllable_query {
-                apply_multi_syllable_length_discount(&mut decoded_candidate);
             }
             if context.analysis.candidate_match_kind(
                 context.dictionary,

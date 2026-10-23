@@ -13,6 +13,22 @@ macro_rules! tests {
 
 
     };
+    (user) => {
+        use super::*;
+        tests!(support);
+
+        #[test]
+        fn exporting_replaces_an_existing_backup_with_complete_json() {
+            let root = temporary_root("user-export");
+            std::fs::create_dir_all(&root).unwrap();
+            let output = root.join("backup.json");
+            std::fs::write(&output, b"previous backup").unwrap();
+            assert_eq!(export_user_data(&root.join("user.db"), &output), 0);
+            let export: serde_json::Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
+            assert!(export["entries"].is_array());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    };
     (model) => {
         use super::*;
         tests!(support);

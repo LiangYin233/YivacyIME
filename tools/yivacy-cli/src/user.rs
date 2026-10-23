@@ -17,9 +17,7 @@ pub(super) fn export_user_data(database: &Path, output: &Path) -> i32 {
             return 4;
         }
     };
-    let temporary = output.with_extension("json.tmp");
-    if std::fs::write(&temporary, &bytes).is_err() || std::fs::rename(&temporary, output).is_err() {
-        let _ = std::fs::remove_file(&temporary);
+    if crate::host_file::write_atomic(output, &bytes).is_err() {
         eprintln!("user data export could not be written");
         return 4;
     }
@@ -52,4 +50,10 @@ pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
     }
     println!("imported user data");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    tests!(user);
 }

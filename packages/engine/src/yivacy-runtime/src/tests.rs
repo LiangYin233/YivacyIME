@@ -3482,6 +3482,27 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
         Some("gram")
     );
 
+    let mut whole_input = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("甲", ["jia"], 100),
+        DictionaryEntry::from_syllables("乙", ["yi"], 100),
+        DictionaryEntry::from_syllables("已", ["yi"], 150),
+        DictionaryEntry::from_syllables("假意", ["jia", "yi"], 1),
+    ]))
+    .with_octagram_model(Arc::clone(&model))
+    .new_session()
+    .expect("session should create");
+    type_code(&mut whole_input, "jiayi");
+    assert_eq!(whole_input.snapshot().candidates[0].text, "甲乙");
+    assert_eq!(
+        whole_input.snapshot().candidates[0].annotation.as_deref(),
+        Some("gram")
+    );
+    assert!(whole_input
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "假意" && candidate.consumed_code_len == 5));
+
     let empty_sink = Arc::new(EmptyRankingSink::default());
     let mut ranked_with_empty_snapshot = Engine::with_dictionary(dictionary)
         .with_octagram_model(model)

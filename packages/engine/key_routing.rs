@@ -605,7 +605,12 @@ fn key_matches(
     mode: ConfigInputMode,
     composing: bool,
 ) -> bool {
-    key.virtual_key == stroke.virtual_key
+    // Windows reports both Shift keys as VK_SHIFT and identifies the side by scan code.
+    (key.virtual_key == stroke.virtual_key
+        || matches!(
+            (key.virtual_key, stroke.virtual_key, stroke.scan_code),
+            (0xa0, 0x10, 0x2a) | (0xa1, 0x10, 0x36)
+        ))
         && key.scan_code.is_none_or(|value| value == stroke.scan_code)
         && key.extended.is_none_or(|value| value == stroke.extended)
         && key

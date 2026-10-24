@@ -1,3 +1,4 @@
+import { useState } from "react";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
 import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
@@ -17,14 +18,20 @@ const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
 export function OverviewPage() {
   const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
+  const [savingShortcuts, setSavingShortcuts] = useState(false);
 
-  const setToggleShortcut = (id: ToggleShortcutKeyId, enabled: boolean) => {
+  const setToggleShortcut = async (id: ToggleShortcutKeyId, enabled: boolean) => {
     const keys = TOGGLE_SHORTCUTS
       .filter((shortcut) => (shortcut.id === id ? enabled : settings.toggle_input_shortcuts.includes(shortcut.id)))
       .map((shortcut) => shortcut.id);
-    void update("settings_set_toggle_shortcuts", { keys }, (draft) => {
-      draft.toggle_input_shortcuts = keys;
-    }, "切换快捷键已保存，重启引擎后生效");
+    setSavingShortcuts(true);
+    try {
+      await update("settings_set_toggle_shortcuts", { keys }, (draft) => {
+        draft.toggle_input_shortcuts = keys;
+      }, "切换快捷键已保存，重启引擎后生效");
+    } finally {
+      setSavingShortcuts(false);
+    }
   };
 
   return (
@@ -45,7 +52,8 @@ export function OverviewPage() {
                       id={`toggle-shortcut-${shortcut.id}`}
                       ariaLabel={`${shortcut.label}切换中英文`}
                       checked={settings.toggle_input_shortcuts.includes(shortcut.id)}
-                      onChange={(enabled) => setToggleShortcut(shortcut.id, enabled)}
+                      disabled={savingShortcuts}
+                      onChange={(enabled) => void setToggleShortcut(shortcut.id, enabled)}
                     />
                     <label htmlFor={`toggle-shortcut-${shortcut.id}`}>{shortcut.label}</label>
                   </span>

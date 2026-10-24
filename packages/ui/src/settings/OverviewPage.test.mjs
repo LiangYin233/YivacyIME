@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { Window } from 'happy-dom';
 import { writeFile, unlink } from 'node:fs/promises';
 
-test('toggle shortcut switches save the full key set and surface custom keys', async () => {
+test('toggle shortcut switches serialize saves and surface custom keys', async () => {
   const window = new Window();
   const previous = new Map();
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
@@ -63,6 +63,9 @@ test('toggle shortcut switches save the full key set and surface custom keys', a
     assert.equal(pending.length, 1);
     assert.equal(pending[0].command, 'settings_set_toggle_shortcuts');
     assert.deepEqual(pending[0].args, { keys: ['left_shift', 'right_shift', 'ctrl_space'] });
+    for (const id of ['left_shift', 'right_shift', 'ctrl_space']) {
+      assert.equal(toggle(id).disabled, true);
+    }
     await act(async () => {
       globalThis.overviewTest.settings = {
         ...globalThis.overviewTest.settings,
@@ -73,12 +76,31 @@ test('toggle shortcut switches save the full key set and surface custom keys', a
       render();
     });
     assert.equal(toggle('ctrl_space').checked, true);
+    assert.equal(toggle('left_shift').disabled, false);
     assert.match(document.body.textContent, /自定义切换键/);
     assert.match(document.body.textContent, /Ctrl \+ \.、F12/);
 
     await act(async () => toggle('left_shift').click());
     assert.equal(pending.length, 1);
     assert.deepEqual(pending[0].args, { keys: ['right_shift', 'ctrl_space'] });
+    await act(async () => toggle('right_shift').click());
+    assert.equal(pending.length, 1);
+    await act(async () => {
+      globalThis.overviewTest.settings = {
+        ...globalThis.overviewTest.settings,
+        toggle_input_shortcuts: ['right_shift', 'ctrl_space'],
+      };
+      pending.shift().resolve();
+      render();
+    });
+    await act(async () => toggle('right_shift').click());
+    assert.deepEqual(pending[0].args, { keys: ['ctrl_space'] });
+    // A failed save leaves the persisted selection available for another attempt.
+    await act(async () => pending.shift().resolve());
+    assert.equal(toggle('right_shift').checked, true);
+    assert.equal(toggle('right_shift').disabled, false);
+    await act(async () => toggle('right_shift').click());
+    assert.deepEqual(pending[0].args, { keys: ['ctrl_space'] });
     await act(async () => pending.shift().resolve());
   } finally {
     if (root) await act(async () => root.unmount());

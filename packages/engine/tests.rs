@@ -238,6 +238,31 @@ fn configured_shift_mapping_toggles_mode_on_release() {
 }
 
 #[test]
+fn sided_shift_mappings_match_the_physical_scan_code() {
+    for (virtual_key, scan_code, enabled) in [
+        (0xa0, 0x2a, true),
+        (0xa0, 0x36, false),
+        (0xa1, 0x2a, false),
+        (0xa1, 0x36, true),
+    ] {
+        let mut mapping = test_default_key_mappings().remove(0);
+        mapping.key.virtual_key = virtual_key;
+        let mut session = routed_session(vec![mapping]);
+        let context = routing_context();
+        for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+            let mut event = key_event(phase, 0x10, None, u16::from(phase == KeyEventPhase::Down));
+            event.stroke.scan_code = scan_code;
+            let decision = session.route_key_event(event, &context).unwrap();
+            assert_eq!(
+                decision.effect,
+                (enabled && phase == KeyEventPhase::Up).then_some(KeyEffect::ToggleInputMode),
+                "virtual_key={virtual_key:#x}, scan_code={scan_code:#x}, phase={phase:?}",
+            );
+        }
+    }
+}
+
+#[test]
 fn configured_tap_mapping_runs_on_release_for_any_key() {
     let mapping = key_mapping(
         0x70,

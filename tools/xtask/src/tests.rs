@@ -490,11 +490,11 @@ yivacy-dict = { path = "../engine/src/yivacy-dict" }
 
 #[test]
 fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
-    let manifest = "[dependencies]\nyivacy-ipc.workspace = true\nyivacy-ffi.workspace = true";
+    let manifest = "[dependencies]\nyivacy-ipc.workspace = true\nyivacy-model.workspace = true";
     let error =
         super::check_manifest_dependencies(manifest, super::SERVER_ALLOWED, "the engine server")
             .expect_err("an unrelated engine crate must not be a server dependency");
-    assert!(error.contains("yivacy-ffi"), "{error}");
+    assert!(error.contains("yivacy-model"), "{error}");
 
     let library = "[dependencies]\nyivacy-runtime.workspace = true\n\n[target.'cfg(windows)'.dependencies]\nwindows.workspace = true\n";
     assert!(

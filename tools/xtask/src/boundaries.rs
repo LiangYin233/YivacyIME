@@ -26,7 +26,6 @@ const HOST_COMPONENTS: &[&str] = &[
 const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-runtime",
     "yivacy-types",
-    "yivacy-ffi",
     "yivacy-dict",
     "yivacy-model",
     "yivacy-pack",

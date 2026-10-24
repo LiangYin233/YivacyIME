@@ -1,4 +1,17 @@
 macro_rules! yivacy_tests {
+    (service_interfaces) => {
+        use super::*;
+
+        #[test]
+        fn preserved_ctrl_space_routes_the_configured_chord() {
+            let event = preserved_key_event(&GUID_CTRL_SPACE).unwrap();
+            assert_eq!(event.phase, KeyEventPhase::Down);
+            assert_eq!(event.virtual_key, 0x20);
+            assert_eq!(event.scan_code, 0x39);
+            assert_eq!(event.modifiers, KeyModifiers(KeyModifiers::CONTROL));
+            assert!(preserved_key_event(&GUID_YIVACY_PINYIN_PROFILE).is_none());
+        }
+    };
     (candidate_ui) => {
         use super::*;
         use windows::Win32::UI::TextServices::{

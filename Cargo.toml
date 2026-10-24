@@ -22,13 +22,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
-yivacy-host = { path = "packages/shared/host", version = "0.2.1" }
+yivacy-host = { path = "packages/shared/host", version = "0.2.2" }
 yivacy-types = { path = "packages/engine/src/yivacy-types", version = "0.1.7" }
 yivacy-rules = { path = "packages/engine/src/yivacy-rules", version = "0.1.7" }
 yivacy-pinyin = { path = "packages/engine/src/yivacy-pinyin", version = "0.1.7" }
@@ -39,11 +39,11 @@ yivacy-runtime = { path = "packages/engine/src/yivacy-runtime", version = "0.1.7
 yivacy-user = { path = "packages/engine/src/yivacy-user", version = "0.1.7" }
 yivacy-engine = { path = "packages/engine", version = "0.1.7" }
 yivacy-server = { path = "packages/server", version = "0.1.7" }
-yivacy-tsf = { path = "packages/tsf", version = "0.2.1" }
-yivacy-ipc = { path = "packages/shared/ipc", version = "0.2.1" }
-yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.2.1" }
-yivacy-harness = { path = "tools/yivacy-harness", version = "0.2.1" }
-yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.2.1" }
+yivacy-tsf = { path = "packages/tsf", version = "0.2.2" }
+yivacy-ipc = { path = "packages/shared/ipc", version = "0.2.2" }
+yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.2.2" }
+yivacy-harness = { path = "tools/yivacy-harness", version = "0.2.2" }
+yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.2.2" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 serde_yaml = "=0.9.34"

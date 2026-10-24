@@ -1,4 +1,22 @@
 use super::*;
+use windows::Win32::UI::TextServices::{TF_MOD_CONTROL, TF_PRESERVEDKEY};
+use yivacy_ipc::engine::KeyModifiers;
+
+const GUID_CTRL_SPACE: GUID = GUID::from_u128(0x939cbbfd_29be_4ad9_a9ea_0f7f78b07e4d);
+const CTRL_SPACE: TF_PRESERVEDKEY = TF_PRESERVEDKEY {
+    uVKey: 0x20,
+    uModifiers: TF_MOD_CONTROL,
+};
+
+fn preserved_key_event(guid: &GUID) -> Option<super::super::bridge::TsfKeyEvent> {
+    (*guid == GUID_CTRL_SPACE).then_some(super::super::bridge::TsfKeyEvent {
+        virtual_key: 0x20,
+        scan_code: 0x39,
+        unicode: Some(' '),
+        modifiers: KeyModifiers(KeyModifiers::CONTROL),
+        ..Default::default()
+    })
+}
 
 impl ITfTextInputProcessor_Impl for TextService_Impl {
     fn Activate(
@@ -54,6 +72,15 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 return Err(error);
             }
         };
+        // Keep the chord registered; the engine's current mappings decide
+        // whether to handle it, including after an engine-only restart.
+        if let Err(error) = tsf_result("PreserveKey(Ctrl+Space)", unsafe {
+            keystroke_manager.PreserveKey(thread_id, &GUID_CTRL_SPACE, &CTRL_SPACE, &[])
+        }) {
+            let _ = unsafe { event_source.UnadviseSink(focus_cookie) };
+            let _ = unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id) };
+            return Err(error);
+        }
         self.thread_manager_event_cookie.set(Some(focus_cookie));
         self.thread_manager.borrow_mut().replace(manager);
         match CandidateTransport::start() {
@@ -148,7 +175,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                 manager
                     .cast::<ITfKeystrokeMgr>()
                     .and_then(|keystroke_manager| unsafe {
-                        keystroke_manager.UnadviseKeyEventSink(thread_id)
+                        let unpreserve =
+                            keystroke_manager.UnpreserveKey(&GUID_CTRL_SPACE, &CTRL_SPACE);
+                        let unadvise = keystroke_manager.UnadviseKeyEventSink(thread_id);
+                        unpreserve?;
+                        unadvise
                     });
             event_unadvise?;
             key_unadvise?;
@@ -243,10 +274,21 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
     fn OnPreservedKey(
         &self,
-        _context: Ref<ITfContext>,
-        _guid: *const GUID,
+        context: Ref<ITfContext>,
+        guid: *const GUID,
     ) -> windows::core::Result<windows::core::BOOL> {
-        Ok(false.into())
+        let Some(event) = preserved_key_event(unsafe { &*guid }) else {
+            return Ok(false.into());
+        };
+        let _busy = self.enter_callback();
+        if !self.allow_input_context(context.ok().ok()) {
+            return Ok(false.into());
+        }
+        self.reconcile();
+        self.apply_pending_candidate_actions();
+        let context = context.ok()?.clone();
+        let key = edit_session::context_key(&context);
+        Ok(self.apply_engine_key(&context, key, event).into())
     }
 }
 
@@ -277,4 +319,10 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         self.allow_input_context(self.focused_context().as_ref());
         Ok(())
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(service_interfaces);
 }

@@ -1743,6 +1743,51 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
 }
 
 #[test]
+fn ctrl_space_toggle_obeys_the_mapping_in_both_input_modes() {
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            virtual_key: 0x20,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(KeyModifiers::CONTROL),
+            input_mode: None,
+            when_composing: None,
+        },
+        trigger: ConfigKeyMappingTrigger::Down,
+        output: ConfigKeyOutput::ToggleInputMode,
+    };
+    for enabled in [false, true] {
+        let mappings = if enabled {
+            vec![mapping.clone()]
+        } else {
+            Vec::new()
+        };
+        let mut host = host().with_key_mappings(mappings);
+        host.handle(1, hello());
+        host.handle(1, attach());
+        for mode in [InputMode::Chinese, InputMode::English] {
+            let decision = key_decision(host.handle(
+                1,
+                routed_key_with_mode(0x20, Some(' '), KeyModifiers(KeyModifiers::CONTROL), mode),
+            ));
+            assert_eq!(
+                decision.disposition,
+                if enabled {
+                    KeyDisposition::Consume
+                } else {
+                    KeyDisposition::PassThrough
+                }
+            );
+            assert_eq!(
+                decision.effect,
+                enabled.then_some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)
+            );
+        }
+    }
+}
+
+#[test]
 fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
     let data_dir = temp_root("route-pending-effects");
     let key_mappings = engine_key_mappings(

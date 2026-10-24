@@ -78,7 +78,15 @@ impl PreparedEntryMetadata {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Self {
-        Self::new_with_text_id(entry, settings, octagram, 0)
+        Self::new_with_text_id(entry, settings, octagram, 0, Self::entry_reading(entry))
+    }
+
+    fn entry_reading(entry: DictionaryEntryView<'_>) -> Arc<[String]> {
+        if entry.reading_is_authoritative() {
+            Arc::from(entry.syllables().map(str::to_owned).collect::<Vec<_>>())
+        } else {
+            Arc::from([])
+        }
     }
 
     fn new_with_text_id(
@@ -86,6 +94,7 @@ impl PreparedEntryMetadata {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
         text_id: usize,
+        reading: Arc<[String]>,
     ) -> Self {
         Self {
             score_q16: entry_score_q16_with_length_bonus(
@@ -98,11 +107,7 @@ impl PreparedEntryMetadata {
             word: Arc::from(entry.text()),
             code_text_hash: hash_entry_code_text(&entry.code(), entry.text()),
             text_id,
-            reading: if entry.reading_is_authoritative() {
-                Arc::from(entry.syllables().map(str::to_owned).collect::<Vec<_>>())
-            } else {
-                Arc::from([])
-            },
+            reading,
             user_static_scores: OnceLock::new(),
         }
     }
@@ -132,6 +137,8 @@ pub(super) struct PreparedEntryCache<'a> {
     buckets: HashMap<(String, Option<Vec<String>>), PreparedBeamBucket<'a>>,
     text_ids: HashMap<String, usize>,
     next_text_id: usize,
+    #[cfg(feature = "benchmark-timings")]
+    pub(super) bucket_cache_hits: u64,
 }
 
 impl Default for PreparedEntryCache<'_> {
@@ -141,6 +148,8 @@ impl Default for PreparedEntryCache<'_> {
             buckets: HashMap::new(),
             text_ids: HashMap::new(),
             next_text_id: 1,
+            #[cfg(feature = "benchmark-timings")]
+            bucket_cache_hits: 0,
         }
     }
 }
@@ -301,6 +310,16 @@ impl BeamScoreCache {
 }
 
 impl<'a> PreparedEntryCache<'a> {
+    #[cfg(feature = "benchmark-timings")]
+    pub(super) fn row_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(feature = "benchmark-timings")]
+    pub(super) fn bucket_count(&self) -> usize {
+        self.buckets.len()
+    }
+
     pub(super) fn intern_text_id(&mut self, text: &str) -> usize {
         if text.is_empty() {
             return 0;
@@ -327,13 +346,29 @@ impl<'a> PreparedEntryCache<'a> {
         settings: &BeamModelSettings,
         octagram: Option<&OctagramModel>,
     ) -> Arc<PreparedEntryMetadata> {
+        self.get_or_prepare_with_reading(entry, settings, octagram, None)
+    }
+
+    fn get_or_prepare_with_reading(
+        &mut self,
+        entry: DictionaryEntryView<'_>,
+        settings: &BeamModelSettings,
+        octagram: Option<&OctagramModel>,
+        reading: Option<&Arc<[String]>>,
+    ) -> Arc<PreparedEntryMetadata> {
         let key = entry.identity();
         if let Some(metadata) = self.entries.get(&key) {
             return Arc::clone(metadata);
         }
         let text_id = self.intern_text_id(entry.text());
         let metadata = Arc::new(PreparedEntryMetadata::new_with_text_id(
-            entry, settings, octagram, text_id,
+            entry,
+            settings,
+            octagram,
+            text_id,
+            reading
+                .cloned()
+                .unwrap_or_else(|| PreparedEntryMetadata::entry_reading(entry)),
         ));
         self.entries.insert(key, Arc::clone(&metadata));
         metadata
@@ -348,21 +383,27 @@ impl<'a> PreparedEntryCache<'a> {
     ) -> Arc<[PreparedBeamEntry<'a>]> {
         let key = (edge.code.clone(), edge.reading.clone());
         if let Some(bucket) = self.buckets.get(&key) {
+            #[cfg(feature = "benchmark-timings")]
+            {
+                self.bucket_cache_hits += 1;
+            }
             return Arc::clone(bucket);
         }
 
-        let entries = dictionary
-            .lookup(&edge.code, usize::MAX)
-            .filter(|entry| {
-                edge.reading
-                    .as_deref()
-                    .map_or(!entry.reading_is_authoritative(), |reading| {
-                        entry.syllables().eq(reading.iter().map(String::as_str))
-                    })
-            })
+        let reading: Arc<[String]> = Arc::from(edge.reading.clone().unwrap_or_default());
+        let rows = match edge.key_id {
+            Some(key_id) => dictionary.lookup_key(key_id, usize::MAX),
+            None => dictionary.lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX),
+        };
+        let entries = rows
             .map(|entry| PreparedBeamEntry {
                 entry,
-                metadata: self.get_or_prepare(entry, settings, octagram),
+                metadata: self.get_or_prepare_with_reading(
+                    entry,
+                    settings,
+                    octagram,
+                    Some(&reading),
+                ),
             })
             .collect::<Vec<_>>();
         let bucket: Arc<[PreparedBeamEntry<'a>]> = entries.into();

@@ -85,6 +85,51 @@ fn real_pack_evaluation_counts_complete_matches_and_commit_results() {
             .as_ref()
             .expect("timings feature is enabled");
         assert_eq!(timings.decode_beam.sample_count, report.refresh_count);
+        let nested_total: f64 = timings
+            .beam
+            .values()
+            .map(|stage| {
+                assert_eq!(stage.sample_count, report.refresh_count);
+                stage.total_ms
+            })
+            .sum();
+        assert!((nested_total - timings.decode_beam.total_ms).abs() < 0.000_001);
+        let total: f64 = [
+            &timings.analysis,
+            &timings.segments,
+            &timings.exact_candidates,
+            &timings.direct_texts,
+            &timings.decode_beam,
+            &timings.abbreviation,
+            &timings.prefix_recall,
+            &timings.prefix_unit_candidates,
+            &timings.classification,
+            &timings.decoded_merge,
+            &timings.learning_paths,
+            &timings.final_merge,
+            &timings.cleanup,
+            &timings.snapshot,
+            &timings.other,
+        ]
+        .into_iter()
+        .map(|stage| {
+            assert_eq!(stage.sample_count, report.refresh_count);
+            stage.total_ms
+        })
+        .sum();
+        assert!(
+            total
+                <= report
+                    .results
+                    .iter()
+                    .map(|case| case.elapsed_ms)
+                    .sum::<f64>()
+        );
+        assert!(timings.work["beam_prepared_rows"].total > 0);
+        assert!(timings
+            .work
+            .values()
+            .all(|count| count.max_per_refresh <= count.total));
     }
     let incremental = evaluate_engine(&engine, &cases[..1], true).unwrap();
     assert_eq!(incremental.refresh_count, 3);

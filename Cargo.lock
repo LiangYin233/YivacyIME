@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "semver",
  "serde_json",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
  "sha2",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "crc32fast",
  "yivacy-pinyin",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ffi"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "yivacy-dict",
  "yivacy-pack",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
  "yivacy-harness",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-input"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "yivacy-pinyin",
  "yivacy-types",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pack"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -747,14 +747,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -767,11 +767,11 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "yivacy-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "yivacy-dict",
  "yivacy-input",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "yivacy-engine",
  "yivacy-host",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "windows",
@@ -806,7 +806,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "windows",
 ]

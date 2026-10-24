@@ -1,6 +1,7 @@
 //! Repeatable per-case evaluation against a real dictionary and optional grammar.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -112,6 +113,14 @@ pub struct StageTimingSummary {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StageTimingReport {
+    pub classification: StageTimingSummary,
+    pub decoded_merge: StageTimingSummary,
+    pub learning_paths: StageTimingSummary,
+    pub final_merge: StageTimingSummary,
+    pub cleanup: StageTimingSummary,
+    pub snapshot: StageTimingSummary,
+    pub beam: BTreeMap<String, StageTimingSummary>,
+    pub work: BTreeMap<String, WorkCountSummary>,
     pub analysis: StageTimingSummary,
     pub segments: StageTimingSummary,
     pub exact_candidates: StageTimingSummary,
@@ -123,9 +132,23 @@ pub struct StageTimingReport {
     pub other: StageTimingSummary,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct WorkCountSummary {
+    pub total: u64,
+    pub max_per_refresh: u64,
+}
+
 #[cfg(feature = "benchmark-timings")]
 #[derive(Default)]
 struct StageTimingSamples {
+    classification: Vec<f64>,
+    decoded_merge: Vec<f64>,
+    learning_paths: Vec<f64>,
+    final_merge: Vec<f64>,
+    cleanup: Vec<f64>,
+    snapshot: Vec<f64>,
+    beam: BTreeMap<&'static str, Vec<f64>>,
+    work: BTreeMap<&'static str, WorkCountSummary>,
     analysis: Vec<f64>,
     segments: Vec<f64>,
     exact_candidates: Vec<f64>,
@@ -141,6 +164,12 @@ struct StageTimingSamples {
 impl StageTimingSamples {
     fn record(&mut self, timings: CandidateStageTimings, elapsed_ns: u128) {
         let values = [
+            timings.classification_ns,
+            timings.decoded_merge_ns,
+            timings.learning_paths_ns,
+            timings.final_merge_ns,
+            timings.cleanup_ns,
+            timings.snapshot_ns,
             timings.analysis_ns,
             timings.segments_ns,
             timings.exact_candidates_ns,
@@ -152,6 +181,53 @@ impl StageTimingSamples {
         ];
         let stage_ns = values.into_iter().map(u128::from).sum::<u128>();
         let to_ms = |ns: u128| ns as f64 / 1_000_000.0;
+        self.classification
+            .push(to_ms(u128::from(timings.classification_ns)));
+        self.decoded_merge
+            .push(to_ms(u128::from(timings.decoded_merge_ns)));
+        self.learning_paths
+            .push(to_ms(u128::from(timings.learning_paths_ns)));
+        self.final_merge
+            .push(to_ms(u128::from(timings.final_merge_ns)));
+        self.cleanup.push(to_ms(u128::from(timings.cleanup_ns)));
+        self.snapshot.push(to_ms(u128::from(timings.snapshot_ns)));
+        let beam_values = [
+            ("graph", timings.beam.graph_ns),
+            ("prepare", timings.beam.prepare_ns),
+            ("score", timings.beam.score_ns),
+            ("expand_prune", timings.beam.expand_prune_ns),
+            ("finish", timings.beam.finish_ns),
+            ("cleanup", timings.beam.cleanup_ns),
+        ];
+        let beam_total = beam_values
+            .iter()
+            .map(|(_, value)| u128::from(*value))
+            .sum::<u128>();
+        for (name, value) in beam_values {
+            self.beam
+                .entry(name)
+                .or_default()
+                .push(to_ms(u128::from(value)));
+        }
+        self.beam.entry("other").or_default().push(to_ms(
+            u128::from(timings.decode_beam_ns).saturating_sub(beam_total),
+        ));
+        for (name, value) in [
+            ("learning_bucket_scans", timings.learning_bucket_scans),
+            ("learning_rows_scanned", timings.learning_rows_scanned),
+            ("prefix_rows_scored", timings.prefix_rows_scored),
+            ("abbreviation_rows_scored", timings.abbreviation_rows_scored),
+            ("beam_prepared_rows", timings.beam.prepared_rows),
+            ("beam_prepared_buckets", timings.beam.prepared_buckets),
+            ("beam_bucket_cache_hits", timings.beam.bucket_cache_hits),
+            ("beam_ranked_rows", timings.beam.ranked_rows),
+            ("beam_rank_cache_hits", timings.beam.rank_cache_hits),
+            ("beam_expanded_paths", timings.beam.expanded_paths),
+        ] {
+            let count = self.work.entry(name).or_default();
+            count.total += value;
+            count.max_per_refresh = count.max_per_refresh.max(value);
+        }
         self.analysis.push(to_ms(u128::from(timings.analysis_ns)));
         self.segments.push(to_ms(u128::from(timings.segments_ns)));
         self.exact_candidates
@@ -171,6 +247,22 @@ impl StageTimingSamples {
 
     fn finish(self) -> StageTimingReport {
         StageTimingReport {
+            classification: summarize_times(self.classification),
+            decoded_merge: summarize_times(self.decoded_merge),
+            learning_paths: summarize_times(self.learning_paths),
+            final_merge: summarize_times(self.final_merge),
+            cleanup: summarize_times(self.cleanup),
+            snapshot: summarize_times(self.snapshot),
+            beam: self
+                .beam
+                .into_iter()
+                .map(|(name, values)| (name.to_owned(), summarize_times(values)))
+                .collect(),
+            work: self
+                .work
+                .into_iter()
+                .map(|(name, count)| (name.to_owned(), count))
+                .collect(),
             analysis: summarize_times(self.analysis),
             segments: summarize_times(self.segments),
             exact_candidates: summarize_times(self.exact_candidates),

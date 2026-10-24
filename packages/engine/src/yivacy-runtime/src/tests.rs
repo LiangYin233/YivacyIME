@@ -13,6 +13,83 @@ use yivacy_types::{
 };
 
 #[test]
+fn refresh_reading_cache_matches_single_candidate_resolution_across_readings() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("先", ["xian"], 100),
+        DictionaryEntry::from_syllables("先", ["xi", "an"], 90),
+        DictionaryEntry::from_syllables("西安", ["xi", "an"], 80),
+        DictionaryEntry::from_syllables("线", ["xian"], 70),
+        DictionaryEntry::from_literal_code("先", "xian", 60),
+        DictionaryEntry::from_literal_code("快捷", "xian", 50),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+    ]);
+    let mut cache = crate::selection::CandidateReadingCache::new(&dictionary);
+    for _ in 0..3 {
+        for (code, text) in [
+            ("xian", "先"),
+            ("xian", "西安"),
+            ("xian", "线"),
+            ("xian", "快捷"),
+            ("hao", "好"),
+            ("missing", "缺"),
+        ] {
+            for consumed_code_len in [1, 4] {
+                let candidate = Candidate {
+                    id: 1,
+                    text: text.into(),
+                    code: code.into(),
+                    consumed_code_len,
+                    source: CandidateSource::Dictionary,
+                    score_q16: 0,
+                    annotation: None,
+                };
+                assert_eq!(
+                    cache.path(&candidate, None).unwrap(),
+                    crate::selection::candidate_learning_path(&candidate, &dictionary)
+                );
+                let corrected = Candidate {
+                    annotation: Some("纠错".into()),
+                    ..candidate.clone()
+                };
+                assert!(cache.path(&corrected, None).unwrap().is_empty());
+                let fallback = Candidate {
+                    source: CandidateSource::Fallback,
+                    ..candidate
+                };
+                assert!(cache.path(&fallback, None).unwrap().is_empty());
+            }
+        }
+    }
+    #[cfg(feature = "benchmark-timings")]
+    {
+        assert_eq!(cache.bucket_scans, 3);
+        assert_eq!(cache.rows_scanned, dictionary.candidate_count() as u64);
+    }
+}
+
+#[test]
+fn cancelled_reading_bucket_can_be_resolved_by_the_next_live_query() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 100)]);
+    let candidate = Candidate {
+        id: 1,
+        text: "你".into(),
+        code: "ni".into(),
+        consumed_code_len: 2,
+        source: CandidateSource::Dictionary,
+        score_q16: 0,
+        annotation: None,
+    };
+    let mut cache = crate::selection::CandidateReadingCache::new(&dictionary);
+    assert!(cache
+        .path(&candidate, Some(&AtomicBool::new(true)))
+        .is_none());
+    assert_eq!(
+        cache.path(&candidate, None).unwrap(),
+        crate::selection::candidate_learning_path(&candidate, &dictionary)
+    );
+}
+
+#[test]
 fn engine_config_accepts_limits_and_rejects_values_above_them() {
     let defaults = EngineConfig::default();
     assert!(Engine::from_config(MemoryDictionary::new([]), defaults).is_ok());

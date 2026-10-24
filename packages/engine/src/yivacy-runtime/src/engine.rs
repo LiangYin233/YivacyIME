@@ -28,6 +28,28 @@ pub struct CandidateStageTimings {
     pub prefix_recall_ns: u64,
     #[cfg(feature = "benchmark-timings")]
     pub prefix_unit_candidates_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub classification_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub decoded_merge_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub learning_paths_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub final_merge_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub cleanup_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub snapshot_ns: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub learning_bucket_scans: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub learning_rows_scanned: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub prefix_rows_scored: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub abbreviation_rows_scored: u64,
+    #[cfg(feature = "benchmark-timings")]
+    pub beam: yivacy_model::BeamStageTimings,
 }
 
 /// Algorithm settings supplied by the host when it creates an engine.

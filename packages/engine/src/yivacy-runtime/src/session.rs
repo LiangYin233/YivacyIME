@@ -206,27 +206,30 @@ impl Session {
         } else {
             SnapshotStatus::CandidateVisible
         };
-        let snapshot = make_snapshot(
-            &self.selected_text,
-            &self.input,
-            segments,
-            candidates,
-            status,
-            None,
-        );
-        self.next_candidate_id = next_candidate_id;
-        self.candidate_paths = candidate_paths;
-        if let Some(analysis) = analysis_update {
-            self.analysis_cache = Some(analysis);
-        } else if code.is_empty() {
-            self.analysis_cache = None;
-        }
-        self.candidates_current = true;
-        self.snapshot = snapshot.clone();
-        Ok(Some(HandleResult {
-            snapshot,
-            committed: None,
-        }))
+        let result = measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
+            let snapshot = make_snapshot(
+                &self.selected_text,
+                &self.input,
+                segments,
+                candidates,
+                status,
+                None,
+            );
+            self.next_candidate_id = next_candidate_id;
+            self.candidate_paths = candidate_paths;
+            if let Some(analysis) = analysis_update {
+                self.analysis_cache = Some(analysis);
+            } else if code.is_empty() {
+                self.analysis_cache = None;
+            }
+            self.candidates_current = true;
+            self.snapshot = snapshot.clone();
+            HandleResult {
+                snapshot,
+                committed: None,
+            }
+        });
+        Ok(Some(result))
     }
 
     /// Applies a candidate commit as one state transition.

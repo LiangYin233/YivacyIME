@@ -108,6 +108,19 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
                 stages.prefix_unit_candidates.p95_ms,
                 stages.other.p95_ms,
             );
+            println!(
+                "postprocess_p95_ms classification={:.3} decoded_merge={:.3} learning_paths={:.3} final_merge={:.3} cleanup={:.3} snapshot={:.3}",
+                stages.classification.p95_ms, stages.decoded_merge.p95_ms,
+                stages.learning_paths.p95_ms, stages.final_merge.p95_ms,
+                stages.cleanup.p95_ms, stages.snapshot.p95_ms,
+            );
+            println!(
+                "beam_p95_ms prepare={:.3} score={:.3} expand_prune={:.3} cleanup={:.3}",
+                stages.beam["prepare"].p95_ms,
+                stages.beam["score"].p95_ms,
+                stages.beam["expand_prune"].p95_ms,
+                stages.beam["cleanup"].p95_ms,
+            );
         }
     } else {
         println!("{json}");

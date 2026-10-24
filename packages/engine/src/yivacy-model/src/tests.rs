@@ -20,6 +20,82 @@ macro_rules! yivacy_tests {
             })
         }
 
+        #[test]
+        fn streaming_recall_matches_full_sort_for_duplicates_ties_and_word_budgets() {
+            use crate::recall::RecallSelection;
+            use yivacy_types::{Candidate, CandidateSource};
+            let rows: Vec<_> = (0..600).map(|index| Candidate {
+                id: index as u32,
+                text: if index % 3 == 0 {
+                    char::from_u32(0x4e00 + index % 100).unwrap().to_string()
+                } else { format!("词{}", index % 70) },
+                code: ["shi", "shishi", "shishang"][index as usize % 3].into(),
+                consumed_code_len: (index % 4 + 1) as u16,
+                source: CandidateSource::Dictionary,
+                score_q16: [i32::MIN, -10, 0, 10, i32::MAX][index as usize % 5],
+                annotation: (index % 2 == 0).then(|| "abbrev".into()),
+            }).collect();
+            for offset in [0, 1, 71, 301] {
+                let mut input = rows.clone();
+                input.rotate_left(offset);
+                for reverse in [false, true] {
+                    if reverse { input.reverse(); }
+                    for limit in [1, 16, 32] {
+                        let mut expected = input.clone();
+                        expected.sort_by(|left, right| crate::candidate_order(left, right)
+                            .then_with(|| right.consumed_code_len.cmp(&left.consumed_code_len)));
+                        let mut seen = HashSet::new();
+                        expected.retain(|candidate| seen.insert((candidate.text.clone(), candidate.consumed_code_len)));
+                        crate::retain_candidate_budget(&mut expected, limit);
+                        let mut selection = RecallSelection::new(limit);
+                        for candidate in input.iter().cloned() { selection.insert(candidate); }
+                        assert_eq!(selection.finish(), expected);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn prepared_dictionary_bucket_shares_readings_and_matches_key_lookup() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("甲", ["jia"], 100),
+                DictionaryEntry::from_syllables("家", ["jia"], 90),
+                DictionaryEntry::from_literal_code("快捷", "jia", 80),
+            ]);
+            let analysis = SegmentationAnalysis::new(&dictionary, "jia", 0);
+            let edge = analysis.edges.iter().find(|edge| edge.start == 0 && edge.end == 3
+                && edge.reading.as_deref() == Some(&["jia".to_owned()][..]) && edge.key_id.is_some()).unwrap();
+            let settings = BeamModelSettings::new(BeamSearchSettings::new(8, 8));
+            let mut cache = PreparedEntryCache::default();
+            let bucket = cache.get_or_prepare_bucket(&dictionary, edge, &settings, None);
+            assert_eq!(bucket.len(), 2);
+            assert!(Arc::ptr_eq(&bucket[0].metadata.reading, &bucket[1].metadata.reading));
+            assert_eq!(bucket.iter().map(|row| row.entry.identity()).collect::<Vec<_>>(),
+                dictionary.lookup_key(edge.key_id.unwrap(), usize::MAX).map(|entry| entry.identity()).collect::<Vec<_>>());
+        }
+
+        #[cfg(feature = "benchmark-timings")]
+        #[test]
+        fn unreachable_beam_positions_do_not_prepare_dictionary_rows() {
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_syllables("好", ["hao"], 100),
+                DictionaryEntry::from_syllables("买", ["mai"], 100),
+            ]);
+            let mut analysis = SegmentationAnalysis::new(&dictionary, "nihao", 0);
+            let settings = BeamSearchSettings::new(8, 8);
+            let mut baseline = crate::BeamStageTimings::default();
+            let expected = crate::beam_candidates_with_analysis_and_timings(&dictionary, &analysis, settings, None, &[], None, None, &mut baseline).unwrap();
+            analysis.edges.push(crate::SegmentEdge { start: 1, end: 5, key_id: None, code: "mai".into(),
+                reading: Some(vec!["mai".into()]), kind: SegmentKind::Exact, penalty_q16: 0,
+                correction_edits: 0, correction_syllables: 0 });
+            let mut timings = crate::BeamStageTimings::default();
+            let actual = crate::beam_candidates_with_analysis_and_timings(&dictionary, &analysis, settings, None, &[], None, None, &mut timings).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(timings.prepared_rows, 2);
+            assert_eq!(timings.prepared_buckets, baseline.prepared_buckets);
+        }
+
         fn decode_candidates(
             dictionary: &MemoryDictionary,
             code: &str,

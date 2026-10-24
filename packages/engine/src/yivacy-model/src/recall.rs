@@ -3,7 +3,8 @@
 use super::analysis::{is_cancelled, lookup_edge_entries, SegmentationAnalysis};
 use super::weights::entry_score_q16;
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_rules::decoder::{
@@ -188,7 +189,7 @@ pub fn prefix_candidates(
         return None;
     }
 
-    let mut candidates = Vec::new();
+    let mut candidates = RecallSelection::new(limit);
     let input_len = code.chars().count();
     let consumed_code_len = u16::try_from(input_len).unwrap_or(u16::MAX);
     let single_initial = input_len == 1;
@@ -227,10 +228,10 @@ pub fn prefix_candidates(
                 annotation: None,
             };
             rank(&mut candidate);
-            candidates.push(candidate);
+            candidates.insert(candidate);
         }
     }
-    sort_dedup_and_limit_candidates(&mut candidates, limit);
+    let candidates = candidates.finish();
     (!is_cancelled(cancellation)).then_some(candidates)
 }
 
@@ -300,16 +301,75 @@ pub fn retain_candidate_budget(candidates: &mut Vec<Candidate>, limit: usize) {
 }
 
 fn sort_dedup_and_limit_candidates(candidates: &mut Vec<Candidate>, limit: usize) {
-    let order = |left: &Candidate, right: &Candidate| {
-        candidate_order(left, right)
-            .then_with(|| right.consumed_code_len.cmp(&left.consumed_code_len))
-    };
-    candidates.sort_by(order);
+    candidates.sort_by(recall_order);
     let mut identities = HashSet::new();
     candidates.retain(|candidate| {
         identities.insert((candidate.text.clone(), candidate.consumed_code_len))
     });
     retain_candidate_budget(candidates, limit);
+}
+
+fn recall_order(left: &Candidate, right: &Candidate) -> Ordering {
+    candidate_order(left, right).then_with(|| right.consumed_code_len.cmp(&left.consumed_code_len))
+}
+
+/// Retains all distinct single characters and the best word identities while scanning.
+pub(super) struct RecallSelection {
+    singles: HashMap<(String, u16), Candidate>,
+    words: Vec<Candidate>,
+    limit: usize,
+}
+
+impl RecallSelection {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            singles: HashMap::new(),
+            words: Vec::with_capacity(limit),
+            limit,
+        }
+    }
+
+    pub(super) fn insert(&mut self, candidate: Candidate) {
+        if candidate.text.chars().count() == 1 {
+            let identity = (candidate.text.clone(), candidate.consumed_code_len);
+            match self.singles.entry(identity) {
+                Entry::Occupied(mut entry) => {
+                    if recall_order(&candidate, entry.get()).is_lt() {
+                        entry.insert(candidate);
+                    }
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(candidate);
+                }
+            }
+            return;
+        }
+        if self.words.len() == self.limit
+            && !recall_order(&candidate, self.words.last().expect("full word selection")).is_lt()
+        {
+            return;
+        }
+        if let Some(index) = self.words.iter().position(|existing| {
+            existing.text == candidate.text
+                && existing.consumed_code_len == candidate.consumed_code_len
+        }) {
+            if !recall_order(&candidate, &self.words[index]).is_lt() {
+                return;
+            }
+            self.words.remove(index);
+        }
+        let index = self
+            .words
+            .partition_point(|existing| !recall_order(&candidate, existing).is_lt());
+        self.words.insert(index, candidate);
+        self.words.truncate(self.limit);
+    }
+
+    pub(super) fn finish(self) -> Vec<Candidate> {
+        let mut result: Vec<_> = self.singles.into_values().chain(self.words).collect();
+        result.sort_by(recall_order);
+        result
+    }
 }
 
 /// Orders candidates by descending score, then by the shared tie-breakers.

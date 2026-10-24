@@ -5,8 +5,9 @@ use super::candidate_merge::{
     merge_candidates, merge_decoded_beam_results,
 };
 use super::engine::CandidateStageTimings;
-use super::selection::{candidate_learning_path, selected_token_context};
+use super::selection::{selected_token_context, CandidateReadingCache};
 use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
@@ -298,8 +299,9 @@ impl Session {
         let direct_texts = measure_stage!(&mut timings, direct_texts_ns, {
             yivacy_model::exact_texts_with_analysis(&self.dictionary, analysis)
         });
+        let mut beam_timings = yivacy_model::BeamStageTimings::default();
         let decoded_sentences = measure_stage!(&mut timings, decode_beam_ns, {
-            yivacy_model::beam_candidates_with_analysis(
+            yivacy_model::beam_candidates_with_analysis_and_timings(
                 &self.dictionary,
                 analysis,
                 beam_settings,
@@ -307,8 +309,13 @@ impl Session {
                 &initial_context,
                 user_context_for_ranking,
                 cancellation,
+                &mut beam_timings,
             )
         });
+        #[cfg(feature = "benchmark-timings")]
+        {
+            timings.beam = beam_timings;
+        }
         let Some(mut decoded_sentences) = decoded_sentences else {
             return Ok(None);
         };
@@ -339,16 +346,20 @@ impl Session {
             ) && match_kind(candidate, path) == yivacy_model::CandidateMatchKind::FullSpelling)
                 .then_some(candidate.score_q16)
         };
-        let best_complete_score = exact_candidates
-            .iter()
-            .map(|candidate| (candidate, None))
-            .chain(
-                decoded_sentences
-                    .iter()
-                    .map(|decoded| (&decoded.candidate, Some(decoded.token_path.as_slice()))),
-            )
-            .filter_map(|(candidate, path)| full_spelling_score(candidate, path))
-            .max();
+        let best_complete_score = measure_stage!(
+            &mut timings,
+            classification_ns,
+            exact_candidates
+                .iter()
+                .map(|candidate| (candidate, None))
+                .chain(
+                    decoded_sentences
+                        .iter()
+                        .map(|decoded| (&decoded.candidate, Some(decoded.token_path.as_slice()))),
+                )
+                .filter_map(|(candidate, path)| full_spelling_score(candidate, path))
+                .max()
+        );
         let ranking_context = CandidateRankingContext {
             dictionary: &self.dictionary,
             analysis,
@@ -364,20 +375,27 @@ impl Session {
             flattened_code_len,
             best_complete_score,
         };
-        let (mut decoded_paths, mut supplemental_candidates) =
-            merge_decoded_beam_results(decoded_sentences, &ranking_context, &mut exact_candidates);
-        let best_full_pinyin_score = supplemental_candidates
-            .iter()
-            .filter(|candidate| candidate.code == canonical_code)
-            .filter_map(|candidate| {
-                full_spelling_score(
-                    candidate,
-                    decoded_paths
-                        .get(&candidate_path_key(candidate))
-                        .map(Vec::as_slice),
-                )
-            })
-            .max();
+        let (mut decoded_paths, mut supplemental_candidates) = measure_stage!(
+            &mut timings,
+            decoded_merge_ns,
+            merge_decoded_beam_results(decoded_sentences, &ranking_context, &mut exact_candidates)
+        );
+        let best_full_pinyin_score = measure_stage!(
+            &mut timings,
+            classification_ns,
+            supplemental_candidates
+                .iter()
+                .filter(|candidate| candidate.code == canonical_code)
+                .filter_map(|candidate| {
+                    full_spelling_score(
+                        candidate,
+                        decoded_paths
+                            .get(&candidate_path_key(candidate))
+                            .map(Vec::as_slice),
+                    )
+                })
+                .max()
+        );
         let mut cap_supplemental =
             |candidate: &mut Candidate,
              path: Option<&[LearningToken]>,
@@ -417,6 +435,10 @@ impl Session {
                 code,
                 yivacy_model::MAX_PREFIX_ENTRIES,
                 |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.abbreviation_rows_scored += 1;
+                    }
                     rank_dictionary_candidate(candidate);
                     cap_supplemental(candidate, None, None);
                 },
@@ -425,13 +447,19 @@ impl Session {
         }) else {
             return Ok(None);
         };
-        for candidate in &abbreviations {
-            let key = candidate_path_key(candidate);
-            let token_path = candidate_learning_path(candidate, &self.dictionary);
-            if !token_path.is_empty() {
-                decoded_paths.entry(key).or_insert(token_path);
+        let mut reading_cache = CandidateReadingCache::new(&self.dictionary);
+        measure_stage!(&mut timings, learning_paths_ns, {
+            for candidate in &abbreviations {
+                if let Entry::Vacant(entry) = decoded_paths.entry(candidate_path_key(candidate)) {
+                    let Some(token_path) = reading_cache.path(candidate, cancellation) else {
+                        return Ok(None);
+                    };
+                    if !token_path.is_empty() {
+                        entry.insert(token_path);
+                    }
+                }
             }
-        }
+        });
         supplemental_candidates.extend(abbreviations);
         let complete_code_exists = exact_candidates
             .iter()
@@ -442,6 +470,10 @@ impl Session {
                 analysis.code(),
                 yivacy_model::MAX_PREFIX_ENTRIES,
                 |candidate| {
+                    #[cfg(feature = "benchmark-timings")]
+                    {
+                        timings.prefix_rows_scored += 1;
+                    }
                     rank_dictionary_candidate(candidate);
                     candidate.score_q16 = candidate
                         .score_q16
@@ -516,51 +548,60 @@ impl Session {
             };
             partial_candidates = candidates;
         }
-        let mut all_candidates = exact_candidates;
-        all_candidates.extend(supplemental_candidates);
-        all_candidates.extend(partial_candidates);
-        let (ranked_corrections, regular_candidates): (Vec<_>, Vec<_>) =
-            all_candidates.into_iter().partition(|candidate| {
-                has_annotation(
+        let mut ranked = measure_stage!(&mut timings, final_merge_ns, {
+            let mut all_candidates = exact_candidates;
+            all_candidates.extend(supplemental_candidates);
+            all_candidates.extend(partial_candidates);
+            let (ranked_corrections, regular_candidates): (Vec<_>, Vec<_>) =
+                all_candidates.into_iter().partition(|candidate| {
+                    has_annotation(
+                        candidate.annotation.as_deref(),
+                        ENGINE_RULES.runtime.correction_annotation,
+                    )
+                });
+            let regular = merge_candidates(
+                regular_candidates,
+                &canonical_code,
+                yivacy_model::MAX_WORD_CANDIDATES,
+            );
+            let corrections = merge_candidates(
+                ranked_corrections,
+                &canonical_code,
+                yivacy_model::MAX_CORRECTION_CANDIDATES,
+            );
+            append_correction_candidates(regular, corrections, yivacy_model::MAX_WORD_CANDIDATES)
+        });
+        let candidate_paths = measure_stage!(&mut timings, learning_paths_ns, {
+            let mut candidate_paths = BTreeMap::new();
+            for candidate in &mut ranked {
+                if is_cancelled(cancellation) {
+                    return Ok(None);
+                }
+                candidate.id = next_candidate_id;
+                if !has_annotation(
                     candidate.annotation.as_deref(),
                     ENGINE_RULES.runtime.correction_annotation,
-                )
-            });
-        let regular = merge_candidates(
-            regular_candidates,
-            &canonical_code,
-            yivacy_model::MAX_WORD_CANDIDATES,
-        );
-        let corrections = merge_candidates(
-            ranked_corrections,
-            &canonical_code,
-            yivacy_model::MAX_CORRECTION_CANDIDATES,
-        );
-        let mut ranked =
-            append_correction_candidates(regular, corrections, yivacy_model::MAX_WORD_CANDIDATES);
-        let mut candidate_paths = BTreeMap::new();
-        for candidate in &mut ranked {
-            if is_cancelled(cancellation) {
-                return Ok(None);
-            }
-            candidate.id = next_candidate_id;
-            if !has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            ) && candidate.source == CandidateSource::Dictionary
-            {
-                let token_path = decoded_paths
-                    .get(&candidate_path_key(candidate))
-                    .cloned()
-                    .unwrap_or_else(|| candidate_learning_path(candidate, &self.dictionary));
-                if !token_path.is_empty() {
-                    candidate_paths.insert(candidate.id, token_path);
+                ) && candidate.source == CandidateSource::Dictionary
+                {
+                    let token_path = match decoded_paths.get(&candidate_path_key(candidate)) {
+                        Some(path) => path.clone(),
+                        None => {
+                            let Some(path) = reading_cache.path(candidate, cancellation) else {
+                                return Ok(None);
+                            };
+                            path
+                        }
+                    };
+                    if !token_path.is_empty() {
+                        candidate_paths.insert(candidate.id, token_path);
+                    }
                 }
+                next_candidate_id = next_candidate_id
+                    .checked_add(1)
+                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
             }
-            next_candidate_id = next_candidate_id
-                .checked_add(1)
-                .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-        }
+            candidate_paths
+        });
         let segment_offset = u16::try_from(
             prior_selections
                 .iter()
@@ -572,6 +613,18 @@ impl Session {
             segment.start = segment.start.saturating_add(segment_offset);
             segment.end = segment.end.saturating_add(segment_offset);
         }
+        #[cfg(feature = "benchmark-timings")]
+        {
+            timings.learning_bucket_scans = reading_cache.bucket_scans;
+            timings.learning_rows_scanned = reading_cache.rows_scanned;
+        }
+        measure_stage!(&mut timings, cleanup_ns, {
+            drop(reading_cache);
+            drop(dictionary_context_ranks);
+            drop(dictionary_match_kinds);
+            drop(direct_texts);
+            drop(decoded_paths);
+        });
         Ok(Some(RankedCandidates {
             #[cfg(feature = "benchmark-timings")]
             timings,

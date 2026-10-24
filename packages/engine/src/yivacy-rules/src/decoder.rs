@@ -55,7 +55,7 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     max_learned_words_per_search: 256,
     default_paths_per_context: 2,
     max_paths_per_context: 2,
-    octagram_q16_per_score_point: 1_024.0,
+    octagram_q16_per_score_point: 2_048.0,
     segment_boundary_q16_per_unit: 1_024,
     default_length_bonus_per_character_q16: 2_048,
     default_user_context_weight_percent: 20,

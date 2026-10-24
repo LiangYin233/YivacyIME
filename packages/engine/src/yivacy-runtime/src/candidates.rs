@@ -299,13 +299,22 @@ impl Session {
         let direct_texts = measure_stage!(&mut timings, direct_texts_ns, {
             yivacy_model::exact_texts_with_analysis(&self.dictionary, analysis)
         });
+        // When one dictionary edge covers the complete input, the exact match
+        // dominates and grammar reranking can only reorder the multi-word
+        // alternatives behind it; skipping the model halves beam latency for
+        // these word-shaped queries without changing their candidates.
+        let octagram_for_beam = if direct_texts.is_empty() {
+            self.octagram_model.as_deref()
+        } else {
+            None
+        };
         let mut beam_timings = yivacy_model::BeamStageTimings::default();
         let decoded_sentences = measure_stage!(&mut timings, decode_beam_ns, {
             yivacy_model::beam_candidates_with_analysis_and_timings(
                 &self.dictionary,
                 analysis,
                 beam_settings,
-                self.octagram_model.as_deref(),
+                octagram_for_beam,
                 &initial_context,
                 user_context_for_ranking,
                 cancellation,

@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "crc32fast",
  "yivacy-pinyin",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-input"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "yivacy-pinyin",
  "yivacy-types",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pack"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "yivacy-rules",
 ]
@@ -757,11 +757,11 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rules"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "yivacy-runtime"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "yivacy-dict",
  "yivacy-input",
@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "yivacy-engine",
  "yivacy-host",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "rusqlite",
  "serde",

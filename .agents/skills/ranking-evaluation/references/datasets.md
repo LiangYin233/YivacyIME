@@ -8,30 +8,36 @@ What each fixture is, how it was built, and what it may and may not be used to c
 | --- | --- | --- |
 | `decoder-1000.json` | 1000 | Regression set. Never used for tuning |
 | `decoder-calibration-100.json` | 100 | Tuning set, disjoint from the regression set |
-| `decoder-sentences.json` | 50 | Input material for the generator, not an entry point |
-| `decoder-1000.metadata.json` | — | Provenance record for the two decoder sets |
+| `decoder-sentences.json` | 70 | Input material for the generator, not an entry point |
+| `decoder-sentence-calibration.json` | 12 | Sentence tuning, disjoint from both decoder sets |
+| `decoder-current-events.json` | 75 terms + 12 sources | Reviewed topical word inputs and news/hotpost attribution registry |
+| `decoder-1000.metadata.json` | — | Provenance and hashes for all decoder inputs |
 | `golden.json` + `golden.expected.json` | 12 actions | Engine action script and expected snapshot; a different schema entirely |
 
 `golden.json` is not an evaluation input. It feeds `golden_fixture_matches_final_snapshot_contract`, which compares six snapshot fields against `golden.expected.json`. Because that test is an ordinary `#[test]`, both `cargo test --workspace` and `cargo xtask verify` run it.
 
 ## Tag directories
 
-Regression set, 1000 cases:
+Regression set, 1000 cases, refreshed on 2026-10-24:
 
 | Tag | Cases | Content |
 | --- | --- | --- |
-| `single-character-full` | 100 | One character, full pinyin |
-| `full-pinyin-word` | 245 | Multi-character words |
-| `pure-initials` | 200 | Initials only |
-| `mixed-head-full` | 150 | Mixed, full reading at the head |
-| `mixed-second-full` | 150 | Mixed, full reading at the second position |
-| `mixed-boundaries-full` | 100 | Mixed across syllable boundaries |
-| `authored-sentence` | 50 | Hand-written sentences, not lexicon-derived |
+| `single-character-full` | 50 | One character, full pinyin |
+| `full-pinyin-word` | 245 | Multi-character words from the pack |
+| `pure-initials` | 195 | Initials only, from the pack |
+| `mixed-head-full` | 145 | Mixed, full reading at the head, from the pack |
+| `mixed-second-full` | 145 | Mixed, full reading at the second position, from the pack |
+| `mixed-boundaries-full` | 95 | Mixed across syllable boundaries, from the pack |
+| `news-*` / `hotpost-*` word tags | 50 | Five news and five hotpost terms per multi-character input form |
+| `authored-sentence` | 20 | Repository-authored sentences |
+| `news-sentence` / `hotpost-sentence` | 50 | Twenty-five independently worded topical prompts per source kind |
 | `user-example` | 5 | Supplied user targets |
 
-Calibration set, 100 cases: `calibration-single-character` 20, `calibration-full-pinyin` 30, `calibration-pure-initials` 15, `calibration-mixed-head-full` 15, `calibration-mixed-second-full` 15, `calibration-mixed-boundaries-full` 5.
+Calibration set, 100 cases: 75 pack-derived terms and 25 topical terms. Before separating news/hotpost tags, the input-form totals are: single-character 10, full-pinyin 34, pure-initials 17, mixed-head-full 17, mixed-second-full 16, mixed-boundaries-full 6. See the metadata for exact tag counts.
 
-The calibration set covers only 1-4 character inputs, with input codes at most 14 characters. It contains no sentences. Sentence behavior is observable only in the regression set.
+The independent regression and calibration inputs contain 60 single-character cases in total (50 + 10), within the user-specified maximum of 200. Rebalancing replaced 60 single-character slots with 40 multi-character terms and 20 topical sentence prompts while keeping the regression and word calibration totals at 1000 and 100.
+
+The 100-case word calibration set covers only 1-4 character inputs and contains no sentences. Use the separate 12-case sentence calibration set to tune sentence behavior. It retains four authored prompts and includes four news and four hotpost prompts.
 
 ## How the decoder sets were built
 
@@ -43,12 +49,13 @@ Construction, as recorded in the metadata:
 
 - Selection frame per text length: keep the 5000 highest-weight unique `(text, pronunciation)` rows, then order by `sha256(seed | stratum identity)`.
 - Eligibility: 1-4 Han characters, one non-empty authoritative syllable per character, distinct expected text and input code per generated query.
-- Hard sizes: exactly 1000 test cases with globally unique codes, exactly 100 calibration cases, and exactly 50 rows in the sentence fixture.
+- Reviewed topical terms fill fixed per-form and per-length quotas first; pack sampling fills the remaining slots. Topical terms and sentences are retained regardless of dictionary coverage. Their readings are manually reviewed and their `source` keys resolve against `decoder-current-events.json`.
+- Hard sizes: exactly 1000 test cases with globally unique codes, exactly 100 calibration cases, and exactly 70 rows in the sentence fixture.
 - Output is written with `indent=2` and `newline="\n"`. The LF line ending is deliberate; changing it changes the file hash and breaks the recorded identity.
 
 ## Why the two sets cannot overlap
 
-Disjointness is enforced by sets inside the generator, not by a flag. Calibration seeds its text and code sets from the completed test set, so no calibration row can repeat a test row, and there is no command-line switch to turn this off. Changing it requires editing the script.
+Disjointness is enforced by sets inside the generator, not by a flag. All sentence, topical and user cases are reserved before sampling. Calibration seeds its text and code sets from the completed test set. The regression, word calibration and sentence calibration inputs share neither expected text nor input code. The 70-row sentence source is intentionally a subset of the regression set.
 
 The metadata records the result as `disjoint_expected_texts_from_test` and `disjoint_input_codes_from_test`, both true.
 
@@ -58,16 +65,16 @@ This is what makes the split meaningful: tuning against the regression set infla
 
 `decoder-1000.metadata.json` carries the values needed to decide whether two reports are comparable:
 
-- Source pack file name, sha256, and `dictionary_rows` (846656).
+- Source pack file name, sha256, and `dictionary_rows` (1066734 for the 2026-10-24 refresh).
 - The selection frame and eligibility rules above.
-- Per-set path, case count, sha256, and tag distribution.
+- Per-set paths, case counts and sha256 values, decoder tag distributions, and the hash and date of the topical source registry.
 - The disjointness declarations.
 
 Before quoting a delta, check that the pack under test still produces the recorded `pack_sha256`. If it does not, the fixture no longer describes the same vocabulary and older reports are not a baseline.
 
 The metadata also states the reporting rule directly:
 
-> Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. The authored sentence and user-example strata must be reported separately. User targets are expected values only and are never added to the dictionary or filtered from evaluation.
+Lexicon-derived rows measure in-pack recall and ranking. Report news, hotpost, authored-sentence and user-example tags separately; their targets are not constrained to entries in the pack. The refresh establishes a new baseline and must not be compared with reports using earlier fixture hashes.
 
 ## Regenerating a fixture
 
@@ -76,6 +83,8 @@ python tools/dev/prepare-decoder-1000.py --pack <pack.yvp> --sentences tests/fix
 ```
 
 The output, calibration-out, and metadata paths are already the defaults; the explicit form exists to make the targets obvious. `--pack` has no useful default for this purpose, so always pass it.
+
+The generator reads the current compiled YVP dictionary image. `--current-events` and `--sentence-calibration` default to the checked-in files named above. Edit reviewed word inputs in the topical registry and sentence inputs in their own fixtures, then regenerate the two decoder sets and metadata together.
 
 Regeneration is a deliberate act, not a fix. It changes both fixtures and the metadata, invalidates every earlier report, and usually means the vocabulary moved under the benchmark. Do it when the pack changes on purpose, then treat the new files as a new baseline and say so.
 

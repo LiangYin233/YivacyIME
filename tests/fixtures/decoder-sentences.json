@@ -120,183 +120,1052 @@
     "expected": "这件事情很重要"
   },
   {
-    "id": "sentence-021",
-    "tag": "authored-sentence",
-    "code": "woxuyaoyibeishui",
-    "expected": "我需要一杯水"
+    "id": "current-20261024-sentence-001",
+    "tag": "news-sentence",
+    "code": "zheqiguangjiaohuizhudapinzhijiaju",
+    "expected": "这期广交会主打品质家居",
+    "reading": [
+      "zhe",
+      "qi",
+      "guang",
+      "jiao",
+      "hui",
+      "zhu",
+      "da",
+      "pin",
+      "zhi",
+      "jia",
+      "ju"
+    ],
+    "source": "canton"
   },
   {
-    "id": "sentence-022",
-    "tag": "authored-sentence",
-    "code": "womenmingtianzaitaolun",
-    "expected": "我们明天再讨论"
+    "id": "current-20261024-sentence-002",
+    "tag": "news-sentence",
+    "code": "waishangzhengzaizhanqutiaoxuantaoci",
+    "expected": "外商正在展区挑选陶瓷",
+    "reading": [
+      "wai",
+      "shang",
+      "zheng",
+      "zai",
+      "zhan",
+      "qu",
+      "tiao",
+      "xuan",
+      "tao",
+      "ci"
+    ],
+    "source": "canton"
   },
   {
-    "id": "sentence-023",
-    "tag": "authored-sentence",
-    "code": "jintianwanshangchishenme",
-    "expected": "今天晚上吃什么"
+    "id": "current-20261024-sentence-003",
+    "tag": "news-sentence",
+    "code": "yaoganweixingyidaodayudingguidao",
+    "expected": "遥感卫星已到达预定轨道",
+    "reading": [
+      "yao",
+      "gan",
+      "wei",
+      "xing",
+      "yi",
+      "dao",
+      "da",
+      "yu",
+      "ding",
+      "gui",
+      "dao"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "sentence-024",
-    "tag": "authored-sentence",
-    "code": "woyijingshoudaonidexiaoxi",
-    "expected": "我已经收到你的消息"
+    "id": "current-20261024-sentence-004",
+    "tag": "news-sentence",
+    "code": "zhecifasheshiyongchangzhengxiliehuojian",
+    "expected": "这次发射使用长征系列火箭",
+    "reading": [
+      "zhe",
+      "ci",
+      "fa",
+      "she",
+      "shi",
+      "yong",
+      "chang",
+      "zheng",
+      "xi",
+      "lie",
+      "huo",
+      "jian"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "sentence-025",
-    "tag": "authored-sentence",
-    "code": "xianzaikeyikaishigongzuole",
-    "expected": "现在可以开始工作了"
+    "id": "current-20261024-sentence-005",
+    "tag": "news-sentence",
+    "code": "weixingkeweinongyeguchantigongshuju",
+    "expected": "卫星可为农业估产提供数据",
+    "reading": [
+      "wei",
+      "xing",
+      "ke",
+      "wei",
+      "nong",
+      "ye",
+      "gu",
+      "chan",
+      "ti",
+      "gong",
+      "shu",
+      "ju"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "sentence-026",
-    "tag": "authored-sentence",
-    "code": "xitongzhengzaigengxin",
-    "expected": "系统正在更新"
+    "id": "current-20261024-sentence-006",
+    "tag": "news-sentence",
+    "code": "qubadalingkankanhuanxindebowuguan",
+    "expected": "去八达岭看看焕新的博物馆",
+    "reading": [
+      "qu",
+      "ba",
+      "da",
+      "ling",
+      "kan",
+      "kan",
+      "huan",
+      "xin",
+      "de",
+      "bo",
+      "wu",
+      "guan"
+    ],
+    "source": "museum"
   },
   {
-    "id": "sentence-027",
-    "tag": "authored-sentence",
-    "code": "zhegefangfabijiaojiandan",
-    "expected": "这个方法比较简单"
+    "id": "current-20261024-sentence-007",
+    "tag": "news-sentence",
+    "code": "zhanlanjiangshulechangchengdelishi",
+    "expected": "展览讲述了长城的历史",
+    "reading": [
+      "zhan",
+      "lan",
+      "jiang",
+      "shu",
+      "le",
+      "chang",
+      "cheng",
+      "de",
+      "li",
+      "shi"
+    ],
+    "source": "museum"
   },
   {
-    "id": "sentence-028",
-    "tag": "authored-sentence",
-    "code": "qingbawenjianbaocunxialai",
-    "expected": "请把文件保存下来"
+    "id": "current-20261024-sentence-008",
+    "tag": "news-sentence",
+    "code": "jianzhuzaoxingjiejianleshanjixiantiao",
+    "expected": "建筑造型借鉴了山脊线条",
+    "reading": [
+      "jian",
+      "zhu",
+      "zao",
+      "xing",
+      "jie",
+      "jian",
+      "le",
+      "shan",
+      "ji",
+      "xian",
+      "tiao"
+    ],
+    "source": "museum"
   },
   {
-    "id": "sentence-029",
-    "tag": "authored-sentence",
-    "code": "woxiangmaiyizhanghuochepiao",
-    "expected": "我想买一张火车票"
+    "id": "current-20261024-sentence-009",
+    "tag": "news-sentence",
+    "code": "zhongoubanlietongxingshuliangyouyoutupo",
+    "expected": "中欧班列通行数量又有突破",
+    "reading": [
+      "zhong",
+      "ou",
+      "ban",
+      "lie",
+      "tong",
+      "xing",
+      "shu",
+      "liang",
+      "you",
+      "you",
+      "tu",
+      "po"
+    ],
+    "source": "railway"
   },
   {
-    "id": "sentence-030",
-    "tag": "authored-sentence",
-    "code": "womenyiqiqutushuguan",
-    "expected": "我们一起去图书馆"
+    "id": "current-20261024-sentence-010",
+    "tag": "news-sentence",
+    "code": "huichengbanliezhengzaidengdaihuanzhuang",
+    "expected": "回程班列正在等待换装",
+    "reading": [
+      "hui",
+      "cheng",
+      "ban",
+      "lie",
+      "zheng",
+      "zai",
+      "deng",
+      "dai",
+      "huan",
+      "zhuang"
+    ],
+    "source": "railway"
   },
   {
-    "id": "sentence-031",
-    "tag": "authored-sentence",
-    "code": "jintiantianqibucuo",
-    "expected": "今天天气不错"
+    "id": "current-20261024-sentence-011",
+    "tag": "news-sentence",
+    "code": "manzhoulizhandehuoyunzuoyefanmang",
+    "expected": "满洲里站的货运作业繁忙",
+    "reading": [
+      "man",
+      "zhou",
+      "li",
+      "zhan",
+      "de",
+      "huo",
+      "yun",
+      "zuo",
+      "ye",
+      "fan",
+      "mang"
+    ],
+    "source": "railway"
   },
   {
-    "id": "sentence-032",
-    "tag": "authored-sentence",
-    "code": "woxihuanxuexizhongwen",
-    "expected": "我喜欢学习中文"
+    "id": "current-20261024-sentence-012",
+    "tag": "news-sentence",
+    "code": "xinchuanjiaofudidianzaijiangsuqidong",
+    "expected": "新船交付地点在江苏启东",
+    "reading": [
+      "xin",
+      "chuan",
+      "jiao",
+      "fu",
+      "di",
+      "dian",
+      "zai",
+      "jiang",
+      "su",
+      "qi",
+      "dong"
+    ],
+    "source": "dredger"
   },
   {
-    "id": "sentence-033",
-    "tag": "authored-sentence",
-    "code": "zhegehouxuanyinggaipaizaiqianmian",
-    "expected": "这个候选应该排在前面"
+    "id": "current-20261024-sentence-013",
+    "tag": "news-sentence",
+    "code": "zhesouwanichuanzhichizidonghuacaozuo",
+    "expected": "这艘挖泥船支持自动化操作",
+    "reading": [
+      "zhe",
+      "sou",
+      "wa",
+      "ni",
+      "chuan",
+      "zhi",
+      "chi",
+      "zi",
+      "dong",
+      "hua",
+      "cao",
+      "zuo"
+    ],
+    "source": "dredger"
   },
   {
-    "id": "sentence-034",
-    "tag": "authored-sentence",
-    "code": "tademingzijiaoliming",
-    "expected": "他的名字叫李明"
+    "id": "current-20261024-sentence-014",
+    "tag": "news-sentence",
+    "code": "henanduodichenzheshuangjiangbozhongxiaomai",
+    "expected": "河南多地趁着霜降播种小麦",
+    "reading": [
+      "he",
+      "nan",
+      "duo",
+      "di",
+      "chen",
+      "zhe",
+      "shuang",
+      "jiang",
+      "bo",
+      "zhong",
+      "xiao",
+      "mai"
+    ],
+    "source": "frost"
   },
   {
-    "id": "sentence-035",
-    "tag": "authored-sentence",
-    "code": "xianshiyizuomeilidechengshi",
-    "expected": "西安是一座美丽的城市"
+    "id": "current-20261024-sentence-015",
+    "tag": "news-sentence",
+    "code": "tianlidebozhongjizhengzaizuoye",
+    "expected": "田里的播种机正在作业",
+    "reading": [
+      "tian",
+      "li",
+      "de",
+      "bo",
+      "zhong",
+      "ji",
+      "zheng",
+      "zai",
+      "zuo",
+      "ye"
+    ],
+    "source": "frost"
   },
   {
-    "id": "sentence-036",
-    "tag": "authored-sentence",
-    "code": "womenxuyaolianxiyinhanghangzhang",
-    "expected": "我们需要联系银行行长"
+    "id": "current-20261024-sentence-016",
+    "tag": "hotpost-sentence",
+    "code": "xiangmugangkaiyuanjiuyudaolecaiyuan",
+    "expected": "项目刚开源就遇到了裁员",
+    "reading": [
+      "xiang",
+      "mu",
+      "gang",
+      "kai",
+      "yuan",
+      "jiu",
+      "yu",
+      "dao",
+      "le",
+      "cai",
+      "yuan"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "sentence-037",
-    "tag": "authored-sentence",
-    "code": "jisuanjikexueyujishu",
-    "expected": "计算机科学与技术"
+    "id": "current-20261024-sentence-017",
+    "tag": "hotpost-sentence",
+    "code": "gongzuojiaojiewanchenghouzaishoushidongxi",
+    "expected": "工作交接完成后再收拾东西",
+    "reading": [
+      "gong",
+      "zuo",
+      "jiao",
+      "jie",
+      "wan",
+      "cheng",
+      "hou",
+      "zai",
+      "shou",
+      "shi",
+      "dong",
+      "xi"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "sentence-038",
-    "tag": "authored-sentence",
-    "code": "zheshiyizhongziranyuyanchulifangfa",
-    "expected": "这是一种自然语言处理方法"
+    "id": "current-20261024-sentence-018",
+    "tag": "hotpost-sentence",
+    "code": "shengzhizhihougongziquemeiyoubianhua",
+    "expected": "升职之后工资却没有变化",
+    "reading": [
+      "sheng",
+      "zhi",
+      "zhi",
+      "hou",
+      "gong",
+      "zi",
+      "que",
+      "mei",
+      "you",
+      "bian",
+      "hua"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "sentence-039",
-    "tag": "authored-sentence",
-    "code": "woxiangdingyijianfang",
-    "expected": "我想订一间房"
+    "id": "current-20261024-sentence-019",
+    "tag": "hotpost-sentence",
+    "code": "jujiabangongyehuidanxinbeibianyuanhua",
+    "expected": "居家办公也会担心被边缘化",
+    "reading": [
+      "ju",
+      "jia",
+      "ban",
+      "gong",
+      "ye",
+      "hui",
+      "dan",
+      "xin",
+      "bei",
+      "bian",
+      "yuan",
+      "hua"
+    ],
+    "source": "career"
   },
   {
-    "id": "sentence-040",
-    "tag": "authored-sentence",
-    "code": "xiazhouyixiawuzailianxi",
-    "expected": "下周一下午再联系"
+    "id": "current-20261024-sentence-020",
+    "tag": "hotpost-sentence",
+    "code": "huangongzuozhiqianxiankankanwaimiandejihui",
+    "expected": "换工作之前先看看外面的机会",
+    "reading": [
+      "huan",
+      "gong",
+      "zuo",
+      "zhi",
+      "qian",
+      "xian",
+      "kan",
+      "kan",
+      "wai",
+      "mian",
+      "de",
+      "ji",
+      "hui"
+    ],
+    "source": "career"
   },
   {
-    "id": "sentence-041",
-    "tag": "authored-sentence",
-    "code": "tazaiyinyuexueyuanxuexi",
-    "expected": "他在音乐学院学习"
+    "id": "current-20261024-sentence-021",
+    "tag": "hotpost-sentence",
+    "code": "zhefengongzuorangwoyouxieneihao",
+    "expected": "这份工作让我有些内耗",
+    "reading": [
+      "zhe",
+      "fen",
+      "gong",
+      "zuo",
+      "rang",
+      "wo",
+      "you",
+      "xie",
+      "nei",
+      "hao"
+    ],
+    "source": "career"
   },
   {
-    "id": "sentence-042",
-    "tag": "authored-sentence",
-    "code": "kuailedexuexishenghuo",
-    "expected": "快乐的学习生活"
+    "id": "current-20261024-sentence-022",
+    "tag": "hotpost-sentence",
+    "code": "nihuigeisaodijiqirenmaiyanbaoma",
+    "expected": "你会给扫地机器人买延保吗",
+    "reading": [
+      "ni",
+      "hui",
+      "gei",
+      "sao",
+      "di",
+      "ji",
+      "qi",
+      "ren",
+      "mai",
+      "yan",
+      "bao",
+      "ma"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "sentence-043",
-    "tag": "authored-sentence",
-    "code": "yinhanghangzhangzhengzaigongzuo",
-    "expected": "银行行长正在工作"
+    "id": "current-20261024-sentence-023",
+    "tag": "hotpost-sentence",
+    "code": "xiankanqinghuanxinfuwudejutitiaokuan",
+    "expected": "先看清换新服务的具体条款",
+    "reading": [
+      "xian",
+      "kan",
+      "qing",
+      "huan",
+      "xin",
+      "fu",
+      "wu",
+      "de",
+      "ju",
+      "ti",
+      "tiao",
+      "kuan"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "sentence-044",
-    "tag": "authored-sentence",
-    "code": "chongxinkaishijisuan",
-    "expected": "重新开始计算"
+    "id": "current-20261024-sentence-024",
+    "tag": "hotpost-sentence",
+    "code": "shubiaohuaileyihoushenqingshouhou",
+    "expected": "鼠标坏了以后申请售后",
+    "reading": [
+      "shu",
+      "biao",
+      "huai",
+      "le",
+      "yi",
+      "hou",
+      "shen",
+      "qing",
+      "shou",
+      "hou"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "sentence-045",
-    "tag": "authored-sentence",
-    "code": "zhongliangdanweishiqianke",
-    "expected": "重量单位是千克"
+    "id": "current-20261024-sentence-025",
+    "tag": "hotpost-sentence",
+    "code": "xiangzhaoyigeneicunzhanyonggengshaodebianjiqi",
+    "expected": "想找一个内存占用更少的编辑器",
+    "reading": [
+      "xiang",
+      "zhao",
+      "yi",
+      "ge",
+      "nei",
+      "cun",
+      "zhan",
+      "yong",
+      "geng",
+      "shao",
+      "de",
+      "bian",
+      "ji",
+      "qi"
+    ],
+    "source": "editor"
   },
   {
-    "id": "sentence-046",
-    "tag": "authored-sentence",
-    "code": "qingquerendangqianshurudeneirong",
-    "expected": "请确认当前输入的内容"
+    "id": "current-20261024-sentence-026",
+    "tag": "hotpost-sentence",
+    "code": "kuaijiejianzuihaoyanyongyuanlaidexiguan",
+    "expected": "快捷键最好沿用原来的习惯",
+    "reading": [
+      "kuai",
+      "jie",
+      "jian",
+      "zui",
+      "hao",
+      "yan",
+      "yong",
+      "yuan",
+      "lai",
+      "de",
+      "xi",
+      "guan"
+    ],
+    "source": "editor"
   },
   {
-    "id": "sentence-047",
-    "tag": "authored-sentence",
-    "code": "nikeyibangwojianchayixiama",
-    "expected": "你可以帮我检查一下吗"
+    "id": "current-20261024-sentence-027",
+    "tag": "hotpost-sentence",
+    "code": "buquanheduandiantiaoshidounengyongle",
+    "expected": "补全和断点调试都能用了",
+    "reading": [
+      "bu",
+      "quan",
+      "he",
+      "duan",
+      "dian",
+      "tiao",
+      "shi",
+      "dou",
+      "neng",
+      "yong",
+      "le"
+    ],
+    "source": "editor"
   },
   {
-    "id": "sentence-048",
-    "tag": "authored-sentence",
-    "code": "zhegegongnengyijingwancheng",
-    "expected": "这个功能已经完成"
+    "id": "current-20261024-sentence-028",
+    "tag": "hotpost-sentence",
+    "code": "nihaijideyiqiandexiaoxuetongzhuoma",
+    "expected": "你还记得以前的小学同桌吗",
+    "reading": [
+      "ni",
+      "hai",
+      "ji",
+      "de",
+      "yi",
+      "qian",
+      "de",
+      "xiao",
+      "xue",
+      "tong",
+      "zhuo",
+      "ma"
+    ],
+    "source": "memory"
   },
   {
-    "id": "sentence-049",
-    "tag": "authored-sentence",
-    "code": "womenyinggaibaochilianxi",
-    "expected": "我们应该保持联系"
+    "id": "current-20261024-sentence-029",
+    "tag": "hotpost-sentence",
+    "code": "youxiewangshiguolehenjiurengranqingxi",
+    "expected": "有些往事过了很久仍然清晰",
+    "reading": [
+      "you",
+      "xie",
+      "wang",
+      "shi",
+      "guo",
+      "le",
+      "hen",
+      "jiu",
+      "reng",
+      "ran",
+      "qing",
+      "xi"
+    ],
+    "source": "memory"
   },
   {
-    "id": "sentence-050",
-    "tag": "authored-sentence",
-    "code": "qinggaosuwojutideshijian",
-    "expected": "请告诉我具体的时间"
+    "id": "current-20261024-sentence-030",
+    "tag": "hotpost-sentence",
+    "code": "hunhoushouruzenmeguanlikeyixianshangliang",
+    "expected": "婚后收入怎么管理可以先商量",
+    "reading": [
+      "hun",
+      "hou",
+      "shou",
+      "ru",
+      "zen",
+      "me",
+      "guan",
+      "li",
+      "ke",
+      "yi",
+      "xian",
+      "shang",
+      "liang"
+    ],
+    "source": "marriage"
+  },
+  {
+    "id": "current-20261024-sentence-031",
+    "tag": "news-sentence",
+    "code": "xiangquguangjiaohuikankanjiajuzhanpin",
+    "expected": "想去广交会看看家居展品",
+    "reading": [
+      "xiang",
+      "qu",
+      "guang",
+      "jiao",
+      "hui",
+      "kan",
+      "kan",
+      "jia",
+      "ju",
+      "zhan",
+      "pin"
+    ],
+    "source": "canton"
+  },
+  {
+    "id": "current-20261024-sentence-032",
+    "tag": "news-sentence",
+    "code": "waishangzhengzaiyuanyizhanquqiatanshengyi",
+    "expected": "外商正在园艺展区洽谈生意",
+    "reading": [
+      "wai",
+      "shang",
+      "zheng",
+      "zai",
+      "yuan",
+      "yi",
+      "zhan",
+      "qu",
+      "qia",
+      "tan",
+      "sheng",
+      "yi"
+    ],
+    "source": "canton"
+  },
+  {
+    "id": "current-20261024-sentence-033",
+    "tag": "news-sentence",
+    "code": "taiyuanfashezhongxinyouwanchengleyicirenwu",
+    "expected": "太原发射中心又完成了一次任务",
+    "reading": [
+      "tai",
+      "yuan",
+      "fa",
+      "she",
+      "zhong",
+      "xin",
+      "you",
+      "wan",
+      "cheng",
+      "le",
+      "yi",
+      "ci",
+      "ren",
+      "wu"
+    ],
+    "source": "satellite"
+  },
+  {
+    "id": "current-20261024-sentence-034",
+    "tag": "news-sentence",
+    "code": "fangzaijianzaiyexuyaoweixingyaoganshuju",
+    "expected": "防灾减灾也需要卫星遥感数据",
+    "reading": [
+      "fang",
+      "zai",
+      "jian",
+      "zai",
+      "ye",
+      "xu",
+      "yao",
+      "wei",
+      "xing",
+      "yao",
+      "gan",
+      "shu",
+      "ju"
+    ],
+    "source": "satellite"
+  },
+  {
+    "id": "current-20261024-sentence-035",
+    "tag": "news-sentence",
+    "code": "xinguanzhanchuleduodishoucangdechangchengwenwu",
+    "expected": "新馆展出了多地收藏的长城文物",
+    "reading": [
+      "xin",
+      "guan",
+      "zhan",
+      "chu",
+      "le",
+      "duo",
+      "di",
+      "shou",
+      "cang",
+      "de",
+      "chang",
+      "cheng",
+      "wen",
+      "wu"
+    ],
+    "source": "museum"
+  },
+  {
+    "id": "current-20261024-sentence-036",
+    "tag": "news-sentence",
+    "code": "changchengbowuguanbalishihewenhuachuanzaiyiqi",
+    "expected": "长城博物馆把历史和文化串在一起",
+    "reading": [
+      "chang",
+      "cheng",
+      "bo",
+      "wu",
+      "guan",
+      "ba",
+      "li",
+      "shi",
+      "he",
+      "wen",
+      "hua",
+      "chuan",
+      "zai",
+      "yi",
+      "qi"
+    ],
+    "source": "museum"
+  },
+  {
+    "id": "current-20261024-sentence-037",
+    "tag": "news-sentence",
+    "code": "huichengliechedaozhanyihouhaiyaojinxinghuanzhuang",
+    "expected": "回程列车到站以后还要进行换装",
+    "reading": [
+      "hui",
+      "cheng",
+      "lie",
+      "che",
+      "dao",
+      "zhan",
+      "yi",
+      "hou",
+      "hai",
+      "yao",
+      "jin",
+      "xing",
+      "huan",
+      "zhuang"
+    ],
+    "source": "railway"
+  },
+  {
+    "id": "current-20261024-sentence-038",
+    "tag": "news-sentence",
+    "code": "chuanshangcaiyonglecangneinibengdesheji",
+    "expected": "船上采用了舱内泥泵的设计",
+    "reading": [
+      "chuan",
+      "shang",
+      "cai",
+      "yong",
+      "le",
+      "cang",
+      "nei",
+      "ni",
+      "beng",
+      "de",
+      "she",
+      "ji"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-sentence-039",
+    "tag": "news-sentence",
+    "code": "wanichuannenggouyijianwanchengpaonicaozuo",
+    "expected": "挖泥船能够一键完成抛泥操作",
+    "reading": [
+      "wa",
+      "ni",
+      "chuan",
+      "neng",
+      "gou",
+      "yi",
+      "jian",
+      "wan",
+      "cheng",
+      "pao",
+      "ni",
+      "cao",
+      "zuo"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-sentence-040",
+    "tag": "news-sentence",
+    "code": "chenzhenongshibadongxiaomaizhongxiaqu",
+    "expected": "趁着农时把冬小麦种下去",
+    "reading": [
+      "chen",
+      "zhe",
+      "nong",
+      "shi",
+      "ba",
+      "dong",
+      "xiao",
+      "mai",
+      "zhong",
+      "xia",
+      "qu"
+    ],
+    "source": "frost"
+  },
+  {
+    "id": "current-20261024-sentence-041",
+    "tag": "hotpost-sentence",
+    "code": "kaiyuanxiangmuhaixuyaojixuweihu",
+    "expected": "开源项目还需要继续维护",
+    "reading": [
+      "kai",
+      "yuan",
+      "xiang",
+      "mu",
+      "hai",
+      "xu",
+      "yao",
+      "ji",
+      "xu",
+      "wei",
+      "hu"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-sentence-042",
+    "tag": "hotpost-sentence",
+    "code": "wangyouzaitaolungongzuotaiduhexinchou",
+    "expected": "网友在讨论工作态度和薪酬",
+    "reading": [
+      "wang",
+      "you",
+      "zai",
+      "tao",
+      "lun",
+      "gong",
+      "zuo",
+      "tai",
+      "du",
+      "he",
+      "xin",
+      "chou"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-sentence-043",
+    "tag": "hotpost-sentence",
+    "code": "zaijiagongzuoyeyaokaolvzhiyechengzhang",
+    "expected": "在家工作也要考虑职业成长",
+    "reading": [
+      "zai",
+      "jia",
+      "gong",
+      "zuo",
+      "ye",
+      "yao",
+      "kao",
+      "lv",
+      "zhi",
+      "ye",
+      "cheng",
+      "zhang"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-sentence-044",
+    "tag": "hotpost-sentence",
+    "code": "xianzhaodaoheshidejihuizaijuedingtiaocao",
+    "expected": "先找到合适的机会再决定跳槽",
+    "reading": [
+      "xian",
+      "zhao",
+      "dao",
+      "he",
+      "shi",
+      "de",
+      "ji",
+      "hui",
+      "zai",
+      "jue",
+      "ding",
+      "tiao",
+      "cao"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-sentence-045",
+    "tag": "hotpost-sentence",
+    "code": "huanxinfuwudaodizhibuzhidemai",
+    "expected": "换新服务到底值不值得买",
+    "reading": [
+      "huan",
+      "xin",
+      "fu",
+      "wu",
+      "dao",
+      "di",
+      "zhi",
+      "bu",
+      "zhi",
+      "de",
+      "mai"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-sentence-046",
+    "tag": "hotpost-sentence",
+    "code": "zhegeguzhangnengbunengshenqingmianfeiweixiu",
+    "expected": "这个故障能不能申请免费维修",
+    "reading": [
+      "zhe",
+      "ge",
+      "gu",
+      "zhang",
+      "neng",
+      "bu",
+      "neng",
+      "shen",
+      "qing",
+      "mian",
+      "fei",
+      "wei",
+      "xiu"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-sentence-047",
+    "tag": "hotpost-sentence",
+    "code": "zhegeqingliangbianjiqizhichiduozhongyuyan",
+    "expected": "这个轻量编辑器支持多种语言",
+    "reading": [
+      "zhe",
+      "ge",
+      "qing",
+      "liang",
+      "bian",
+      "ji",
+      "qi",
+      "zhi",
+      "chi",
+      "duo",
+      "zhong",
+      "yu",
+      "yan"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-sentence-048",
+    "tag": "hotpost-sentence",
+    "code": "shishinengbunengyongkuaijiejianchazhaoyinyong",
+    "expected": "试试能不能用快捷键查找引用",
+    "reading": [
+      "shi",
+      "shi",
+      "neng",
+      "bu",
+      "neng",
+      "yong",
+      "kuai",
+      "jie",
+      "jian",
+      "cha",
+      "zhao",
+      "yin",
+      "yong"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-sentence-049",
+    "tag": "hotpost-sentence",
+    "code": "duonianyihouhaijidenacijianmiandexijie",
+    "expected": "多年以后还记得那次见面的细节",
+    "reading": [
+      "duo",
+      "nian",
+      "yi",
+      "hou",
+      "hai",
+      "ji",
+      "de",
+      "na",
+      "ci",
+      "jian",
+      "mian",
+      "de",
+      "xi",
+      "jie"
+    ],
+    "source": "memory"
+  },
+  {
+    "id": "current-20261024-sentence-050",
+    "tag": "hotpost-sentence",
+    "code": "hunhoushuangfangkeyiyiqiguanlijiatingkaizhi",
+    "expected": "婚后双方可以一起管理家庭开支",
+    "reading": [
+      "hun",
+      "hou",
+      "shuang",
+      "fang",
+      "ke",
+      "yi",
+      "yi",
+      "qi",
+      "guan",
+      "li",
+      "jia",
+      "ting",
+      "kai",
+      "zhi"
+    ],
+    "source": "marriage"
   }
 ]

@@ -30,28 +30,55 @@ USER_CASES = [
 
 def read_pack(path: Path) -> tuple[list[dict[str, Any]], str, int]:
     data = path.read_bytes()
-    if len(data) < 98 or data[:4] != b"YVP\0":
+    if len(data) < 128 or data[:4] != b"YVP\0":
         raise ValueError(f"not a supported YVP file: {path}")
     version, header_size = struct.unpack_from("<HH", data, 4)
     if version != 1 or header_size != 64:
         raise ValueError(f"unsupported YVP version/header: {version}/{header_size}")
-    section_count = struct.unpack_from("<H", data, 52)[0]
-    entries = None
-    expected_rows = None
-    for section_index in range(section_count):
-        offset = 64 + section_index * 34
-        kind, payload_offset, payload_size, item_count, crc, _flags = struct.unpack_from(
-            "<HQQQII", data, offset
-        )
-        if kind == 3:
-            payload = data[payload_offset : payload_offset + payload_size]
-            if len(payload) != payload_size or zlib.crc32(payload) != crc:
-                raise ValueError("YVP entry section failed length or CRC validation")
-            entries = [json.loads(line) for line in payload.decode("utf-8").splitlines() if line]
-            expected_rows = item_count
-            break
-    if entries is None or expected_rows != len(entries):
-        raise ValueError("YVP pack has no complete entries section")
+    image = memoryview(data)[header_size:]
+    if struct.unpack_from("<Q", data, 12)[0] != len(image):
+        raise ValueError("YVP image length does not match its header")
+    if image[:4] != b"YDI1" or struct.unpack_from("<HHH", image, 4) != (1, 64, 14):
+        raise ValueError("unsupported compiled dictionary image")
+    payload_start = 64 + 14 * 16
+    if zlib.crc32(image[payload_start:]) != struct.unpack_from("<I", image, 32)[0]:
+        raise ValueError("dictionary image failed CRC validation")
+    sections = []
+    for index in range(14):
+        kind, flags, offset, size, count = struct.unpack_from("<HHIII", image, 64 + index * 16)
+        if kind != index + 1 or flags != 0 or offset + size > len(image):
+            raise ValueError("invalid dictionary image section")
+        sections.append((image[offset:offset + size], count))
+
+    def values(index: int, kind: str) -> tuple[int, ...]:
+        payload, count = sections[index]
+        return struct.unpack(f"<{count}{kind}", payload)
+
+    row_offsets = values(0, "I")
+    reading_offsets = values(1, "I")
+    reading_ids = values(2, "H")
+    syllable_offsets = values(3, "I")
+    syllable_pool = bytes(sections[4][0])
+    text_offsets = values(8, "I")
+    text_pool = bytes(sections[9][0])
+    weights = values(10, "i")
+    syllables = [
+        syllable_pool[start:end].decode("ascii")
+        for start, end in zip(syllable_offsets, syllable_offsets[1:])
+    ]
+    entries = []
+    reading_count = struct.unpack_from("<I", image, 20)[0]
+    for key, (start, end) in enumerate(zip(row_offsets, row_offsets[1:])):
+        reading = [syllables[reading_ids[index]] for index in range(
+            reading_offsets[key], reading_offsets[key + 1]
+        )] if key < reading_count else []
+        for row in range(start, end):
+            entries.append({
+                "text": text_pool[text_offsets[row]:text_offsets[row + 1]].decode("utf-8"),
+                "syllables": reading, "weight": weights[row],
+            })
+    if len(entries) != struct.unpack_from("<I", image, 12)[0]:
+        raise ValueError("dictionary image row count does not match its header")
     return entries, hashlib.sha256(data).hexdigest(), len(entries)
 
 
@@ -172,33 +199,72 @@ def write_json(path: Path, value: Any) -> None:
     )
 
 
-def build_cases(entries: list[dict[str, Any]], sentences_path: Path) -> tuple[list[dict[str, str]], list[dict[str, str]], dict[str, Any]]:
+def build_cases(
+    entries: list[dict[str, Any]], sentences_path: Path,
+    current_events_path: Path, sentence_calibration_path: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     sentences = json.loads(sentences_path.read_text(encoding="utf-8"))
-    if len(sentences) != 50:
-        raise ValueError(f"expected the existing 50 sentence fixture rows, got {len(sentences)}")
-    for case in sentences:
-        case["tag"] = "authored-sentence"
+    if len(sentences) != 70:
+        raise ValueError(f"expected 70 sentence fixture rows, got {len(sentences)}")
+    sentence_calibration = json.loads(sentence_calibration_path.read_text(encoding="utf-8"))
+    current_events = json.loads(current_events_path.read_text(encoding="utf-8"))
+    topical = {split: current_events[split] for split in ("test", "calibration")}
+    for case in sentences + sentence_calibration + topical["test"] + topical["calibration"]:
+        if "source" in case:
+            source = current_events["sources"][case["source"]]
+            reading = case["reading"]
+            if len(reading) != len(case["expected"]) or not all(
+                syllable.isascii() and syllable.isalpha() and syllable.islower()
+                for syllable in reading
+            ):
+                raise ValueError(f"invalid reviewed reading: {case['id']}")
+            if source["kind"] not in case["tag"] or not is_han_text(case["expected"]):
+                raise ValueError(f"invalid topical source or text: {case['id']}")
+
+            if "stratum" not in case and case["code"] != "".join(reading):
+                raise ValueError(f"sentence code does not match its reading: {case['id']}")
+
+    def topical_words(
+        split: str, tag: str, form: str, counts: dict[int, int],
+    ) -> tuple[list[dict[str, Any]], dict[int, int]]:
+        selected = []
+        remaining = dict(counts)
+        for case in topical[split]:
+            if case["stratum"] != tag:
+                continue
+            remaining[len(case["expected"])] -= 1
+            if remaining[len(case["expected"])] < 0 or case["code"] != pinyin_form(
+                {"syllables": case["reading"]}, form
+            ):
+                raise ValueError(f"invalid topical stratum or code: {case['id']}")
+            selected.append({key: value for key, value in case.items() if key != "stratum"})
+        return selected, {length: count for length, count in remaining.items() if count}
 
     special = sentences + USER_CASES
-    test_texts = {case["expected"] for case in special}
-    test_codes = {case["code"] for case in special}
-    test_words: list[dict[str, str]] = []
+    reserved = special + sentence_calibration + topical["test"] + topical["calibration"]
+    test_texts = {case["expected"] for case in reserved}
+    test_codes = {case["code"] for case in reserved}
+    if len(test_texts) != len(reserved) or len(test_codes) != len(reserved):
+        raise ValueError("sentence, user, and topical cases must have disjoint texts and codes")
+    test_words: list[dict[str, Any]] = []
     by_length = rows_by_length(entries)
     strata = [
-        ("single-character-full", "full", {1: 100}),
-        ("full-pinyin-word", "full", {2: 100, 3: 80, 4: 65}),
-        ("pure-initials", "initials", {2: 80, 3: 70, 4: 50}),
-        ("mixed-head-full", "mixed-head-full", {2: 60, 3: 50, 4: 40}),
-        ("mixed-second-full", "mixed-second-full", {2: 60, 3: 50, 4: 40}),
-        ("mixed-boundaries-full", "mixed-boundaries-full", {3: 60, 4: 40}),
+        ("single-character-full", "full", {1: 50}),
+        ("full-pinyin-word", "full", {2: 100, 3: 85, 4: 70}),
+        ("pure-initials", "initials", {2: 80, 3: 73, 4: 52}),
+        ("mixed-head-full", "mixed-head-full", {2: 60, 3: 53, 4: 42}),
+        ("mixed-second-full", "mixed-second-full", {2: 60, 3: 53, 4: 42}),
+        ("mixed-boundaries-full", "mixed-boundaries-full", {3: 63, 4: 42}),
     ]
     for index, (tag, form, counts) in enumerate(strata):
+        selected, remaining = topical_words("test", tag, form, counts)
+        test_words.extend(selected)
         append_stratum(
             test_words,
             by_length,
             tag,
             form,
-            counts,
+            remaining,
             test_texts,
             test_codes,
             index * 1000,
@@ -210,36 +276,45 @@ def build_cases(entries: list[dict[str, Any]], sentences_path: Path) -> tuple[li
     if len({case["code"] for case in test_cases}) != len(test_cases):
         raise ValueError("test input codes are not unique")
 
-    calibration_words: list[dict[str, str]] = []
+    calibration_words: list[dict[str, Any]] = []
     calibration_texts = set(test_texts)
     calibration_codes = set(test_codes)
     calibration_strata = [
-        ("calibration-single-character", "full", {1: 20}),
-        ("calibration-full-pinyin", "full", {2: 10, 3: 10, 4: 10}),
-        ("calibration-pure-initials", "initials", {2: 5, 3: 5, 4: 5}),
-        ("calibration-mixed-head-full", "mixed-head-full", {2: 5, 3: 5, 4: 5}),
-        ("calibration-mixed-second-full", "mixed-second-full", {2: 5, 3: 5, 4: 5}),
-        ("calibration-mixed-boundaries-full", "mixed-boundaries-full", {3: 3, 4: 2}),
+        ("calibration-single-character", "full", {1: 10}),
+        ("calibration-full-pinyin", "full", {2: 10, 3: 12, 4: 12}),
+        ("calibration-pure-initials", "initials", {2: 5, 3: 6, 4: 6}),
+        ("calibration-mixed-head-full", "mixed-head-full", {2: 5, 3: 6, 4: 6}),
+        ("calibration-mixed-second-full", "mixed-second-full", {2: 5, 3: 6, 4: 5}),
+        ("calibration-mixed-boundaries-full", "mixed-boundaries-full", {3: 4, 4: 2}),
     ]
     for index, (tag, form, counts) in enumerate(calibration_strata):
+        selected, remaining = topical_words("calibration", tag, form, counts)
+        calibration_words.extend(selected)
         append_stratum(
             calibration_words,
             by_length,
             tag,
             form,
-            counts,
+            remaining,
             calibration_texts,
             calibration_codes,
             index * 100,
         )
     if len(calibration_words) != 100:
         raise ValueError(f"expected exactly 100 calibration queries, got {len(calibration_words)}")
+    for split, cases in (("test", test_words), ("calibration", calibration_words)):
+        if len(topical[split]) != sum("source" in case for case in cases):
+            raise ValueError(f"not all topical {split} words were assigned to a stratum")
     return test_cases, calibration_words, {
         "lexical_strata": {tag: sum(counts.values()) for tag, _, counts in strata},
         "sentence_count": len(sentences),
         "user_example_count": len(USER_CASES),
         "calibration_strata": {tag: sum(counts.values()) for tag, _, counts in calibration_strata},
         "weight_frame_size_per_length": FRAME_SIZE_PER_LENGTH,
+        "current_events_test_words": len(topical["test"]),
+        "current_events_calibration_words": len(topical["calibration"]),
+        "lexicon_derived_test_words": len(test_words) - len(topical["test"]),
+        "lexicon_derived_calibration_words": len(calibration_words) - len(topical["calibration"]),
     }
 
 
@@ -247,28 +322,50 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pack", type=Path, default=Path("artifacts/yivacyime.yvp"))
     parser.add_argument("--sentences", type=Path, default=Path("tests/fixtures/decoder-sentences.json"))
+    parser.add_argument("--current-events", type=Path, default=Path("tests/fixtures/decoder-current-events.json"))
+    parser.add_argument("--sentence-calibration", type=Path, default=Path("tests/fixtures/decoder-sentence-calibration.json"))
     parser.add_argument("--out", type=Path, default=Path("tests/fixtures/decoder-1000.json"))
     parser.add_argument("--calibration-out", type=Path, default=Path("tests/fixtures/decoder-calibration-100.json"))
     parser.add_argument("--metadata", type=Path, default=Path("tests/fixtures/decoder-1000.metadata.json"))
     args = parser.parse_args()
 
     entries, pack_hash, row_count = read_pack(args.pack)
-    test_cases, calibration_cases, counts = build_cases(entries, args.sentences)
+    test_cases, calibration_cases, counts = build_cases(
+        entries, args.sentences, args.current_events, args.sentence_calibration,
+    )
     write_json(args.out, test_cases)
     write_json(args.calibration_out, calibration_cases)
     metadata = {
         "dataset": "Yivacy decoder 1000-query evaluation",
         "seed": SEED,
         "source": {
-            "kind": "local packaged YVP lexicon plus the repository-authored 50 sentence fixture and five supplied user examples",
+            "kind": "local packaged YVP lexicon, reviewed current news and hotpost terms, the 70 sentence fixture, and five supplied user examples",
             "pack_file": args.pack.name,
             "pack_sha256": pack_hash,
             "dictionary_rows": row_count,
             "selection_frame": f"per text length, keep the {FRAME_SIZE_PER_LENGTH} highest-weight unique (text, pronunciation) rows, then sort by SHA-256 of seed and stratum identity",
             "eligibility": "1-4 Han characters, one non-empty authoritative syllable per character, and one distinct expected text and input code per generated query",
         },
+        "current_events": {
+            "path": args.current_events.as_posix(),
+            "sha256": sha256_file(args.current_events),
+            "as_of": json.loads(args.current_events.read_text(encoding="utf-8"))["as_of"],
+            "case_source": "Each topical case's source key refers to the sources registry in this file; reading lists are manually reviewed syllables.",
+        },
         "selection": counts,
-        "interpretation": "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. The authored sentence and user-example strata must be reported separately. User targets are expected values only and are never added to the dictionary or filtered from evaluation.",
+        "interpretation": "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. News, hotpost, authored-sentence, and user-example tags must be reported separately. Topical and user targets are retained regardless of dictionary coverage and are never added to the dictionary. This fixture refresh establishes a new baseline; reports using previous fixture hashes are not comparable.",
+        "sentences": {
+            "path": args.sentences.as_posix(),
+            "count": 70,
+            "sha256": sha256_file(args.sentences),
+        },
+        "sentence_calibration": {
+            "path": args.sentence_calibration.as_posix(),
+            "count": len(json.loads(args.sentence_calibration.read_text(encoding="utf-8"))),
+            "sha256": sha256_file(args.sentence_calibration),
+            "disjoint_expected_texts_from_test_and_calibration": True,
+            "disjoint_input_codes_from_test_and_calibration": True,
+        },
         "test": {
             "path": args.out.as_posix(),
             "count": len(test_cases),

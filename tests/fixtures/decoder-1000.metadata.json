@@ -2,63 +2,107 @@
   "dataset": "Yivacy decoder 1000-query evaluation",
   "seed": "yivacy-decoder-1000-v1",
   "source": {
-    "kind": "local packaged YVP lexicon plus the repository-authored 50 sentence fixture and five supplied user examples",
-    "pack_file": "yivacyime-baseline.yvp",
-    "pack_sha256": "90a899a52b36e2f93fd45db5a104feb9017b2441805bb05f3d2b6cd1d3b800cf",
-    "dictionary_rows": 846656,
+    "kind": "local packaged YVP lexicon, reviewed current news and hotpost terms, the 70 sentence fixture, and five supplied user examples",
+    "pack_file": "yivacyime.yvp",
+    "pack_sha256": "d3a5e19bb82d966d6131d2f4ef2001dc96989da2442ad6a1a7f58997d8642a1d",
+    "dictionary_rows": 1066734,
     "selection_frame": "per text length, keep the 5000 highest-weight unique (text, pronunciation) rows, then sort by SHA-256 of seed and stratum identity",
     "eligibility": "1-4 Han characters, one non-empty authoritative syllable per character, and one distinct expected text and input code per generated query"
   },
+  "current_events": {
+    "path": "tests/fixtures/decoder-current-events.json",
+    "sha256": "0d6ceeca171d24d931f829604bafa1ae167937e5b15829f18af940377953b3fe",
+    "as_of": "2026-10-24",
+    "case_source": "Each topical case's source key refers to the sources registry in this file; reading lists are manually reviewed syllables."
+  },
   "selection": {
     "lexical_strata": {
-      "single-character-full": 100,
-      "full-pinyin-word": 245,
-      "pure-initials": 200,
-      "mixed-head-full": 150,
-      "mixed-second-full": 150,
-      "mixed-boundaries-full": 100
+      "single-character-full": 50,
+      "full-pinyin-word": 255,
+      "pure-initials": 205,
+      "mixed-head-full": 155,
+      "mixed-second-full": 155,
+      "mixed-boundaries-full": 105
     },
-    "sentence_count": 50,
+    "sentence_count": 70,
     "user_example_count": 5,
     "calibration_strata": {
-      "calibration-single-character": 20,
-      "calibration-full-pinyin": 30,
-      "calibration-pure-initials": 15,
-      "calibration-mixed-head-full": 15,
-      "calibration-mixed-second-full": 15,
-      "calibration-mixed-boundaries-full": 5
+      "calibration-single-character": 10,
+      "calibration-full-pinyin": 34,
+      "calibration-pure-initials": 17,
+      "calibration-mixed-head-full": 17,
+      "calibration-mixed-second-full": 16,
+      "calibration-mixed-boundaries-full": 6
     },
-    "weight_frame_size_per_length": 5000
+    "weight_frame_size_per_length": 5000,
+    "current_events_test_words": 50,
+    "current_events_calibration_words": 25,
+    "lexicon_derived_test_words": 875,
+    "lexicon_derived_calibration_words": 75
   },
-  "interpretation": "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. The authored sentence and user-example strata must be reported separately. User targets are expected values only and are never added to the dictionary or filtered from evaluation.",
+  "interpretation": "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate. News, hotpost, authored-sentence, and user-example tags must be reported separately. Topical and user targets are retained regardless of dictionary coverage and are never added to the dictionary. This fixture refresh establishes a new baseline; reports using previous fixture hashes are not comparable.",
+  "sentences": {
+    "path": "tests/fixtures/decoder-sentences.json",
+    "count": 70,
+    "sha256": "daca0f8ecc5fe59a06bd39e9d52612d0a0b370b5fa9fecd7fbe2fc8d4bee1ed9"
+  },
+  "sentence_calibration": {
+    "path": "tests/fixtures/decoder-sentence-calibration.json",
+    "count": 12,
+    "sha256": "34f3d19b2cdafdcf3e57f487fc8320dd8544014b250abb00ad7e01adc257da53",
+    "disjoint_expected_texts_from_test_and_calibration": true,
+    "disjoint_input_codes_from_test_and_calibration": true
+  },
   "test": {
     "path": "tests/fixtures/decoder-1000.json",
     "count": 1000,
-    "sha256": "dff3a132b5b9e55e85840a0429d3aac3e40edf759585394c9560d0e200fc47a5",
+    "sha256": "41ff84b1062ed0fc012c7007221f177426020aa050cd5d5a22a5e4b6b67b67c7",
     "tag_counts": {
-      "authored-sentence": 50,
+      "authored-sentence": 20,
       "full-pinyin-word": 245,
-      "mixed-boundaries-full": 100,
-      "mixed-head-full": 150,
-      "mixed-second-full": 150,
-      "pure-initials": 200,
-      "single-character-full": 100,
+      "hotpost-full-pinyin-word": 5,
+      "hotpost-mixed-boundaries-full": 5,
+      "hotpost-mixed-head-full": 5,
+      "hotpost-mixed-second-full": 5,
+      "hotpost-pure-initials": 5,
+      "hotpost-sentence": 25,
+      "mixed-boundaries-full": 95,
+      "mixed-head-full": 145,
+      "mixed-second-full": 145,
+      "news-full-pinyin-word": 5,
+      "news-mixed-boundaries-full": 5,
+      "news-mixed-head-full": 5,
+      "news-mixed-second-full": 5,
+      "news-pure-initials": 5,
+      "news-sentence": 25,
+      "pure-initials": 195,
+      "single-character-full": 50,
       "user-example": 5
     }
   },
   "calibration": {
     "path": "tests/fixtures/decoder-calibration-100.json",
     "count": 100,
-    "sha256": "388cab1775cb9f0086d0c543417fa8f1cff2ea775e183cfebf0c590fd7ad0f02",
+    "sha256": "f5e3ea5f31ee6f72b3b7701582ba9d81506eb95b374dbe39b7c238bd9b8c6e27",
     "disjoint_expected_texts_from_test": true,
     "disjoint_input_codes_from_test": true,
     "tag_counts": {
-      "calibration-full-pinyin": 30,
-      "calibration-mixed-boundaries-full": 5,
-      "calibration-mixed-head-full": 15,
-      "calibration-mixed-second-full": 15,
-      "calibration-pure-initials": 15,
-      "calibration-single-character": 20
+      "calibration-full-pinyin": 29,
+      "calibration-mixed-boundaries-full": 1,
+      "calibration-mixed-head-full": 12,
+      "calibration-mixed-second-full": 11,
+      "calibration-pure-initials": 12,
+      "calibration-single-character": 10,
+      "hotpost-calibration-full-pinyin": 3,
+      "hotpost-calibration-mixed-boundaries-full": 2,
+      "hotpost-calibration-mixed-head-full": 3,
+      "hotpost-calibration-mixed-second-full": 3,
+      "hotpost-calibration-pure-initials": 2,
+      "news-calibration-full-pinyin": 2,
+      "news-calibration-mixed-boundaries-full": 3,
+      "news-calibration-mixed-head-full": 2,
+      "news-calibration-mixed-second-full": 2,
+      "news-calibration-pure-initials": 3
     }
   }
 }

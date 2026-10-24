@@ -4,28 +4,75 @@ use yivacy_engine::{Action, Candidate, CommitResult, KeyStroke, Segment, Snapsho
 use yivacy_tsf::{virtual_key, TsfKeyEvent};
 
 #[test]
-fn sentence_calibration_is_disjoint_from_decoder_fixtures() {
+fn decoder_fixtures_have_fixed_sizes_and_disjoint_texts_and_codes() {
     use super::evaluation::EvaluationCase;
     use std::collections::BTreeSet;
-    let sentences: Vec<EvaluationCase> = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/decoder-sentence-calibration.json"
+    let sources: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/decoder-current-events.json"
     ))
     .unwrap();
+    let mut ids = BTreeSet::new();
     let mut texts = BTreeSet::new();
     let mut codes = BTreeSet::new();
-    for case in &sentences {
-        assert!(texts.insert(case.expected.as_str()));
-        assert!(codes.insert(case.code.as_str()));
-    }
-    for fixture in [
-        include_str!("../../../tests/fixtures/decoder-1000.json"),
-        include_str!("../../../tests/fixtures/decoder-calibration-100.json"),
+    let mut single_character_total = 0;
+    for (fixture, count, topical_count, single_character_count) in [
+        (
+            include_str!("../../../tests/fixtures/decoder-1000.json"),
+            1000,
+            100,
+            50,
+        ),
+        (
+            include_str!("../../../tests/fixtures/decoder-calibration-100.json"),
+            100,
+            25,
+            10,
+        ),
+        (
+            include_str!("../../../tests/fixtures/decoder-sentence-calibration.json"),
+            12,
+            8,
+            0,
+        ),
     ] {
         let cases: Vec<EvaluationCase> = serde_json::from_str(fixture).unwrap();
+        assert_eq!(cases.len(), count);
+        let single_characters = cases
+            .iter()
+            .filter(|case| case.expected.chars().count() == 1)
+            .count();
+        assert_eq!(single_characters, single_character_count);
+        single_character_total += single_characters;
         for case in cases {
-            assert!(!texts.contains(case.expected.as_str()));
-            assert!(!codes.contains(case.code.as_str()));
+            assert!(ids.insert(case.id));
+            assert!(texts.insert(case.expected));
+            assert!(codes.insert(case.code));
         }
+        let rows: Vec<serde_json::Value> = serde_json::from_str(fixture).unwrap();
+        let topical: Vec<_> = rows
+            .iter()
+            .filter(|row| row.get("source").is_some())
+            .collect();
+        assert_eq!(topical.len(), topical_count);
+        for row in topical {
+            let source = &sources["sources"][row["source"].as_str().unwrap()];
+            assert!(source["url"].as_str().unwrap().starts_with("https://"));
+            assert!(row["tag"]
+                .as_str()
+                .unwrap()
+                .contains(source["kind"].as_str().unwrap()));
+        }
+    }
+    assert!(single_character_total <= 200);
+    let sentences: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/decoder-sentences.json"
+    ))
+    .unwrap();
+    let regression: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../tests/fixtures/decoder-1000.json")).unwrap();
+    assert_eq!(sentences.len(), 70);
+    for sentence in sentences {
+        assert!(regression.contains(&sentence));
     }
 }
 

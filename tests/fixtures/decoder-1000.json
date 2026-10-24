@@ -80,26 +80,26 @@
   {
     "id": "single-character-full-014",
     "tag": "single-character-full",
+    "code": "chui",
+    "expected": "椎"
+  },
+  {
+    "id": "single-character-full-015",
+    "tag": "single-character-full",
     "code": "zhen",
     "expected": "赈"
   },
   {
-    "id": "single-character-full-015",
+    "id": "single-character-full-016",
     "tag": "single-character-full",
     "code": "le",
     "expected": "勒"
   },
   {
-    "id": "single-character-full-016",
+    "id": "single-character-full-017",
     "tag": "single-character-full",
     "code": "miao",
     "expected": "苗"
-  },
-  {
-    "id": "single-character-full-017",
-    "tag": "single-character-full",
-    "code": "yin",
-    "expected": "垠"
   },
   {
     "id": "single-character-full-018",
@@ -134,20 +134,20 @@
   {
     "id": "single-character-full-023",
     "tag": "single-character-full",
-    "code": "peng",
-    "expected": "捧"
+    "code": "yi",
+    "expected": "施"
   },
   {
     "id": "single-character-full-024",
     "tag": "single-character-full",
-    "code": "chang",
-    "expected": "敞"
+    "code": "peng",
+    "expected": "捧"
   },
   {
     "id": "single-character-full-025",
     "tag": "single-character-full",
-    "code": "cui",
-    "expected": "淬"
+    "code": "chang",
+    "expected": "敞"
   },
   {
     "id": "single-character-full-026",
@@ -182,8 +182,8 @@
   {
     "id": "single-character-full-031",
     "tag": "single-character-full",
-    "code": "yi",
-    "expected": "已"
+    "code": "lao",
+    "expected": "乐"
   },
   {
     "id": "single-character-full-032",
@@ -200,404 +200,228 @@
   {
     "id": "single-character-full-034",
     "tag": "single-character-full",
+    "code": "zhi",
+    "expected": "姪"
+  },
+  {
+    "id": "single-character-full-035",
+    "tag": "single-character-full",
     "code": "zhan",
     "expected": "湛"
   },
   {
-    "id": "single-character-full-035",
+    "id": "single-character-full-036",
     "tag": "single-character-full",
     "code": "luan",
     "expected": "滦"
   },
   {
-    "id": "single-character-full-036",
+    "id": "single-character-full-037",
     "tag": "single-character-full",
     "code": "dun",
     "expected": "顿"
   },
   {
-    "id": "single-character-full-037",
+    "id": "single-character-full-038",
     "tag": "single-character-full",
     "code": "chun",
     "expected": "醇"
   },
   {
-    "id": "single-character-full-038",
+    "id": "single-character-full-039",
     "tag": "single-character-full",
     "code": "duo",
     "expected": "多"
   },
   {
-    "id": "single-character-full-039",
+    "id": "single-character-full-040",
     "tag": "single-character-full",
     "code": "fei",
     "expected": "扉"
   },
   {
-    "id": "single-character-full-040",
+    "id": "single-character-full-041",
     "tag": "single-character-full",
     "code": "jie",
     "expected": "睫"
   },
   {
-    "id": "single-character-full-041",
+    "id": "single-character-full-042",
     "tag": "single-character-full",
     "code": "bo",
     "expected": "卜"
   },
   {
-    "id": "single-character-full-042",
+    "id": "single-character-full-043",
     "tag": "single-character-full",
     "code": "sha",
     "expected": "霎"
   },
   {
-    "id": "single-character-full-043",
+    "id": "single-character-full-044",
     "tag": "single-character-full",
     "code": "zhai",
     "expected": "窄"
   },
   {
-    "id": "single-character-full-044",
+    "id": "single-character-full-045",
     "tag": "single-character-full",
     "code": "ran",
     "expected": "燃"
   },
   {
-    "id": "single-character-full-045",
+    "id": "single-character-full-046",
     "tag": "single-character-full",
     "code": "shi",
     "expected": "矢"
   },
   {
-    "id": "single-character-full-046",
+    "id": "single-character-full-047",
     "tag": "single-character-full",
     "code": "o",
     "expected": "噢"
   },
   {
-    "id": "single-character-full-047",
+    "id": "single-character-full-048",
     "tag": "single-character-full",
     "code": "gou",
     "expected": "垢"
   },
   {
-    "id": "single-character-full-048",
+    "id": "single-character-full-049",
     "tag": "single-character-full",
     "code": "lian",
     "expected": "链"
   },
   {
-    "id": "single-character-full-049",
+    "id": "single-character-full-050",
     "tag": "single-character-full",
     "code": "zi",
     "expected": "滋"
   },
   {
-    "id": "single-character-full-050",
-    "tag": "single-character-full",
-    "code": "wen",
-    "expected": "瘟"
+    "id": "current-20261024-test-001",
+    "tag": "news-full-pinyin-word",
+    "code": "guangjiaohui",
+    "expected": "广交会",
+    "reading": [
+      "guang",
+      "jiao",
+      "hui"
+    ],
+    "source": "canton"
   },
   {
-    "id": "single-character-full-051",
-    "tag": "single-character-full",
-    "code": "gong",
-    "expected": "龚"
+    "id": "current-20261024-test-002",
+    "tag": "news-full-pinyin-word",
+    "code": "yaoganweixing",
+    "expected": "遥感卫星",
+    "reading": [
+      "yao",
+      "gan",
+      "wei",
+      "xing"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "single-character-full-052",
-    "tag": "single-character-full",
-    "code": "hu",
-    "expected": "虎"
+    "id": "current-20261024-test-003",
+    "tag": "news-full-pinyin-word",
+    "code": "badaling",
+    "expected": "八达岭",
+    "reading": [
+      "ba",
+      "da",
+      "ling"
+    ],
+    "source": "museum"
   },
   {
-    "id": "single-character-full-053",
-    "tag": "single-character-full",
-    "code": "qi",
-    "expected": "汽"
+    "id": "current-20261024-test-004",
+    "tag": "news-full-pinyin-word",
+    "code": "zhongoubanlie",
+    "expected": "中欧班列",
+    "reading": [
+      "zhong",
+      "ou",
+      "ban",
+      "lie"
+    ],
+    "source": "railway"
   },
   {
-    "id": "single-character-full-054",
-    "tag": "single-character-full",
-    "code": "yuan",
-    "expected": "辕"
+    "id": "current-20261024-test-005",
+    "tag": "news-full-pinyin-word",
+    "code": "shuangjiang",
+    "expected": "霜降",
+    "reading": [
+      "shuang",
+      "jiang"
+    ],
+    "source": "frost"
   },
   {
-    "id": "single-character-full-055",
-    "tag": "single-character-full",
-    "code": "bao",
-    "expected": "宝"
+    "id": "current-20261024-test-006",
+    "tag": "hotpost-full-pinyin-word",
+    "code": "kaiyuanxiangmu",
+    "expected": "开源项目",
+    "reading": [
+      "kai",
+      "yuan",
+      "xiang",
+      "mu"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "single-character-full-056",
-    "tag": "single-character-full",
-    "code": "liao",
-    "expected": "了"
+    "id": "current-20261024-test-007",
+    "tag": "hotpost-full-pinyin-word",
+    "code": "jujiabangong",
+    "expected": "居家办公",
+    "reading": [
+      "ju",
+      "jia",
+      "ban",
+      "gong"
+    ],
+    "source": "career"
   },
   {
-    "id": "single-character-full-057",
-    "tag": "single-character-full",
-    "code": "bei",
-    "expected": "陂"
+    "id": "current-20261024-test-008",
+    "tag": "hotpost-full-pinyin-word",
+    "code": "zhihuanbuxiu",
+    "expected": "只换不修",
+    "reading": [
+      "zhi",
+      "huan",
+      "bu",
+      "xiu"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "single-character-full-058",
-    "tag": "single-character-full",
-    "code": "nai",
-    "expected": "奶"
+    "id": "current-20261024-test-009",
+    "tag": "hotpost-full-pinyin-word",
+    "code": "pingti",
+    "expected": "平替",
+    "reading": [
+      "ping",
+      "ti"
+    ],
+    "source": "editor"
   },
   {
-    "id": "single-character-full-059",
-    "tag": "single-character-full",
-    "code": "lai",
-    "expected": "濑"
-  },
-  {
-    "id": "single-character-full-060",
-    "tag": "single-character-full",
-    "code": "cai",
-    "expected": "裁"
-  },
-  {
-    "id": "single-character-full-061",
-    "tag": "single-character-full",
-    "code": "pa",
-    "expected": "啪"
-  },
-  {
-    "id": "single-character-full-062",
-    "tag": "single-character-full",
-    "code": "gao",
-    "expected": "糕"
-  },
-  {
-    "id": "single-character-full-063",
-    "tag": "single-character-full",
-    "code": "li",
-    "expected": "蛎"
-  },
-  {
-    "id": "single-character-full-064",
-    "tag": "single-character-full",
-    "code": "yu",
-    "expected": "煜"
-  },
-  {
-    "id": "single-character-full-065",
-    "tag": "single-character-full",
-    "code": "hui",
-    "expected": "秽"
-  },
-  {
-    "id": "single-character-full-066",
-    "tag": "single-character-full",
-    "code": "rui",
-    "expected": "芮"
-  },
-  {
-    "id": "single-character-full-067",
-    "tag": "single-character-full",
-    "code": "cu",
-    "expected": "蹙"
-  },
-  {
-    "id": "single-character-full-068",
-    "tag": "single-character-full",
-    "code": "ni",
-    "expected": "泥"
-  },
-  {
-    "id": "single-character-full-069",
-    "tag": "single-character-full",
-    "code": "zou",
-    "expected": "诹"
-  },
-  {
-    "id": "single-character-full-070",
-    "tag": "single-character-full",
-    "code": "fang",
-    "expected": "房"
-  },
-  {
-    "id": "single-character-full-071",
-    "tag": "single-character-full",
-    "code": "you",
-    "expected": "诱"
-  },
-  {
-    "id": "single-character-full-072",
-    "tag": "single-character-full",
-    "code": "ka",
-    "expected": "咖"
-  },
-  {
-    "id": "single-character-full-073",
-    "tag": "single-character-full",
-    "code": "cao",
-    "expected": "槽"
-  },
-  {
-    "id": "single-character-full-074",
-    "tag": "single-character-full",
-    "code": "zhou",
-    "expected": "昼"
-  },
-  {
-    "id": "single-character-full-075",
-    "tag": "single-character-full",
-    "code": "yao",
-    "expected": "曜"
-  },
-  {
-    "id": "single-character-full-076",
-    "tag": "single-character-full",
-    "code": "di",
-    "expected": "谛"
-  },
-  {
-    "id": "single-character-full-077",
-    "tag": "single-character-full",
-    "code": "tong",
-    "expected": "铜"
-  },
-  {
-    "id": "single-character-full-078",
-    "tag": "single-character-full",
-    "code": "xu",
-    "expected": "戌"
-  },
-  {
-    "id": "single-character-full-079",
-    "tag": "single-character-full",
-    "code": "yang",
-    "expected": "漾"
-  },
-  {
-    "id": "single-character-full-080",
-    "tag": "single-character-full",
-    "code": "chong",
-    "expected": "舂"
-  },
-  {
-    "id": "single-character-full-081",
-    "tag": "single-character-full",
-    "code": "liu",
-    "expected": "柳"
-  },
-  {
-    "id": "single-character-full-082",
-    "tag": "single-character-full",
-    "code": "shan",
-    "expected": "膳"
-  },
-  {
-    "id": "single-character-full-083",
-    "tag": "single-character-full",
-    "code": "liang",
-    "expected": "梁"
-  },
-  {
-    "id": "single-character-full-084",
-    "tag": "single-character-full",
-    "code": "gu",
-    "expected": "估"
-  },
-  {
-    "id": "single-character-full-085",
-    "tag": "single-character-full",
-    "code": "dang",
-    "expected": "铛"
-  },
-  {
-    "id": "single-character-full-086",
-    "tag": "single-character-full",
-    "code": "ru",
-    "expected": "如"
-  },
-  {
-    "id": "single-character-full-087",
-    "tag": "single-character-full",
-    "code": "ou",
-    "expected": "呕"
-  },
-  {
-    "id": "single-character-full-088",
-    "tag": "single-character-full",
-    "code": "tun",
-    "expected": "吞"
-  },
-  {
-    "id": "single-character-full-089",
-    "tag": "single-character-full",
-    "code": "shou",
-    "expected": "艏"
-  },
-  {
-    "id": "single-character-full-090",
-    "tag": "single-character-full",
-    "code": "lao",
-    "expected": "涝"
-  },
-  {
-    "id": "single-character-full-091",
-    "tag": "single-character-full",
-    "code": "mian",
-    "expected": "棉"
-  },
-  {
-    "id": "single-character-full-092",
-    "tag": "single-character-full",
-    "code": "zai",
-    "expected": "再"
-  },
-  {
-    "id": "single-character-full-093",
-    "tag": "single-character-full",
-    "code": "zhi",
-    "expected": "祉"
-  },
-  {
-    "id": "single-character-full-094",
-    "tag": "single-character-full",
-    "code": "xuan",
-    "expected": "玄"
-  },
-  {
-    "id": "single-character-full-095",
-    "tag": "single-character-full",
-    "code": "tai",
-    "expected": "台"
-  },
-  {
-    "id": "single-character-full-096",
-    "tag": "single-character-full",
-    "code": "si",
-    "expected": "巳"
-  },
-  {
-    "id": "single-character-full-097",
-    "tag": "single-character-full",
-    "code": "run",
-    "expected": "闰"
-  },
-  {
-    "id": "single-character-full-098",
-    "tag": "single-character-full",
-    "code": "qing",
-    "expected": "请"
-  },
-  {
-    "id": "single-character-full-099",
-    "tag": "single-character-full",
-    "code": "chao",
-    "expected": "巢"
-  },
-  {
-    "id": "single-character-full-100",
-    "tag": "single-character-full",
-    "code": "xiang",
-    "expected": "香"
+    "id": "current-20261024-test-010",
+    "tag": "hotpost-full-pinyin-word",
+    "code": "gongtongzhanghu",
+    "expected": "共同账户",
+    "reading": [
+      "gong",
+      "tong",
+      "zhang",
+      "hu"
+    ],
+    "source": "marriage"
   },
   {
     "id": "full-pinyin-word-1001",
@@ -626,20 +450,20 @@
   {
     "id": "full-pinyin-word-1005",
     "tag": "full-pinyin-word",
-    "code": "biaosheng",
-    "expected": "飙升"
-  },
-  {
-    "id": "full-pinyin-word-1006",
-    "tag": "full-pinyin-word",
     "code": "didian",
     "expected": "地点"
   },
   {
-    "id": "full-pinyin-word-1007",
+    "id": "full-pinyin-word-1006",
     "tag": "full-pinyin-word",
     "code": "jiandao",
     "expected": "见到"
+  },
+  {
+    "id": "full-pinyin-word-1007",
+    "tag": "full-pinyin-word",
+    "code": "jiesheng",
+    "expected": "节省"
   },
   {
     "id": "full-pinyin-word-1008",
@@ -656,80 +480,80 @@
   {
     "id": "full-pinyin-word-1010",
     "tag": "full-pinyin-word",
-    "code": "zhishu",
-    "expected": "直属"
-  },
-  {
-    "id": "full-pinyin-word-1011",
-    "tag": "full-pinyin-word",
     "code": "gaicheng",
     "expected": "改称"
   },
   {
-    "id": "full-pinyin-word-1012",
+    "id": "full-pinyin-word-1011",
     "tag": "full-pinyin-word",
     "code": "xinli",
     "expected": "心理"
   },
   {
-    "id": "full-pinyin-word-1013",
+    "id": "full-pinyin-word-1012",
     "tag": "full-pinyin-word",
     "code": "cihou",
     "expected": "此后"
   },
   {
-    "id": "full-pinyin-word-1014",
+    "id": "full-pinyin-word-1013",
     "tag": "full-pinyin-word",
     "code": "dazhi",
     "expected": "大致"
   },
   {
-    "id": "full-pinyin-word-1015",
+    "id": "full-pinyin-word-1014",
     "tag": "full-pinyin-word",
     "code": "shuiyu",
     "expected": "水域"
   },
   {
+    "id": "full-pinyin-word-1015",
+    "tag": "full-pinyin-word",
+    "code": "daer",
+    "expected": "达尔"
+  },
+  {
     "id": "full-pinyin-word-1016",
-    "tag": "full-pinyin-word",
-    "code": "liubang",
-    "expected": "刘邦"
-  },
-  {
-    "id": "full-pinyin-word-1017",
-    "tag": "full-pinyin-word",
-    "code": "huanjue",
-    "expected": "幻觉"
-  },
-  {
-    "id": "full-pinyin-word-1018",
     "tag": "full-pinyin-word",
     "code": "dansheng",
     "expected": "诞生"
   },
   {
-    "id": "full-pinyin-word-1019",
+    "id": "full-pinyin-word-1017",
     "tag": "full-pinyin-word",
     "code": "wenzhang",
     "expected": "文章"
   },
   {
-    "id": "full-pinyin-word-1020",
+    "id": "full-pinyin-word-1018",
     "tag": "full-pinyin-word",
     "code": "huoshi",
     "expected": "或是"
   },
   {
-    "id": "full-pinyin-word-1021",
+    "id": "full-pinyin-word-1019",
     "tag": "full-pinyin-word",
     "code": "neidi",
     "expected": "内地"
   },
   {
-    "id": "full-pinyin-word-1022",
+    "id": "full-pinyin-word-1020",
+    "tag": "full-pinyin-word",
+    "code": "xinzhu",
+    "expected": "新竹"
+  },
+  {
+    "id": "full-pinyin-word-1021",
     "tag": "full-pinyin-word",
     "code": "qiangzhi",
     "expected": "强制"
+  },
+  {
+    "id": "full-pinyin-word-1022",
+    "tag": "full-pinyin-word",
+    "code": "shige",
+    "expected": "十个"
   },
   {
     "id": "full-pinyin-word-1023",
@@ -764,44 +588,44 @@
   {
     "id": "full-pinyin-word-1028",
     "tag": "full-pinyin-word",
+    "code": "lishi",
+    "expected": "理事"
+  },
+  {
+    "id": "full-pinyin-word-1029",
+    "tag": "full-pinyin-word",
     "code": "jibai",
     "expected": "击败"
   },
   {
-    "id": "full-pinyin-word-1029",
+    "id": "full-pinyin-word-1030",
     "tag": "full-pinyin-word",
     "code": "fadian",
     "expected": "发电"
   },
   {
-    "id": "full-pinyin-word-1030",
+    "id": "full-pinyin-word-1031",
     "tag": "full-pinyin-word",
-    "code": "zhekou",
-    "expected": "折扣"
+    "code": "xiangxiang",
+    "expected": "想像"
   },
   {
-    "id": "full-pinyin-word-1031",
+    "id": "full-pinyin-word-1032",
     "tag": "full-pinyin-word",
     "code": "diliu",
     "expected": "第六"
   },
   {
-    "id": "full-pinyin-word-1032",
+    "id": "full-pinyin-word-1033",
     "tag": "full-pinyin-word",
     "code": "tongche",
     "expected": "通车"
   },
   {
-    "id": "full-pinyin-word-1033",
+    "id": "full-pinyin-word-1034",
     "tag": "full-pinyin-word",
     "code": "chexiao",
     "expected": "撤销"
-  },
-  {
-    "id": "full-pinyin-word-1034",
-    "tag": "full-pinyin-word",
-    "code": "changwu",
-    "expected": "常务"
   },
   {
     "id": "full-pinyin-word-1035",
@@ -812,8 +636,8 @@
   {
     "id": "full-pinyin-word-1036",
     "tag": "full-pinyin-word",
-    "code": "yue",
-    "expected": "余额"
+    "code": "cengren",
+    "expected": "曾任"
   },
   {
     "id": "full-pinyin-word-1037",
@@ -830,38 +654,38 @@
   {
     "id": "full-pinyin-word-1039",
     "tag": "full-pinyin-word",
-    "code": "laikan",
-    "expected": "来看"
+    "code": "shanben",
+    "expected": "山本"
   },
   {
     "id": "full-pinyin-word-1040",
     "tag": "full-pinyin-word",
-    "code": "jiachun",
-    "expected": "甲醇"
+    "code": "shouzhang",
+    "expected": "首长"
   },
   {
     "id": "full-pinyin-word-1041",
     "tag": "full-pinyin-word",
-    "code": "rizhao",
-    "expected": "日照"
+    "code": "laikan",
+    "expected": "来看"
   },
   {
     "id": "full-pinyin-word-1042",
+    "tag": "full-pinyin-word",
+    "code": "nianhao",
+    "expected": "年号"
+  },
+  {
+    "id": "full-pinyin-word-1043",
     "tag": "full-pinyin-word",
     "code": "shuochu",
     "expected": "说出"
   },
   {
-    "id": "full-pinyin-word-1043",
+    "id": "full-pinyin-word-1044",
     "tag": "full-pinyin-word",
     "code": "dadao",
     "expected": "达到"
-  },
-  {
-    "id": "full-pinyin-word-1044",
-    "tag": "full-pinyin-word",
-    "code": "xinqiao",
-    "expected": "新桥"
   },
   {
     "id": "full-pinyin-word-1045",
@@ -872,98 +696,98 @@
   {
     "id": "full-pinyin-word-1046",
     "tag": "full-pinyin-word",
+    "code": "duoguan",
+    "expected": "夺冠"
+  },
+  {
+    "id": "full-pinyin-word-1047",
+    "tag": "full-pinyin-word",
     "code": "guihuan",
     "expected": "归还"
   },
   {
-    "id": "full-pinyin-word-1047",
+    "id": "full-pinyin-word-1048",
     "tag": "full-pinyin-word",
     "code": "dangwan",
     "expected": "当晚"
   },
   {
-    "id": "full-pinyin-word-1048",
+    "id": "full-pinyin-word-1049",
     "tag": "full-pinyin-word",
     "code": "dangzuo",
     "expected": "当作"
   },
   {
-    "id": "full-pinyin-word-1049",
-    "tag": "full-pinyin-word",
-    "code": "dongjiao",
-    "expected": "东郊"
-  },
-  {
     "id": "full-pinyin-word-1050",
     "tag": "full-pinyin-word",
-    "code": "dahu",
-    "expected": "大湖"
+    "code": "huancheng",
+    "expected": "换乘"
   },
   {
     "id": "full-pinyin-word-1051",
-    "tag": "full-pinyin-word",
-    "code": "caoping",
-    "expected": "草坪"
-  },
-  {
-    "id": "full-pinyin-word-1052",
-    "tag": "full-pinyin-word",
-    "code": "yeji",
-    "expected": "业绩"
-  },
-  {
-    "id": "full-pinyin-word-1053",
-    "tag": "full-pinyin-word",
-    "code": "xishi",
-    "expected": "西施"
-  },
-  {
-    "id": "full-pinyin-word-1054",
     "tag": "full-pinyin-word",
     "code": "shipin",
     "expected": "视频"
   },
   {
-    "id": "full-pinyin-word-1055",
+    "id": "full-pinyin-word-1052",
     "tag": "full-pinyin-word",
     "code": "weixian",
     "expected": "危险"
   },
   {
-    "id": "full-pinyin-word-1056",
+    "id": "full-pinyin-word-1053",
     "tag": "full-pinyin-word",
     "code": "tamen",
     "expected": "它们"
   },
   {
-    "id": "full-pinyin-word-1057",
+    "id": "full-pinyin-word-1054",
     "tag": "full-pinyin-word",
     "code": "zhaiquan",
     "expected": "债权"
   },
   {
-    "id": "full-pinyin-word-1058",
+    "id": "full-pinyin-word-1055",
+    "tag": "full-pinyin-word",
+    "code": "gongtou",
+    "expected": "公投"
+  },
+  {
+    "id": "full-pinyin-word-1056",
     "tag": "full-pinyin-word",
     "code": "ningbo",
     "expected": "宁波"
   },
   {
-    "id": "full-pinyin-word-1059",
+    "id": "full-pinyin-word-1057",
     "tag": "full-pinyin-word",
-    "code": "waihui",
-    "expected": "外汇"
+    "code": "wanghou",
+    "expected": "王后"
   },
   {
-    "id": "full-pinyin-word-1060",
+    "id": "full-pinyin-word-1058",
+    "tag": "full-pinyin-word",
+    "code": "baofu",
+    "expected": "报复"
+  },
+  {
+    "id": "full-pinyin-word-1059",
     "tag": "full-pinyin-word",
     "code": "bansui",
     "expected": "伴随"
   },
   {
-    "id": "full-pinyin-word-1061",
+    "id": "full-pinyin-word-1060",
     "tag": "full-pinyin-word",
     "code": "yinian",
     "expected": "翌年"
+  },
+  {
+    "id": "full-pinyin-word-1061",
+    "tag": "full-pinyin-word",
+    "code": "tujing",
+    "expected": "途经"
   },
   {
     "id": "full-pinyin-word-1062",
@@ -974,194 +798,194 @@
   {
     "id": "full-pinyin-word-1063",
     "tag": "full-pinyin-word",
-    "code": "pinkun",
-    "expected": "贫困"
-  },
-  {
-    "id": "full-pinyin-word-1064",
-    "tag": "full-pinyin-word",
     "code": "nanhai",
     "expected": "男孩"
   },
   {
-    "id": "full-pinyin-word-1065",
+    "id": "full-pinyin-word-1064",
     "tag": "full-pinyin-word",
     "code": "yuanli",
     "expected": "原理"
   },
   {
-    "id": "full-pinyin-word-1066",
-    "tag": "full-pinyin-word",
-    "code": "tougu",
-    "expected": "头骨"
-  },
-  {
-    "id": "full-pinyin-word-1067",
+    "id": "full-pinyin-word-1065",
     "tag": "full-pinyin-word",
     "code": "shengji",
     "expected": "省级"
   },
   {
-    "id": "full-pinyin-word-1068",
+    "id": "full-pinyin-word-1066",
     "tag": "full-pinyin-word",
     "code": "shouhuo",
     "expected": "收获"
   },
   {
-    "id": "full-pinyin-word-1069",
+    "id": "full-pinyin-word-1067",
     "tag": "full-pinyin-word",
     "code": "qingxing",
     "expected": "情形"
   },
   {
-    "id": "full-pinyin-word-1070",
-    "tag": "full-pinyin-word",
-    "code": "quzhi",
-    "expected": "取值"
-  },
-  {
-    "id": "full-pinyin-word-1071",
+    "id": "full-pinyin-word-1068",
     "tag": "full-pinyin-word",
     "code": "jinrong",
     "expected": "金融"
   },
   {
-    "id": "full-pinyin-word-1072",
+    "id": "full-pinyin-word-1069",
+    "tag": "full-pinyin-word",
+    "code": "yunsuan",
+    "expected": "运算"
+  },
+  {
+    "id": "full-pinyin-word-1070",
     "tag": "full-pinyin-word",
     "code": "ershi",
     "expected": "二十"
   },
   {
-    "id": "full-pinyin-word-1073",
-    "tag": "full-pinyin-word",
-    "code": "ruzhu",
-    "expected": "入主"
-  },
-  {
-    "id": "full-pinyin-word-1074",
+    "id": "full-pinyin-word-1071",
     "tag": "full-pinyin-word",
     "code": "shamo",
     "expected": "沙漠"
   },
   {
-    "id": "full-pinyin-word-1075",
+    "id": "full-pinyin-word-1072",
     "tag": "full-pinyin-word",
     "code": "shaoshu",
     "expected": "少数"
   },
   {
-    "id": "full-pinyin-word-1076",
+    "id": "full-pinyin-word-1073",
     "tag": "full-pinyin-word",
     "code": "ciri",
     "expected": "次日"
   },
   {
-    "id": "full-pinyin-word-1077",
+    "id": "full-pinyin-word-1074",
     "tag": "full-pinyin-word",
     "code": "eguo",
     "expected": "俄国"
   },
   {
-    "id": "full-pinyin-word-1078",
+    "id": "full-pinyin-word-1075",
     "tag": "full-pinyin-word",
     "code": "dafu",
     "expected": "大幅"
   },
   {
-    "id": "full-pinyin-word-1079",
+    "id": "full-pinyin-word-1076",
     "tag": "full-pinyin-word",
     "code": "daduo",
     "expected": "大多"
   },
   {
-    "id": "full-pinyin-word-1080",
+    "id": "full-pinyin-word-1077",
     "tag": "full-pinyin-word",
     "code": "bingwei",
     "expected": "并未"
   },
   {
-    "id": "full-pinyin-word-1081",
+    "id": "full-pinyin-word-1078",
+    "tag": "full-pinyin-word",
+    "code": "kouzhao",
+    "expected": "口罩"
+  },
+  {
+    "id": "full-pinyin-word-1079",
     "tag": "full-pinyin-word",
     "code": "faguo",
     "expected": "法国"
   },
   {
-    "id": "full-pinyin-word-1082",
+    "id": "full-pinyin-word-1080",
     "tag": "full-pinyin-word",
     "code": "zhanchang",
     "expected": "战场"
   },
   {
-    "id": "full-pinyin-word-1083",
+    "id": "full-pinyin-word-1081",
     "tag": "full-pinyin-word",
     "code": "chuban",
     "expected": "出版"
   },
   {
-    "id": "full-pinyin-word-1084",
+    "id": "full-pinyin-word-1082",
     "tag": "full-pinyin-word",
     "code": "xinjiang",
     "expected": "新疆"
   },
   {
-    "id": "full-pinyin-word-1085",
+    "id": "full-pinyin-word-1083",
     "tag": "full-pinyin-word",
-    "code": "haidian",
-    "expected": "海淀"
+    "code": "dixia",
+    "expected": "底下"
   },
   {
-    "id": "full-pinyin-word-1086",
+    "id": "full-pinyin-word-1084",
     "tag": "full-pinyin-word",
     "code": "sanzhong",
     "expected": "三种"
   },
   {
-    "id": "full-pinyin-word-1087",
+    "id": "full-pinyin-word-1085",
     "tag": "full-pinyin-word",
     "code": "kanlai",
     "expected": "看来"
   },
   {
-    "id": "full-pinyin-word-1088",
+    "id": "full-pinyin-word-1086",
     "tag": "full-pinyin-word",
     "code": "jiaohui",
     "expected": "教会"
   },
   {
-    "id": "full-pinyin-word-1089",
+    "id": "full-pinyin-word-1087",
+    "tag": "full-pinyin-word",
+    "code": "hengbin",
+    "expected": "横滨"
+  },
+  {
+    "id": "full-pinyin-word-1088",
     "tag": "full-pinyin-word",
     "code": "shenme",
     "expected": "什么"
   },
   {
-    "id": "full-pinyin-word-1090",
+    "id": "full-pinyin-word-1089",
     "tag": "full-pinyin-word",
     "code": "tiaomu",
     "expected": "条目"
   },
   {
-    "id": "full-pinyin-word-1091",
+    "id": "full-pinyin-word-1090",
     "tag": "full-pinyin-word",
     "code": "feizhi",
     "expected": "废止"
   },
   {
-    "id": "full-pinyin-word-1092",
+    "id": "full-pinyin-word-1091",
     "tag": "full-pinyin-word",
     "code": "nvshi",
     "expected": "女士"
   },
   {
-    "id": "full-pinyin-word-1093",
+    "id": "full-pinyin-word-1092",
     "tag": "full-pinyin-word",
     "code": "shuoshi",
     "expected": "硕士"
   },
   {
-    "id": "full-pinyin-word-1094",
+    "id": "full-pinyin-word-1093",
     "tag": "full-pinyin-word",
     "code": "zhuangkuang",
     "expected": "状况"
+  },
+  {
+    "id": "full-pinyin-word-1094",
+    "tag": "full-pinyin-word",
+    "code": "daidong",
+    "expected": "带动"
   },
   {
     "id": "full-pinyin-word-1095",
@@ -1190,884 +1014,1010 @@
   {
     "id": "full-pinyin-word-1099",
     "tag": "full-pinyin-word",
-    "code": "taifeng",
-    "expected": "台风"
+    "code": "chengzhengbi",
+    "expected": "成正比"
   },
   {
     "id": "full-pinyin-word-1100",
-    "tag": "full-pinyin-word",
-    "code": "zhiliu",
-    "expected": "支流"
-  },
-  {
-    "id": "full-pinyin-word-1101",
-    "tag": "full-pinyin-word",
-    "code": "yingshanxian",
-    "expected": "英山县"
-  },
-  {
-    "id": "full-pinyin-word-1102",
     "tag": "full-pinyin-word",
     "code": "wurenwei",
     "expected": "误认为"
   },
   {
-    "id": "full-pinyin-word-1103",
+    "id": "full-pinyin-word-1101",
     "tag": "full-pinyin-word",
     "code": "fangzhipin",
     "expected": "纺织品"
   },
   {
+    "id": "full-pinyin-word-1102",
+    "tag": "full-pinyin-word",
+    "code": "cengyidu",
+    "expected": "曾一度"
+  },
+  {
+    "id": "full-pinyin-word-1103",
+    "tag": "full-pinyin-word",
+    "code": "hamasi",
+    "expected": "哈马斯"
+  },
+  {
     "id": "full-pinyin-word-1104",
-    "tag": "full-pinyin-word",
-    "code": "wulingshan",
-    "expected": "武陵山"
-  },
-  {
-    "id": "full-pinyin-word-1105",
-    "tag": "full-pinyin-word",
-    "code": "databu",
-    "expected": "大踏步"
-  },
-  {
-    "id": "full-pinyin-word-1106",
     "tag": "full-pinyin-word",
     "code": "gaoxueya",
     "expected": "高血压"
   },
   {
-    "id": "full-pinyin-word-1107",
+    "id": "full-pinyin-word-1105",
     "tag": "full-pinyin-word",
     "code": "xiashuidao",
     "expected": "下水道"
   },
   {
-    "id": "full-pinyin-word-1108",
+    "id": "full-pinyin-word-1106",
     "tag": "full-pinyin-word",
     "code": "lvxingzhe",
     "expected": "旅行者"
   },
   {
-    "id": "full-pinyin-word-1109",
+    "id": "full-pinyin-word-1107",
     "tag": "full-pinyin-word",
     "code": "yijiezhuang",
     "expected": "一街庄"
   },
   {
-    "id": "full-pinyin-word-1110",
+    "id": "full-pinyin-word-1108",
     "tag": "full-pinyin-word",
-    "code": "zhongxinwang",
-    "expected": "中新网"
+    "code": "wenzhoushi",
+    "expected": "温州市"
   },
   {
-    "id": "full-pinyin-word-1111",
-    "tag": "full-pinyin-word",
-    "code": "shiyuli",
-    "expected": "十余里"
-  },
-  {
-    "id": "full-pinyin-word-1112",
-    "tag": "full-pinyin-word",
-    "code": "xueyima",
-    "expected": "薛姨妈"
-  },
-  {
-    "id": "full-pinyin-word-1113",
+    "id": "full-pinyin-word-1109",
     "tag": "full-pinyin-word",
     "code": "kanshangqu",
     "expected": "看上去"
   },
   {
-    "id": "full-pinyin-word-1114",
+    "id": "full-pinyin-word-1110",
     "tag": "full-pinyin-word",
     "code": "neimenggu",
     "expected": "内蒙古"
   },
   {
-    "id": "full-pinyin-word-1115",
+    "id": "full-pinyin-word-1111",
     "tag": "full-pinyin-word",
-    "code": "shengchandui",
-    "expected": "生产队"
+    "code": "zheyidian",
+    "expected": "这一点"
   },
   {
-    "id": "full-pinyin-word-1116",
+    "id": "full-pinyin-word-1112",
+    "tag": "full-pinyin-word",
+    "code": "xuanzeqi",
+    "expected": "选择器"
+  },
+  {
+    "id": "full-pinyin-word-1113",
     "tag": "full-pinyin-word",
     "code": "liaoningsheng",
     "expected": "辽宁省"
   },
   {
-    "id": "full-pinyin-word-1117",
+    "id": "full-pinyin-word-1114",
     "tag": "full-pinyin-word",
-    "code": "poluomen",
-    "expected": "婆罗门"
+    "code": "tiedaoxian",
+    "expected": "铁道线"
   },
   {
-    "id": "full-pinyin-word-1118",
+    "id": "full-pinyin-word-1115",
     "tag": "full-pinyin-word",
-    "code": "zhongxiangshi",
-    "expected": "钟祥市"
+    "code": "dianzihua",
+    "expected": "电子化"
   },
   {
-    "id": "full-pinyin-word-1119",
+    "id": "full-pinyin-word-1116",
     "tag": "full-pinyin-word",
     "code": "shengtaixue",
     "expected": "生态学"
   },
   {
-    "id": "full-pinyin-word-1120",
+    "id": "full-pinyin-word-1117",
     "tag": "full-pinyin-word",
-    "code": "shangpinliang",
-    "expected": "商品粮"
+    "code": "duojianyu",
+    "expected": "多见于"
   },
   {
-    "id": "full-pinyin-word-1121",
+    "id": "full-pinyin-word-1118",
     "tag": "full-pinyin-word",
     "code": "zongrenkou",
     "expected": "总人口"
   },
   {
-    "id": "full-pinyin-word-1122",
+    "id": "full-pinyin-word-1119",
     "tag": "full-pinyin-word",
-    "code": "samansha",
-    "expected": "萨曼莎"
+    "code": "sheyingji",
+    "expected": "摄影机"
   },
   {
-    "id": "full-pinyin-word-1123",
-    "tag": "full-pinyin-word",
-    "code": "nengdongxing",
-    "expected": "能动性"
-  },
-  {
-    "id": "full-pinyin-word-1124",
+    "id": "full-pinyin-word-1120",
     "tag": "full-pinyin-word",
     "code": "gongchengchu",
     "expected": "工程处"
   },
   {
-    "id": "full-pinyin-word-1125",
+    "id": "full-pinyin-word-1121",
+    "tag": "full-pinyin-word",
+    "code": "fanqiejiang",
+    "expected": "番茄酱"
+  },
+  {
+    "id": "full-pinyin-word-1122",
+    "tag": "full-pinyin-word",
+    "code": "dannisi",
+    "expected": "丹尼斯"
+  },
+  {
+    "id": "full-pinyin-word-1123",
     "tag": "full-pinyin-word",
     "code": "diyidai",
     "expected": "第一代"
   },
   {
-    "id": "full-pinyin-word-1126",
-    "tag": "full-pinyin-word",
-    "code": "kaimuci",
-    "expected": "开幕词"
-  },
-  {
-    "id": "full-pinyin-word-1127",
+    "id": "full-pinyin-word-1124",
     "tag": "full-pinyin-word",
     "code": "kebule",
     "expected": "克卜勒"
   },
   {
-    "id": "full-pinyin-word-1128",
+    "id": "full-pinyin-word-1125",
     "tag": "full-pinyin-word",
     "code": "yundongchang",
     "expected": "运动场"
   },
   {
-    "id": "full-pinyin-word-1129",
+    "id": "full-pinyin-word-1126",
     "tag": "full-pinyin-word",
     "code": "xuqiuliang",
     "expected": "需求量"
   },
   {
-    "id": "full-pinyin-word-1130",
+    "id": "full-pinyin-word-1127",
     "tag": "full-pinyin-word",
-    "code": "maijunlong",
-    "expected": "麦浚龙"
+    "code": "jingjichang",
+    "expected": "竞技场"
   },
   {
-    "id": "full-pinyin-word-1131",
-    "tag": "full-pinyin-word",
-    "code": "yugongli",
-    "expected": "余公里"
-  },
-  {
-    "id": "full-pinyin-word-1132",
+    "id": "full-pinyin-word-1128",
     "tag": "full-pinyin-word",
     "code": "dierjian",
     "expected": "第二件"
   },
   {
-    "id": "full-pinyin-word-1133",
+    "id": "full-pinyin-word-1129",
     "tag": "full-pinyin-word",
-    "code": "tianxiaren",
-    "expected": "天下人"
+    "code": "riquanshi",
+    "expected": "日全食"
   },
   {
-    "id": "full-pinyin-word-1134",
-    "tag": "full-pinyin-word",
-    "code": "zhongshengdai",
-    "expected": "中生代"
-  },
-  {
-    "id": "full-pinyin-word-1135",
-    "tag": "full-pinyin-word",
-    "code": "maoyie",
-    "expected": "贸易额"
-  },
-  {
-    "id": "full-pinyin-word-1136",
+    "id": "full-pinyin-word-1130",
     "tag": "full-pinyin-word",
     "code": "quzhengfu",
     "expected": "区政府"
   },
   {
-    "id": "full-pinyin-word-1137",
+    "id": "full-pinyin-word-1131",
     "tag": "full-pinyin-word",
-    "code": "liaoningdui",
-    "expected": "辽宁队"
+    "code": "bulaien",
+    "expected": "布赖恩"
   },
   {
-    "id": "full-pinyin-word-1138",
+    "id": "full-pinyin-word-1132",
     "tag": "full-pinyin-word",
     "code": "reersheng",
     "expected": "热尔省"
   },
   {
-    "id": "full-pinyin-word-1139",
+    "id": "full-pinyin-word-1133",
     "tag": "full-pinyin-word",
     "code": "qianrushi",
     "expected": "嵌入式"
   },
   {
-    "id": "full-pinyin-word-1140",
+    "id": "full-pinyin-word-1134",
     "tag": "full-pinyin-word",
     "code": "nanbeixiang",
     "expected": "南北向"
   },
   {
-    "id": "full-pinyin-word-1141",
+    "id": "full-pinyin-word-1135",
+    "tag": "full-pinyin-word",
+    "code": "pailameng",
+    "expected": "派拉蒙"
+  },
+  {
+    "id": "full-pinyin-word-1136",
     "tag": "full-pinyin-word",
     "code": "jiaodongliang",
     "expected": "角动量"
   },
   {
-    "id": "full-pinyin-word-1142",
+    "id": "full-pinyin-word-1137",
     "tag": "full-pinyin-word",
-    "code": "baibuza",
-    "expected": "百不咋"
+    "code": "zhongwenwang",
+    "expected": "中文网"
   },
   {
-    "id": "full-pinyin-word-1143",
+    "id": "full-pinyin-word-1138",
     "tag": "full-pinyin-word",
-    "code": "anhongse",
-    "expected": "暗红色"
+    "code": "chuangshiji",
+    "expected": "创世纪"
   },
   {
-    "id": "full-pinyin-word-1144",
+    "id": "full-pinyin-word-1139",
+    "tag": "full-pinyin-word",
+    "code": "zhongdianzhan",
+    "expected": "终点站"
+  },
+  {
+    "id": "full-pinyin-word-1140",
+    "tag": "full-pinyin-word",
+    "code": "shijiwei",
+    "expected": "市纪委"
+  },
+  {
+    "id": "full-pinyin-word-1141",
     "tag": "full-pinyin-word",
     "code": "guanxianyue",
     "expected": "管弦乐"
   },
   {
-    "id": "full-pinyin-word-1145",
-    "tag": "full-pinyin-word",
-    "code": "zhongxintong",
-    "expected": "钟欣潼"
-  },
-  {
-    "id": "full-pinyin-word-1146",
+    "id": "full-pinyin-word-1142",
     "tag": "full-pinyin-word",
     "code": "dierri",
     "expected": "第二日"
   },
   {
-    "id": "full-pinyin-word-1147",
+    "id": "full-pinyin-word-1143",
     "tag": "full-pinyin-word",
     "code": "shixiaqu",
     "expected": "市辖区"
   },
   {
-    "id": "full-pinyin-word-1148",
+    "id": "full-pinyin-word-1144",
     "tag": "full-pinyin-word",
-    "code": "jingjiuxian",
-    "expected": "京九线"
+    "code": "xiayichang",
+    "expected": "下一场"
   },
   {
-    "id": "full-pinyin-word-1149",
+    "id": "full-pinyin-word-1145",
     "tag": "full-pinyin-word",
-    "code": "zidonghua",
-    "expected": "自动化"
+    "code": "choubeichu",
+    "expected": "筹备处"
   },
   {
-    "id": "full-pinyin-word-1150",
+    "id": "full-pinyin-word-1146",
     "tag": "full-pinyin-word",
     "code": "wuliangye",
     "expected": "五粮液"
   },
   {
-    "id": "full-pinyin-word-1151",
-    "tag": "full-pinyin-word",
-    "code": "helusi",
-    "expected": "荷鲁斯"
-  },
-  {
-    "id": "full-pinyin-word-1152",
+    "id": "full-pinyin-word-1147",
     "tag": "full-pinyin-word",
     "code": "kenengxing",
     "expected": "可能性"
   },
   {
-    "id": "full-pinyin-word-1153",
+    "id": "full-pinyin-word-1148",
     "tag": "full-pinyin-word",
-    "code": "chenjinnan",
-    "expected": "陈近南"
+    "code": "keweiqi",
+    "expected": "科维奇"
   },
   {
-    "id": "full-pinyin-word-1154",
+    "id": "full-pinyin-word-1149",
     "tag": "full-pinyin-word",
-    "code": "xiaoyatou",
-    "expected": "小丫头"
+    "code": "wuyiwei",
+    "expected": "误以为"
   },
   {
-    "id": "full-pinyin-word-1155",
+    "id": "full-pinyin-word-1150",
     "tag": "full-pinyin-word",
-    "code": "dabashan",
-    "expected": "大巴山"
+    "code": "guanguangke",
+    "expected": "观光客"
   },
   {
-    "id": "full-pinyin-word-1156",
+    "id": "full-pinyin-word-1151",
     "tag": "full-pinyin-word",
     "code": "jianzhushi",
     "expected": "建筑师"
   },
   {
-    "id": "full-pinyin-word-1157",
+    "id": "full-pinyin-word-1152",
     "tag": "full-pinyin-word",
-    "code": "wangzhaojun",
-    "expected": "王昭君"
+    "code": "chuchuzhang",
+    "expected": "处处长"
   },
   {
-    "id": "full-pinyin-word-1158",
+    "id": "full-pinyin-word-1153",
     "tag": "full-pinyin-word",
-    "code": "laiguangying",
-    "expected": "来广营"
+    "code": "meizhouri",
+    "expected": "每周日"
   },
   {
-    "id": "full-pinyin-word-1159",
-    "tag": "full-pinyin-word",
-    "code": "tiekuangshi",
-    "expected": "铁矿石"
-  },
-  {
-    "id": "full-pinyin-word-1160",
-    "tag": "full-pinyin-word",
-    "code": "yanhuiting",
-    "expected": "宴会厅"
-  },
-  {
-    "id": "full-pinyin-word-1161",
-    "tag": "full-pinyin-word",
-    "code": "baochunlai",
-    "expected": "鲍春来"
-  },
-  {
-    "id": "full-pinyin-word-1162",
+    "id": "full-pinyin-word-1154",
     "tag": "full-pinyin-word",
     "code": "buyuanchu",
     "expected": "不远处"
   },
   {
-    "id": "full-pinyin-word-1163",
+    "id": "full-pinyin-word-1155",
     "tag": "full-pinyin-word",
     "code": "zhangzuolin",
     "expected": "张作霖"
   },
   {
-    "id": "full-pinyin-word-1164",
+    "id": "full-pinyin-word-1156",
     "tag": "full-pinyin-word",
     "code": "baoxianfei",
     "expected": "保险费"
   },
   {
-    "id": "full-pinyin-word-1165",
+    "id": "full-pinyin-word-1157",
     "tag": "full-pinyin-word",
-    "code": "wanhuasu",
-    "expected": "万画素"
+    "code": "fazhanshu",
+    "expected": "发展署"
   },
   {
-    "id": "full-pinyin-word-1166",
+    "id": "full-pinyin-word-1158",
     "tag": "full-pinyin-word",
     "code": "yingyouer",
     "expected": "婴幼儿"
   },
   {
-    "id": "full-pinyin-word-1167",
+    "id": "full-pinyin-word-1159",
     "tag": "full-pinyin-word",
-    "code": "wangupai",
-    "expected": "顽固派"
+    "code": "kaluolin",
+    "expected": "卡罗琳"
   },
   {
-    "id": "full-pinyin-word-1168",
-    "tag": "full-pinyin-word",
-    "code": "ganshouqi",
-    "expected": "感受器"
-  },
-  {
-    "id": "full-pinyin-word-1169",
+    "id": "full-pinyin-word-1160",
     "tag": "full-pinyin-word",
     "code": "nongyebu",
     "expected": "农业部"
   },
   {
-    "id": "full-pinyin-word-1170",
+    "id": "full-pinyin-word-1161",
     "tag": "full-pinyin-word",
-    "code": "youchengxiang",
-    "expected": "右丞相"
+    "code": "youzhengju",
+    "expected": "邮政局"
   },
   {
-    "id": "full-pinyin-word-1171",
+    "id": "full-pinyin-word-1162",
     "tag": "full-pinyin-word",
     "code": "xinwengao",
     "expected": "新闻稿"
   },
   {
-    "id": "full-pinyin-word-1172",
+    "id": "full-pinyin-word-1163",
     "tag": "full-pinyin-word",
     "code": "jinciyu",
     "expected": "仅次于"
   },
   {
-    "id": "full-pinyin-word-1173",
+    "id": "full-pinyin-word-1164",
     "tag": "full-pinyin-word",
     "code": "zhuchiren",
     "expected": "主持人"
   },
   {
-    "id": "full-pinyin-word-1174",
+    "id": "full-pinyin-word-1165",
     "tag": "full-pinyin-word",
-    "code": "youxikun",
-    "expected": "游锡堃"
+    "code": "feichangshao",
+    "expected": "非常少"
   },
   {
-    "id": "full-pinyin-word-1175",
+    "id": "full-pinyin-word-1166",
+    "tag": "full-pinyin-word",
+    "code": "qianshiming",
+    "expected": "前十名"
+  },
+  {
+    "id": "full-pinyin-word-1167",
+    "tag": "full-pinyin-word",
+    "code": "mixieer",
+    "expected": "米歇尔"
+  },
+  {
+    "id": "full-pinyin-word-1168",
+    "tag": "full-pinyin-word",
+    "code": "bingbuduo",
+    "expected": "并不多"
+  },
+  {
+    "id": "full-pinyin-word-1169",
     "tag": "full-pinyin-word",
     "code": "liwupu",
     "expected": "利物浦"
   },
   {
-    "id": "full-pinyin-word-1176",
+    "id": "full-pinyin-word-1170",
     "tag": "full-pinyin-word",
     "code": "yanchanghui",
     "expected": "演唱会"
   },
   {
-    "id": "full-pinyin-word-1177",
-    "tag": "full-pinyin-word",
-    "code": "lanbaoshi",
-    "expected": "蓝宝石"
-  },
-  {
-    "id": "full-pinyin-word-1178",
+    "id": "full-pinyin-word-1171",
     "tag": "full-pinyin-word",
     "code": "zhengzhibu",
     "expected": "政治部"
   },
   {
+    "id": "full-pinyin-word-1172",
+    "tag": "full-pinyin-word",
+    "code": "chaoshikong",
+    "expected": "超时空"
+  },
+  {
+    "id": "full-pinyin-word-1173",
+    "tag": "full-pinyin-word",
+    "code": "xingqitian",
+    "expected": "星期天"
+  },
+  {
+    "id": "full-pinyin-word-1174",
+    "tag": "full-pinyin-word",
+    "code": "xumuye",
+    "expected": "畜牧业"
+  },
+  {
+    "id": "full-pinyin-word-1175",
+    "tag": "full-pinyin-word",
+    "code": "huaxuejia",
+    "expected": "化学家"
+  },
+  {
+    "id": "full-pinyin-word-1176",
+    "tag": "full-pinyin-word",
+    "code": "yuandaima",
+    "expected": "源代码"
+  },
+  {
+    "id": "full-pinyin-word-1177",
+    "tag": "full-pinyin-word",
+    "code": "shimingzhi",
+    "expected": "实名制"
+  },
+  {
+    "id": "full-pinyin-word-1178",
+    "tag": "full-pinyin-word",
+    "code": "lixueyuan",
+    "expected": "理学院"
+  },
+  {
     "id": "full-pinyin-word-1179",
     "tag": "full-pinyin-word",
-    "code": "tongshanxian",
-    "expected": "通山县"
+    "code": "haidebao",
+    "expected": "海德堡"
   },
   {
     "id": "full-pinyin-word-1180",
     "tag": "full-pinyin-word",
-    "code": "bashinian",
-    "expected": "八十年"
+    "code": "gumuzang",
+    "expected": "古墓葬"
   },
   {
     "id": "full-pinyin-word-1181",
     "tag": "full-pinyin-word",
-    "code": "qiaobukejie",
-    "expected": "巧不可接"
+    "code": "laobaixing",
+    "expected": "老百姓"
   },
   {
     "id": "full-pinyin-word-1182",
     "tag": "full-pinyin-word",
-    "code": "yiyingzhuxu",
-    "expected": "挹盈注虚"
+    "code": "teshujintie",
+    "expected": "特殊津贴"
   },
   {
     "id": "full-pinyin-word-1183",
-    "tag": "full-pinyin-word",
-    "code": "wenfengyuanyang",
-    "expected": "闻风远扬"
-  },
-  {
-    "id": "full-pinyin-word-1184",
-    "tag": "full-pinyin-word",
-    "code": "juanquxunguo",
-    "expected": "捐躯殉国"
-  },
-  {
-    "id": "full-pinyin-word-1185",
-    "tag": "full-pinyin-word",
-    "code": "jiaotusanku",
-    "expected": "狡兔三窟"
-  },
-  {
-    "id": "full-pinyin-word-1186",
-    "tag": "full-pinyin-word",
-    "code": "taogejuanjia",
-    "expected": "韬戈卷甲"
-  },
-  {
-    "id": "full-pinyin-word-1187",
     "tag": "full-pinyin-word",
     "code": "buhaoyisi",
     "expected": "不好意思"
   },
   {
+    "id": "full-pinyin-word-1184",
+    "tag": "full-pinyin-word",
+    "code": "renzhenxuexi",
+    "expected": "认真学习"
+  },
+  {
+    "id": "full-pinyin-word-1185",
+    "tag": "full-pinyin-word",
+    "code": "feilvbinren",
+    "expected": "菲律宾人"
+  },
+  {
+    "id": "full-pinyin-word-1186",
+    "tag": "full-pinyin-word",
+    "code": "guojilianmeng",
+    "expected": "国际联盟"
+  },
+  {
+    "id": "full-pinyin-word-1187",
+    "tag": "full-pinyin-word",
+    "code": "zhuceshangbiao",
+    "expected": "注册商标"
+  },
+  {
     "id": "full-pinyin-word-1188",
-    "tag": "full-pinyin-word",
-    "code": "shenzhongyinhou",
-    "expected": "深中隐厚"
-  },
-  {
-    "id": "full-pinyin-word-1189",
-    "tag": "full-pinyin-word",
-    "code": "yanglipuzhang",
-    "expected": "扬厉铺张"
-  },
-  {
-    "id": "full-pinyin-word-1190",
-    "tag": "full-pinyin-word",
-    "code": "guyunyehe",
-    "expected": "孤云野鹤"
-  },
-  {
-    "id": "full-pinyin-word-1191",
-    "tag": "full-pinyin-word",
-    "code": "yibiaofeisu",
-    "expected": "一表非俗"
-  },
-  {
-    "id": "full-pinyin-word-1192",
-    "tag": "full-pinyin-word",
-    "code": "jinxianxinggong",
-    "expected": "进贤兴功"
-  },
-  {
-    "id": "full-pinyin-word-1193",
-    "tag": "full-pinyin-word",
-    "code": "fengmiluane",
-    "expected": "凤靡鸾吪"
-  },
-  {
-    "id": "full-pinyin-word-1194",
-    "tag": "full-pinyin-word",
-    "code": "maerdongfeng",
-    "expected": "马耳东风"
-  },
-  {
-    "id": "full-pinyin-word-1195",
-    "tag": "full-pinyin-word",
-    "code": "jiaguanjinlu",
-    "expected": "加官进禄"
-  },
-  {
-    "id": "full-pinyin-word-1196",
-    "tag": "full-pinyin-word",
-    "code": "huaxianweiyi",
-    "expected": "化险为夷"
-  },
-  {
-    "id": "full-pinyin-word-1197",
-    "tag": "full-pinyin-word",
-    "code": "canburendu",
-    "expected": "惨不忍睹"
-  },
-  {
-    "id": "full-pinyin-word-1198",
     "tag": "full-pinyin-word",
     "code": "wuzhuangliliang",
     "expected": "武装力量"
   },
   {
-    "id": "full-pinyin-word-1199",
+    "id": "full-pinyin-word-1189",
     "tag": "full-pinyin-word",
-    "code": "xianshanlushui",
-    "expected": "显山露水"
+    "code": "zhinengshouji",
+    "expected": "智能手机"
   },
   {
-    "id": "full-pinyin-word-1200",
+    "id": "full-pinyin-word-1190",
     "tag": "full-pinyin-word",
-    "code": "shanyaohaicuo",
-    "expected": "山肴海错"
+    "code": "jisuanjieguo",
+    "expected": "计算结果"
   },
   {
-    "id": "full-pinyin-word-1201",
+    "id": "full-pinyin-word-1191",
     "tag": "full-pinyin-word",
-    "code": "jiudizhengfa",
-    "expected": "就地正法"
+    "code": "qianlongnianjian",
+    "expected": "乾隆年间"
   },
   {
-    "id": "full-pinyin-word-1202",
+    "id": "full-pinyin-word-1192",
     "tag": "full-pinyin-word",
-    "code": "jijiwuwen",
-    "expected": "寂寂无闻"
+    "code": "gengdimianji",
+    "expected": "耕地面积"
   },
   {
-    "id": "full-pinyin-word-1203",
-    "tag": "full-pinyin-word",
-    "code": "zhanganjiemu",
-    "expected": "斩竿揭木"
-  },
-  {
-    "id": "full-pinyin-word-1204",
-    "tag": "full-pinyin-word",
-    "code": "shangfaxinming",
-    "expected": "赏罚信明"
-  },
-  {
-    "id": "full-pinyin-word-1205",
-    "tag": "full-pinyin-word",
-    "code": "jingxingdongpo",
-    "expected": "惊心动魄"
-  },
-  {
-    "id": "full-pinyin-word-1206",
-    "tag": "full-pinyin-word",
-    "code": "shichaguchui",
-    "expected": "诗肠鼓吹"
-  },
-  {
-    "id": "full-pinyin-word-1207",
-    "tag": "full-pinyin-word",
-    "code": "qiwaibaniu",
-    "expected": "七歪八扭"
-  },
-  {
-    "id": "full-pinyin-word-1208",
-    "tag": "full-pinyin-word",
-    "code": "shitonggongbi",
-    "expected": "视同拱璧"
-  },
-  {
-    "id": "full-pinyin-word-1209",
-    "tag": "full-pinyin-word",
-    "code": "lianminggongzheng",
-    "expected": "廉明公正"
-  },
-  {
-    "id": "full-pinyin-word-1210",
-    "tag": "full-pinyin-word",
-    "code": "yishuweiyu",
-    "expected": "以书为御"
-  },
-  {
-    "id": "full-pinyin-word-1211",
-    "tag": "full-pinyin-word",
-    "code": "gewucuanchuan",
-    "expected": "隔屋撺椽"
-  },
-  {
-    "id": "full-pinyin-word-1212",
-    "tag": "full-pinyin-word",
-    "code": "hengqubiewu",
-    "expected": "横驱别骛"
-  },
-  {
-    "id": "full-pinyin-word-1213",
-    "tag": "full-pinyin-word",
-    "code": "yiyefeiguang",
-    "expected": "以噎废飡"
-  },
-  {
-    "id": "full-pinyin-word-1214",
-    "tag": "full-pinyin-word",
-    "code": "xingsizuoxiang",
-    "expected": "行思坐想"
-  },
-  {
-    "id": "full-pinyin-word-1215",
-    "tag": "full-pinyin-word",
-    "code": "boxueduowen",
-    "expected": "博学多闻"
-  },
-  {
-    "id": "full-pinyin-word-1216",
-    "tag": "full-pinyin-word",
-    "code": "jiuzongqizu",
-    "expected": "九宗七祖"
-  },
-  {
-    "id": "full-pinyin-word-1217",
-    "tag": "full-pinyin-word",
-    "code": "wujikenai",
-    "expected": "无计可奈"
-  },
-  {
-    "id": "full-pinyin-word-1218",
-    "tag": "full-pinyin-word",
-    "code": "machenbuji",
-    "expected": "马尘不及"
-  },
-  {
-    "id": "full-pinyin-word-1219",
-    "tag": "full-pinyin-word",
-    "code": "yixinghuandou",
-    "expected": "移星换斗"
-  },
-  {
-    "id": "full-pinyin-word-1220",
-    "tag": "full-pinyin-word",
-    "code": "bushuanghaofa",
-    "expected": "不爽毫发"
-  },
-  {
-    "id": "full-pinyin-word-1221",
-    "tag": "full-pinyin-word",
-    "code": "tanyanweizhong",
-    "expected": "谭言微中"
-  },
-  {
-    "id": "full-pinyin-word-1222",
-    "tag": "full-pinyin-word",
-    "code": "hezujieyi",
-    "expected": "何足介意"
-  },
-  {
-    "id": "full-pinyin-word-1223",
-    "tag": "full-pinyin-word",
-    "code": "yuqiangzuanxue",
-    "expected": "逾墙钻穴"
-  },
-  {
-    "id": "full-pinyin-word-1224",
-    "tag": "full-pinyin-word",
-    "code": "dafujipin",
-    "expected": "打富济贫"
-  },
-  {
-    "id": "full-pinyin-word-1225",
-    "tag": "full-pinyin-word",
-    "code": "jinxiangyuzhen",
-    "expected": "金相玉振"
-  },
-  {
-    "id": "full-pinyin-word-1226",
-    "tag": "full-pinyin-word",
-    "code": "quzhuliangnan",
-    "expected": "去住两难"
-  },
-  {
-    "id": "full-pinyin-word-1227",
-    "tag": "full-pinyin-word",
-    "code": "huiganchangdan",
-    "expected": "隳肝尝胆"
-  },
-  {
-    "id": "full-pinyin-word-1228",
-    "tag": "full-pinyin-word",
-    "code": "gaoqinghouyi",
-    "expected": "高情厚谊"
-  },
-  {
-    "id": "full-pinyin-word-1229",
-    "tag": "full-pinyin-word",
-    "code": "yitianyiri",
-    "expected": "移天易日"
-  },
-  {
-    "id": "full-pinyin-word-1230",
-    "tag": "full-pinyin-word",
-    "code": "houhuibuji",
-    "expected": "后悔不及"
-  },
-  {
-    "id": "full-pinyin-word-1231",
+    "id": "full-pinyin-word-1193",
     "tag": "full-pinyin-word",
     "code": "libiliya",
     "expected": "利比里亚"
   },
   {
+    "id": "full-pinyin-word-1194",
+    "tag": "full-pinyin-word",
+    "code": "jiaoyuhuodong",
+    "expected": "教育活动"
+  },
+  {
+    "id": "full-pinyin-word-1195",
+    "tag": "full-pinyin-word",
+    "code": "shijiegedi",
+    "expected": "世界各地"
+  },
+  {
+    "id": "full-pinyin-word-1196",
+    "tag": "full-pinyin-word",
+    "code": "mengbiliai",
+    "expected": "蒙彼利埃"
+  },
+  {
+    "id": "full-pinyin-word-1197",
+    "tag": "full-pinyin-word",
+    "code": "jushizhumu",
+    "expected": "举世瞩目"
+  },
+  {
+    "id": "full-pinyin-word-1198",
+    "tag": "full-pinyin-word",
+    "code": "disanrencheng",
+    "expected": "第三人称"
+  },
+  {
+    "id": "full-pinyin-word-1199",
+    "tag": "full-pinyin-word",
+    "code": "xiuxianhuodong",
+    "expected": "休闲活动"
+  },
+  {
+    "id": "full-pinyin-word-1200",
+    "tag": "full-pinyin-word",
+    "code": "wusiyundong",
+    "expected": "五四运动"
+  },
+  {
+    "id": "full-pinyin-word-1201",
+    "tag": "full-pinyin-word",
+    "code": "aidehuaduo",
+    "expected": "爱德华多"
+  },
+  {
+    "id": "full-pinyin-word-1202",
+    "tag": "full-pinyin-word",
+    "code": "fengxianguanli",
+    "expected": "风险管理"
+  },
+  {
+    "id": "full-pinyin-word-1203",
+    "tag": "full-pinyin-word",
+    "code": "zhiyejineng",
+    "expected": "职业技能"
+  },
+  {
+    "id": "full-pinyin-word-1204",
+    "tag": "full-pinyin-word",
+    "code": "shouquyizhi",
+    "expected": "首屈一指"
+  },
+  {
+    "id": "full-pinyin-word-1205",
+    "tag": "full-pinyin-word",
+    "code": "lveyoubutong",
+    "expected": "略有不同"
+  },
+  {
+    "id": "full-pinyin-word-1206",
+    "tag": "full-pinyin-word",
+    "code": "chuantonggongyi",
+    "expected": "传统工艺"
+  },
+  {
+    "id": "full-pinyin-word-1207",
+    "tag": "full-pinyin-word",
+    "code": "tiyuyongpin",
+    "expected": "体育用品"
+  },
+  {
+    "id": "full-pinyin-word-1208",
+    "tag": "full-pinyin-word",
+    "code": "mubiaowenjian",
+    "expected": "目标文件"
+  },
+  {
+    "id": "full-pinyin-word-1209",
+    "tag": "full-pinyin-word",
+    "code": "chaojigecai",
+    "expected": "炒几个菜"
+  },
+  {
+    "id": "full-pinyin-word-1210",
+    "tag": "full-pinyin-word",
+    "code": "beiaierlan",
+    "expected": "北爱尔兰"
+  },
+  {
+    "id": "full-pinyin-word-1211",
+    "tag": "full-pinyin-word",
+    "code": "fudezhengshen",
+    "expected": "福德正神"
+  },
+  {
+    "id": "full-pinyin-word-1212",
+    "tag": "full-pinyin-word",
+    "code": "zhongzumiejue",
+    "expected": "种族灭绝"
+  },
+  {
+    "id": "full-pinyin-word-1213",
+    "tag": "full-pinyin-word",
+    "code": "jichulilun",
+    "expected": "基础理论"
+  },
+  {
+    "id": "full-pinyin-word-1214",
+    "tag": "full-pinyin-word",
+    "code": "jieranbutong",
+    "expected": "截然不同"
+  },
+  {
+    "id": "full-pinyin-word-1215",
+    "tag": "full-pinyin-word",
+    "code": "mixigenzhou",
+    "expected": "密西根州"
+  },
+  {
+    "id": "full-pinyin-word-1216",
+    "tag": "full-pinyin-word",
+    "code": "congweijianguo",
+    "expected": "从未见过"
+  },
+  {
+    "id": "full-pinyin-word-1217",
+    "tag": "full-pinyin-word",
+    "code": "guanzhuangbingdu",
+    "expected": "冠状病毒"
+  },
+  {
+    "id": "full-pinyin-word-1218",
+    "tag": "full-pinyin-word",
+    "code": "jishuguifan",
+    "expected": "技术规范"
+  },
+  {
+    "id": "full-pinyin-word-1219",
+    "tag": "full-pinyin-word",
+    "code": "zhuxiaodengji",
+    "expected": "注销登记"
+  },
+  {
+    "id": "full-pinyin-word-1220",
+    "tag": "full-pinyin-word",
+    "code": "anzhuangguocheng",
+    "expected": "安装过程"
+  },
+  {
+    "id": "full-pinyin-word-1221",
+    "tag": "full-pinyin-word",
+    "code": "zhuceyonghu",
+    "expected": "注册用户"
+  },
+  {
+    "id": "full-pinyin-word-1222",
+    "tag": "full-pinyin-word",
+    "code": "bianzhenglunzhi",
+    "expected": "辨证论治"
+  },
+  {
+    "id": "full-pinyin-word-1223",
+    "tag": "full-pinyin-word",
+    "code": "changjiangsanxia",
+    "expected": "长江三峡"
+  },
+  {
+    "id": "full-pinyin-word-1224",
+    "tag": "full-pinyin-word",
+    "code": "haowuyiyi",
+    "expected": "毫无意义"
+  },
+  {
+    "id": "full-pinyin-word-1225",
+    "tag": "full-pinyin-word",
+    "code": "zhuyingyewu",
+    "expected": "主营业务"
+  },
+  {
+    "id": "full-pinyin-word-1226",
+    "tag": "full-pinyin-word",
+    "code": "jibenxinxi",
+    "expected": "基本信息"
+  },
+  {
+    "id": "full-pinyin-word-1227",
+    "tag": "full-pinyin-word",
+    "code": "sishiernian",
+    "expected": "四十二年"
+  },
+  {
+    "id": "full-pinyin-word-1228",
+    "tag": "full-pinyin-word",
+    "code": "zuidaxiandu",
+    "expected": "最大限度"
+  },
+  {
+    "id": "full-pinyin-word-1229",
+    "tag": "full-pinyin-word",
+    "code": "zhushihuishe",
+    "expected": "株式会社"
+  },
+  {
+    "id": "full-pinyin-word-1230",
+    "tag": "full-pinyin-word",
+    "code": "wurenjiashi",
+    "expected": "无人驾驶"
+  },
+  {
+    "id": "full-pinyin-word-1231",
+    "tag": "full-pinyin-word",
+    "code": "wenyifuxing",
+    "expected": "文艺复兴"
+  },
+  {
     "id": "full-pinyin-word-1232",
     "tag": "full-pinyin-word",
-    "code": "tiaosanhuosi",
-    "expected": "调三惑四"
+    "code": "jishuchuangxin",
+    "expected": "技术创新"
   },
   {
     "id": "full-pinyin-word-1233",
     "tag": "full-pinyin-word",
-    "code": "yinxianchuanzhen",
-    "expected": "引线穿针"
+    "code": "haiyangziyuan",
+    "expected": "海洋资源"
   },
   {
     "id": "full-pinyin-word-1234",
     "tag": "full-pinyin-word",
-    "code": "difencuosu",
-    "expected": "滴粉搓酥"
+    "code": "aogusita",
+    "expected": "奥古斯塔"
   },
   {
     "id": "full-pinyin-word-1235",
     "tag": "full-pinyin-word",
-    "code": "yigongweishou",
-    "expected": "以攻为守"
+    "code": "xiazaicishu",
+    "expected": "下载次数"
   },
   {
     "id": "full-pinyin-word-1236",
     "tag": "full-pinyin-word",
-    "code": "cuntuchidi",
-    "expected": "寸土尺地"
+    "code": "chulifangshi",
+    "expected": "处理方式"
   },
   {
     "id": "full-pinyin-word-1237",
     "tag": "full-pinyin-word",
-    "code": "zixunduanjian",
-    "expected": "自寻短见"
+    "code": "huanranyixin",
+    "expected": "焕然一新"
   },
   {
     "id": "full-pinyin-word-1238",
     "tag": "full-pinyin-word",
-    "code": "banchibudian",
-    "expected": "半痴不颠"
+    "code": "zheyangdehua",
+    "expected": "这样的话"
   },
   {
     "id": "full-pinyin-word-1239",
     "tag": "full-pinyin-word",
-    "code": "burenzudu",
-    "expected": "不忍卒读"
+    "code": "wuqituxing",
+    "expected": "无期徒刑"
   },
   {
     "id": "full-pinyin-word-1240",
     "tag": "full-pinyin-word",
-    "code": "yidianbandian",
-    "expected": "一点半点"
+    "code": "siluofake",
+    "expected": "斯洛伐克"
   },
   {
     "id": "full-pinyin-word-1241",
     "tag": "full-pinyin-word",
-    "code": "kaimenjianshan",
-    "expected": "开门见山"
+    "code": "chutuwenwu",
+    "expected": "出土文物"
   },
   {
     "id": "full-pinyin-word-1242",
     "tag": "full-pinyin-word",
-    "code": "zhantiandoudi",
-    "expected": "战天斗地"
+    "code": "qiaozhiyazhou",
+    "expected": "乔治亚州"
   },
   {
     "id": "full-pinyin-word-1243",
     "tag": "full-pinyin-word",
-    "code": "shejianweishi",
-    "expected": "折箭为誓"
+    "code": "jishujiaoliu",
+    "expected": "技术交流"
   },
   {
     "id": "full-pinyin-word-1244",
     "tag": "full-pinyin-word",
-    "code": "tunzhibaoquan",
-    "expected": "吞纸抱犬"
+    "code": "weinisiren",
+    "expected": "威尼斯人"
   },
   {
     "id": "full-pinyin-word-1245",
     "tag": "full-pinyin-word",
-    "code": "yizijianjin",
-    "expected": "一字兼金"
+    "code": "telonghemu",
+    "expected": "特隆赫姆"
+  },
+  {
+    "id": "current-20261024-test-011",
+    "tag": "news-pure-initials",
+    "code": "pzjj",
+    "expected": "品质家居",
+    "reading": [
+      "pin",
+      "zhi",
+      "jia",
+      "ju"
+    ],
+    "source": "canton"
+  },
+  {
+    "id": "current-20261024-test-012",
+    "tag": "news-pure-initials",
+    "code": "yzhj",
+    "expected": "运载火箭",
+    "reading": [
+      "yun",
+      "zai",
+      "huo",
+      "jian"
+    ],
+    "source": "satellite"
+  },
+  {
+    "id": "current-20261024-test-013",
+    "tag": "news-pure-initials",
+    "code": "ccwh",
+    "expected": "长城文化",
+    "reading": [
+      "chang",
+      "cheng",
+      "wen",
+      "hua"
+    ],
+    "source": "museum"
+  },
+  {
+    "id": "current-20261024-test-014",
+    "tag": "news-pure-initials",
+    "code": "wnc",
+    "expected": "挖泥船",
+    "reading": [
+      "wa",
+      "ni",
+      "chuan"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-test-015",
+    "tag": "news-pure-initials",
+    "code": "bzj",
+    "expected": "播种机",
+    "reading": [
+      "bo",
+      "zhong",
+      "ji"
+    ],
+    "source": "frost"
+  },
+  {
+    "id": "current-20261024-test-016",
+    "tag": "hotpost-pure-initials",
+    "code": "cylc",
+    "expected": "裁员流程",
+    "reading": [
+      "cai",
+      "yuan",
+      "liu",
+      "cheng"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-test-017",
+    "tag": "hotpost-pure-initials",
+    "code": "byh",
+    "expected": "边缘化",
+    "reading": [
+      "bian",
+      "yuan",
+      "hua"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-test-018",
+    "tag": "hotpost-pure-initials",
+    "code": "zzfw",
+    "expected": "增值服务",
+    "reading": [
+      "zeng",
+      "zhi",
+      "fu",
+      "wu"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-test-019",
+    "tag": "hotpost-pure-initials",
+    "code": "kjj",
+    "expected": "快捷键",
+    "reading": [
+      "kuai",
+      "jie",
+      "jian"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-test-020",
+    "tag": "hotpost-pure-initials",
+    "code": "kgmx",
+    "expected": "刻骨铭心",
+    "reading": [
+      "ke",
+      "gu",
+      "ming",
+      "xin"
+    ],
+    "source": "memory"
   },
   {
     "id": "pure-initials-2001",
@@ -2078,26 +2028,26 @@
   {
     "id": "pure-initials-2002",
     "tag": "pure-initials",
-    "code": "cs",
-    "expected": "彩色"
-  },
-  {
-    "id": "pure-initials-2003",
-    "tag": "pure-initials",
     "code": "hx",
     "expected": "好像"
   },
   {
-    "id": "pure-initials-2004",
+    "id": "pure-initials-2003",
     "tag": "pure-initials",
     "code": "yc",
     "expected": "异常"
   },
   {
-    "id": "pure-initials-2005",
+    "id": "pure-initials-2004",
     "tag": "pure-initials",
     "code": "mj",
     "expected": "面积"
+  },
+  {
+    "id": "pure-initials-2005",
+    "tag": "pure-initials",
+    "code": "xz",
+    "expected": "心智"
   },
   {
     "id": "pure-initials-2006",
@@ -2126,56 +2076,56 @@
   {
     "id": "pure-initials-2010",
     "tag": "pure-initials",
-    "code": "cj",
-    "expected": "成交"
-  },
-  {
-    "id": "pure-initials-2011",
-    "tag": "pure-initials",
-    "code": "fs",
-    "expected": "发烧"
-  },
-  {
-    "id": "pure-initials-2012",
-    "tag": "pure-initials",
     "code": "yj",
     "expected": "一家"
   },
   {
-    "id": "pure-initials-2013",
+    "id": "pure-initials-2011",
     "tag": "pure-initials",
     "code": "jz",
     "expected": "家族"
   },
   {
-    "id": "pure-initials-2014",
+    "id": "pure-initials-2012",
     "tag": "pure-initials",
     "code": "zy",
     "expected": "正义"
   },
   {
-    "id": "pure-initials-2015",
+    "id": "pure-initials-2013",
     "tag": "pure-initials",
     "code": "xd",
     "expected": "兄弟"
   },
   {
-    "id": "pure-initials-2016",
+    "id": "pure-initials-2014",
     "tag": "pure-initials",
     "code": "hy",
     "expected": "含有"
   },
   {
-    "id": "pure-initials-2017",
+    "id": "pure-initials-2015",
     "tag": "pure-initials",
     "code": "sl",
     "expected": "胜利"
   },
   {
-    "id": "pure-initials-2018",
+    "id": "pure-initials-2016",
+    "tag": "pure-initials",
+    "code": "fd",
+    "expected": "辅导"
+  },
+  {
+    "id": "pure-initials-2017",
     "tag": "pure-initials",
     "code": "fl",
     "expected": "分裂"
+  },
+  {
+    "id": "pure-initials-2018",
+    "tag": "pure-initials",
+    "code": "fz",
+    "expected": "分组"
   },
   {
     "id": "pure-initials-2019",
@@ -2240,14 +2190,14 @@
   {
     "id": "pure-initials-2029",
     "tag": "pure-initials",
-    "code": "ya",
-    "expected": "延安"
+    "code": "ml",
+    "expected": "脉络"
   },
   {
     "id": "pure-initials-2030",
     "tag": "pure-initials",
-    "code": "ml",
-    "expected": "脉络"
+    "code": "cq",
+    "expected": "插曲"
   },
   {
     "id": "pure-initials-2031",
@@ -2258,296 +2208,296 @@
   {
     "id": "pure-initials-2032",
     "tag": "pure-initials",
-    "code": "gy",
-    "expected": "关羽"
-  },
-  {
-    "id": "pure-initials-2033",
-    "tag": "pure-initials",
-    "code": "rs",
-    "expected": "人参"
-  },
-  {
-    "id": "pure-initials-2034",
-    "tag": "pure-initials",
     "code": "jg",
     "expected": "结构"
   },
   {
-    "id": "pure-initials-2035",
+    "id": "pure-initials-2033",
     "tag": "pure-initials",
     "code": "wj",
     "expected": "忘记"
   },
   {
-    "id": "pure-initials-2036",
-    "tag": "pure-initials",
-    "code": "fd",
-    "expected": "反对"
-  },
-  {
-    "id": "pure-initials-2037",
+    "id": "pure-initials-2034",
     "tag": "pure-initials",
     "code": "fy",
     "expected": "法院"
   },
   {
-    "id": "pure-initials-2038",
+    "id": "pure-initials-2035",
     "tag": "pure-initials",
     "code": "dq",
     "expected": "道歉"
   },
   {
-    "id": "pure-initials-2039",
-    "tag": "pure-initials",
-    "code": "mk",
-    "expected": "煤矿"
-  },
-  {
-    "id": "pure-initials-2040",
+    "id": "pure-initials-2036",
     "tag": "pure-initials",
     "code": "kz",
     "expected": "抗战"
   },
   {
-    "id": "pure-initials-2041",
+    "id": "pure-initials-2037",
     "tag": "pure-initials",
     "code": "cd",
     "expected": "草地"
   },
   {
-    "id": "pure-initials-2042",
+    "id": "pure-initials-2038",
     "tag": "pure-initials",
     "code": "cc",
     "expected": "尺寸"
   },
   {
-    "id": "pure-initials-2043",
+    "id": "pure-initials-2039",
     "tag": "pure-initials",
     "code": "dj",
     "expected": "道教"
   },
   {
-    "id": "pure-initials-2044",
+    "id": "pure-initials-2040",
     "tag": "pure-initials",
     "code": "wm",
     "expected": "闻名"
   },
   {
-    "id": "pure-initials-2045",
+    "id": "pure-initials-2041",
     "tag": "pure-initials",
     "code": "js",
     "expected": "介绍"
   },
   {
-    "id": "pure-initials-2046",
+    "id": "pure-initials-2042",
     "tag": "pure-initials",
     "code": "jh",
     "expected": "结合"
   },
   {
-    "id": "pure-initials-2047",
+    "id": "pure-initials-2043",
     "tag": "pure-initials",
     "code": "gq",
     "expected": "股权"
   },
   {
-    "id": "pure-initials-2048",
+    "id": "pure-initials-2044",
     "tag": "pure-initials",
     "code": "xr",
     "expected": "现任"
   },
   {
-    "id": "pure-initials-2049",
-    "tag": "pure-initials",
-    "code": "bd",
-    "expected": "被盗"
-  },
-  {
-    "id": "pure-initials-2050",
+    "id": "pure-initials-2045",
     "tag": "pure-initials",
     "code": "cr",
     "expected": "出入"
   },
   {
-    "id": "pure-initials-2051",
-    "tag": "pure-initials",
-    "code": "fz",
-    "expected": "防止"
-  },
-  {
-    "id": "pure-initials-2052",
+    "id": "pure-initials-2046",
     "tag": "pure-initials",
     "code": "yb",
     "expected": "一般"
   },
   {
-    "id": "pure-initials-2053",
+    "id": "pure-initials-2047",
     "tag": "pure-initials",
     "code": "mc",
     "expected": "名词"
   },
   {
-    "id": "pure-initials-2054",
+    "id": "pure-initials-2048",
     "tag": "pure-initials",
-    "code": "xy",
-    "expected": "向阳"
+    "code": "qw",
+    "expected": "荃湾"
   },
   {
-    "id": "pure-initials-2055",
+    "id": "pure-initials-2049",
     "tag": "pure-initials",
     "code": "qt",
     "expected": "潜艇"
   },
   {
-    "id": "pure-initials-2056",
+    "id": "pure-initials-2050",
     "tag": "pure-initials",
     "code": "bz",
     "expected": "包子"
   },
   {
-    "id": "pure-initials-2057",
+    "id": "pure-initials-2051",
     "tag": "pure-initials",
     "code": "zx",
     "expected": "遵循"
   },
   {
-    "id": "pure-initials-2058",
+    "id": "pure-initials-2052",
+    "tag": "pure-initials",
+    "code": "hz",
+    "expected": "火灾"
+  },
+  {
+    "id": "pure-initials-2053",
+    "tag": "pure-initials",
+    "code": "sg",
+    "expected": "首歌"
+  },
+  {
+    "id": "pure-initials-2054",
     "tag": "pure-initials",
     "code": "xx",
     "expected": "信息"
   },
   {
-    "id": "pure-initials-2059",
-    "tag": "pure-initials",
-    "code": "xq",
-    "expected": "洗钱"
-  },
-  {
-    "id": "pure-initials-2060",
+    "id": "pure-initials-2055",
     "tag": "pure-initials",
     "code": "wl",
     "expected": "万历"
   },
   {
-    "id": "pure-initials-2061",
+    "id": "pure-initials-2056",
     "tag": "pure-initials",
     "code": "bl",
     "expected": "病例"
   },
   {
-    "id": "pure-initials-2062",
+    "id": "pure-initials-2057",
     "tag": "pure-initials",
     "code": "ls",
     "expected": "隶属"
   },
   {
-    "id": "pure-initials-2063",
+    "id": "pure-initials-2058",
     "tag": "pure-initials",
     "code": "bb",
     "expected": "本部"
   },
   {
-    "id": "pure-initials-2064",
+    "id": "pure-initials-2059",
     "tag": "pure-initials",
     "code": "sd",
     "expected": "书店"
   },
   {
-    "id": "pure-initials-2065",
+    "id": "pure-initials-2060",
     "tag": "pure-initials",
     "code": "bc",
     "expected": "补偿"
   },
   {
-    "id": "pure-initials-2066",
+    "id": "pure-initials-2061",
     "tag": "pure-initials",
     "code": "qh",
     "expected": "其后"
   },
   {
-    "id": "pure-initials-2067",
+    "id": "pure-initials-2062",
     "tag": "pure-initials",
     "code": "sy",
     "expected": "深夜"
   },
   {
-    "id": "pure-initials-2068",
+    "id": "pure-initials-2063",
     "tag": "pure-initials",
     "code": "cy",
     "expected": "草原"
   },
   {
-    "id": "pure-initials-2069",
+    "id": "pure-initials-2064",
     "tag": "pure-initials",
     "code": "rj",
     "expected": "日军"
   },
   {
-    "id": "pure-initials-2070",
+    "id": "pure-initials-2065",
     "tag": "pure-initials",
     "code": "zd",
     "expected": "制定"
   },
   {
-    "id": "pure-initials-2071",
+    "id": "pure-initials-2066",
     "tag": "pure-initials",
     "code": "fp",
     "expected": "扶贫"
   },
   {
-    "id": "pure-initials-2072",
-    "tag": "pure-initials",
-    "code": "wf",
-    "expected": "王府"
-  },
-  {
-    "id": "pure-initials-2073",
+    "id": "pure-initials-2067",
     "tag": "pure-initials",
     "code": "dz",
     "expected": "电子"
   },
   {
-    "id": "pure-initials-2074",
+    "id": "pure-initials-2068",
     "tag": "pure-initials",
     "code": "cg",
     "expected": "参观"
   },
   {
-    "id": "pure-initials-2075",
+    "id": "pure-initials-2069",
     "tag": "pure-initials",
     "code": "cl",
     "expected": "创立"
   },
   {
-    "id": "pure-initials-2076",
+    "id": "pure-initials-2070",
     "tag": "pure-initials",
     "code": "st",
     "expected": "生态"
   },
   {
-    "id": "pure-initials-2077",
-    "tag": "pure-initials",
-    "code": "ek",
-    "expected": "儿科"
-  },
-  {
-    "id": "pure-initials-2078",
-    "tag": "pure-initials",
-    "code": "db",
-    "expected": "赌博"
-  },
-  {
-    "id": "pure-initials-2079",
+    "id": "pure-initials-2071",
     "tag": "pure-initials",
     "code": "dm",
     "expected": "对面"
   },
   {
-    "id": "pure-initials-2080",
+    "id": "pure-initials-2072",
     "tag": "pure-initials",
     "code": "jq",
     "expected": "金钱"
+  },
+  {
+    "id": "pure-initials-2073",
+    "tag": "pure-initials",
+    "code": "sx",
+    "expected": "手下"
+  },
+  {
+    "id": "pure-initials-2074",
+    "tag": "pure-initials",
+    "code": "xj",
+    "expected": "喜剧"
+  },
+  {
+    "id": "pure-initials-2075",
+    "tag": "pure-initials",
+    "code": "cs",
+    "expected": "刺史"
+  },
+  {
+    "id": "pure-initials-2076",
+    "tag": "pure-initials",
+    "code": "ct",
+    "expected": "出土"
+  },
+  {
+    "id": "pure-initials-2077",
+    "tag": "pure-initials",
+    "code": "tx",
+    "expected": "体系"
+  },
+  {
+    "id": "pure-initials-2078",
+    "tag": "pure-initials",
+    "code": "yz",
+    "expected": "一中"
+  },
+  {
+    "id": "pure-initials-2079",
+    "tag": "pure-initials",
+    "code": "xy",
+    "expected": "效益"
+  },
+  {
+    "id": "pure-initials-2080",
+    "tag": "pure-initials",
+    "code": "ym",
+    "expected": "一面"
   },
   {
     "id": "pure-initials-2081",
@@ -2558,164 +2508,164 @@
   {
     "id": "pure-initials-2082",
     "tag": "pure-initials",
+    "code": "dzb",
+    "expected": "电子报"
+  },
+  {
+    "id": "pure-initials-2083",
+    "tag": "pure-initials",
     "code": "gxq",
     "expected": "高新区"
   },
   {
-    "id": "pure-initials-2083",
+    "id": "pure-initials-2084",
+    "tag": "pure-initials",
+    "code": "hes",
+    "expected": "赫尔松"
+  },
+  {
+    "id": "pure-initials-2085",
     "tag": "pure-initials",
     "code": "rxh",
     "expected": "人性化"
   },
   {
-    "id": "pure-initials-2084",
+    "id": "pure-initials-2086",
+    "tag": "pure-initials",
+    "code": "qgs",
+    "expected": "区公所"
+  },
+  {
+    "id": "pure-initials-2087",
     "tag": "pure-initials",
     "code": "dht",
     "expected": "大会堂"
   },
   {
-    "id": "pure-initials-2085",
+    "id": "pure-initials-2088",
+    "tag": "pure-initials",
+    "code": "jrq",
+    "expected": "即日起"
+  },
+  {
+    "id": "pure-initials-2089",
     "tag": "pure-initials",
     "code": "xfj",
     "expected": "兴奋剂"
   },
   {
-    "id": "pure-initials-2086",
-    "tag": "pure-initials",
-    "code": "xhh",
-    "expected": "萧皇后"
-  },
-  {
-    "id": "pure-initials-2087",
+    "id": "pure-initials-2090",
     "tag": "pure-initials",
     "code": "cjr",
     "expected": "残疾人"
   },
   {
-    "id": "pure-initials-2088",
-    "tag": "pure-initials",
-    "code": "byz",
-    "expected": "布依族"
-  },
-  {
-    "id": "pure-initials-2089",
+    "id": "pure-initials-2091",
     "tag": "pure-initials",
     "code": "yhc",
     "expected": "萤火虫"
   },
   {
-    "id": "pure-initials-2090",
-    "tag": "pure-initials",
-    "code": "cjy",
-    "expected": "测距仪"
-  },
-  {
-    "id": "pure-initials-2091",
+    "id": "pure-initials-2092",
     "tag": "pure-initials",
     "code": "mdd",
     "expected": "目的地"
   },
   {
-    "id": "pure-initials-2092",
-    "tag": "pure-initials",
-    "code": "zyl",
-    "expected": "针叶林"
-  },
-  {
     "id": "pure-initials-2093",
     "tag": "pure-initials",
-    "code": "kdf",
-    "expected": "卡迪夫"
+    "code": "fss",
+    "expected": "分散式"
   },
   {
     "id": "pure-initials-2094",
     "tag": "pure-initials",
-    "code": "ssq",
-    "expected": "沙市区"
+    "code": "sqm",
+    "expected": "数千名"
   },
   {
     "id": "pure-initials-2095",
     "tag": "pure-initials",
-    "code": "ysd",
-    "expected": "有三大"
+    "code": "dcl",
+    "expected": "订出来"
   },
   {
     "id": "pure-initials-2096",
+    "tag": "pure-initials",
+    "code": "mzd",
+    "expected": "民族党"
+  },
+  {
+    "id": "pure-initials-2097",
     "tag": "pure-initials",
     "code": "bsm",
     "expected": "俾斯麦"
   },
   {
-    "id": "pure-initials-2097",
+    "id": "pure-initials-2098",
+    "tag": "pure-initials",
+    "code": "hzs",
+    "expected": "互助社"
+  },
+  {
+    "id": "pure-initials-2099",
+    "tag": "pure-initials",
+    "code": "rbg",
+    "expected": "日本国"
+  },
+  {
+    "id": "pure-initials-2100",
+    "tag": "pure-initials",
+    "code": "gxl",
+    "expected": "公信力"
+  },
+  {
+    "id": "pure-initials-2101",
     "tag": "pure-initials",
     "code": "dwj",
     "expected": "端午节"
   },
   {
-    "id": "pure-initials-2098",
+    "id": "pure-initials-2102",
     "tag": "pure-initials",
-    "code": "fjx",
-    "expected": "风景线"
+    "code": "bef",
+    "expected": "贝尔福"
   },
   {
-    "id": "pure-initials-2099",
-    "tag": "pure-initials",
-    "code": "zyx",
-    "expected": "张艺兴"
-  },
-  {
-    "id": "pure-initials-2100",
-    "tag": "pure-initials",
-    "code": "dam",
-    "expected": "地安门"
-  },
-  {
-    "id": "pure-initials-2101",
+    "id": "pure-initials-2103",
     "tag": "pure-initials",
     "code": "xaq",
     "expected": "谢安琪"
   },
   {
-    "id": "pure-initials-2102",
-    "tag": "pure-initials",
-    "code": "ljn",
-    "expected": "卢加诺"
-  },
-  {
-    "id": "pure-initials-2103",
+    "id": "pure-initials-2104",
     "tag": "pure-initials",
     "code": "qnr",
     "expected": "青年人"
   },
   {
-    "id": "pure-initials-2104",
+    "id": "pure-initials-2105",
     "tag": "pure-initials",
     "code": "dyf",
     "expected": "第一份"
   },
   {
-    "id": "pure-initials-2105",
+    "id": "pure-initials-2106",
     "tag": "pure-initials",
     "code": "blk",
     "expected": "巴洛克"
   },
   {
-    "id": "pure-initials-2106",
+    "id": "pure-initials-2107",
     "tag": "pure-initials",
     "code": "xys",
     "expected": "协议书"
   },
   {
-    "id": "pure-initials-2107",
+    "id": "pure-initials-2108",
     "tag": "pure-initials",
     "code": "xth",
     "expected": "系统化"
-  },
-  {
-    "id": "pure-initials-2108",
-    "tag": "pure-initials",
-    "code": "cng",
-    "expected": "慈宁宫"
   },
   {
     "id": "pure-initials-2109",
@@ -2726,182 +2676,182 @@
   {
     "id": "pure-initials-2110",
     "tag": "pure-initials",
-    "code": "adl",
-    "expected": "暗地里"
+    "code": "lbs",
+    "expected": "礼拜三"
   },
   {
     "id": "pure-initials-2111",
+    "tag": "pure-initials",
+    "code": "pls",
+    "expected": "普莱斯"
+  },
+  {
+    "id": "pure-initials-2112",
     "tag": "pure-initials",
     "code": "ymq",
     "expected": "羽毛球"
   },
   {
-    "id": "pure-initials-2112",
+    "id": "pure-initials-2113",
     "tag": "pure-initials",
-    "code": "fbq",
-    "expected": "分布区"
+    "code": "shl",
+    "expected": "伤寒论"
   },
   {
-    "id": "pure-initials-2113",
+    "id": "pure-initials-2114",
     "tag": "pure-initials",
     "code": "wgr",
     "expected": "外国人"
   },
   {
-    "id": "pure-initials-2114",
+    "id": "pure-initials-2115",
+    "tag": "pure-initials",
+    "code": "ebs",
+    "expected": "而不是"
+  },
+  {
+    "id": "pure-initials-2116",
+    "tag": "pure-initials",
+    "code": "fzd",
+    "expected": "复杂度"
+  },
+  {
+    "id": "pure-initials-2117",
     "tag": "pure-initials",
     "code": "hpm",
     "expected": "海平面"
   },
   {
-    "id": "pure-initials-2115",
-    "tag": "pure-initials",
-    "code": "tbl",
-    "expected": "提比略"
-  },
-  {
-    "id": "pure-initials-2116",
+    "id": "pure-initials-2118",
     "tag": "pure-initials",
     "code": "cyz",
     "expected": "创业者"
   },
   {
-    "id": "pure-initials-2117",
+    "id": "pure-initials-2119",
     "tag": "pure-initials",
     "code": "gsm",
     "expected": "干什么"
   },
   {
-    "id": "pure-initials-2118",
+    "id": "pure-initials-2120",
     "tag": "pure-initials",
     "code": "mgx",
     "expected": "没关系"
   },
   {
-    "id": "pure-initials-2119",
-    "tag": "pure-initials",
-    "code": "ada",
-    "expected": "艾蒂安"
-  },
-  {
-    "id": "pure-initials-2120",
-    "tag": "pure-initials",
-    "code": "swy",
-    "expected": "上万元"
-  },
-  {
     "id": "pure-initials-2121",
     "tag": "pure-initials",
-    "code": "jrl",
-    "expected": "江若琳"
+    "code": "bcj",
+    "expected": "彼此间"
   },
   {
     "id": "pure-initials-2122",
+    "tag": "pure-initials",
+    "code": "fll",
+    "expected": "佛罗伦"
+  },
+  {
+    "id": "pure-initials-2123",
+    "tag": "pure-initials",
+    "code": "fbl",
+    "expected": "非暴力"
+  },
+  {
+    "id": "pure-initials-2124",
     "tag": "pure-initials",
     "code": "syr",
     "expected": "所有人"
   },
   {
-    "id": "pure-initials-2123",
-    "tag": "pure-initials",
-    "code": "xfg",
-    "expected": "徐复观"
-  },
-  {
-    "id": "pure-initials-2124",
-    "tag": "pure-initials",
-    "code": "orx",
-    "expected": "偶然性"
-  },
-  {
     "id": "pure-initials-2125",
+    "tag": "pure-initials",
+    "code": "slm",
+    "expected": "苏莱曼"
+  },
+  {
+    "id": "pure-initials-2126",
+    "tag": "pure-initials",
+    "code": "qja",
+    "expected": "枪击案"
+  },
+  {
+    "id": "pure-initials-2127",
+    "tag": "pure-initials",
+    "code": "lbc",
+    "expected": "罗伯茨"
+  },
+  {
+    "id": "pure-initials-2128",
     "tag": "pure-initials",
     "code": "xqs",
     "expected": "星期三"
   },
   {
-    "id": "pure-initials-2126",
+    "id": "pure-initials-2129",
     "tag": "pure-initials",
-    "code": "mls",
-    "expected": "梅莉莎"
+    "code": "sjy",
+    "expected": "设计院"
   },
   {
-    "id": "pure-initials-2127",
+    "id": "pure-initials-2130",
     "tag": "pure-initials",
-    "code": "spp",
-    "expected": "孙婆婆"
+    "code": "mrt",
+    "expected": "名人堂"
   },
   {
-    "id": "pure-initials-2128",
+    "id": "pure-initials-2131",
+    "tag": "pure-initials",
+    "code": "fbz",
+    "expected": "副部长"
+  },
+  {
+    "id": "pure-initials-2132",
     "tag": "pure-initials",
     "code": "rlx",
     "expected": "人类学"
   },
   {
-    "id": "pure-initials-2129",
+    "id": "pure-initials-2133",
     "tag": "pure-initials",
-    "code": "gzd",
-    "expected": "公主道"
+    "code": "lgc",
+    "expected": "类固醇"
   },
   {
-    "id": "pure-initials-2130",
+    "id": "pure-initials-2134",
+    "tag": "pure-initials",
+    "code": "flx",
+    "expected": "法律系"
+  },
+  {
+    "id": "pure-initials-2135",
     "tag": "pure-initials",
     "code": "bnm",
     "expected": "巴拿马"
   },
   {
-    "id": "pure-initials-2131",
-    "tag": "pure-initials",
-    "code": "xdy",
-    "expected": "夏斗寅"
-  },
-  {
-    "id": "pure-initials-2132",
-    "tag": "pure-initials",
-    "code": "nts",
-    "expected": "牛头山"
-  },
-  {
-    "id": "pure-initials-2133",
-    "tag": "pure-initials",
-    "code": "dhx",
-    "expected": "导火线"
-  },
-  {
-    "id": "pure-initials-2134",
-    "tag": "pure-initials",
-    "code": "fyw",
-    "expected": "反应物"
-  },
-  {
-    "id": "pure-initials-2135",
+    "id": "pure-initials-2136",
     "tag": "pure-initials",
     "code": "xyg",
     "expected": "协约国"
   },
   {
-    "id": "pure-initials-2136",
+    "id": "pure-initials-2137",
     "tag": "pure-initials",
     "code": "sfb",
     "expected": "司法部"
   },
   {
-    "id": "pure-initials-2137",
-    "tag": "pure-initials",
-    "code": "xgd",
-    "expected": "肖国栋"
-  },
-  {
     "id": "pure-initials-2138",
     "tag": "pure-initials",
-    "code": "bjp",
-    "expected": "保健品"
+    "code": "syw",
+    "expected": "十一五"
   },
   {
     "id": "pure-initials-2139",
     "tag": "pure-initials",
-    "code": "syw",
-    "expected": "十一五"
+    "code": "lwq",
+    "expected": "荔湾区"
   },
   {
     "id": "pure-initials-2140",
@@ -2936,344 +2886,435 @@
   {
     "id": "pure-initials-2145",
     "tag": "pure-initials",
-    "code": "sjj",
-    "expected": "设计局"
+    "code": "hst",
+    "expected": "赫斯特"
   },
   {
     "id": "pure-initials-2146",
     "tag": "pure-initials",
-    "code": "djh",
-    "expected": "多极化"
+    "code": "zys",
+    "expected": "中央社"
   },
   {
     "id": "pure-initials-2147",
     "tag": "pure-initials",
-    "code": "jnx",
-    "expected": "江南西"
+    "code": "nlx",
+    "expected": "奈良县"
   },
   {
     "id": "pure-initials-2148",
     "tag": "pure-initials",
-    "code": "jzq",
-    "expected": "菊梓乔"
+    "code": "sjj",
+    "expected": "设计局"
   },
   {
     "id": "pure-initials-2149",
     "tag": "pure-initials",
-    "code": "zwb",
-    "expected": "周文彬"
+    "code": "wst",
+    "expected": "韦斯特"
   },
   {
     "id": "pure-initials-2150",
     "tag": "pure-initials",
-    "code": "yyj",
-    "expected": "一夜间"
+    "code": "zddw",
+    "expected": "主导地位"
   },
   {
     "id": "pure-initials-2151",
-    "tag": "pure-initials",
-    "code": "zlmj",
-    "expected": "朝梁暮晋"
-  },
-  {
-    "id": "pure-initials-2152",
-    "tag": "pure-initials",
-    "code": "fxlp",
-    "expected": "浮想联翩"
-  },
-  {
-    "id": "pure-initials-2153",
-    "tag": "pure-initials",
-    "code": "slzg",
-    "expected": "霜露之感"
-  },
-  {
-    "id": "pure-initials-2154",
-    "tag": "pure-initials",
-    "code": "ychy",
-    "expected": "淫辞秽语"
-  },
-  {
-    "id": "pure-initials-2155",
-    "tag": "pure-initials",
-    "code": "cyyz",
-    "expected": "出言有章"
-  },
-  {
-    "id": "pure-initials-2156",
-    "tag": "pure-initials",
-    "code": "xdsy",
-    "expected": "夏鼎商彝"
-  },
-  {
-    "id": "pure-initials-2157",
-    "tag": "pure-initials",
-    "code": "ztzl",
-    "expected": "在天之灵"
-  },
-  {
-    "id": "pure-initials-2158",
-    "tag": "pure-initials",
-    "code": "ysws",
-    "expected": "有声无实"
-  },
-  {
-    "id": "pure-initials-2159",
-    "tag": "pure-initials",
-    "code": "hels",
-    "expected": "横恩滥赏"
-  },
-  {
-    "id": "pure-initials-2160",
-    "tag": "pure-initials",
-    "code": "gymz",
-    "expected": "沽誉买直"
-  },
-  {
-    "id": "pure-initials-2161",
-    "tag": "pure-initials",
-    "code": "zxlj",
-    "expected": "拽巷逻街"
-  },
-  {
-    "id": "pure-initials-2162",
     "tag": "pure-initials",
     "code": "swct",
     "expected": "手无寸铁"
   },
   {
-    "id": "pure-initials-2163",
+    "id": "pure-initials-2152",
     "tag": "pure-initials",
-    "code": "zzzm",
-    "expected": "沾沾自满"
+    "code": "zyjs",
+    "expected": "专业技术"
   },
   {
-    "id": "pure-initials-2164",
-    "tag": "pure-initials",
-    "code": "shkm",
-    "expected": "死灰槁木"
-  },
-  {
-    "id": "pure-initials-2165",
-    "tag": "pure-initials",
-    "code": "cccd",
-    "expected": "愁肠寸断"
-  },
-  {
-    "id": "pure-initials-2166",
-    "tag": "pure-initials",
-    "code": "zxxb",
-    "expected": "肘行膝步"
-  },
-  {
-    "id": "pure-initials-2167",
-    "tag": "pure-initials",
-    "code": "jsxz",
-    "expected": "借水行舟"
-  },
-  {
-    "id": "pure-initials-2168",
-    "tag": "pure-initials",
-    "code": "qldd",
-    "expected": "骑驴倒堕"
-  },
-  {
-    "id": "pure-initials-2169",
-    "tag": "pure-initials",
-    "code": "wwsz",
-    "expected": "玩物丧志"
-  },
-  {
-    "id": "pure-initials-2170",
+    "id": "pure-initials-2153",
     "tag": "pure-initials",
     "code": "hwyt",
     "expected": "混为一谈"
   },
   {
+    "id": "pure-initials-2154",
+    "tag": "pure-initials",
+    "code": "zyyd",
+    "expected": "只有一点"
+  },
+  {
+    "id": "pure-initials-2155",
+    "tag": "pure-initials",
+    "code": "wtfd",
+    "expected": "沃特福德"
+  },
+  {
+    "id": "pure-initials-2156",
+    "tag": "pure-initials",
+    "code": "mgzy",
+    "expected": "美国之音"
+  },
+  {
+    "id": "pure-initials-2157",
+    "tag": "pure-initials",
+    "code": "zkzy",
+    "expected": "专款专用"
+  },
+  {
+    "id": "pure-initials-2158",
+    "tag": "pure-initials",
+    "code": "wmky",
+    "expected": "我们可以"
+  },
+  {
+    "id": "pure-initials-2159",
+    "tag": "pure-initials",
+    "code": "lljz",
+    "expected": "淋漓尽致"
+  },
+  {
+    "id": "pure-initials-2160",
+    "tag": "pure-initials",
+    "code": "zxsj",
+    "expected": "执行时间"
+  },
+  {
+    "id": "pure-initials-2161",
+    "tag": "pure-initials",
+    "code": "dmnk",
+    "expected": "多米尼克"
+  },
+  {
+    "id": "pure-initials-2162",
+    "tag": "pure-initials",
+    "code": "zjfw",
+    "expected": "直接访问"
+  },
+  {
+    "id": "pure-initials-2163",
+    "tag": "pure-initials",
+    "code": "hfqy",
+    "expected": "合法权益"
+  },
+  {
+    "id": "pure-initials-2164",
+    "tag": "pure-initials",
+    "code": "fcgx",
+    "expected": "非常感谢"
+  },
+  {
+    "id": "pure-initials-2165",
+    "tag": "pure-initials",
+    "code": "dzxs",
+    "expected": "多种形式"
+  },
+  {
+    "id": "pure-initials-2166",
+    "tag": "pure-initials",
+    "code": "myjs",
+    "expected": "名誉教授"
+  },
+  {
+    "id": "pure-initials-2167",
+    "tag": "pure-initials",
+    "code": "gcls",
+    "expected": "贯彻落实"
+  },
+  {
+    "id": "pure-initials-2168",
+    "tag": "pure-initials",
+    "code": "hxcy",
+    "expected": "核心成员"
+  },
+  {
+    "id": "pure-initials-2169",
+    "tag": "pure-initials",
+    "code": "wltx",
+    "expected": "网络通信"
+  },
+  {
+    "id": "pure-initials-2170",
+    "tag": "pure-initials",
+    "code": "pjnl",
+    "expected": "平均年龄"
+  },
+  {
     "id": "pure-initials-2171",
     "tag": "pure-initials",
-    "code": "zyqz",
-    "expected": "邹缨齐紫"
+    "code": "bhhj",
+    "expected": "保护环境"
   },
   {
     "id": "pure-initials-2172",
     "tag": "pure-initials",
-    "code": "yjwf",
-    "expected": "鬻鸡为凤"
+    "code": "zczb",
+    "expected": "注册资本"
   },
   {
     "id": "pure-initials-2173",
     "tag": "pure-initials",
-    "code": "ymhr",
-    "expected": "月貌花容"
+    "code": "jtzy",
+    "expected": "集体主义"
   },
   {
     "id": "pure-initials-2174",
     "tag": "pure-initials",
-    "code": "qtxx",
-    "expected": "曲突徙薪"
+    "code": "wczx",
+    "expected": "维持秩序"
   },
   {
     "id": "pure-initials-2175",
     "tag": "pure-initials",
-    "code": "ssrg",
-    "expected": "丧师辱国"
+    "code": "lygs",
+    "expected": "连云港市"
   },
   {
     "id": "pure-initials-2176",
     "tag": "pure-initials",
-    "code": "ythl",
-    "expected": "猿啼鹤唳"
+    "code": "xxwz",
+    "expected": "楔形文字"
   },
   {
     "id": "pure-initials-2177",
     "tag": "pure-initials",
-    "code": "byex",
-    "expected": "不言而信"
+    "code": "gsmc",
+    "expected": "公司名称"
   },
   {
     "id": "pure-initials-2178",
     "tag": "pure-initials",
-    "code": "ftss",
-    "expected": "反听收视"
+    "code": "gzmt",
+    "expected": "贵州茅台"
   },
   {
     "id": "pure-initials-2179",
     "tag": "pure-initials",
-    "code": "txdg",
-    "expected": "天悬地隔"
+    "code": "ywpd",
+    "expected": "夷为平地"
   },
   {
     "id": "pure-initials-2180",
     "tag": "pure-initials",
-    "code": "lwbn",
-    "expected": "临危不挠"
+    "code": "bdec",
+    "expected": "背道而驰"
   },
   {
     "id": "pure-initials-2181",
     "tag": "pure-initials",
-    "code": "zkyc",
-    "expected": "众口一辞"
+    "code": "csny",
+    "expected": "出生年月"
   },
   {
     "id": "pure-initials-2182",
     "tag": "pure-initials",
-    "code": "tfyt",
-    "expected": "天方夜谭"
+    "code": "fhcl",
+    "expected": "复合材料"
   },
   {
     "id": "pure-initials-2183",
     "tag": "pure-initials",
-    "code": "yftx",
-    "expected": "义愤填胸"
+    "code": "remy",
+    "expected": "日耳曼语"
   },
   {
     "id": "pure-initials-2184",
     "tag": "pure-initials",
-    "code": "tjqq",
-    "expected": "投机取巧"
+    "code": "gxjz",
+    "expected": "关系紧张"
   },
   {
     "id": "pure-initials-2185",
     "tag": "pure-initials",
-    "code": "grfl",
-    "expected": "骨肉分离"
+    "code": "grqn",
+    "expected": "个人全能"
   },
   {
     "id": "pure-initials-2186",
     "tag": "pure-initials",
-    "code": "gqdj",
-    "expected": "顾全大局"
+    "code": "fcsy",
+    "expected": "发出声音"
   },
   {
     "id": "pure-initials-2187",
     "tag": "pure-initials",
-    "code": "ylst",
-    "expected": "炎凉世态"
+    "code": "fwpt",
+    "expected": "服务平台"
   },
   {
     "id": "pure-initials-2188",
     "tag": "pure-initials",
-    "code": "xnhh",
-    "expected": "先难后获"
+    "code": "tyss",
+    "expected": "体育赛事"
   },
   {
     "id": "pure-initials-2189",
     "tag": "pure-initials",
-    "code": "ezwy",
-    "expected": "尔诈我虞"
+    "code": "hlht",
+    "expected": "互联互通"
   },
   {
     "id": "pure-initials-2190",
     "tag": "pure-initials",
-    "code": "smjl",
-    "expected": "手忙脚乱"
+    "code": "gfgs",
+    "expected": "股份公司"
   },
   {
     "id": "pure-initials-2191",
     "tag": "pure-initials",
-    "code": "bgys",
-    "expected": "背公营私"
+    "code": "mzxf",
+    "expected": "帽子戏法"
   },
   {
     "id": "pure-initials-2192",
     "tag": "pure-initials",
-    "code": "fbzq",
-    "expected": "反哺之情"
+    "code": "klae",
+    "expected": "克里奥尔"
   },
   {
     "id": "pure-initials-2193",
     "tag": "pure-initials",
-    "code": "zzzj",
-    "expected": "字字珠玑"
+    "code": "ljdq",
+    "expected": "邻近地区"
   },
   {
     "id": "pure-initials-2194",
     "tag": "pure-initials",
-    "code": "dwqy",
-    "expected": "多闻阙疑"
+    "code": "zfcg",
+    "expected": "政府采购"
   },
   {
     "id": "pure-initials-2195",
     "tag": "pure-initials",
-    "code": "syzj",
-    "expected": "桑榆之景"
+    "code": "ygxd",
+    "expected": "一个新的"
   },
   {
-    "id": "pure-initials-2196",
-    "tag": "pure-initials",
-    "code": "qmfb",
-    "expected": "弃末返本"
+    "id": "current-20261024-test-021",
+    "tag": "news-mixed-head-full",
+    "code": "taoccp",
+    "expected": "陶瓷产品",
+    "reading": [
+      "tao",
+      "ci",
+      "chan",
+      "pin"
+    ],
+    "source": "canton"
   },
   {
-    "id": "pure-initials-2197",
-    "tag": "pure-initials",
-    "code": "sljs",
-    "expected": "手零脚碎"
+    "id": "current-20261024-test-022",
+    "tag": "news-mixed-head-full",
+    "code": "yudgd",
+    "expected": "预定轨道",
+    "reading": [
+      "yu",
+      "ding",
+      "gui",
+      "dao"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "pure-initials-2198",
-    "tag": "pure-initials",
-    "code": "fsyc",
-    "expected": "丰神异彩"
+    "id": "current-20261024-test-023",
+    "tag": "news-mixed-head-full",
+    "code": "guana",
+    "expected": "关隘",
+    "reading": [
+      "guan",
+      "ai"
+    ],
+    "source": "museum"
   },
   {
-    "id": "pure-initials-2199",
-    "tag": "pure-initials",
-    "code": "tgzy",
-    "expected": "探观止矣"
+    "id": "current-20261024-test-024",
+    "tag": "news-mixed-head-full",
+    "code": "manzl",
+    "expected": "满洲里",
+    "reading": [
+      "man",
+      "zhou",
+      "li"
+    ],
+    "source": "railway"
   },
   {
-    "id": "pure-initials-2200",
-    "tag": "pure-initials",
-    "code": "gzhz",
-    "expected": "狗追耗子"
+    "id": "current-20261024-test-025",
+    "tag": "news-mixed-head-full",
+    "code": "shuj",
+    "expected": "疏浚",
+    "reading": [
+      "shu",
+      "jun"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-test-026",
+    "tag": "hotpost-mixed-head-full",
+    "code": "shengz",
+    "expected": "升职",
+    "reading": [
+      "sheng",
+      "zhi"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-test-027",
+    "tag": "hotpost-mixed-head-full",
+    "code": "ziwnh",
+    "expected": "自我内耗",
+    "reading": [
+      "zi",
+      "wo",
+      "nei",
+      "hao"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-test-028",
+    "tag": "hotpost-mixed-head-full",
+    "code": "shouh",
+    "expected": "售后",
+    "reading": [
+      "shou",
+      "hou"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-test-029",
+    "tag": "hotpost-mixed-head-full",
+    "code": "duandts",
+    "expected": "断点调试",
+    "reading": [
+      "duan",
+      "dian",
+      "tiao",
+      "shi"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-test-030",
+    "tag": "hotpost-mixed-head-full",
+    "code": "tanhlj",
+    "expected": "谈婚论嫁",
+    "reading": [
+      "tan",
+      "hun",
+      "lun",
+      "jia"
+    ],
+    "source": "marriage"
   },
   {
     "id": "mixed-head-full-3001",
     "tag": "mixed-head-full",
-    "code": "dab",
-    "expected": "达标"
+    "code": "yum",
+    "expected": "渔民"
   },
   {
     "id": "mixed-head-full-3002",
@@ -3296,608 +3337,608 @@
   {
     "id": "mixed-head-full-3005",
     "tag": "mixed-head-full",
-    "code": "ganl",
-    "expected": "甘露"
-  },
-  {
-    "id": "mixed-head-full-3006",
-    "tag": "mixed-head-full",
-    "code": "fud",
-    "expected": "浮动"
-  },
-  {
-    "id": "mixed-head-full-3007",
-    "tag": "mixed-head-full",
-    "code": "zengs",
-    "expected": "增生"
-  },
-  {
-    "id": "mixed-head-full-3008",
-    "tag": "mixed-head-full",
-    "code": "jiangb",
-    "expected": "江北"
-  },
-  {
-    "id": "mixed-head-full-3009",
-    "tag": "mixed-head-full",
     "code": "sic",
     "expected": "四川"
   },
   {
-    "id": "mixed-head-full-3010",
+    "id": "mixed-head-full-3006",
     "tag": "mixed-head-full",
     "code": "shin",
     "expected": "市内"
   },
   {
-    "id": "mixed-head-full-3011",
-    "tag": "mixed-head-full",
-    "code": "yem",
-    "expected": "也门"
-  },
-  {
-    "id": "mixed-head-full-3012",
+    "id": "mixed-head-full-3007",
     "tag": "mixed-head-full",
     "code": "gaix",
     "expected": "该校"
   },
   {
-    "id": "mixed-head-full-3013",
+    "id": "mixed-head-full-3008",
     "tag": "mixed-head-full",
     "code": "xingz",
     "expected": "行政"
   },
   {
-    "id": "mixed-head-full-3014",
+    "id": "mixed-head-full-3009",
     "tag": "mixed-head-full",
-    "code": "qih",
-    "expected": "期货"
+    "code": "piaol",
+    "expected": "漂亮"
   },
   {
-    "id": "mixed-head-full-3015",
+    "id": "mixed-head-full-3010",
     "tag": "mixed-head-full",
     "code": "gaiz",
     "expected": "改装"
   },
   {
-    "id": "mixed-head-full-3016",
+    "id": "mixed-head-full-3011",
+    "tag": "mixed-head-full",
+    "code": "yany",
+    "expected": "演艺"
+  },
+  {
+    "id": "mixed-head-full-3012",
     "tag": "mixed-head-full",
     "code": "pingj",
     "expected": "评价"
   },
   {
-    "id": "mixed-head-full-3017",
+    "id": "mixed-head-full-3013",
     "tag": "mixed-head-full",
     "code": "gongl",
     "expected": "功率"
   },
   {
-    "id": "mixed-head-full-3018",
+    "id": "mixed-head-full-3014",
     "tag": "mixed-head-full",
     "code": "zhic",
     "expected": "至此"
   },
   {
-    "id": "mixed-head-full-3019",
+    "id": "mixed-head-full-3015",
     "tag": "mixed-head-full",
     "code": "zhig",
     "expected": "职工"
   },
   {
-    "id": "mixed-head-full-3020",
+    "id": "mixed-head-full-3016",
     "tag": "mixed-head-full",
     "code": "cengm",
     "expected": "层面"
   },
   {
-    "id": "mixed-head-full-3021",
+    "id": "mixed-head-full-3017",
     "tag": "mixed-head-full",
     "code": "liew",
     "expected": "列为"
   },
   {
-    "id": "mixed-head-full-3022",
+    "id": "mixed-head-full-3018",
     "tag": "mixed-head-full",
-    "code": "yiz",
-    "expected": "一中"
+    "code": "huig",
+    "expected": "会馆"
   },
   {
-    "id": "mixed-head-full-3023",
-    "tag": "mixed-head-full",
-    "code": "dongy",
-    "expected": "东洋"
-  },
-  {
-    "id": "mixed-head-full-3024",
+    "id": "mixed-head-full-3019",
     "tag": "mixed-head-full",
     "code": "ley",
     "expected": "乐园"
   },
   {
-    "id": "mixed-head-full-3025",
+    "id": "mixed-head-full-3020",
     "tag": "mixed-head-full",
     "code": "shunl",
     "expected": "顺利"
   },
   {
-    "id": "mixed-head-full-3026",
+    "id": "mixed-head-full-3021",
     "tag": "mixed-head-full",
     "code": "wenq",
     "expected": "温泉"
   },
   {
-    "id": "mixed-head-full-3027",
+    "id": "mixed-head-full-3022",
     "tag": "mixed-head-full",
     "code": "dat",
     "expected": "大厅"
   },
   {
-    "id": "mixed-head-full-3028",
+    "id": "mixed-head-full-3023",
     "tag": "mixed-head-full",
     "code": "fenw",
     "expected": "分为"
   },
   {
-    "id": "mixed-head-full-3029",
+    "id": "mixed-head-full-3024",
     "tag": "mixed-head-full",
     "code": "shenq",
     "expected": "申请"
   },
   {
-    "id": "mixed-head-full-3030",
+    "id": "mixed-head-full-3025",
     "tag": "mixed-head-full",
     "code": "yib",
     "expected": "以北"
   },
   {
-    "id": "mixed-head-full-3031",
+    "id": "mixed-head-full-3026",
     "tag": "mixed-head-full",
     "code": "dany",
     "expected": "弹药"
   },
   {
-    "id": "mixed-head-full-3032",
+    "id": "mixed-head-full-3027",
     "tag": "mixed-head-full",
     "code": "liaof",
     "expected": "疗法"
   },
   {
-    "id": "mixed-head-full-3033",
+    "id": "mixed-head-full-3028",
     "tag": "mixed-head-full",
-    "code": "yuh",
-    "expected": "愈合"
+    "code": "jinl",
+    "expected": "尽量"
   },
   {
-    "id": "mixed-head-full-3034",
+    "id": "mixed-head-full-3029",
     "tag": "mixed-head-full",
     "code": "jiy",
     "expected": "基因"
   },
   {
-    "id": "mixed-head-full-3035",
+    "id": "mixed-head-full-3030",
+    "tag": "mixed-head-full",
+    "code": "yangz",
+    "expected": "养殖"
+  },
+  {
+    "id": "mixed-head-full-3031",
     "tag": "mixed-head-full",
     "code": "luz",
     "expected": "录制"
   },
   {
-    "id": "mixed-head-full-3036",
+    "id": "mixed-head-full-3032",
     "tag": "mixed-head-full",
     "code": "shiy",
     "expected": "使用"
   },
   {
-    "id": "mixed-head-full-3037",
+    "id": "mixed-head-full-3033",
     "tag": "mixed-head-full",
     "code": "shoux",
     "expected": "首相"
   },
   {
-    "id": "mixed-head-full-3038",
+    "id": "mixed-head-full-3034",
     "tag": "mixed-head-full",
     "code": "yud",
     "expected": "遇到"
   },
   {
-    "id": "mixed-head-full-3039",
+    "id": "mixed-head-full-3035",
     "tag": "mixed-head-full",
     "code": "lvx",
     "expected": "旅行"
   },
   {
-    "id": "mixed-head-full-3040",
+    "id": "mixed-head-full-3036",
     "tag": "mixed-head-full",
     "code": "xul",
     "expected": "序列"
   },
   {
-    "id": "mixed-head-full-3041",
-    "tag": "mixed-head-full",
-    "code": "beid",
-    "expected": "北大"
-  },
-  {
-    "id": "mixed-head-full-3042",
+    "id": "mixed-head-full-3037",
     "tag": "mixed-head-full",
     "code": "xinl",
     "expected": "心灵"
   },
   {
-    "id": "mixed-head-full-3043",
+    "id": "mixed-head-full-3038",
     "tag": "mixed-head-full",
     "code": "muq",
     "expected": "目前"
   },
   {
-    "id": "mixed-head-full-3044",
+    "id": "mixed-head-full-3039",
     "tag": "mixed-head-full",
     "code": "sus",
     "expected": "宿舍"
   },
   {
-    "id": "mixed-head-full-3045",
-    "tag": "mixed-head-full",
-    "code": "laoc",
-    "expected": "老城"
-  },
-  {
-    "id": "mixed-head-full-3046",
+    "id": "mixed-head-full-3040",
     "tag": "mixed-head-full",
     "code": "jiaoz",
     "expected": "交战"
   },
   {
-    "id": "mixed-head-full-3047",
-    "tag": "mixed-head-full",
-    "code": "qianf",
-    "expected": "遣返"
-  },
-  {
-    "id": "mixed-head-full-3048",
+    "id": "mixed-head-full-3041",
     "tag": "mixed-head-full",
     "code": "shengc",
     "expected": "生成"
   },
   {
-    "id": "mixed-head-full-3049",
+    "id": "mixed-head-full-3042",
+    "tag": "mixed-head-full",
+    "code": "gangf",
+    "expected": "港府"
+  },
+  {
+    "id": "mixed-head-full-3043",
     "tag": "mixed-head-full",
     "code": "xiaoh",
     "expected": "消耗"
   },
   {
-    "id": "mixed-head-full-3050",
+    "id": "mixed-head-full-3044",
     "tag": "mixed-head-full",
     "code": "xianq",
     "expected": "先前"
   },
   {
-    "id": "mixed-head-full-3051",
+    "id": "mixed-head-full-3045",
+    "tag": "mixed-head-full",
+    "code": "bangd",
+    "expected": "榜单"
+  },
+  {
+    "id": "mixed-head-full-3046",
     "tag": "mixed-head-full",
     "code": "yet",
     "expected": "液体"
   },
   {
-    "id": "mixed-head-full-3052",
+    "id": "mixed-head-full-3047",
     "tag": "mixed-head-full",
     "code": "laor",
     "expected": "老人"
   },
   {
-    "id": "mixed-head-full-3053",
+    "id": "mixed-head-full-3048",
+    "tag": "mixed-head-full",
+    "code": "qinh",
+    "expected": "侵害"
+  },
+  {
+    "id": "mixed-head-full-3049",
     "tag": "mixed-head-full",
     "code": "zhongd",
     "expected": "中毒"
   },
   {
-    "id": "mixed-head-full-3054",
+    "id": "mixed-head-full-3050",
     "tag": "mixed-head-full",
     "code": "yinc",
     "expected": "因此"
   },
   {
-    "id": "mixed-head-full-3055",
+    "id": "mixed-head-full-3051",
     "tag": "mixed-head-full",
-    "code": "cheh",
-    "expected": "撤回"
+    "code": "guoj",
+    "expected": "国军"
   },
   {
-    "id": "mixed-head-full-3056",
+    "id": "mixed-head-full-3052",
     "tag": "mixed-head-full",
     "code": "hang",
     "expected": "韩国"
   },
   {
-    "id": "mixed-head-full-3057",
-    "tag": "mixed-head-full",
-    "code": "shuid",
-    "expected": "水底"
-  },
-  {
-    "id": "mixed-head-full-3058",
-    "tag": "mixed-head-full",
-    "code": "minz",
-    "expected": "民政"
-  },
-  {
-    "id": "mixed-head-full-3059",
+    "id": "mixed-head-full-3053",
     "tag": "mixed-head-full",
     "code": "zir",
     "expected": "自然"
   },
   {
-    "id": "mixed-head-full-3060",
+    "id": "mixed-head-full-3054",
     "tag": "mixed-head-full",
     "code": "xuanc",
     "expected": "宣传"
   },
   {
-    "id": "mixed-head-full-3061",
+    "id": "mixed-head-full-3055",
     "tag": "mixed-head-full",
-    "code": "niual",
-    "expected": "纽奥良"
+    "code": "wans",
+    "expected": "完善"
   },
   {
-    "id": "mixed-head-full-3062",
+    "id": "mixed-head-full-3056",
     "tag": "mixed-head-full",
-    "code": "qianwz",
-    "expected": "前误则"
+    "code": "xuanp",
+    "expected": "选票"
   },
   {
-    "id": "mixed-head-full-3063",
-    "tag": "mixed-head-full",
-    "code": "xurg",
-    "expected": "徐仁国"
-  },
-  {
-    "id": "mixed-head-full-3064",
-    "tag": "mixed-head-full",
-    "code": "motq",
-    "expected": "墨田区"
-  },
-  {
-    "id": "mixed-head-full-3065",
+    "id": "mixed-head-full-3057",
     "tag": "mixed-head-full",
     "code": "mudj",
     "expected": "牡丹江"
   },
   {
-    "id": "mixed-head-full-3066",
+    "id": "mixed-head-full-3058",
     "tag": "mixed-head-full",
     "code": "jiasq",
     "expected": "加速器"
   },
   {
-    "id": "mixed-head-full-3067",
+    "id": "mixed-head-full-3059",
+    "tag": "mixed-head-full",
+    "code": "mige",
+    "expected": "米格尔"
+  },
+  {
+    "id": "mixed-head-full-3060",
+    "tag": "mixed-head-full",
+    "code": "als",
+    "expected": "阿隆索"
+  },
+  {
+    "id": "mixed-head-full-3061",
     "tag": "mixed-head-full",
     "code": "suoyq",
     "expected": "所有权"
   },
   {
-    "id": "mixed-head-full-3068",
+    "id": "mixed-head-full-3062",
     "tag": "mixed-head-full",
-    "code": "nantq",
-    "expected": "南屯区"
+    "code": "nianlc",
+    "expected": "年龄层"
   },
   {
-    "id": "mixed-head-full-3069",
+    "id": "mixed-head-full-3063",
     "tag": "mixed-head-full",
-    "code": "liaods",
-    "expected": "辽东豕"
+    "code": "weiny",
+    "expected": "维尼亚"
   },
   {
-    "id": "mixed-head-full-3070",
+    "id": "mixed-head-full-3064",
     "tag": "mixed-head-full",
-    "code": "zhine",
-    "expected": "执牛耳"
+    "code": "pingpz",
+    "expected": "平埔族"
   },
   {
-    "id": "mixed-head-full-3071",
-    "tag": "mixed-head-full",
-    "code": "qidn",
-    "expected": "齐达内"
-  },
-  {
-    "id": "mixed-head-full-3072",
-    "tag": "mixed-head-full",
-    "code": "guangqz",
-    "expected": "光前泽"
-  },
-  {
-    "id": "mixed-head-full-3073",
+    "id": "mixed-head-full-3065",
     "tag": "mixed-head-full",
     "code": "guojd",
     "expected": "国家队"
   },
   {
-    "id": "mixed-head-full-3074",
+    "id": "mixed-head-full-3066",
     "tag": "mixed-head-full",
-    "code": "buwh",
-    "expected": "不外乎"
+    "code": "moke",
+    "expected": "默克尔"
   },
   {
-    "id": "mixed-head-full-3075",
+    "id": "mixed-head-full-3067",
     "tag": "mixed-head-full",
     "code": "dianzz",
     "expected": "电子战"
   },
   {
-    "id": "mixed-head-full-3076",
+    "id": "mixed-head-full-3068",
     "tag": "mixed-head-full",
-    "code": "lvyz",
-    "expected": "旅游者"
+    "code": "lugz",
+    "expected": "鹿港镇"
   },
   {
-    "id": "mixed-head-full-3077",
+    "id": "mixed-head-full-3069",
     "tag": "mixed-head-full",
-    "code": "zhangwt",
-    "expected": "张闻天"
+    "code": "qixt",
+    "expected": "气象厅"
   },
   {
-    "id": "mixed-head-full-3078",
-    "tag": "mixed-head-full",
-    "code": "linpz",
-    "expected": "林平之"
-  },
-  {
-    "id": "mixed-head-full-3079",
+    "id": "mixed-head-full-3070",
     "tag": "mixed-head-full",
     "code": "disc",
     "expected": "第三次"
   },
   {
-    "id": "mixed-head-full-3080",
+    "id": "mixed-head-full-3071",
+    "tag": "mixed-head-full",
+    "code": "jinxj",
+    "expected": "金像奖"
+  },
+  {
+    "id": "mixed-head-full-3072",
     "tag": "mixed-head-full",
     "code": "nongcp",
     "expected": "农产品"
   },
   {
-    "id": "mixed-head-full-3081",
-    "tag": "mixed-head-full",
-    "code": "baolj",
-    "expected": "保良局"
-  },
-  {
-    "id": "mixed-head-full-3082",
-    "tag": "mixed-head-full",
-    "code": "nancx",
-    "expected": "南朝鲜"
-  },
-  {
-    "id": "mixed-head-full-3083",
+    "id": "mixed-head-full-3073",
     "tag": "mixed-head-full",
     "code": "taipj",
     "expected": "太平军"
   },
   {
-    "id": "mixed-head-full-3084",
+    "id": "mixed-head-full-3074",
+    "tag": "mixed-head-full",
+    "code": "gongtd",
+    "expected": "共同点"
+  },
+  {
+    "id": "mixed-head-full-3075",
     "tag": "mixed-head-full",
     "code": "biys",
     "expected": "毕业生"
   },
   {
-    "id": "mixed-head-full-3085",
+    "id": "mixed-head-full-3076",
     "tag": "mixed-head-full",
     "code": "kabq",
     "expected": "卡宾枪"
   },
   {
-    "id": "mixed-head-full-3086",
+    "id": "mixed-head-full-3077",
     "tag": "mixed-head-full",
     "code": "yuanwl",
     "expected": "员外郎"
   },
   {
-    "id": "mixed-head-full-3087",
+    "id": "mixed-head-full-3078",
+    "tag": "mixed-head-full",
+    "code": "xiaogm",
+    "expected": "小规模"
+  },
+  {
+    "id": "mixed-head-full-3079",
     "tag": "mixed-head-full",
     "code": "jiqr",
     "expected": "机器人"
   },
   {
-    "id": "mixed-head-full-3088",
+    "id": "mixed-head-full-3080",
     "tag": "mixed-head-full",
-    "code": "fenghm",
-    "expected": "冯翰铭"
+    "code": "zhaobs",
+    "expected": "赵本山"
   },
   {
-    "id": "mixed-head-full-3089",
+    "id": "mixed-head-full-3081",
+    "tag": "mixed-head-full",
+    "code": "xiandq",
+    "expected": "霰弹枪"
+  },
+  {
+    "id": "mixed-head-full-3082",
+    "tag": "mixed-head-full",
+    "code": "shenqb",
+    "expected": "申请表"
+  },
+  {
+    "id": "mixed-head-full-3083",
+    "tag": "mixed-head-full",
+    "code": "xinwt",
+    "expected": "新闻台"
+  },
+  {
+    "id": "mixed-head-full-3084",
+    "tag": "mixed-head-full",
+    "code": "weils",
+    "expected": "威廉斯"
+  },
+  {
+    "id": "mixed-head-full-3085",
+    "tag": "mixed-head-full",
+    "code": "gongcx",
+    "expected": "工程系"
+  },
+  {
+    "id": "mixed-head-full-3086",
     "tag": "mixed-head-full",
     "code": "paics",
     "expected": "派出所"
   },
   {
-    "id": "mixed-head-full-3090",
-    "tag": "mixed-head-full",
-    "code": "zhangys",
-    "expected": "张业遂"
-  },
-  {
-    "id": "mixed-head-full-3091",
+    "id": "mixed-head-full-3087",
     "tag": "mixed-head-full",
     "code": "diyg",
     "expected": "第一个"
   },
   {
-    "id": "mixed-head-full-3092",
+    "id": "mixed-head-full-3088",
     "tag": "mixed-head-full",
-    "code": "laotz",
-    "expected": "老头子"
+    "code": "jiacc",
+    "expected": "家常菜"
   },
   {
-    "id": "mixed-head-full-3093",
+    "id": "mixed-head-full-3089",
     "tag": "mixed-head-full",
-    "code": "siwx",
-    "expected": "斯旺西"
+    "code": "xiabq",
+    "expected": "下半区"
   },
   {
-    "id": "mixed-head-full-3094",
+    "id": "mixed-head-full-3090",
+    "tag": "mixed-head-full",
+    "code": "lingss",
+    "expected": "零售商"
+  },
+  {
+    "id": "mixed-head-full-3091",
     "tag": "mixed-head-full",
     "code": "shenglx",
     "expected": "生理学"
   },
   {
-    "id": "mixed-head-full-3095",
+    "id": "mixed-head-full-3092",
     "tag": "mixed-head-full",
     "code": "ribh",
     "expected": "日本海"
   },
   {
-    "id": "mixed-head-full-3096",
+    "id": "mixed-head-full-3093",
+    "tag": "mixed-head-full",
+    "code": "jirz",
+    "expected": "继任者"
+  },
+  {
+    "id": "mixed-head-full-3094",
     "tag": "mixed-head-full",
     "code": "kaml",
     "expected": "卡米拉"
   },
   {
-    "id": "mixed-head-full-3097",
+    "id": "mixed-head-full-3095",
     "tag": "mixed-head-full",
     "code": "luwd",
     "expected": "卢旺达"
   },
   {
-    "id": "mixed-head-full-3098",
+    "id": "mixed-head-full-3096",
     "tag": "mixed-head-full",
     "code": "kaiff",
     "expected": "开封府"
   },
   {
-    "id": "mixed-head-full-3099",
+    "id": "mixed-head-full-3097",
     "tag": "mixed-head-full",
-    "code": "shijt",
-    "expected": "十几天"
+    "code": "youyd",
+    "expected": "有一定"
   },
   {
-    "id": "mixed-head-full-3100",
+    "id": "mixed-head-full-3098",
     "tag": "mixed-head-full",
     "code": "mosr",
     "expected": "陌生人"
   },
   {
-    "id": "mixed-head-full-3101",
+    "id": "mixed-head-full-3099",
     "tag": "mixed-head-full",
     "code": "yinggl",
     "expected": "英格兰"
   },
   {
-    "id": "mixed-head-full-3102",
+    "id": "mixed-head-full-3100",
     "tag": "mixed-head-full",
     "code": "bianxs",
     "expected": "便携式"
   },
   {
+    "id": "mixed-head-full-3101",
+    "tag": "mixed-head-full",
+    "code": "mousa",
+    "expected": "谋杀案"
+  },
+  {
+    "id": "mixed-head-full-3102",
+    "tag": "mixed-head-full",
+    "code": "yaozy",
+    "expected": "要注意"
+  },
+  {
     "id": "mixed-head-full-3103",
     "tag": "mixed-head-full",
-    "code": "chuangyy",
-    "expected": "创业园"
+    "code": "heilj",
+    "expected": "黑龙江"
   },
   {
     "id": "mixed-head-full-3104",
     "tag": "mixed-head-full",
-    "code": "huigd",
-    "expected": "辉格党"
+    "code": "dafg",
+    "expected": "大法官"
   },
   {
     "id": "mixed-head-full-3105",
     "tag": "mixed-head-full",
-    "code": "heilj",
-    "expected": "黑龙江"
+    "code": "qianyx",
+    "expected": "千叶县"
   },
   {
     "id": "mixed-head-full-3106",
@@ -3908,266 +3949,360 @@
   {
     "id": "mixed-head-full-3107",
     "tag": "mixed-head-full",
-    "code": "masl",
-    "expected": "马塞洛"
-  },
-  {
-    "id": "mixed-head-full-3108",
-    "tag": "mixed-head-full",
-    "code": "lijy",
-    "expected": "李金羽"
-  },
-  {
-    "id": "mixed-head-full-3109",
-    "tag": "mixed-head-full",
-    "code": "fanzl",
-    "expected": "繁殖力"
-  },
-  {
-    "id": "mixed-head-full-3110",
-    "tag": "mixed-head-full",
     "code": "qinghs",
     "expected": "青海省"
   },
   {
+    "id": "mixed-head-full-3108",
+    "tag": "mixed-head-full",
+    "code": "shouxz",
+    "expected": "受限制"
+  },
+  {
+    "id": "mixed-head-full-3109",
+    "tag": "mixed-head-full",
+    "code": "yinggsx",
+    "expected": "英国首相"
+  },
+  {
+    "id": "mixed-head-full-3110",
+    "tag": "mixed-head-full",
+    "code": "xunhxt",
+    "expected": "循环系统"
+  },
+  {
     "id": "mixed-head-full-3111",
     "tag": "mixed-head-full",
-    "code": "jiegch",
-    "expected": "羯鼓催花"
+    "code": "zirfg",
+    "expected": "自然风光"
   },
   {
     "id": "mixed-head-full-3112",
     "tag": "mixed-head-full",
-    "code": "qingyyy",
-    "expected": "清音幽韵"
+    "code": "liuxgq",
+    "expected": "流行歌曲"
   },
   {
     "id": "mixed-head-full-3113",
     "tag": "mixed-head-full",
-    "code": "gaoxhx",
-    "expected": "槁项黄馘"
+    "code": "jinjzk",
+    "expected": "紧急状况"
   },
   {
     "id": "mixed-head-full-3114",
     "tag": "mixed-head-full",
-    "code": "bizqj",
-    "expected": "弊帚千金"
+    "code": "gedyx",
+    "expected": "格斗游戏"
   },
   {
     "id": "mixed-head-full-3115",
     "tag": "mixed-head-full",
-    "code": "zhangkjs",
-    "expected": "张口结舌"
+    "code": "wanqyz",
+    "expected": "完全一致"
   },
   {
     "id": "mixed-head-full-3116",
     "tag": "mixed-head-full",
-    "code": "nilss",
-    "expected": "逆来顺受"
+    "code": "nuoygk",
+    "expected": "挪用公款"
   },
   {
     "id": "mixed-head-full-3117",
     "tag": "mixed-head-full",
-    "code": "bieyfw",
-    "expected": "别有风味"
+    "code": "shiebj",
+    "expected": "视而不见"
   },
   {
     "id": "mixed-head-full-3118",
     "tag": "mixed-head-full",
-    "code": "feists",
-    "expected": "飞声腾实"
+    "code": "gerjl",
+    "expected": "个人经历"
   },
   {
     "id": "mixed-head-full-3119",
     "tag": "mixed-head-full",
-    "code": "qiansqe",
-    "expected": "迁善去恶"
+    "code": "kesme",
+    "expected": "克什米尔"
   },
   {
     "id": "mixed-head-full-3120",
     "tag": "mixed-head-full",
-    "code": "bansdd",
-    "expected": "板上钉钉"
+    "code": "zhongydb",
+    "expected": "中央党部"
   },
   {
     "id": "mixed-head-full-3121",
     "tag": "mixed-head-full",
-    "code": "anpxx",
-    "expected": "按辔徐行"
+    "code": "bulsn",
+    "expected": "不良少年"
   },
   {
     "id": "mixed-head-full-3122",
     "tag": "mixed-head-full",
-    "code": "beiysc",
-    "expected": "北辕适楚"
+    "code": "tongfym",
+    "expected": "同父异母"
   },
   {
     "id": "mixed-head-full-3123",
     "tag": "mixed-head-full",
-    "code": "mingtaj",
-    "expected": "明推暗就"
+    "code": "keedw",
+    "expected": "科尔多瓦"
   },
   {
     "id": "mixed-head-full-3124",
     "tag": "mixed-head-full",
-    "code": "maiwdy",
-    "expected": "买王得羊"
+    "code": "beijdt",
+    "expected": "北京地铁"
   },
   {
     "id": "mixed-head-full-3125",
     "tag": "mixed-head-full",
-    "code": "huxcs",
-    "expected": "鹄形菜色"
+    "code": "xiaosnj",
+    "expected": "销声匿迹"
   },
   {
     "id": "mixed-head-full-3126",
     "tag": "mixed-head-full",
-    "code": "huntyn",
-    "expected": "昏头晕脑"
+    "code": "tongyqc",
+    "expected": "通用汽车"
   },
   {
     "id": "mixed-head-full-3127",
     "tag": "mixed-head-full",
-    "code": "qisbs",
-    "expected": "七损八伤"
+    "code": "jinjzt",
+    "expected": "紧急状态"
   },
   {
     "id": "mixed-head-full-3128",
     "tag": "mixed-head-full",
-    "code": "wufzm",
-    "expected": "梧凤之鸣"
+    "code": "zhongzzy",
+    "expected": "种族主义"
   },
   {
     "id": "mixed-head-full-3129",
     "tag": "mixed-head-full",
-    "code": "yifjs",
-    "expected": "遗风旧俗"
+    "code": "pingyjr",
+    "expected": "平易近人"
   },
   {
     "id": "mixed-head-full-3130",
     "tag": "mixed-head-full",
-    "code": "guihlp",
-    "expected": "鬼话连篇"
+    "code": "yisxy",
+    "expected": "艺术学院"
   },
   {
     "id": "mixed-head-full-3131",
     "tag": "mixed-head-full",
-    "code": "chenshn",
-    "expected": "趁水和泥"
+    "code": "meiklb",
+    "expected": "梅克伦堡"
   },
   {
     "id": "mixed-head-full-3132",
     "tag": "mixed-head-full",
-    "code": "qiongtjd",
-    "expected": "穷天极地"
+    "code": "weirgs",
+    "expected": "微软公司"
   },
   {
     "id": "mixed-head-full-3133",
     "tag": "mixed-head-full",
-    "code": "yisjs",
-    "expected": "以水济水"
+    "code": "shunlwc",
+    "expected": "顺利完成"
   },
   {
     "id": "mixed-head-full-3134",
     "tag": "mixed-head-full",
-    "code": "shanbdt",
-    "expected": "山崩地塌"
+    "code": "zhuycp",
+    "expected": "主营产品"
   },
   {
     "id": "mixed-head-full-3135",
     "tag": "mixed-head-full",
-    "code": "haohss",
-    "expected": "浩浩汤汤"
+    "code": "laosls",
+    "expected": "劳斯莱斯"
   },
   {
     "id": "mixed-head-full-3136",
     "tag": "mixed-head-full",
-    "code": "sangtch",
-    "expected": "桑田沧海"
+    "code": "tansqn",
+    "expected": "碳酸氢钠"
   },
   {
     "id": "mixed-head-full-3137",
     "tag": "mixed-head-full",
-    "code": "jingzsx",
-    "expected": "井中视星"
+    "code": "baobby",
+    "expected": "褒贬不一"
   },
   {
     "id": "mixed-head-full-3138",
     "tag": "mixed-head-full",
-    "code": "duoydj",
-    "expected": "朵颐大嚼"
+    "code": "zaixsj",
+    "expected": "在线时间"
   },
   {
     "id": "mixed-head-full-3139",
     "tag": "mixed-head-full",
-    "code": "xiabyy",
-    "expected": "瑕不掩瑜"
+    "code": "jiaowzr",
+    "expected": "教务主任"
   },
   {
     "id": "mixed-head-full-3140",
     "tag": "mixed-head-full",
-    "code": "xunmks",
-    "expected": "循名考实"
+    "code": "wanqzq",
+    "expected": "完全正确"
   },
   {
     "id": "mixed-head-full-3141",
     "tag": "mixed-head-full",
-    "code": "qiannyh",
-    "expected": "倩女幽魂"
+    "code": "jiecgx",
+    "expected": "杰出贡献"
   },
   {
     "id": "mixed-head-full-3142",
     "tag": "mixed-head-full",
-    "code": "pijth",
-    "expected": "否极泰回"
+    "code": "xilcp",
+    "expected": "系列产品"
   },
   {
     "id": "mixed-head-full-3143",
     "tag": "mixed-head-full",
-    "code": "dunfzy",
-    "expected": "顿腹之言"
+    "code": "tongydq",
+    "expected": "通用电气"
   },
   {
     "id": "mixed-head-full-3144",
     "tag": "mixed-head-full",
-    "code": "lumml",
-    "expected": "鲁莽灭裂"
+    "code": "shiwcw",
+    "expected": "市委常委"
   },
   {
     "id": "mixed-head-full-3145",
     "tag": "mixed-head-full",
-    "code": "maostm",
-    "expected": "猫鼠同眠"
+    "code": "diejd",
+    "expected": "第二阶段"
   },
   {
-    "id": "mixed-head-full-3146",
-    "tag": "mixed-head-full",
-    "code": "sihdf",
-    "expected": "四海鼎沸"
+    "id": "current-20261024-test-031",
+    "tag": "news-mixed-second-full",
+    "code": "yyicp",
+    "expected": "园艺产品",
+    "reading": [
+      "yuan",
+      "yi",
+      "chan",
+      "pin"
+    ],
+    "source": "canton"
   },
   {
-    "id": "mixed-head-full-3147",
-    "tag": "mixed-head-full",
-    "code": "yirzr",
-    "expected": "怡然自若"
+    "id": "current-20261024-test-032",
+    "tag": "news-mixed-second-full",
+    "code": "gtupc",
+    "expected": "国土普查",
+    "reading": [
+      "guo",
+      "tu",
+      "pu",
+      "cha"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "mixed-head-full-3148",
-    "tag": "mixed-head-full",
-    "code": "lvxss",
-    "expected": "履信思顺"
+    "id": "current-20261024-test-033",
+    "tag": "news-mixed-second-full",
+    "code": "wwu",
+    "expected": "文物",
+    "reading": [
+      "wen",
+      "wu"
+    ],
+    "source": "museum"
   },
   {
-    "id": "mixed-head-full-3149",
-    "tag": "mixed-head-full",
-    "code": "qinrff",
-    "expected": "沁人肺腑"
+    "id": "current-20261024-test-034",
+    "tag": "news-mixed-second-full",
+    "code": "jzhuangx",
+    "expected": "集装箱",
+    "reading": [
+      "ji",
+      "zhuang",
+      "xiang"
+    ],
+    "source": "railway"
   },
   {
-    "id": "mixed-head-full-3150",
-    "tag": "mixed-head-full",
-    "code": "guancls",
-    "expected": "官仓老鼠"
+    "id": "current-20261024-test-035",
+    "tag": "news-mixed-second-full",
+    "code": "zdongh",
+    "expected": "自动化",
+    "reading": [
+      "zi",
+      "dong",
+      "hua"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-test-036",
+    "tag": "hotpost-mixed-second-full",
+    "code": "pchanght",
+    "expected": "赔偿合同",
+    "reading": [
+      "pei",
+      "chang",
+      "he",
+      "tong"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-test-037",
+    "tag": "hotpost-mixed-second-full",
+    "code": "ywuzb",
+    "expected": "业务总部",
+    "reading": [
+      "ye",
+      "wu",
+      "zong",
+      "bu"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-test-038",
+    "tag": "hotpost-mixed-second-full",
+    "code": "ybao",
+    "expected": "延保",
+    "reading": [
+      "yan",
+      "bao"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-test-039",
+    "tag": "hotpost-mixed-second-full",
+    "code": "gjuck",
+    "expected": "工具窗口",
+    "reading": [
+      "gong",
+      "ju",
+      "chuang",
+      "kou"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-test-040",
+    "tag": "hotpost-mixed-second-full",
+    "code": "mhubq",
+    "expected": "模糊不清",
+    "reading": [
+      "mo",
+      "hu",
+      "bu",
+      "qing"
+    ],
+    "source": "memory"
   },
   {
     "id": "mixed-second-full-4001",
@@ -4196,200 +4331,200 @@
   {
     "id": "mixed-second-full-4005",
     "tag": "mixed-second-full",
-    "code": "qren",
-    "expected": "情人"
-  },
-  {
-    "id": "mixed-second-full-4006",
-    "tag": "mixed-second-full",
     "code": "sren",
     "expected": "杀人"
   },
   {
-    "id": "mixed-second-full-4007",
+    "id": "mixed-second-full-4006",
     "tag": "mixed-second-full",
     "code": "yyuan",
     "expected": "永远"
   },
   {
-    "id": "mixed-second-full-4008",
-    "tag": "mixed-second-full",
-    "code": "dhe",
-    "expected": "大河"
-  },
-  {
-    "id": "mixed-second-full-4009",
+    "id": "mixed-second-full-4007",
     "tag": "mixed-second-full",
     "code": "ldun",
     "expected": "伦敦"
   },
   {
-    "id": "mixed-second-full-4010",
+    "id": "mixed-second-full-4008",
     "tag": "mixed-second-full",
     "code": "dfang",
     "expected": "东方"
   },
   {
-    "id": "mixed-second-full-4011",
+    "id": "mixed-second-full-4009",
     "tag": "mixed-second-full",
     "code": "jjin",
     "expected": "接近"
   },
   {
-    "id": "mixed-second-full-4012",
+    "id": "mixed-second-full-4010",
     "tag": "mixed-second-full",
     "code": "jying",
     "expected": "经营"
   },
   {
-    "id": "mixed-second-full-4013",
-    "tag": "mixed-second-full",
-    "code": "tzhi",
-    "expected": "同治"
-  },
-  {
-    "id": "mixed-second-full-4014",
+    "id": "mixed-second-full-4011",
     "tag": "mixed-second-full",
     "code": "jxin",
     "expected": "决心"
   },
   {
-    "id": "mixed-second-full-4015",
+    "id": "mixed-second-full-4012",
+    "tag": "mixed-second-full",
+    "code": "jdao",
+    "expected": "教导"
+  },
+  {
+    "id": "mixed-second-full-4013",
     "tag": "mixed-second-full",
     "code": "dsai",
     "expected": "大赛"
   },
   {
-    "id": "mixed-second-full-4016",
-    "tag": "mixed-second-full",
-    "code": "sxia",
-    "expected": "山下"
-  },
-  {
-    "id": "mixed-second-full-4017",
-    "tag": "mixed-second-full",
-    "code": "djiang",
-    "expected": "大将"
-  },
-  {
-    "id": "mixed-second-full-4018",
+    "id": "mixed-second-full-4014",
     "tag": "mixed-second-full",
     "code": "dqi",
     "expected": "第七"
   },
   {
-    "id": "mixed-second-full-4019",
+    "id": "mixed-second-full-4015",
     "tag": "mixed-second-full",
     "code": "kan",
     "expected": "口岸"
   },
   {
-    "id": "mixed-second-full-4020",
-    "tag": "mixed-second-full",
-    "code": "xmen",
-    "expected": "西门"
-  },
-  {
-    "id": "mixed-second-full-4021",
-    "tag": "mixed-second-full",
-    "code": "fding",
-    "expected": "封顶"
-  },
-  {
-    "id": "mixed-second-full-4022",
-    "tag": "mixed-second-full",
-    "code": "xfeng",
-    "expected": "咸丰"
-  },
-  {
-    "id": "mixed-second-full-4023",
+    "id": "mixed-second-full-4016",
     "tag": "mixed-second-full",
     "code": "lsai",
     "expected": "联赛"
   },
   {
-    "id": "mixed-second-full-4024",
+    "id": "mixed-second-full-4017",
+    "tag": "mixed-second-full",
+    "code": "yjian",
+    "expected": "邮件"
+  },
+  {
+    "id": "mixed-second-full-4018",
     "tag": "mixed-second-full",
     "code": "pjun",
     "expected": "平均"
   },
   {
-    "id": "mixed-second-full-4025",
+    "id": "mixed-second-full-4019",
     "tag": "mixed-second-full",
-    "code": "lchan",
-    "expected": "流产"
+    "code": "wgou",
+    "expected": "外购"
   },
   {
-    "id": "mixed-second-full-4026",
+    "id": "mixed-second-full-4020",
+    "tag": "mixed-second-full",
+    "code": "gpian",
+    "expected": "该片"
+  },
+  {
+    "id": "mixed-second-full-4021",
     "tag": "mixed-second-full",
     "code": "sming",
     "expected": "说明"
   },
   {
-    "id": "mixed-second-full-4027",
+    "id": "mixed-second-full-4022",
+    "tag": "mixed-second-full",
+    "code": "xde",
+    "expected": "晓得"
+  },
+  {
+    "id": "mixed-second-full-4023",
     "tag": "mixed-second-full",
     "code": "stu",
     "expected": "试图"
   },
   {
-    "id": "mixed-second-full-4028",
+    "id": "mixed-second-full-4024",
+    "tag": "mixed-second-full",
+    "code": "ker",
+    "expected": "科尔"
+  },
+  {
+    "id": "mixed-second-full-4025",
     "tag": "mixed-second-full",
     "code": "czi",
     "expected": "出自"
   },
   {
-    "id": "mixed-second-full-4029",
+    "id": "mixed-second-full-4026",
     "tag": "mixed-second-full",
     "code": "gsui",
     "expected": "跟随"
   },
   {
-    "id": "mixed-second-full-4030",
+    "id": "mixed-second-full-4027",
     "tag": "mixed-second-full",
     "code": "gdao",
     "expected": "轨道"
   },
   {
-    "id": "mixed-second-full-4031",
+    "id": "mixed-second-full-4028",
     "tag": "mixed-second-full",
-    "code": "fe",
-    "expected": "份额"
+    "code": "glei",
+    "expected": "归类"
   },
   {
-    "id": "mixed-second-full-4032",
+    "id": "mixed-second-full-4029",
+    "tag": "mixed-second-full",
+    "code": "xmen",
+    "expected": "厦门"
+  },
+  {
+    "id": "mixed-second-full-4030",
     "tag": "mixed-second-full",
     "code": "xshi",
     "expected": "学士"
   },
   {
-    "id": "mixed-second-full-4033",
+    "id": "mixed-second-full-4031",
     "tag": "mixed-second-full",
-    "code": "jchuan",
-    "expected": "据传"
+    "code": "tzao",
+    "expected": "提早"
   },
   {
-    "id": "mixed-second-full-4034",
+    "id": "mixed-second-full-4032",
     "tag": "mixed-second-full",
     "code": "ybi",
     "expected": "硬币"
   },
   {
-    "id": "mixed-second-full-4035",
-    "tag": "mixed-second-full",
-    "code": "gyuan",
-    "expected": "果园"
-  },
-  {
-    "id": "mixed-second-full-4036",
+    "id": "mixed-second-full-4033",
     "tag": "mixed-second-full",
     "code": "jshi",
     "expected": "即使"
   },
   {
-    "id": "mixed-second-full-4037",
+    "id": "mixed-second-full-4034",
+    "tag": "mixed-second-full",
+    "code": "yqi",
+    "expected": "一汽"
+  },
+  {
+    "id": "mixed-second-full-4035",
+    "tag": "mixed-second-full",
+    "code": "xyang",
+    "expected": "襄阳"
+  },
+  {
+    "id": "mixed-second-full-4036",
     "tag": "mixed-second-full",
     "code": "hzi",
     "expected": "汉字"
+  },
+  {
+    "id": "mixed-second-full-4037",
+    "tag": "mixed-second-full",
+    "code": "sshi",
+    "expected": "舒适"
   },
   {
     "id": "mixed-second-full-4038",
@@ -4412,14 +4547,14 @@
   {
     "id": "mixed-second-full-4041",
     "tag": "mixed-second-full",
-    "code": "ftian",
-    "expected": "福田"
+    "code": "rshi",
+    "expected": "人事"
   },
   {
     "id": "mixed-second-full-4042",
     "tag": "mixed-second-full",
-    "code": "rshi",
-    "expected": "人事"
+    "code": "hyi",
+    "expected": "含义"
   },
   {
     "id": "mixed-second-full-4043",
@@ -4430,14 +4565,14 @@
   {
     "id": "mixed-second-full-4044",
     "tag": "mixed-second-full",
-    "code": "zxi",
-    "expected": "窒息"
+    "code": "szhe",
+    "expected": "随著"
   },
   {
     "id": "mixed-second-full-4045",
     "tag": "mixed-second-full",
-    "code": "stan",
-    "expected": "沙滩"
+    "code": "lshu",
+    "expected": "连署"
   },
   {
     "id": "mixed-second-full-4046",
@@ -4460,158 +4595,158 @@
   {
     "id": "mixed-second-full-4049",
     "tag": "mixed-second-full",
-    "code": "jsuan",
-    "expected": "结算"
-  },
-  {
-    "id": "mixed-second-full-4050",
-    "tag": "mixed-second-full",
-    "code": "zsi",
-    "expected": "致死"
-  },
-  {
-    "id": "mixed-second-full-4051",
-    "tag": "mixed-second-full",
-    "code": "xbei",
-    "expected": "向北"
-  },
-  {
-    "id": "mixed-second-full-4052",
-    "tag": "mixed-second-full",
     "code": "cjia",
     "expected": "参加"
   },
   {
-    "id": "mixed-second-full-4053",
+    "id": "mixed-second-full-4050",
     "tag": "mixed-second-full",
     "code": "yli",
     "expected": "压力"
   },
   {
-    "id": "mixed-second-full-4054",
+    "id": "mixed-second-full-4051",
+    "tag": "mixed-second-full",
+    "code": "khui",
+    "expected": "开会"
+  },
+  {
+    "id": "mixed-second-full-4052",
     "tag": "mixed-second-full",
     "code": "zbu",
     "expected": "总部"
   },
   {
-    "id": "mixed-second-full-4055",
+    "id": "mixed-second-full-4053",
     "tag": "mixed-second-full",
     "code": "yxia",
     "expected": "一下"
   },
   {
-    "id": "mixed-second-full-4056",
+    "id": "mixed-second-full-4054",
     "tag": "mixed-second-full",
     "code": "sxiang",
     "expected": "思想"
   },
   {
-    "id": "mixed-second-full-4057",
-    "tag": "mixed-second-full",
-    "code": "szhan",
-    "expected": "伸展"
-  },
-  {
-    "id": "mixed-second-full-4058",
+    "id": "mixed-second-full-4055",
     "tag": "mixed-second-full",
     "code": "span",
     "expected": "审判"
   },
   {
-    "id": "mixed-second-full-4059",
-    "tag": "mixed-second-full",
-    "code": "lde",
-    "expected": "路德"
-  },
-  {
-    "id": "mixed-second-full-4060",
+    "id": "mixed-second-full-4056",
     "tag": "mixed-second-full",
     "code": "jhua",
     "expected": "计划"
   },
   {
-    "id": "mixed-second-full-4061",
+    "id": "mixed-second-full-4057",
+    "tag": "mixed-second-full",
+    "code": "zyao",
+    "expected": "重要"
+  },
+  {
+    "id": "mixed-second-full-4058",
+    "tag": "mixed-second-full",
+    "code": "cli",
+    "expected": "处理"
+  },
+  {
+    "id": "mixed-second-full-4059",
     "tag": "mixed-second-full",
     "code": "gyip",
     "expected": "工艺品"
   },
   {
+    "id": "mixed-second-full-4060",
+    "tag": "mixed-second-full",
+    "code": "llangz",
+    "expected": "流浪者"
+  },
+  {
+    "id": "mixed-second-full-4061",
+    "tag": "mixed-second-full",
+    "code": "adel",
+    "expected": "安德烈"
+  },
+  {
     "id": "mixed-second-full-4062",
     "tag": "mixed-second-full",
-    "code": "xtingb",
-    "expected": "熊廷弼"
+    "code": "xdingb",
+    "expected": "限定版"
   },
   {
     "id": "mixed-second-full-4063",
     "tag": "mixed-second-full",
-    "code": "xjial",
-    "expected": "许嘉璐"
+    "code": "sches",
+    "expected": "赛车手"
   },
   {
     "id": "mixed-second-full-4064",
-    "tag": "mixed-second-full",
-    "code": "serw",
-    "expected": "十二五"
-  },
-  {
-    "id": "mixed-second-full-4065",
     "tag": "mixed-second-full",
     "code": "syangs",
     "expected": "沈阳市"
   },
   {
-    "id": "mixed-second-full-4066",
-    "tag": "mixed-second-full",
-    "code": "hdeb",
-    "expected": "黄德斌"
-  },
-  {
-    "id": "mixed-second-full-4067",
+    "id": "mixed-second-full-4065",
     "tag": "mixed-second-full",
     "code": "jpoux",
     "expected": "解剖学"
   },
   {
-    "id": "mixed-second-full-4068",
+    "id": "mixed-second-full-4066",
     "tag": "mixed-second-full",
     "code": "hwaix",
     "expected": "红外线"
   },
   {
-    "id": "mixed-second-full-4069",
+    "id": "mixed-second-full-4067",
     "tag": "mixed-second-full",
     "code": "dcib",
     "expected": "电磁波"
   },
   {
-    "id": "mixed-second-full-4070",
+    "id": "mixed-second-full-4068",
     "tag": "mixed-second-full",
     "code": "qyis",
     "expected": "潜意识"
   },
   {
-    "id": "mixed-second-full-4071",
+    "id": "mixed-second-full-4069",
     "tag": "mixed-second-full",
-    "code": "hzhour",
-    "expected": "杭州人"
+    "code": "sdous",
+    "expected": "圣斗士"
   },
   {
-    "id": "mixed-second-full-4072",
+    "id": "mixed-second-full-4070",
     "tag": "mixed-second-full",
     "code": "jyut",
     "expected": "教育厅"
   },
   {
-    "id": "mixed-second-full-4073",
+    "id": "mixed-second-full-4071",
     "tag": "mixed-second-full",
     "code": "qshaon",
     "expected": "青少年"
   },
   {
-    "id": "mixed-second-full-4074",
+    "id": "mixed-second-full-4072",
+    "tag": "mixed-second-full",
+    "code": "ytais",
+    "expected": "烟台市"
+  },
+  {
+    "id": "mixed-second-full-4073",
     "tag": "mixed-second-full",
     "code": "xweis",
     "expected": "响尾蛇"
+  },
+  {
+    "id": "mixed-second-full-4074",
+    "tag": "mixed-second-full",
+    "code": "bshif",
+    "expected": "标识符"
   },
   {
     "id": "mixed-second-full-4075",
@@ -4622,44 +4757,44 @@
   {
     "id": "mixed-second-full-4076",
     "tag": "mixed-second-full",
-    "code": "ndaix",
-    "expected": "年代学"
+    "code": "bbeid",
+    "expected": "北北东"
   },
   {
     "id": "mixed-second-full-4077",
-    "tag": "mixed-second-full",
-    "code": "yzis",
-    "expected": "一字师"
-  },
-  {
-    "id": "mixed-second-full-4078",
     "tag": "mixed-second-full",
     "code": "jzhig",
     "expected": "教职工"
   },
   {
-    "id": "mixed-second-full-4079",
+    "id": "mixed-second-full-4078",
     "tag": "mixed-second-full",
     "code": "dpingx",
     "expected": "地平线"
   },
   {
-    "id": "mixed-second-full-4080",
+    "id": "mixed-second-full-4079",
     "tag": "mixed-second-full",
     "code": "zxias",
     "expected": "直辖市"
   },
   {
-    "id": "mixed-second-full-4081",
+    "id": "mixed-second-full-4080",
     "tag": "mixed-second-full",
     "code": "sshin",
     "expected": "数十年"
   },
   {
-    "id": "mixed-second-full-4082",
+    "id": "mixed-second-full-4081",
     "tag": "mixed-second-full",
     "code": "jshengc",
     "expected": "寄生虫"
+  },
+  {
+    "id": "mixed-second-full-4082",
+    "tag": "mixed-second-full",
+    "code": "mshaon",
+    "expected": "美少女"
   },
   {
     "id": "mixed-second-full-4083",
@@ -4670,434 +4805,532 @@
   {
     "id": "mixed-second-full-4084",
     "tag": "mixed-second-full",
-    "code": "whuas",
-    "expected": "文化史"
+    "code": "nliangs",
+    "expected": "农粮署"
   },
   {
     "id": "mixed-second-full-4085",
+    "tag": "mixed-second-full",
+    "code": "cwud",
+    "expected": "车务段"
+  },
+  {
+    "id": "mixed-second-full-4086",
     "tag": "mixed-second-full",
     "code": "derl",
     "expected": "第二类"
   },
   {
-    "id": "mixed-second-full-4086",
+    "id": "mixed-second-full-4087",
+    "tag": "mixed-second-full",
+    "code": "tbieb",
+    "expected": "特别版"
+  },
+  {
+    "id": "mixed-second-full-4088",
     "tag": "mixed-second-full",
     "code": "hanx",
     "expected": "海岸线"
   },
   {
-    "id": "mixed-second-full-4087",
-    "tag": "mixed-second-full",
-    "code": "bshis",
-    "expected": "卑诗省"
-  },
-  {
-    "id": "mixed-second-full-4088",
-    "tag": "mixed-second-full",
-    "code": "zjunh",
-    "expected": "曾俊华"
-  },
-  {
     "id": "mixed-second-full-4089",
+    "tag": "mixed-second-full",
+    "code": "jchas",
+    "expected": "警察署"
+  },
+  {
+    "id": "mixed-second-full-4090",
     "tag": "mixed-second-full",
     "code": "lluns",
     "expected": "劳伦斯"
   },
   {
-    "id": "mixed-second-full-4090",
+    "id": "mixed-second-full-4091",
     "tag": "mixed-second-full",
     "code": "lfaq",
     "expected": "立法权"
   },
   {
-    "id": "mixed-second-full-4091",
+    "id": "mixed-second-full-4092",
+    "tag": "mixed-second-full",
+    "code": "byuw",
+    "expected": "被誉为"
+  },
+  {
+    "id": "mixed-second-full-4093",
     "tag": "mixed-second-full",
     "code": "dshiz",
     "expected": "董事长"
   },
   {
-    "id": "mixed-second-full-4092",
+    "id": "mixed-second-full-4094",
     "tag": "mixed-second-full",
     "code": "lqingd",
     "expected": "赖清德"
   },
   {
-    "id": "mixed-second-full-4093",
+    "id": "mixed-second-full-4095",
     "tag": "mixed-second-full",
-    "code": "lzhiw",
-    "expected": "列治文"
+    "code": "xfangj",
+    "expected": "巡防舰"
   },
   {
-    "id": "mixed-second-full-4094",
+    "id": "mixed-second-full-4096",
+    "tag": "mixed-second-full",
+    "code": "abeie",
+    "expected": "阿贝尔"
+  },
+  {
+    "id": "mixed-second-full-4097",
     "tag": "mixed-second-full",
     "code": "jjir",
     "expected": "经纪人"
   },
   {
-    "id": "mixed-second-full-4095",
+    "id": "mixed-second-full-4098",
     "tag": "mixed-second-full",
     "code": "gyingl",
     "expected": "供应链"
   },
   {
-    "id": "mixed-second-full-4096",
+    "id": "mixed-second-full-4099",
     "tag": "mixed-second-full",
     "code": "mlians",
     "expected": "美联社"
   },
   {
-    "id": "mixed-second-full-4097",
+    "id": "mixed-second-full-4100",
     "tag": "mixed-second-full",
-    "code": "wqiann",
-    "expected": "五千年"
+    "code": "tleis",
+    "expected": "托雷斯"
   },
   {
-    "id": "mixed-second-full-4098",
+    "id": "mixed-second-full-4101",
     "tag": "mixed-second-full",
     "code": "tjins",
     "expected": "天津市"
   },
   {
-    "id": "mixed-second-full-4099",
+    "id": "mixed-second-full-4102",
     "tag": "mixed-second-full",
     "code": "fxins",
     "expected": "法新社"
   },
   {
-    "id": "mixed-second-full-4100",
+    "id": "mixed-second-full-4103",
     "tag": "mixed-second-full",
-    "code": "cdengb",
-    "expected": "初登板"
+    "code": "sjianb",
+    "expected": "事件簿"
   },
   {
-    "id": "mixed-second-full-4101",
+    "id": "mixed-second-full-4104",
     "tag": "mixed-second-full",
-    "code": "rgann",
-    "expected": "若干年"
+    "code": "pwenz",
+    "expected": "篇文章"
   },
   {
-    "id": "mixed-second-full-4102",
+    "id": "mixed-second-full-4105",
     "tag": "mixed-second-full",
     "code": "gchay",
     "expected": "观察员"
   },
   {
-    "id": "mixed-second-full-4103",
-    "tag": "mixed-second-full",
-    "code": "gwenh",
-    "expected": "古文化"
-  },
-  {
-    "id": "mixed-second-full-4104",
-    "tag": "mixed-second-full",
-    "code": "wtingf",
-    "expected": "伍廷芳"
-  },
-  {
-    "id": "mixed-second-full-4105",
-    "tag": "mixed-second-full",
-    "code": "xguany",
-    "expected": "习惯于"
-  },
-  {
     "id": "mixed-second-full-4106",
     "tag": "mixed-second-full",
-    "code": "ldais",
-    "expected": "履带式"
+    "code": "pzhuangs",
+    "expected": "瓶装水"
   },
   {
     "id": "mixed-second-full-4107",
-    "tag": "mixed-second-full",
-    "code": "szhenx",
-    "expected": "沈震轩"
-  },
-  {
-    "id": "mixed-second-full-4108",
-    "tag": "mixed-second-full",
-    "code": "stiang",
-    "expected": "世田谷"
-  },
-  {
-    "id": "mixed-second-full-4109",
     "tag": "mixed-second-full",
     "code": "xshij",
     "expected": "新世纪"
   },
   {
-    "id": "mixed-second-full-4110",
+    "id": "mixed-second-full-4108",
     "tag": "mixed-second-full",
     "code": "chae",
     "expected": "察哈尔"
   },
   {
+    "id": "mixed-second-full-4109",
+    "tag": "mixed-second-full",
+    "code": "qcany",
+    "expected": "请参阅"
+  },
+  {
+    "id": "mixed-second-full-4110",
+    "tag": "mixed-second-full",
+    "code": "qdejc",
+    "expected": "启德机场"
+  },
+  {
     "id": "mixed-second-full-4111",
     "tag": "mixed-second-full",
-    "code": "zjiaoym",
-    "expected": "志骄意满"
+    "code": "mzhudp",
+    "expected": "民主党派"
   },
   {
     "id": "mixed-second-full-4112",
     "tag": "mixed-second-full",
-    "code": "ydawx",
-    "expected": "以大恶细"
+    "code": "qliejy",
+    "expected": "强烈建议"
   },
   {
     "id": "mixed-second-full-4113",
     "tag": "mixed-second-full",
-    "code": "yjingbz",
-    "expected": "依经傍注"
+    "code": "ynanyn",
+    "expected": "一男一女"
   },
   {
     "id": "mixed-second-full-4114",
     "tag": "mixed-second-full",
-    "code": "smingjr",
-    "expected": "舍命救人"
+    "code": "wjiaory",
+    "expected": "外交人员"
   },
   {
     "id": "mixed-second-full-4115",
     "tag": "mixed-second-full",
-    "code": "mbutt",
-    "expected": "马不停蹄"
+    "code": "yshutj",
+    "expected": "约束条件"
   },
   {
     "id": "mixed-second-full-4116",
     "tag": "mixed-second-full",
-    "code": "pfudx",
-    "expected": "捧腹大笑"
+    "code": "gyingzf",
+    "expected": "港英政府"
   },
   {
     "id": "mixed-second-full-4117",
     "tag": "mixed-second-full",
-    "code": "cmuzn",
-    "expected": "垂暮之年"
+    "code": "sbansj",
+    "expected": "上班时间"
   },
   {
     "id": "mixed-second-full-4118",
     "tag": "mixed-second-full",
-    "code": "dwusq",
-    "expected": "睹物伤情"
+    "code": "rcaipy",
+    "expected": "人才培养"
   },
   {
     "id": "mixed-second-full-4119",
     "tag": "mixed-second-full",
-    "code": "fzhengcx",
-    "expected": "扶正黜邪"
+    "code": "jshiwm",
+    "expected": "举世闻名"
   },
   {
     "id": "mixed-second-full-4120",
     "tag": "mixed-second-full",
-    "code": "fhaows",
-    "expected": "分毫无爽"
+    "code": "gyisy",
+    "expected": "公益事业"
   },
   {
     "id": "mixed-second-full-4121",
     "tag": "mixed-second-full",
-    "code": "rjiaosq",
-    "expected": "如胶似漆"
+    "code": "cbanrq",
+    "expected": "出版日期"
   },
   {
     "id": "mixed-second-full-4122",
     "tag": "mixed-second-full",
-    "code": "jdiyt",
-    "expected": "踨地籥天"
+    "code": "terst",
+    "expected": "托尔斯泰"
   },
   {
     "id": "mixed-second-full-4123",
     "tag": "mixed-second-full",
-    "code": "qbucs",
-    "expected": "泣不成声"
+    "code": "ldelg",
+    "expected": "罗德里戈"
   },
   {
     "id": "mixed-second-full-4124",
     "tag": "mixed-second-full",
-    "code": "qlaobs",
-    "expected": "七老八十"
+    "code": "zzheld",
+    "expected": "在这里的"
   },
   {
     "id": "mixed-second-full-4125",
     "tag": "mixed-second-full",
-    "code": "zliba",
-    "expected": "坐立不安"
+    "code": "pfucj",
+    "expected": "贫富差距"
   },
   {
     "id": "mixed-second-full-4126",
     "tag": "mixed-second-full",
-    "code": "jshenhs",
-    "expected": "艰深晦涩"
+    "code": "tqiyr",
+    "expected": "天气炎热"
   },
   {
     "id": "mixed-second-full-4127",
     "tag": "mixed-second-full",
-    "code": "tshenglz",
-    "expected": "天生丽质"
+    "code": "adahz",
+    "expected": "爱达荷州"
   },
   {
     "id": "mixed-second-full-4128",
     "tag": "mixed-second-full",
-    "code": "fshenjk",
-    "expected": "分身减口"
+    "code": "cliaokx",
+    "expected": "材料科学"
   },
   {
     "id": "mixed-second-full-4129",
     "tag": "mixed-second-full",
-    "code": "zshizh",
-    "expected": "踵事增华"
+    "code": "gxiangsj",
+    "expected": "共襄盛举"
   },
   {
     "id": "mixed-second-full-4130",
     "tag": "mixed-second-full",
-    "code": "cfengsh",
-    "expected": "传风扇火"
+    "code": "ggely",
+    "expected": "各个领域"
   },
   {
     "id": "mixed-second-full-4131",
     "tag": "mixed-second-full",
-    "code": "gxuhg",
-    "expected": "狗续侯冠"
+    "code": "dbuld",
+    "expected": "大不列颠"
   },
   {
     "id": "mixed-second-full-4132",
     "tag": "mixed-second-full",
-    "code": "jzhijz",
-    "expected": "竭智尽忠"
+    "code": "mguokj",
+    "expected": "美国空军"
   },
   {
     "id": "mixed-second-full-4133",
     "tag": "mixed-second-full",
-    "code": "zzuoym",
-    "expected": "作作有芒"
+    "code": "jbenqk",
+    "expected": "基本情况"
   },
   {
     "id": "mixed-second-full-4134",
     "tag": "mixed-second-full",
-    "code": "fdege",
-    "expected": "负德孤恩"
+    "code": "sluys",
+    "expected": "圣路易斯"
   },
   {
     "id": "mixed-second-full-4135",
     "tag": "mixed-second-full",
-    "code": "hqilr",
-    "expected": "浩气凛然"
+    "code": "qticy",
+    "expected": "全体成员"
   },
   {
     "id": "mixed-second-full-4136",
     "tag": "mixed-second-full",
-    "code": "zshedp",
-    "expected": "作舍道旁"
+    "code": "rminzx",
+    "expected": "人民阵线"
   },
   {
     "id": "mixed-second-full-4137",
     "tag": "mixed-second-full",
-    "code": "qyimm",
-    "expected": "情意绵绵"
+    "code": "zqiuss",
+    "expected": "足球赛事"
   },
   {
     "id": "mixed-second-full-4138",
     "tag": "mixed-second-full",
-    "code": "xguyq",
-    "expected": "心孤意怯"
+    "code": "cbanfx",
+    "expected": "出版发行"
   },
   {
     "id": "mixed-second-full-4139",
     "tag": "mixed-second-full",
-    "code": "sfansf",
-    "expected": "三翻四复"
+    "code": "xqianjy",
+    "expected": "学前教育"
   },
   {
     "id": "mixed-second-full-4140",
     "tag": "mixed-second-full",
-    "code": "txiugq",
-    "expected": "同休共戚"
+    "code": "zyoutc",
+    "expected": "自由体操"
   },
   {
     "id": "mixed-second-full-4141",
     "tag": "mixed-second-full",
-    "code": "yfenggs",
-    "expected": "移风革俗"
+    "code": "sweicw",
+    "expected": "省委常委"
   },
   {
     "id": "mixed-second-full-4142",
     "tag": "mixed-second-full",
-    "code": "zrikx",
-    "expected": "指日可下"
+    "code": "tmuyf",
+    "expected": "同母异父"
   },
   {
     "id": "mixed-second-full-4143",
     "tag": "mixed-second-full",
-    "code": "bguizt",
-    "expected": "不轨之徒"
+    "code": "rgeza",
+    "expected": "人格障碍"
   },
   {
     "id": "mixed-second-full-4144",
     "tag": "mixed-second-full",
-    "code": "envqj",
-    "expected": "儿女亲家"
+    "code": "wnicz",
+    "expected": "文尼察州"
   },
   {
     "id": "mixed-second-full-4145",
     "tag": "mixed-second-full",
-    "code": "myull",
-    "expected": "毛羽零落"
+    "code": "jlongcq",
+    "expected": "九龙城区"
   },
   {
-    "id": "mixed-second-full-4146",
-    "tag": "mixed-second-full",
-    "code": "wshengzx",
-    "expected": "尾生之信"
+    "id": "current-20261024-test-041",
+    "tag": "news-mixed-boundaries-full",
+    "code": "jiatypin",
+    "expected": "家庭用品",
+    "reading": [
+      "jia",
+      "ting",
+      "yong",
+      "pin"
+    ],
+    "source": "canton"
   },
   {
-    "id": "mixed-second-full-4147",
-    "tag": "mixed-second-full",
-    "code": "xshenkj",
-    "expected": "省身克己"
+    "id": "current-20261024-test-042",
+    "tag": "news-mixed-boundaries-full",
+    "code": "fangzjzai",
+    "expected": "防灾减灾",
+    "reading": [
+      "fang",
+      "zai",
+      "jian",
+      "zai"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "mixed-second-full-4148",
-    "tag": "mixed-second-full",
-    "code": "ychouwz",
-    "expected": "运筹帷帐"
+    "id": "current-20261024-test-043",
+    "tag": "news-mixed-boundaries-full",
+    "code": "shanjxtiao",
+    "expected": "山脊线条",
+    "reading": [
+      "shan",
+      "ji",
+      "xian",
+      "tiao"
+    ],
+    "source": "museum"
   },
   {
-    "id": "mixed-second-full-4149",
-    "tag": "mixed-second-full",
-    "code": "sminggy",
-    "expected": "山鸣谷应"
+    "id": "current-20261024-test-044",
+    "tag": "news-mixed-boundaries-full",
+    "code": "suifhe",
+    "expected": "绥芬河",
+    "reading": [
+      "sui",
+      "fen",
+      "he"
+    ],
+    "source": "railway"
   },
   {
-    "id": "mixed-second-full-4150",
-    "tag": "mixed-second-full",
-    "code": "hdingcx",
-    "expected": "昏定晨省"
+    "id": "current-20261024-test-045",
+    "tag": "news-mixed-boundaries-full",
+    "code": "yijctian",
+    "expected": "一键吹填",
+    "reading": [
+      "yi",
+      "jian",
+      "chui",
+      "tian"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-test-046",
+    "tag": "hotpost-mixed-boundaries-full",
+    "code": "qiandgcheng",
+    "expected": "前端工程",
+    "reading": [
+      "qian",
+      "duan",
+      "gong",
+      "cheng"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-test-047",
+    "tag": "hotpost-mixed-boundaries-full",
+    "code": "yuancdka",
+    "expected": "远程打卡",
+    "reading": [
+      "yuan",
+      "cheng",
+      "da",
+      "ka"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-test-048",
+    "tag": "hotpost-mixed-boundaries-full",
+    "code": "baoxqi",
+    "expected": "保修期",
+    "reading": [
+      "bao",
+      "xiu",
+      "qi"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-test-049",
+    "tag": "hotpost-mixed-boundaries-full",
+    "code": "peizwjian",
+    "expected": "配置文件",
+    "reading": [
+      "pei",
+      "zhi",
+      "wen",
+      "jian"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-test-050",
+    "tag": "hotpost-mixed-boundaries-full",
+    "code": "zhigzdi",
+    "expected": "知根知底",
+    "reading": [
+      "zhi",
+      "gen",
+      "zhi",
+      "di"
+    ],
+    "source": "marriage"
   },
   {
     "id": "mixed-boundaries-full-5001",
     "tag": "mixed-boundaries-full",
-    "code": "zhonghxun",
-    "expected": "中华鲟"
+    "code": "fangjqu",
+    "expected": "放进去"
   },
   {
     "id": "mixed-boundaries-full-5002",
+    "tag": "mixed-boundaries-full",
+    "code": "gudshi",
+    "expected": "古典式"
+  },
+  {
+    "id": "mixed-boundaries-full-5003",
     "tag": "mixed-boundaries-full",
     "code": "dangdren",
     "expected": "当地人"
   },
   {
-    "id": "mixed-boundaries-full-5003",
+    "id": "mixed-boundaries-full-5004",
     "tag": "mixed-boundaries-full",
     "code": "duansjian",
     "expected": "段时间"
   },
   {
-    "id": "mixed-boundaries-full-5004",
-    "tag": "mixed-boundaries-full",
-    "code": "zhuangspin",
-    "expected": "装饰品"
-  },
-  {
     "id": "mixed-boundaries-full-5005",
     "tag": "mixed-boundaries-full",
-    "code": "guanghjun",
-    "expected": "光海君"
+    "code": "luyshi",
+    "expected": "录音室"
   },
   {
     "id": "mixed-boundaries-full-5006",
@@ -5108,566 +5341,536 @@
   {
     "id": "mixed-boundaries-full-5007",
     "tag": "mixed-boundaries-full",
-    "code": "senyhui",
-    "expected": "森友会"
-  },
-  {
-    "id": "mixed-boundaries-full-5008",
-    "tag": "mixed-boundaries-full",
     "code": "middao",
     "expected": "弥敦道"
   },
   {
-    "id": "mixed-boundaries-full-5009",
-    "tag": "mixed-boundaries-full",
-    "code": "gucxian",
-    "expected": "谷城县"
-  },
-  {
-    "id": "mixed-boundaries-full-5010",
-    "tag": "mixed-boundaries-full",
-    "code": "changacheng",
-    "expected": "长安城"
-  },
-  {
-    "id": "mixed-boundaries-full-5011",
+    "id": "mixed-boundaries-full-5008",
     "tag": "mixed-boundaries-full",
     "code": "youychi",
     "expected": "游泳池"
   },
   {
-    "id": "mixed-boundaries-full-5012",
+    "id": "mixed-boundaries-full-5009",
     "tag": "mixed-boundaries-full",
-    "code": "nimxing",
-    "expected": "尼摩星"
+    "code": "chuxzhe",
+    "expected": "初学者"
   },
   {
-    "id": "mixed-boundaries-full-5013",
+    "id": "mixed-boundaries-full-5010",
     "tag": "mixed-boundaries-full",
-    "code": "xuxyuan",
-    "expected": "徐熙媛"
+    "code": "gexshi",
+    "expected": "各县市"
   },
   {
-    "id": "mixed-boundaries-full-5014",
-    "tag": "mixed-boundaries-full",
-    "code": "wangjxin",
-    "expected": "王君馨"
-  },
-  {
-    "id": "mixed-boundaries-full-5015",
-    "tag": "mixed-boundaries-full",
-    "code": "xiaocguo",
-    "expected": "肖传国"
-  },
-  {
-    "id": "mixed-boundaries-full-5016",
-    "tag": "mixed-boundaries-full",
-    "code": "shangszhan",
-    "expected": "上水站"
-  },
-  {
-    "id": "mixed-boundaries-full-5017",
-    "tag": "mixed-boundaries-full",
-    "code": "chenfyu",
-    "expected": "陈芳语"
-  },
-  {
-    "id": "mixed-boundaries-full-5018",
+    "id": "mixed-boundaries-full-5011",
     "tag": "mixed-boundaries-full",
     "code": "lismin",
     "expected": "李世民"
   },
   {
-    "id": "mixed-boundaries-full-5019",
-    "tag": "mixed-boundaries-full",
-    "code": "shibzhe",
-    "expected": "失败者"
-  },
-  {
-    "id": "mixed-boundaries-full-5020",
+    "id": "mixed-boundaries-full-5012",
     "tag": "mixed-boundaries-full",
     "code": "youtren",
     "expected": "犹太人"
   },
   {
-    "id": "mixed-boundaries-full-5021",
+    "id": "mixed-boundaries-full-5013",
+    "tag": "mixed-boundaries-full",
+    "code": "lutdan",
+    "expected": "鹿特丹"
+  },
+  {
+    "id": "mixed-boundaries-full-5014",
     "tag": "mixed-boundaries-full",
     "code": "jinhse",
     "expected": "金黄色"
   },
   {
-    "id": "mixed-boundaries-full-5022",
+    "id": "mixed-boundaries-full-5015",
     "tag": "mixed-boundaries-full",
     "code": "hulwang",
     "expected": "互联网"
   },
   {
-    "id": "mixed-boundaries-full-5023",
-    "tag": "mixed-boundaries-full",
-    "code": "xiaokjing",
-    "expected": "小口径"
-  },
-  {
-    "id": "mixed-boundaries-full-5024",
-    "tag": "mixed-boundaries-full",
-    "code": "zhugya",
-    "expected": "朱光亚"
-  },
-  {
-    "id": "mixed-boundaries-full-5025",
+    "id": "mixed-boundaries-full-5016",
     "tag": "mixed-boundaries-full",
     "code": "ducyuan",
     "expected": "都察院"
   },
   {
-    "id": "mixed-boundaries-full-5026",
+    "id": "mixed-boundaries-full-5017",
     "tag": "mixed-boundaries-full",
-    "code": "tuantzhuan",
-    "expected": "团团转"
+    "code": "xinwxue",
+    "expected": "新闻学"
   },
   {
-    "id": "mixed-boundaries-full-5027",
+    "id": "mixed-boundaries-full-5018",
     "tag": "mixed-boundaries-full",
     "code": "yigyue",
     "expected": "一个月"
   },
   {
-    "id": "mixed-boundaries-full-5028",
+    "id": "mixed-boundaries-full-5019",
+    "tag": "mixed-boundaries-full",
+    "code": "jiuzyang",
+    "expected": "就这样"
+  },
+  {
+    "id": "mixed-boundaries-full-5020",
+    "tag": "mixed-boundaries-full",
+    "code": "bengtai",
+    "expected": "本港台"
+  },
+  {
+    "id": "mixed-boundaries-full-5021",
     "tag": "mixed-boundaries-full",
     "code": "yixyuan",
     "expected": "医学院"
   },
   {
-    "id": "mixed-boundaries-full-5029",
+    "id": "mixed-boundaries-full-5022",
     "tag": "mixed-boundaries-full",
-    "code": "yizxing",
-    "expected": "以字行"
+    "code": "youxde",
+    "expected": "有效的"
   },
   {
-    "id": "mixed-boundaries-full-5030",
+    "id": "mixed-boundaries-full-5023",
     "tag": "mixed-boundaries-full",
-    "code": "ehhen",
-    "expected": "恶狠狠"
+    "code": "canjle",
+    "expected": "参加了"
   },
   {
-    "id": "mixed-boundaries-full-5031",
+    "id": "mixed-boundaries-full-5024",
     "tag": "mixed-boundaries-full",
     "code": "laibji",
     "expected": "来不及"
   },
   {
-    "id": "mixed-boundaries-full-5032",
+    "id": "mixed-boundaries-full-5025",
     "tag": "mixed-boundaries-full",
-    "code": "wurxi",
-    "expected": "吴若希"
+    "code": "nuofke",
+    "expected": "诺福克"
   },
   {
-    "id": "mixed-boundaries-full-5033",
+    "id": "mixed-boundaries-full-5026",
+    "tag": "mixed-boundaries-full",
+    "code": "caozyuan",
+    "expected": "操作员"
+  },
+  {
+    "id": "mixed-boundaries-full-5027",
+    "tag": "mixed-boundaries-full",
+    "code": "maske",
+    "expected": "马斯克"
+  },
+  {
+    "id": "mixed-boundaries-full-5028",
     "tag": "mixed-boundaries-full",
     "code": "julbu",
     "expected": "俱乐部"
   },
   {
-    "id": "mixed-boundaries-full-5034",
-    "tag": "mixed-boundaries-full",
-    "code": "pingxwang",
-    "expected": "平西王"
-  },
-  {
-    "id": "mixed-boundaries-full-5035",
+    "id": "mixed-boundaries-full-5029",
     "tag": "mixed-boundaries-full",
     "code": "shifzhong",
     "expected": "十分钟"
   },
   {
-    "id": "mixed-boundaries-full-5036",
+    "id": "mixed-boundaries-full-5030",
     "tag": "mixed-boundaries-full",
     "code": "dayzhou",
     "expected": "大洋洲"
   },
   {
-    "id": "mixed-boundaries-full-5037",
+    "id": "mixed-boundaries-full-5031",
     "tag": "mixed-boundaries-full",
-    "code": "jiazke",
-    "expected": "贾樟柯"
+    "code": "bowyuan",
+    "expected": "博物院"
   },
   {
-    "id": "mixed-boundaries-full-5038",
-    "tag": "mixed-boundaries-full",
-    "code": "dukdi",
-    "expected": "杜卡迪"
-  },
-  {
-    "id": "mixed-boundaries-full-5039",
-    "tag": "mixed-boundaries-full",
-    "code": "jigqi",
-    "expected": "激光器"
-  },
-  {
-    "id": "mixed-boundaries-full-5040",
+    "id": "mixed-boundaries-full-5032",
     "tag": "mixed-boundaries-full",
     "code": "xumzuo",
     "expected": "须弥座"
   },
   {
-    "id": "mixed-boundaries-full-5041",
+    "id": "mixed-boundaries-full-5033",
     "tag": "mixed-boundaries-full",
     "code": "taijquan",
     "expected": "太极拳"
   },
   {
-    "id": "mixed-boundaries-full-5042",
-    "tag": "mixed-boundaries-full",
-    "code": "guanbmen",
-    "expected": "官兵们"
-  },
-  {
-    "id": "mixed-boundaries-full-5043",
-    "tag": "mixed-boundaries-full",
-    "code": "fanqxiao",
-    "expected": "反倾销"
-  },
-  {
-    "id": "mixed-boundaries-full-5044",
+    "id": "mixed-boundaries-full-5034",
     "tag": "mixed-boundaries-full",
     "code": "duoyhua",
     "expected": "多元化"
   },
   {
-    "id": "mixed-boundaries-full-5045",
+    "id": "mixed-boundaries-full-5035",
     "tag": "mixed-boundaries-full",
-    "code": "qicchang",
-    "expected": "器材厂"
+    "code": "chuangyjia",
+    "expected": "创业家"
   },
   {
-    "id": "mixed-boundaries-full-5046",
+    "id": "mixed-boundaries-full-5036",
     "tag": "mixed-boundaries-full",
-    "code": "songqshu",
-    "expected": "宋青书"
+    "code": "diqming",
+    "expected": "第七名"
   },
   {
-    "id": "mixed-boundaries-full-5047",
-    "tag": "mixed-boundaries-full",
-    "code": "shiyming",
-    "expected": "十余名"
-  },
-  {
-    "id": "mixed-boundaries-full-5048",
+    "id": "mixed-boundaries-full-5037",
     "tag": "mixed-boundaries-full",
     "code": "bosdun",
     "expected": "波士顿"
   },
   {
-    "id": "mixed-boundaries-full-5049",
-    "tag": "mixed-boundaries-full",
-    "code": "salzu",
-    "expected": "撒拉族"
-  },
-  {
-    "id": "mixed-boundaries-full-5050",
-    "tag": "mixed-boundaries-full",
-    "code": "pinksheng",
-    "expected": "贫困生"
-  },
-  {
-    "id": "mixed-boundaries-full-5051",
-    "tag": "mixed-boundaries-full",
-    "code": "sibliao",
-    "expected": "死不了"
-  },
-  {
-    "id": "mixed-boundaries-full-5052",
+    "id": "mixed-boundaries-full-5038",
     "tag": "mixed-boundaries-full",
     "code": "dajting",
     "expected": "大家庭"
   },
   {
-    "id": "mixed-boundaries-full-5053",
-    "tag": "mixed-boundaries-full",
-    "code": "shunguan",
-    "expected": "输尿管"
-  },
-  {
-    "id": "mixed-boundaries-full-5054",
-    "tag": "mixed-boundaries-full",
-    "code": "niancliang",
-    "expected": "年产量"
-  },
-  {
-    "id": "mixed-boundaries-full-5055",
+    "id": "mixed-boundaries-full-5039",
     "tag": "mixed-boundaries-full",
     "code": "zongmji",
     "expected": "总面积"
   },
   {
-    "id": "mixed-boundaries-full-5056",
+    "id": "mixed-boundaries-full-5040",
+    "tag": "mixed-boundaries-full",
+    "code": "juedzhi",
+    "expected": "绝对值"
+  },
+  {
+    "id": "mixed-boundaries-full-5041",
     "tag": "mixed-boundaries-full",
     "code": "yindren",
     "expected": "印度人"
   },
   {
-    "id": "mixed-boundaries-full-5057",
+    "id": "mixed-boundaries-full-5042",
+    "tag": "mixed-boundaries-full",
+    "code": "haopdu",
+    "expected": "好评度"
+  },
+  {
+    "id": "mixed-boundaries-full-5043",
     "tag": "mixed-boundaries-full",
     "code": "zixxin",
     "expected": "自信心"
   },
   {
-    "id": "mixed-boundaries-full-5058",
+    "id": "mixed-boundaries-full-5044",
+    "tag": "mixed-boundaries-full",
+    "code": "faxzhe",
+    "expected": "发现者"
+  },
+  {
+    "id": "mixed-boundaries-full-5045",
     "tag": "mixed-boundaries-full",
     "code": "beimzhou",
     "expected": "北美洲"
   },
   {
+    "id": "mixed-boundaries-full-5046",
+    "tag": "mixed-boundaries-full",
+    "code": "taihle",
+    "expected": "太好了"
+  },
+  {
+    "id": "mixed-boundaries-full-5047",
+    "tag": "mixed-boundaries-full",
+    "code": "wanzban",
+    "expected": "完整版"
+  },
+  {
+    "id": "mixed-boundaries-full-5048",
+    "tag": "mixed-boundaries-full",
+    "code": "aitjiu",
+    "expected": "艾条灸"
+  },
+  {
+    "id": "mixed-boundaries-full-5049",
+    "tag": "mixed-boundaries-full",
+    "code": "boswan",
+    "expected": "波斯湾"
+  },
+  {
+    "id": "mixed-boundaries-full-5050",
+    "tag": "mixed-boundaries-full",
+    "code": "xiaojling",
+    "expected": "小精灵"
+  },
+  {
+    "id": "mixed-boundaries-full-5051",
+    "tag": "mixed-boundaries-full",
+    "code": "paemo",
+    "expected": "帕尔默"
+  },
+  {
+    "id": "mixed-boundaries-full-5052",
+    "tag": "mixed-boundaries-full",
+    "code": "zhengzxing",
+    "expected": "政治性"
+  },
+  {
+    "id": "mixed-boundaries-full-5053",
+    "tag": "mixed-boundaries-full",
+    "code": "huancqu",
+    "expected": "缓冲区"
+  },
+  {
+    "id": "mixed-boundaries-full-5054",
+    "tag": "mixed-boundaries-full",
+    "code": "mobche",
+    "expected": "末班车"
+  },
+  {
+    "id": "mixed-boundaries-full-5055",
+    "tag": "mixed-boundaries-full",
+    "code": "rinwa",
+    "expected": "日内瓦"
+  },
+  {
+    "id": "mixed-boundaries-full-5056",
+    "tag": "mixed-boundaries-full",
+    "code": "bingyti",
+    "expected": "病原体"
+  },
+  {
+    "id": "mixed-boundaries-full-5057",
+    "tag": "mixed-boundaries-full",
+    "code": "shouhshen",
+    "expected": "守护神"
+  },
+  {
+    "id": "mixed-boundaries-full-5058",
+    "tag": "mixed-boundaries-full",
+    "code": "cuihji",
+    "expected": "催化剂"
+  },
+  {
     "id": "mixed-boundaries-full-5059",
     "tag": "mixed-boundaries-full",
-    "code": "manttun",
-    "expected": "慢吞吞"
+    "code": "jilfu",
+    "expected": "基洛夫"
   },
   {
     "id": "mixed-boundaries-full-5060",
     "tag": "mixed-boundaries-full",
-    "code": "gangneng",
-    "expected": "肝功能"
+    "code": "lvxshe",
+    "expected": "旅行社"
   },
   {
     "id": "mixed-boundaries-full-5061",
     "tag": "mixed-boundaries-full",
-    "code": "xidbjuan",
-    "expected": "细大不捐"
+    "code": "bogdi",
+    "expected": "勃艮第"
   },
   {
     "id": "mixed-boundaries-full-5062",
     "tag": "mixed-boundaries-full",
-    "code": "xuezddi",
-    "expected": "血战到底"
+    "code": "erfzyi",
+    "expected": "二分之一"
   },
   {
     "id": "mixed-boundaries-full-5063",
-    "tag": "mixed-boundaries-full",
-    "code": "laosrding",
-    "expected": "老僧入定"
-  },
-  {
-    "id": "mixed-boundaries-full-5064",
-    "tag": "mixed-boundaries-full",
-    "code": "weimqming",
-    "expected": "为民请命"
-  },
-  {
-    "id": "mixed-boundaries-full-5065",
-    "tag": "mixed-boundaries-full",
-    "code": "kublsheng",
-    "expected": "苦不聊生"
-  },
-  {
-    "id": "mixed-boundaries-full-5066",
-    "tag": "mixed-boundaries-full",
-    "code": "goutsnao",
-    "expected": "狗头鼠脑"
-  },
-  {
-    "id": "mixed-boundaries-full-5067",
-    "tag": "mixed-boundaries-full",
-    "code": "caogrshi",
-    "expected": "操戈入室"
-  },
-  {
-    "id": "mixed-boundaries-full-5068",
-    "tag": "mixed-boundaries-full",
-    "code": "maosdjing",
-    "expected": "毛遂堕井"
-  },
-  {
-    "id": "mixed-boundaries-full-5069",
     "tag": "mixed-boundaries-full",
     "code": "wuzlfu",
     "expected": "五脏六腑"
   },
   {
-    "id": "mixed-boundaries-full-5070",
+    "id": "mixed-boundaries-full-5064",
     "tag": "mixed-boundaries-full",
-    "code": "mingmdcong",
-    "expected": "明目达聪"
+    "code": "zhongzgli",
+    "expected": "种族隔离"
   },
   {
-    "id": "mixed-boundaries-full-5071",
+    "id": "mixed-boundaries-full-5065",
     "tag": "mixed-boundaries-full",
-    "code": "qianjgwen",
-    "expected": "浅见寡闻"
+    "code": "genbwfa",
+    "expected": "根本无法"
   },
   {
-    "id": "mixed-boundaries-full-5072",
-    "tag": "mixed-boundaries-full",
-    "code": "youlkyuan",
-    "expected": "有例可援"
-  },
-  {
-    "id": "mixed-boundaries-full-5073",
-    "tag": "mixed-boundaries-full",
-    "code": "yiqlxing",
-    "expected": "怡情理性"
-  },
-  {
-    "id": "mixed-boundaries-full-5074",
-    "tag": "mixed-boundaries-full",
-    "code": "rongsgtong",
-    "expected": "融释贯通"
-  },
-  {
-    "id": "mixed-boundaries-full-5075",
-    "tag": "mixed-boundaries-full",
-    "code": "zaixzyan",
-    "expected": "载笑载言"
-  },
-  {
-    "id": "mixed-boundaries-full-5076",
-    "tag": "mixed-boundaries-full",
-    "code": "canryxin",
-    "expected": "灿然一新"
-  },
-  {
-    "id": "mixed-boundaries-full-5077",
-    "tag": "mixed-boundaries-full",
-    "code": "baobmsi",
-    "expected": "抱布贸丝"
-  },
-  {
-    "id": "mixed-boundaries-full-5078",
-    "tag": "mixed-boundaries-full",
-    "code": "chenhdjie",
-    "expected": "趁火打劫"
-  },
-  {
-    "id": "mixed-boundaries-full-5079",
-    "tag": "mixed-boundaries-full",
-    "code": "zhaswjiao",
-    "expected": "札手舞脚"
-  },
-  {
-    "id": "mixed-boundaries-full-5080",
-    "tag": "mixed-boundaries-full",
-    "code": "tanmxqiao",
-    "expected": "痰迷心窍"
-  },
-  {
-    "id": "mixed-boundaries-full-5081",
-    "tag": "mixed-boundaries-full",
-    "code": "mancxzheng",
-    "expected": "蛮触相争"
-  },
-  {
-    "id": "mixed-boundaries-full-5082",
-    "tag": "mixed-boundaries-full",
-    "code": "lisyming",
-    "expected": "立身扬名"
-  },
-  {
-    "id": "mixed-boundaries-full-5083",
-    "tag": "mixed-boundaries-full",
-    "code": "jingxxshen",
-    "expected": "净心修身"
-  },
-  {
-    "id": "mixed-boundaries-full-5084",
+    "id": "mixed-boundaries-full-5066",
     "tag": "mixed-boundaries-full",
     "code": "buzscuo",
     "expected": "不知所措"
   },
   {
-    "id": "mixed-boundaries-full-5085",
+    "id": "mixed-boundaries-full-5067",
+    "tag": "mixed-boundaries-full",
+    "code": "weifjying",
+    "expected": "违法经营"
+  },
+  {
+    "id": "mixed-boundaries-full-5068",
     "tag": "mixed-boundaries-full",
     "code": "taojhjia",
     "expected": "讨价还价"
   },
   {
+    "id": "mixed-boundaries-full-5069",
+    "tag": "mixed-boundaries-full",
+    "code": "pinggrbao",
+    "expected": "苹果日报"
+  },
+  {
+    "id": "mixed-boundaries-full-5070",
+    "tag": "mixed-boundaries-full",
+    "code": "nikesi",
+    "expected": "尼科尔斯"
+  },
+  {
+    "id": "mixed-boundaries-full-5071",
+    "tag": "mixed-boundaries-full",
+    "code": "langfsjian",
+    "expected": "浪费时间"
+  },
+  {
+    "id": "mixed-boundaries-full-5072",
+    "tag": "mixed-boundaries-full",
+    "code": "daxxzhang",
+    "expected": "大学校长"
+  },
+  {
+    "id": "mixed-boundaries-full-5073",
+    "tag": "mixed-boundaries-full",
+    "code": "ruanjdxiao",
+    "expected": "软件大小"
+  },
+  {
+    "id": "mixed-boundaries-full-5074",
+    "tag": "mixed-boundaries-full",
+    "code": "shengzfyu",
+    "expected": "生长发育"
+  },
+  {
+    "id": "mixed-boundaries-full-5075",
+    "tag": "mixed-boundaries-full",
+    "code": "lingrdyou",
+    "expected": "令人担忧"
+  },
+  {
+    "id": "mixed-boundaries-full-5076",
+    "tag": "mixed-boundaries-full",
+    "code": "diesjiu",
+    "expected": "第二十九"
+  },
+  {
+    "id": "mixed-boundaries-full-5077",
+    "tag": "mixed-boundaries-full",
+    "code": "chongxklv",
+    "expected": "重新考虑"
+  },
+  {
+    "id": "mixed-boundaries-full-5078",
+    "tag": "mixed-boundaries-full",
+    "code": "gusqjie",
+    "expected": "故事情节"
+  },
+  {
+    "id": "mixed-boundaries-full-5079",
+    "tag": "mixed-boundaries-full",
+    "code": "gaodfyuan",
+    "expected": "高等法院"
+  },
+  {
+    "id": "mixed-boundaries-full-5080",
+    "tag": "mixed-boundaries-full",
+    "code": "yuenzzheng",
+    "expected": "越南战争"
+  },
+  {
+    "id": "mixed-boundaries-full-5081",
+    "tag": "mixed-boundaries-full",
+    "code": "xinxfbu",
+    "expected": "信息发布"
+  },
+  {
+    "id": "mixed-boundaries-full-5082",
+    "tag": "mixed-boundaries-full",
+    "code": "gangadqu",
+    "expected": "港澳地区"
+  },
+  {
+    "id": "mixed-boundaries-full-5083",
+    "tag": "mixed-boundaries-full",
+    "code": "wulmqi",
+    "expected": "乌鲁木齐"
+  },
+  {
+    "id": "mixed-boundaries-full-5084",
+    "tag": "mixed-boundaries-full",
+    "code": "zhongsfyun",
+    "expected": "众说纷纭"
+  },
+  {
+    "id": "mixed-boundaries-full-5085",
+    "tag": "mixed-boundaries-full",
+    "code": "xiaofzdui",
+    "expected": "消防支队"
+  },
+  {
     "id": "mixed-boundaries-full-5086",
     "tag": "mixed-boundaries-full",
-    "code": "zhengdgming",
-    "expected": "正大光明"
+    "code": "gaofblv",
+    "expected": "高分辨率"
   },
   {
     "id": "mixed-boundaries-full-5087",
     "tag": "mixed-boundaries-full",
-    "code": "zhongszxia",
-    "expected": "重赏之下"
+    "code": "wenbedeng",
+    "expected": "温布尔登"
   },
   {
     "id": "mixed-boundaries-full-5088",
     "tag": "mixed-boundaries-full",
-    "code": "yerxqin",
-    "expected": "野人献芹"
+    "code": "jinghscuo",
+    "expected": "惊慌失措"
   },
   {
     "id": "mixed-boundaries-full-5089",
     "tag": "mixed-boundaries-full",
-    "code": "yanfxjie",
-    "expected": "言芳行洁"
+    "code": "neickjian",
+    "expected": "内存空间"
   },
   {
     "id": "mixed-boundaries-full-5090",
     "tag": "mixed-boundaries-full",
-    "code": "pangyyshan",
-    "expected": "旁摇阴煽"
+    "code": "qimydong",
+    "expected": "启蒙运动"
   },
   {
     "id": "mixed-boundaries-full-5091",
     "tag": "mixed-boundaries-full",
-    "code": "pupdtu",
-    "expected": "仆仆道途"
+    "code": "huangjsdai",
+    "expected": "黄金时代"
   },
   {
     "id": "mixed-boundaries-full-5092",
     "tag": "mixed-boundaries-full",
-    "code": "moydye",
-    "expected": "莫余毒也"
+    "code": "shexfzui",
+    "expected": "涉嫌犯罪"
   },
   {
     "id": "mixed-boundaries-full-5093",
     "tag": "mixed-boundaries-full",
-    "code": "fangysjie",
-    "expected": "放眼世界"
+    "code": "feitxchang",
+    "expected": "非同寻常"
   },
   {
     "id": "mixed-boundaries-full-5094",
     "tag": "mixed-boundaries-full",
-    "code": "haotdku",
-    "expected": "号唃大哭"
+    "code": "zhongxxsheng",
+    "expected": "中小学生"
   },
   {
     "id": "mixed-boundaries-full-5095",
     "tag": "mixed-boundaries-full",
-    "code": "tiljjia",
-    "expected": "涕泪交加"
-  },
-  {
-    "id": "mixed-boundaries-full-5096",
-    "tag": "mixed-boundaries-full",
-    "code": "yunssshou",
-    "expected": "殒身碎首"
-  },
-  {
-    "id": "mixed-boundaries-full-5097",
-    "tag": "mixed-boundaries-full",
-    "code": "bidlshe",
-    "expected": "笔底龙蛇"
-  },
-  {
-    "id": "mixed-boundaries-full-5098",
-    "tag": "mixed-boundaries-full",
-    "code": "nizlgou",
-    "expected": "泥猪癞狗"
-  },
-  {
-    "id": "mixed-boundaries-full-5099",
-    "tag": "mixed-boundaries-full",
-    "code": "shourkshi",
-    "expected": "授人口实"
-  },
-  {
-    "id": "mixed-boundaries-full-5100",
-    "tag": "mixed-boundaries-full",
-    "code": "jinszgong",
-    "expected": "金石之功"
+    "code": "zhuanmjgou",
+    "expected": "砖木结构"
   },
   {
     "id": "sentence-001",
@@ -5790,184 +5993,1053 @@
     "expected": "这件事情很重要"
   },
   {
-    "id": "sentence-021",
-    "tag": "authored-sentence",
-    "code": "woxuyaoyibeishui",
-    "expected": "我需要一杯水"
+    "id": "current-20261024-sentence-001",
+    "tag": "news-sentence",
+    "code": "zheqiguangjiaohuizhudapinzhijiaju",
+    "expected": "这期广交会主打品质家居",
+    "reading": [
+      "zhe",
+      "qi",
+      "guang",
+      "jiao",
+      "hui",
+      "zhu",
+      "da",
+      "pin",
+      "zhi",
+      "jia",
+      "ju"
+    ],
+    "source": "canton"
   },
   {
-    "id": "sentence-022",
-    "tag": "authored-sentence",
-    "code": "womenmingtianzaitaolun",
-    "expected": "我们明天再讨论"
+    "id": "current-20261024-sentence-002",
+    "tag": "news-sentence",
+    "code": "waishangzhengzaizhanqutiaoxuantaoci",
+    "expected": "外商正在展区挑选陶瓷",
+    "reading": [
+      "wai",
+      "shang",
+      "zheng",
+      "zai",
+      "zhan",
+      "qu",
+      "tiao",
+      "xuan",
+      "tao",
+      "ci"
+    ],
+    "source": "canton"
   },
   {
-    "id": "sentence-023",
-    "tag": "authored-sentence",
-    "code": "jintianwanshangchishenme",
-    "expected": "今天晚上吃什么"
+    "id": "current-20261024-sentence-003",
+    "tag": "news-sentence",
+    "code": "yaoganweixingyidaodayudingguidao",
+    "expected": "遥感卫星已到达预定轨道",
+    "reading": [
+      "yao",
+      "gan",
+      "wei",
+      "xing",
+      "yi",
+      "dao",
+      "da",
+      "yu",
+      "ding",
+      "gui",
+      "dao"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "sentence-024",
-    "tag": "authored-sentence",
-    "code": "woyijingshoudaonidexiaoxi",
-    "expected": "我已经收到你的消息"
+    "id": "current-20261024-sentence-004",
+    "tag": "news-sentence",
+    "code": "zhecifasheshiyongchangzhengxiliehuojian",
+    "expected": "这次发射使用长征系列火箭",
+    "reading": [
+      "zhe",
+      "ci",
+      "fa",
+      "she",
+      "shi",
+      "yong",
+      "chang",
+      "zheng",
+      "xi",
+      "lie",
+      "huo",
+      "jian"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "sentence-025",
-    "tag": "authored-sentence",
-    "code": "xianzaikeyikaishigongzuole",
-    "expected": "现在可以开始工作了"
+    "id": "current-20261024-sentence-005",
+    "tag": "news-sentence",
+    "code": "weixingkeweinongyeguchantigongshuju",
+    "expected": "卫星可为农业估产提供数据",
+    "reading": [
+      "wei",
+      "xing",
+      "ke",
+      "wei",
+      "nong",
+      "ye",
+      "gu",
+      "chan",
+      "ti",
+      "gong",
+      "shu",
+      "ju"
+    ],
+    "source": "satellite"
   },
   {
-    "id": "sentence-026",
-    "tag": "authored-sentence",
-    "code": "xitongzhengzaigengxin",
-    "expected": "系统正在更新"
+    "id": "current-20261024-sentence-006",
+    "tag": "news-sentence",
+    "code": "qubadalingkankanhuanxindebowuguan",
+    "expected": "去八达岭看看焕新的博物馆",
+    "reading": [
+      "qu",
+      "ba",
+      "da",
+      "ling",
+      "kan",
+      "kan",
+      "huan",
+      "xin",
+      "de",
+      "bo",
+      "wu",
+      "guan"
+    ],
+    "source": "museum"
   },
   {
-    "id": "sentence-027",
-    "tag": "authored-sentence",
-    "code": "zhegefangfabijiaojiandan",
-    "expected": "这个方法比较简单"
+    "id": "current-20261024-sentence-007",
+    "tag": "news-sentence",
+    "code": "zhanlanjiangshulechangchengdelishi",
+    "expected": "展览讲述了长城的历史",
+    "reading": [
+      "zhan",
+      "lan",
+      "jiang",
+      "shu",
+      "le",
+      "chang",
+      "cheng",
+      "de",
+      "li",
+      "shi"
+    ],
+    "source": "museum"
   },
   {
-    "id": "sentence-028",
-    "tag": "authored-sentence",
-    "code": "qingbawenjianbaocunxialai",
-    "expected": "请把文件保存下来"
+    "id": "current-20261024-sentence-008",
+    "tag": "news-sentence",
+    "code": "jianzhuzaoxingjiejianleshanjixiantiao",
+    "expected": "建筑造型借鉴了山脊线条",
+    "reading": [
+      "jian",
+      "zhu",
+      "zao",
+      "xing",
+      "jie",
+      "jian",
+      "le",
+      "shan",
+      "ji",
+      "xian",
+      "tiao"
+    ],
+    "source": "museum"
   },
   {
-    "id": "sentence-029",
-    "tag": "authored-sentence",
-    "code": "woxiangmaiyizhanghuochepiao",
-    "expected": "我想买一张火车票"
+    "id": "current-20261024-sentence-009",
+    "tag": "news-sentence",
+    "code": "zhongoubanlietongxingshuliangyouyoutupo",
+    "expected": "中欧班列通行数量又有突破",
+    "reading": [
+      "zhong",
+      "ou",
+      "ban",
+      "lie",
+      "tong",
+      "xing",
+      "shu",
+      "liang",
+      "you",
+      "you",
+      "tu",
+      "po"
+    ],
+    "source": "railway"
   },
   {
-    "id": "sentence-030",
-    "tag": "authored-sentence",
-    "code": "womenyiqiqutushuguan",
-    "expected": "我们一起去图书馆"
+    "id": "current-20261024-sentence-010",
+    "tag": "news-sentence",
+    "code": "huichengbanliezhengzaidengdaihuanzhuang",
+    "expected": "回程班列正在等待换装",
+    "reading": [
+      "hui",
+      "cheng",
+      "ban",
+      "lie",
+      "zheng",
+      "zai",
+      "deng",
+      "dai",
+      "huan",
+      "zhuang"
+    ],
+    "source": "railway"
   },
   {
-    "id": "sentence-031",
-    "tag": "authored-sentence",
-    "code": "jintiantianqibucuo",
-    "expected": "今天天气不错"
+    "id": "current-20261024-sentence-011",
+    "tag": "news-sentence",
+    "code": "manzhoulizhandehuoyunzuoyefanmang",
+    "expected": "满洲里站的货运作业繁忙",
+    "reading": [
+      "man",
+      "zhou",
+      "li",
+      "zhan",
+      "de",
+      "huo",
+      "yun",
+      "zuo",
+      "ye",
+      "fan",
+      "mang"
+    ],
+    "source": "railway"
   },
   {
-    "id": "sentence-032",
-    "tag": "authored-sentence",
-    "code": "woxihuanxuexizhongwen",
-    "expected": "我喜欢学习中文"
+    "id": "current-20261024-sentence-012",
+    "tag": "news-sentence",
+    "code": "xinchuanjiaofudidianzaijiangsuqidong",
+    "expected": "新船交付地点在江苏启东",
+    "reading": [
+      "xin",
+      "chuan",
+      "jiao",
+      "fu",
+      "di",
+      "dian",
+      "zai",
+      "jiang",
+      "su",
+      "qi",
+      "dong"
+    ],
+    "source": "dredger"
   },
   {
-    "id": "sentence-033",
-    "tag": "authored-sentence",
-    "code": "zhegehouxuanyinggaipaizaiqianmian",
-    "expected": "这个候选应该排在前面"
+    "id": "current-20261024-sentence-013",
+    "tag": "news-sentence",
+    "code": "zhesouwanichuanzhichizidonghuacaozuo",
+    "expected": "这艘挖泥船支持自动化操作",
+    "reading": [
+      "zhe",
+      "sou",
+      "wa",
+      "ni",
+      "chuan",
+      "zhi",
+      "chi",
+      "zi",
+      "dong",
+      "hua",
+      "cao",
+      "zuo"
+    ],
+    "source": "dredger"
   },
   {
-    "id": "sentence-034",
-    "tag": "authored-sentence",
-    "code": "tademingzijiaoliming",
-    "expected": "他的名字叫李明"
+    "id": "current-20261024-sentence-014",
+    "tag": "news-sentence",
+    "code": "henanduodichenzheshuangjiangbozhongxiaomai",
+    "expected": "河南多地趁着霜降播种小麦",
+    "reading": [
+      "he",
+      "nan",
+      "duo",
+      "di",
+      "chen",
+      "zhe",
+      "shuang",
+      "jiang",
+      "bo",
+      "zhong",
+      "xiao",
+      "mai"
+    ],
+    "source": "frost"
   },
   {
-    "id": "sentence-035",
-    "tag": "authored-sentence",
-    "code": "xianshiyizuomeilidechengshi",
-    "expected": "西安是一座美丽的城市"
+    "id": "current-20261024-sentence-015",
+    "tag": "news-sentence",
+    "code": "tianlidebozhongjizhengzaizuoye",
+    "expected": "田里的播种机正在作业",
+    "reading": [
+      "tian",
+      "li",
+      "de",
+      "bo",
+      "zhong",
+      "ji",
+      "zheng",
+      "zai",
+      "zuo",
+      "ye"
+    ],
+    "source": "frost"
   },
   {
-    "id": "sentence-036",
-    "tag": "authored-sentence",
-    "code": "womenxuyaolianxiyinhanghangzhang",
-    "expected": "我们需要联系银行行长"
+    "id": "current-20261024-sentence-016",
+    "tag": "hotpost-sentence",
+    "code": "xiangmugangkaiyuanjiuyudaolecaiyuan",
+    "expected": "项目刚开源就遇到了裁员",
+    "reading": [
+      "xiang",
+      "mu",
+      "gang",
+      "kai",
+      "yuan",
+      "jiu",
+      "yu",
+      "dao",
+      "le",
+      "cai",
+      "yuan"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "sentence-037",
-    "tag": "authored-sentence",
-    "code": "jisuanjikexueyujishu",
-    "expected": "计算机科学与技术"
+    "id": "current-20261024-sentence-017",
+    "tag": "hotpost-sentence",
+    "code": "gongzuojiaojiewanchenghouzaishoushidongxi",
+    "expected": "工作交接完成后再收拾东西",
+    "reading": [
+      "gong",
+      "zuo",
+      "jiao",
+      "jie",
+      "wan",
+      "cheng",
+      "hou",
+      "zai",
+      "shou",
+      "shi",
+      "dong",
+      "xi"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "sentence-038",
-    "tag": "authored-sentence",
-    "code": "zheshiyizhongziranyuyanchulifangfa",
-    "expected": "这是一种自然语言处理方法"
+    "id": "current-20261024-sentence-018",
+    "tag": "hotpost-sentence",
+    "code": "shengzhizhihougongziquemeiyoubianhua",
+    "expected": "升职之后工资却没有变化",
+    "reading": [
+      "sheng",
+      "zhi",
+      "zhi",
+      "hou",
+      "gong",
+      "zi",
+      "que",
+      "mei",
+      "you",
+      "bian",
+      "hua"
+    ],
+    "source": "layoff"
   },
   {
-    "id": "sentence-039",
-    "tag": "authored-sentence",
-    "code": "woxiangdingyijianfang",
-    "expected": "我想订一间房"
+    "id": "current-20261024-sentence-019",
+    "tag": "hotpost-sentence",
+    "code": "jujiabangongyehuidanxinbeibianyuanhua",
+    "expected": "居家办公也会担心被边缘化",
+    "reading": [
+      "ju",
+      "jia",
+      "ban",
+      "gong",
+      "ye",
+      "hui",
+      "dan",
+      "xin",
+      "bei",
+      "bian",
+      "yuan",
+      "hua"
+    ],
+    "source": "career"
   },
   {
-    "id": "sentence-040",
-    "tag": "authored-sentence",
-    "code": "xiazhouyixiawuzailianxi",
-    "expected": "下周一下午再联系"
+    "id": "current-20261024-sentence-020",
+    "tag": "hotpost-sentence",
+    "code": "huangongzuozhiqianxiankankanwaimiandejihui",
+    "expected": "换工作之前先看看外面的机会",
+    "reading": [
+      "huan",
+      "gong",
+      "zuo",
+      "zhi",
+      "qian",
+      "xian",
+      "kan",
+      "kan",
+      "wai",
+      "mian",
+      "de",
+      "ji",
+      "hui"
+    ],
+    "source": "career"
   },
   {
-    "id": "sentence-041",
-    "tag": "authored-sentence",
-    "code": "tazaiyinyuexueyuanxuexi",
-    "expected": "他在音乐学院学习"
+    "id": "current-20261024-sentence-021",
+    "tag": "hotpost-sentence",
+    "code": "zhefengongzuorangwoyouxieneihao",
+    "expected": "这份工作让我有些内耗",
+    "reading": [
+      "zhe",
+      "fen",
+      "gong",
+      "zuo",
+      "rang",
+      "wo",
+      "you",
+      "xie",
+      "nei",
+      "hao"
+    ],
+    "source": "career"
   },
   {
-    "id": "sentence-042",
-    "tag": "authored-sentence",
-    "code": "kuailedexuexishenghuo",
-    "expected": "快乐的学习生活"
+    "id": "current-20261024-sentence-022",
+    "tag": "hotpost-sentence",
+    "code": "nihuigeisaodijiqirenmaiyanbaoma",
+    "expected": "你会给扫地机器人买延保吗",
+    "reading": [
+      "ni",
+      "hui",
+      "gei",
+      "sao",
+      "di",
+      "ji",
+      "qi",
+      "ren",
+      "mai",
+      "yan",
+      "bao",
+      "ma"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "sentence-043",
-    "tag": "authored-sentence",
-    "code": "yinhanghangzhangzhengzaigongzuo",
-    "expected": "银行行长正在工作"
+    "id": "current-20261024-sentence-023",
+    "tag": "hotpost-sentence",
+    "code": "xiankanqinghuanxinfuwudejutitiaokuan",
+    "expected": "先看清换新服务的具体条款",
+    "reading": [
+      "xian",
+      "kan",
+      "qing",
+      "huan",
+      "xin",
+      "fu",
+      "wu",
+      "de",
+      "ju",
+      "ti",
+      "tiao",
+      "kuan"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "sentence-044",
-    "tag": "authored-sentence",
-    "code": "chongxinkaishijisuan",
-    "expected": "重新开始计算"
+    "id": "current-20261024-sentence-024",
+    "tag": "hotpost-sentence",
+    "code": "shubiaohuaileyihoushenqingshouhou",
+    "expected": "鼠标坏了以后申请售后",
+    "reading": [
+      "shu",
+      "biao",
+      "huai",
+      "le",
+      "yi",
+      "hou",
+      "shen",
+      "qing",
+      "shou",
+      "hou"
+    ],
+    "source": "warranty"
   },
   {
-    "id": "sentence-045",
-    "tag": "authored-sentence",
-    "code": "zhongliangdanweishiqianke",
-    "expected": "重量单位是千克"
+    "id": "current-20261024-sentence-025",
+    "tag": "hotpost-sentence",
+    "code": "xiangzhaoyigeneicunzhanyonggengshaodebianjiqi",
+    "expected": "想找一个内存占用更少的编辑器",
+    "reading": [
+      "xiang",
+      "zhao",
+      "yi",
+      "ge",
+      "nei",
+      "cun",
+      "zhan",
+      "yong",
+      "geng",
+      "shao",
+      "de",
+      "bian",
+      "ji",
+      "qi"
+    ],
+    "source": "editor"
   },
   {
-    "id": "sentence-046",
-    "tag": "authored-sentence",
-    "code": "qingquerendangqianshurudeneirong",
-    "expected": "请确认当前输入的内容"
+    "id": "current-20261024-sentence-026",
+    "tag": "hotpost-sentence",
+    "code": "kuaijiejianzuihaoyanyongyuanlaidexiguan",
+    "expected": "快捷键最好沿用原来的习惯",
+    "reading": [
+      "kuai",
+      "jie",
+      "jian",
+      "zui",
+      "hao",
+      "yan",
+      "yong",
+      "yuan",
+      "lai",
+      "de",
+      "xi",
+      "guan"
+    ],
+    "source": "editor"
   },
   {
-    "id": "sentence-047",
-    "tag": "authored-sentence",
-    "code": "nikeyibangwojianchayixiama",
-    "expected": "你可以帮我检查一下吗"
+    "id": "current-20261024-sentence-027",
+    "tag": "hotpost-sentence",
+    "code": "buquanheduandiantiaoshidounengyongle",
+    "expected": "补全和断点调试都能用了",
+    "reading": [
+      "bu",
+      "quan",
+      "he",
+      "duan",
+      "dian",
+      "tiao",
+      "shi",
+      "dou",
+      "neng",
+      "yong",
+      "le"
+    ],
+    "source": "editor"
   },
   {
-    "id": "sentence-048",
-    "tag": "authored-sentence",
-    "code": "zhegegongnengyijingwancheng",
-    "expected": "这个功能已经完成"
+    "id": "current-20261024-sentence-028",
+    "tag": "hotpost-sentence",
+    "code": "nihaijideyiqiandexiaoxuetongzhuoma",
+    "expected": "你还记得以前的小学同桌吗",
+    "reading": [
+      "ni",
+      "hai",
+      "ji",
+      "de",
+      "yi",
+      "qian",
+      "de",
+      "xiao",
+      "xue",
+      "tong",
+      "zhuo",
+      "ma"
+    ],
+    "source": "memory"
   },
   {
-    "id": "sentence-049",
-    "tag": "authored-sentence",
-    "code": "womenyinggaibaochilianxi",
-    "expected": "我们应该保持联系"
+    "id": "current-20261024-sentence-029",
+    "tag": "hotpost-sentence",
+    "code": "youxiewangshiguolehenjiurengranqingxi",
+    "expected": "有些往事过了很久仍然清晰",
+    "reading": [
+      "you",
+      "xie",
+      "wang",
+      "shi",
+      "guo",
+      "le",
+      "hen",
+      "jiu",
+      "reng",
+      "ran",
+      "qing",
+      "xi"
+    ],
+    "source": "memory"
   },
   {
-    "id": "sentence-050",
-    "tag": "authored-sentence",
-    "code": "qinggaosuwojutideshijian",
-    "expected": "请告诉我具体的时间"
+    "id": "current-20261024-sentence-030",
+    "tag": "hotpost-sentence",
+    "code": "hunhoushouruzenmeguanlikeyixianshangliang",
+    "expected": "婚后收入怎么管理可以先商量",
+    "reading": [
+      "hun",
+      "hou",
+      "shou",
+      "ru",
+      "zen",
+      "me",
+      "guan",
+      "li",
+      "ke",
+      "yi",
+      "xian",
+      "shang",
+      "liang"
+    ],
+    "source": "marriage"
+  },
+  {
+    "id": "current-20261024-sentence-031",
+    "tag": "news-sentence",
+    "code": "xiangquguangjiaohuikankanjiajuzhanpin",
+    "expected": "想去广交会看看家居展品",
+    "reading": [
+      "xiang",
+      "qu",
+      "guang",
+      "jiao",
+      "hui",
+      "kan",
+      "kan",
+      "jia",
+      "ju",
+      "zhan",
+      "pin"
+    ],
+    "source": "canton"
+  },
+  {
+    "id": "current-20261024-sentence-032",
+    "tag": "news-sentence",
+    "code": "waishangzhengzaiyuanyizhanquqiatanshengyi",
+    "expected": "外商正在园艺展区洽谈生意",
+    "reading": [
+      "wai",
+      "shang",
+      "zheng",
+      "zai",
+      "yuan",
+      "yi",
+      "zhan",
+      "qu",
+      "qia",
+      "tan",
+      "sheng",
+      "yi"
+    ],
+    "source": "canton"
+  },
+  {
+    "id": "current-20261024-sentence-033",
+    "tag": "news-sentence",
+    "code": "taiyuanfashezhongxinyouwanchengleyicirenwu",
+    "expected": "太原发射中心又完成了一次任务",
+    "reading": [
+      "tai",
+      "yuan",
+      "fa",
+      "she",
+      "zhong",
+      "xin",
+      "you",
+      "wan",
+      "cheng",
+      "le",
+      "yi",
+      "ci",
+      "ren",
+      "wu"
+    ],
+    "source": "satellite"
+  },
+  {
+    "id": "current-20261024-sentence-034",
+    "tag": "news-sentence",
+    "code": "fangzaijianzaiyexuyaoweixingyaoganshuju",
+    "expected": "防灾减灾也需要卫星遥感数据",
+    "reading": [
+      "fang",
+      "zai",
+      "jian",
+      "zai",
+      "ye",
+      "xu",
+      "yao",
+      "wei",
+      "xing",
+      "yao",
+      "gan",
+      "shu",
+      "ju"
+    ],
+    "source": "satellite"
+  },
+  {
+    "id": "current-20261024-sentence-035",
+    "tag": "news-sentence",
+    "code": "xinguanzhanchuleduodishoucangdechangchengwenwu",
+    "expected": "新馆展出了多地收藏的长城文物",
+    "reading": [
+      "xin",
+      "guan",
+      "zhan",
+      "chu",
+      "le",
+      "duo",
+      "di",
+      "shou",
+      "cang",
+      "de",
+      "chang",
+      "cheng",
+      "wen",
+      "wu"
+    ],
+    "source": "museum"
+  },
+  {
+    "id": "current-20261024-sentence-036",
+    "tag": "news-sentence",
+    "code": "changchengbowuguanbalishihewenhuachuanzaiyiqi",
+    "expected": "长城博物馆把历史和文化串在一起",
+    "reading": [
+      "chang",
+      "cheng",
+      "bo",
+      "wu",
+      "guan",
+      "ba",
+      "li",
+      "shi",
+      "he",
+      "wen",
+      "hua",
+      "chuan",
+      "zai",
+      "yi",
+      "qi"
+    ],
+    "source": "museum"
+  },
+  {
+    "id": "current-20261024-sentence-037",
+    "tag": "news-sentence",
+    "code": "huichengliechedaozhanyihouhaiyaojinxinghuanzhuang",
+    "expected": "回程列车到站以后还要进行换装",
+    "reading": [
+      "hui",
+      "cheng",
+      "lie",
+      "che",
+      "dao",
+      "zhan",
+      "yi",
+      "hou",
+      "hai",
+      "yao",
+      "jin",
+      "xing",
+      "huan",
+      "zhuang"
+    ],
+    "source": "railway"
+  },
+  {
+    "id": "current-20261024-sentence-038",
+    "tag": "news-sentence",
+    "code": "chuanshangcaiyonglecangneinibengdesheji",
+    "expected": "船上采用了舱内泥泵的设计",
+    "reading": [
+      "chuan",
+      "shang",
+      "cai",
+      "yong",
+      "le",
+      "cang",
+      "nei",
+      "ni",
+      "beng",
+      "de",
+      "she",
+      "ji"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-sentence-039",
+    "tag": "news-sentence",
+    "code": "wanichuannenggouyijianwanchengpaonicaozuo",
+    "expected": "挖泥船能够一键完成抛泥操作",
+    "reading": [
+      "wa",
+      "ni",
+      "chuan",
+      "neng",
+      "gou",
+      "yi",
+      "jian",
+      "wan",
+      "cheng",
+      "pao",
+      "ni",
+      "cao",
+      "zuo"
+    ],
+    "source": "dredger"
+  },
+  {
+    "id": "current-20261024-sentence-040",
+    "tag": "news-sentence",
+    "code": "chenzhenongshibadongxiaomaizhongxiaqu",
+    "expected": "趁着农时把冬小麦种下去",
+    "reading": [
+      "chen",
+      "zhe",
+      "nong",
+      "shi",
+      "ba",
+      "dong",
+      "xiao",
+      "mai",
+      "zhong",
+      "xia",
+      "qu"
+    ],
+    "source": "frost"
+  },
+  {
+    "id": "current-20261024-sentence-041",
+    "tag": "hotpost-sentence",
+    "code": "kaiyuanxiangmuhaixuyaojixuweihu",
+    "expected": "开源项目还需要继续维护",
+    "reading": [
+      "kai",
+      "yuan",
+      "xiang",
+      "mu",
+      "hai",
+      "xu",
+      "yao",
+      "ji",
+      "xu",
+      "wei",
+      "hu"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-sentence-042",
+    "tag": "hotpost-sentence",
+    "code": "wangyouzaitaolungongzuotaiduhexinchou",
+    "expected": "网友在讨论工作态度和薪酬",
+    "reading": [
+      "wang",
+      "you",
+      "zai",
+      "tao",
+      "lun",
+      "gong",
+      "zuo",
+      "tai",
+      "du",
+      "he",
+      "xin",
+      "chou"
+    ],
+    "source": "layoff"
+  },
+  {
+    "id": "current-20261024-sentence-043",
+    "tag": "hotpost-sentence",
+    "code": "zaijiagongzuoyeyaokaolvzhiyechengzhang",
+    "expected": "在家工作也要考虑职业成长",
+    "reading": [
+      "zai",
+      "jia",
+      "gong",
+      "zuo",
+      "ye",
+      "yao",
+      "kao",
+      "lv",
+      "zhi",
+      "ye",
+      "cheng",
+      "zhang"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-sentence-044",
+    "tag": "hotpost-sentence",
+    "code": "xianzhaodaoheshidejihuizaijuedingtiaocao",
+    "expected": "先找到合适的机会再决定跳槽",
+    "reading": [
+      "xian",
+      "zhao",
+      "dao",
+      "he",
+      "shi",
+      "de",
+      "ji",
+      "hui",
+      "zai",
+      "jue",
+      "ding",
+      "tiao",
+      "cao"
+    ],
+    "source": "career"
+  },
+  {
+    "id": "current-20261024-sentence-045",
+    "tag": "hotpost-sentence",
+    "code": "huanxinfuwudaodizhibuzhidemai",
+    "expected": "换新服务到底值不值得买",
+    "reading": [
+      "huan",
+      "xin",
+      "fu",
+      "wu",
+      "dao",
+      "di",
+      "zhi",
+      "bu",
+      "zhi",
+      "de",
+      "mai"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-sentence-046",
+    "tag": "hotpost-sentence",
+    "code": "zhegeguzhangnengbunengshenqingmianfeiweixiu",
+    "expected": "这个故障能不能申请免费维修",
+    "reading": [
+      "zhe",
+      "ge",
+      "gu",
+      "zhang",
+      "neng",
+      "bu",
+      "neng",
+      "shen",
+      "qing",
+      "mian",
+      "fei",
+      "wei",
+      "xiu"
+    ],
+    "source": "warranty"
+  },
+  {
+    "id": "current-20261024-sentence-047",
+    "tag": "hotpost-sentence",
+    "code": "zhegeqingliangbianjiqizhichiduozhongyuyan",
+    "expected": "这个轻量编辑器支持多种语言",
+    "reading": [
+      "zhe",
+      "ge",
+      "qing",
+      "liang",
+      "bian",
+      "ji",
+      "qi",
+      "zhi",
+      "chi",
+      "duo",
+      "zhong",
+      "yu",
+      "yan"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-sentence-048",
+    "tag": "hotpost-sentence",
+    "code": "shishinengbunengyongkuaijiejianchazhaoyinyong",
+    "expected": "试试能不能用快捷键查找引用",
+    "reading": [
+      "shi",
+      "shi",
+      "neng",
+      "bu",
+      "neng",
+      "yong",
+      "kuai",
+      "jie",
+      "jian",
+      "cha",
+      "zhao",
+      "yin",
+      "yong"
+    ],
+    "source": "editor"
+  },
+  {
+    "id": "current-20261024-sentence-049",
+    "tag": "hotpost-sentence",
+    "code": "duonianyihouhaijidenacijianmiandexijie",
+    "expected": "多年以后还记得那次见面的细节",
+    "reading": [
+      "duo",
+      "nian",
+      "yi",
+      "hou",
+      "hai",
+      "ji",
+      "de",
+      "na",
+      "ci",
+      "jian",
+      "mian",
+      "de",
+      "xi",
+      "jie"
+    ],
+    "source": "memory"
+  },
+  {
+    "id": "current-20261024-sentence-050",
+    "tag": "hotpost-sentence",
+    "code": "hunhoushuangfangkeyiyiqiguanlijiatingkaizhi",
+    "expected": "婚后双方可以一起管理家庭开支",
+    "reading": [
+      "hun",
+      "hou",
+      "shuang",
+      "fang",
+      "ke",
+      "yi",
+      "yi",
+      "qi",
+      "guan",
+      "li",
+      "jia",
+      "ting",
+      "kai",
+      "zhi"
+    ],
+    "source": "marriage"
   },
   {
     "id": "user-kanyou",

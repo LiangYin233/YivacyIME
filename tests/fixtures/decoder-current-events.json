@@ -1,0 +1,1144 @@
+{
+  "as_of": "2026-10-24",
+  "selection": "Six dated news articles and six topics observed in the V2EX Today Top 10. Fixed editorial sample; no statistical representativeness claim.",
+  "text_policy": "Short topical terms and independently worded typing prompts. Hotpost claims are discussion material. Each reading was manually reviewed; targets are retained regardless of dictionary coverage.",
+  "sources": {
+    "canton": {
+      "kind": "news",
+      "publisher": "新华网",
+      "title": "第140届广交会第二期开幕",
+      "url": "https://www.news.cn/photo/20261023/62865187565a432c9bffa402dca63dda/c.html",
+      "published_on": "2026-10-23",
+      "retrieved_on": "2026-10-24"
+    },
+    "satellite": {
+      "kind": "news",
+      "publisher": "新华网",
+      "title": "我国成功发射遥感五十号03星",
+      "url": "https://www.news.cn/tech/20261023/d3fe3e3c756a464ba655a60f217ee494/c.html",
+      "published_on": "2026-10-23",
+      "retrieved_on": "2026-10-24"
+    },
+    "museum": {
+      "kind": "news",
+      "publisher": "新华网",
+      "title": "中国长城博物馆焕新迎开馆",
+      "url": "https://www.news.cn/photo/20261023/51a28f1c3a98470fbb2f927c26b975a3/c.html",
+      "published_on": "2026-10-23",
+      "retrieved_on": "2026-10-24"
+    },
+    "railway": {
+      "kind": "news",
+      "publisher": "新华网",
+      "title": "中欧班列“东通道”年内通行量突破6000列",
+      "url": "https://www.news.cn/photo/20261023/478f5636d950429c9494ac81341f61f7/c.html",
+      "published_on": "2026-10-23",
+      "retrieved_on": "2026-10-24"
+    },
+    "dredger": {
+      "kind": "news",
+      "publisher": "新华网",
+      "title": "国内首艘分布式舱内泥泵特大型耙吸挖泥船“新海鲸1”轮交付",
+      "url": "https://www.news.cn/photo/20261023/4b23710fb6044994a7945728b1cb93a9/c.html",
+      "published_on": "2026-10-23",
+      "retrieved_on": "2026-10-24"
+    },
+    "frost": {
+      "kind": "news",
+      "publisher": "新华网",
+      "title": "霜降时节麦播忙",
+      "url": "https://www.news.cn/photo/20261023/fb531672982f44dea098908fb9b9d77c/c.html",
+      "published_on": "2026-10-23",
+      "retrieved_on": "2026-10-24"
+    },
+    "layoff": {
+      "kind": "hotpost",
+      "publisher": "V2EX",
+      "author": "doujiangjiyaozha",
+      "title": "上午刚给自己项目开源，下午就收到 hr 裁员，卧槽了，我还没发育完呢",
+      "url": "https://www.v2ex.com/t/1251200",
+      "retrieved_on": "2026-10-24",
+      "published_relative": "22h 0m ago",
+      "hot_list_url": "https://www.v2ex.com/?tab=hot",
+      "hot_rank": 2,
+      "views": 15697,
+      "replies": 170
+    },
+    "career": {
+      "kind": "hotpost",
+      "publisher": "V2EX",
+      "author": "hfhongyan",
+      "title": "忍辱负重还是勇敢跳槽",
+      "url": "https://www.v2ex.com/t/1251190",
+      "retrieved_on": "2026-10-24",
+      "published_relative": "21h 46m ago",
+      "hot_list_url": "https://www.v2ex.com/?tab=hot",
+      "hot_rank": 8,
+      "views": 5225,
+      "replies": 78
+    },
+    "warranty": {
+      "kind": "hotpost",
+      "publisher": "V2EX",
+      "author": "EasonIndie",
+      "title": "京东提供的 4 年只换不修你们会买吗",
+      "url": "https://www.v2ex.com/t/1251142",
+      "retrieved_on": "2026-10-24",
+      "published_relative": "23h 6m ago",
+      "hot_list_url": "https://www.v2ex.com/?tab=hot",
+      "hot_rank": 9,
+      "views": 5284,
+      "replies": 74
+    },
+    "editor": {
+      "kind": "hotpost",
+      "publisher": "V2EX",
+      "author": "comeondewei",
+      "title": "为了不浪费 token，写了个 IDEA 平替（开源）",
+      "url": "https://www.v2ex.com/t/1251116",
+      "retrieved_on": "2026-10-24",
+      "published_relative": "1 day ago",
+      "hot_list_url": "https://www.v2ex.com/?tab=hot",
+      "hot_rank": 10,
+      "views": 4236,
+      "replies": 68
+    },
+    "memory": {
+      "kind": "hotpost",
+      "publisher": "V2EX",
+      "author": "Danswerme",
+      "title": "大家会记得很久之前发生的事情吗？",
+      "url": "https://www.v2ex.com/t/1251119",
+      "retrieved_on": "2026-10-24",
+      "published_relative": "23h 42m ago",
+      "hot_list_url": "https://www.v2ex.com/?tab=hot",
+      "hot_rank": 5,
+      "views": 6851,
+      "replies": 104
+    },
+    "marriage": {
+      "kind": "hotpost",
+      "publisher": "V2EX",
+      "author": "PoorGuy188",
+      "title": "如果，我是说如果，谈婚论嫁时，女方父母提出让男方婚后工资给女方管理，怎么破局。",
+      "url": "https://www.v2ex.com/t/1251151",
+      "retrieved_on": "2026-10-24",
+      "published_relative": "23h 11m ago",
+      "hot_list_url": "https://www.v2ex.com/?tab=hot",
+      "hot_rank": 3,
+      "views": 7846,
+      "replies": 136
+    }
+  },
+  "test": [
+    {
+      "id": "current-20261024-test-001",
+      "tag": "news-full-pinyin-word",
+      "code": "guangjiaohui",
+      "expected": "广交会",
+      "reading": [
+        "guang",
+        "jiao",
+        "hui"
+      ],
+      "source": "canton",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-002",
+      "tag": "news-full-pinyin-word",
+      "code": "yaoganweixing",
+      "expected": "遥感卫星",
+      "reading": [
+        "yao",
+        "gan",
+        "wei",
+        "xing"
+      ],
+      "source": "satellite",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-003",
+      "tag": "news-full-pinyin-word",
+      "code": "badaling",
+      "expected": "八达岭",
+      "reading": [
+        "ba",
+        "da",
+        "ling"
+      ],
+      "source": "museum",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-004",
+      "tag": "news-full-pinyin-word",
+      "code": "zhongoubanlie",
+      "expected": "中欧班列",
+      "reading": [
+        "zhong",
+        "ou",
+        "ban",
+        "lie"
+      ],
+      "source": "railway",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-005",
+      "tag": "news-full-pinyin-word",
+      "code": "shuangjiang",
+      "expected": "霜降",
+      "reading": [
+        "shuang",
+        "jiang"
+      ],
+      "source": "frost",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-006",
+      "tag": "hotpost-full-pinyin-word",
+      "code": "kaiyuanxiangmu",
+      "expected": "开源项目",
+      "reading": [
+        "kai",
+        "yuan",
+        "xiang",
+        "mu"
+      ],
+      "source": "layoff",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-007",
+      "tag": "hotpost-full-pinyin-word",
+      "code": "jujiabangong",
+      "expected": "居家办公",
+      "reading": [
+        "ju",
+        "jia",
+        "ban",
+        "gong"
+      ],
+      "source": "career",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-008",
+      "tag": "hotpost-full-pinyin-word",
+      "code": "zhihuanbuxiu",
+      "expected": "只换不修",
+      "reading": [
+        "zhi",
+        "huan",
+        "bu",
+        "xiu"
+      ],
+      "source": "warranty",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-009",
+      "tag": "hotpost-full-pinyin-word",
+      "code": "pingti",
+      "expected": "平替",
+      "reading": [
+        "ping",
+        "ti"
+      ],
+      "source": "editor",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-010",
+      "tag": "hotpost-full-pinyin-word",
+      "code": "gongtongzhanghu",
+      "expected": "共同账户",
+      "reading": [
+        "gong",
+        "tong",
+        "zhang",
+        "hu"
+      ],
+      "source": "marriage",
+      "stratum": "full-pinyin-word"
+    },
+    {
+      "id": "current-20261024-test-011",
+      "tag": "news-pure-initials",
+      "code": "pzjj",
+      "expected": "品质家居",
+      "reading": [
+        "pin",
+        "zhi",
+        "jia",
+        "ju"
+      ],
+      "source": "canton",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-012",
+      "tag": "news-pure-initials",
+      "code": "yzhj",
+      "expected": "运载火箭",
+      "reading": [
+        "yun",
+        "zai",
+        "huo",
+        "jian"
+      ],
+      "source": "satellite",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-013",
+      "tag": "news-pure-initials",
+      "code": "ccwh",
+      "expected": "长城文化",
+      "reading": [
+        "chang",
+        "cheng",
+        "wen",
+        "hua"
+      ],
+      "source": "museum",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-014",
+      "tag": "news-pure-initials",
+      "code": "wnc",
+      "expected": "挖泥船",
+      "reading": [
+        "wa",
+        "ni",
+        "chuan"
+      ],
+      "source": "dredger",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-015",
+      "tag": "news-pure-initials",
+      "code": "bzj",
+      "expected": "播种机",
+      "reading": [
+        "bo",
+        "zhong",
+        "ji"
+      ],
+      "source": "frost",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-016",
+      "tag": "hotpost-pure-initials",
+      "code": "cylc",
+      "expected": "裁员流程",
+      "reading": [
+        "cai",
+        "yuan",
+        "liu",
+        "cheng"
+      ],
+      "source": "layoff",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-017",
+      "tag": "hotpost-pure-initials",
+      "code": "byh",
+      "expected": "边缘化",
+      "reading": [
+        "bian",
+        "yuan",
+        "hua"
+      ],
+      "source": "career",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-018",
+      "tag": "hotpost-pure-initials",
+      "code": "zzfw",
+      "expected": "增值服务",
+      "reading": [
+        "zeng",
+        "zhi",
+        "fu",
+        "wu"
+      ],
+      "source": "warranty",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-019",
+      "tag": "hotpost-pure-initials",
+      "code": "kjj",
+      "expected": "快捷键",
+      "reading": [
+        "kuai",
+        "jie",
+        "jian"
+      ],
+      "source": "editor",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-020",
+      "tag": "hotpost-pure-initials",
+      "code": "kgmx",
+      "expected": "刻骨铭心",
+      "reading": [
+        "ke",
+        "gu",
+        "ming",
+        "xin"
+      ],
+      "source": "memory",
+      "stratum": "pure-initials"
+    },
+    {
+      "id": "current-20261024-test-021",
+      "tag": "news-mixed-head-full",
+      "code": "taoccp",
+      "expected": "陶瓷产品",
+      "reading": [
+        "tao",
+        "ci",
+        "chan",
+        "pin"
+      ],
+      "source": "canton",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-022",
+      "tag": "news-mixed-head-full",
+      "code": "yudgd",
+      "expected": "预定轨道",
+      "reading": [
+        "yu",
+        "ding",
+        "gui",
+        "dao"
+      ],
+      "source": "satellite",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-023",
+      "tag": "news-mixed-head-full",
+      "code": "guana",
+      "expected": "关隘",
+      "reading": [
+        "guan",
+        "ai"
+      ],
+      "source": "museum",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-024",
+      "tag": "news-mixed-head-full",
+      "code": "manzl",
+      "expected": "满洲里",
+      "reading": [
+        "man",
+        "zhou",
+        "li"
+      ],
+      "source": "railway",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-025",
+      "tag": "news-mixed-head-full",
+      "code": "shuj",
+      "expected": "疏浚",
+      "reading": [
+        "shu",
+        "jun"
+      ],
+      "source": "dredger",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-026",
+      "tag": "hotpost-mixed-head-full",
+      "code": "shengz",
+      "expected": "升职",
+      "reading": [
+        "sheng",
+        "zhi"
+      ],
+      "source": "layoff",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-027",
+      "tag": "hotpost-mixed-head-full",
+      "code": "ziwnh",
+      "expected": "自我内耗",
+      "reading": [
+        "zi",
+        "wo",
+        "nei",
+        "hao"
+      ],
+      "source": "career",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-028",
+      "tag": "hotpost-mixed-head-full",
+      "code": "shouh",
+      "expected": "售后",
+      "reading": [
+        "shou",
+        "hou"
+      ],
+      "source": "warranty",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-029",
+      "tag": "hotpost-mixed-head-full",
+      "code": "duandts",
+      "expected": "断点调试",
+      "reading": [
+        "duan",
+        "dian",
+        "tiao",
+        "shi"
+      ],
+      "source": "editor",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-030",
+      "tag": "hotpost-mixed-head-full",
+      "code": "tanhlj",
+      "expected": "谈婚论嫁",
+      "reading": [
+        "tan",
+        "hun",
+        "lun",
+        "jia"
+      ],
+      "source": "marriage",
+      "stratum": "mixed-head-full"
+    },
+    {
+      "id": "current-20261024-test-031",
+      "tag": "news-mixed-second-full",
+      "code": "yyicp",
+      "expected": "园艺产品",
+      "reading": [
+        "yuan",
+        "yi",
+        "chan",
+        "pin"
+      ],
+      "source": "canton",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-032",
+      "tag": "news-mixed-second-full",
+      "code": "gtupc",
+      "expected": "国土普查",
+      "reading": [
+        "guo",
+        "tu",
+        "pu",
+        "cha"
+      ],
+      "source": "satellite",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-033",
+      "tag": "news-mixed-second-full",
+      "code": "wwu",
+      "expected": "文物",
+      "reading": [
+        "wen",
+        "wu"
+      ],
+      "source": "museum",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-034",
+      "tag": "news-mixed-second-full",
+      "code": "jzhuangx",
+      "expected": "集装箱",
+      "reading": [
+        "ji",
+        "zhuang",
+        "xiang"
+      ],
+      "source": "railway",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-035",
+      "tag": "news-mixed-second-full",
+      "code": "zdongh",
+      "expected": "自动化",
+      "reading": [
+        "zi",
+        "dong",
+        "hua"
+      ],
+      "source": "dredger",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-036",
+      "tag": "hotpost-mixed-second-full",
+      "code": "pchanght",
+      "expected": "赔偿合同",
+      "reading": [
+        "pei",
+        "chang",
+        "he",
+        "tong"
+      ],
+      "source": "layoff",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-037",
+      "tag": "hotpost-mixed-second-full",
+      "code": "ywuzb",
+      "expected": "业务总部",
+      "reading": [
+        "ye",
+        "wu",
+        "zong",
+        "bu"
+      ],
+      "source": "career",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-038",
+      "tag": "hotpost-mixed-second-full",
+      "code": "ybao",
+      "expected": "延保",
+      "reading": [
+        "yan",
+        "bao"
+      ],
+      "source": "warranty",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-039",
+      "tag": "hotpost-mixed-second-full",
+      "code": "gjuck",
+      "expected": "工具窗口",
+      "reading": [
+        "gong",
+        "ju",
+        "chuang",
+        "kou"
+      ],
+      "source": "editor",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-040",
+      "tag": "hotpost-mixed-second-full",
+      "code": "mhubq",
+      "expected": "模糊不清",
+      "reading": [
+        "mo",
+        "hu",
+        "bu",
+        "qing"
+      ],
+      "source": "memory",
+      "stratum": "mixed-second-full"
+    },
+    {
+      "id": "current-20261024-test-041",
+      "tag": "news-mixed-boundaries-full",
+      "code": "jiatypin",
+      "expected": "家庭用品",
+      "reading": [
+        "jia",
+        "ting",
+        "yong",
+        "pin"
+      ],
+      "source": "canton",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-042",
+      "tag": "news-mixed-boundaries-full",
+      "code": "fangzjzai",
+      "expected": "防灾减灾",
+      "reading": [
+        "fang",
+        "zai",
+        "jian",
+        "zai"
+      ],
+      "source": "satellite",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-043",
+      "tag": "news-mixed-boundaries-full",
+      "code": "shanjxtiao",
+      "expected": "山脊线条",
+      "reading": [
+        "shan",
+        "ji",
+        "xian",
+        "tiao"
+      ],
+      "source": "museum",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-044",
+      "tag": "news-mixed-boundaries-full",
+      "code": "suifhe",
+      "expected": "绥芬河",
+      "reading": [
+        "sui",
+        "fen",
+        "he"
+      ],
+      "source": "railway",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-045",
+      "tag": "news-mixed-boundaries-full",
+      "code": "yijctian",
+      "expected": "一键吹填",
+      "reading": [
+        "yi",
+        "jian",
+        "chui",
+        "tian"
+      ],
+      "source": "dredger",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-046",
+      "tag": "hotpost-mixed-boundaries-full",
+      "code": "qiandgcheng",
+      "expected": "前端工程",
+      "reading": [
+        "qian",
+        "duan",
+        "gong",
+        "cheng"
+      ],
+      "source": "layoff",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-047",
+      "tag": "hotpost-mixed-boundaries-full",
+      "code": "yuancdka",
+      "expected": "远程打卡",
+      "reading": [
+        "yuan",
+        "cheng",
+        "da",
+        "ka"
+      ],
+      "source": "career",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-048",
+      "tag": "hotpost-mixed-boundaries-full",
+      "code": "baoxqi",
+      "expected": "保修期",
+      "reading": [
+        "bao",
+        "xiu",
+        "qi"
+      ],
+      "source": "warranty",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-049",
+      "tag": "hotpost-mixed-boundaries-full",
+      "code": "peizwjian",
+      "expected": "配置文件",
+      "reading": [
+        "pei",
+        "zhi",
+        "wen",
+        "jian"
+      ],
+      "source": "editor",
+      "stratum": "mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-test-050",
+      "tag": "hotpost-mixed-boundaries-full",
+      "code": "zhigzdi",
+      "expected": "知根知底",
+      "reading": [
+        "zhi",
+        "gen",
+        "zhi",
+        "di"
+      ],
+      "source": "marriage",
+      "stratum": "mixed-boundaries-full"
+    }
+  ],
+  "calibration": [
+    {
+      "id": "current-20261024-calibration-001",
+      "tag": "news-calibration-full-pinyin",
+      "code": "zhuangshipin",
+      "expected": "装饰品",
+      "reading": [
+        "zhuang",
+        "shi",
+        "pin"
+      ],
+      "source": "canton",
+      "stratum": "calibration-full-pinyin"
+    },
+    {
+      "id": "current-20261024-calibration-002",
+      "tag": "news-calibration-full-pinyin",
+      "code": "fashezhongxin",
+      "expected": "发射中心",
+      "reading": [
+        "fa",
+        "she",
+        "zhong",
+        "xin"
+      ],
+      "source": "satellite",
+      "stratum": "calibration-full-pinyin"
+    },
+    {
+      "id": "current-20261024-calibration-003",
+      "tag": "hotpost-calibration-full-pinyin",
+      "code": "tiaocao",
+      "expected": "跳槽",
+      "reading": [
+        "tiao",
+        "cao"
+      ],
+      "source": "career",
+      "stratum": "calibration-full-pinyin"
+    },
+    {
+      "id": "current-20261024-calibration-004",
+      "tag": "hotpost-calibration-full-pinyin",
+      "code": "huanxin",
+      "expected": "换新",
+      "reading": [
+        "huan",
+        "xin"
+      ],
+      "source": "warranty",
+      "stratum": "calibration-full-pinyin"
+    },
+    {
+      "id": "current-20261024-calibration-005",
+      "tag": "hotpost-calibration-full-pinyin",
+      "code": "xiaoxuetongzhuo",
+      "expected": "小学同桌",
+      "reading": [
+        "xiao",
+        "xue",
+        "tong",
+        "zhuo"
+      ],
+      "source": "memory",
+      "stratum": "calibration-full-pinyin"
+    },
+    {
+      "id": "current-20261024-calibration-006",
+      "tag": "news-calibration-pure-initials",
+      "code": "whj",
+      "expected": "文化节",
+      "reading": [
+        "wen",
+        "hua",
+        "jie"
+      ],
+      "source": "museum",
+      "stratum": "calibration-pure-initials"
+    },
+    {
+      "id": "current-20261024-calibration-007",
+      "tag": "news-calibration-pure-initials",
+      "code": "dtd",
+      "expected": "东通道",
+      "reading": [
+        "dong",
+        "tong",
+        "dao"
+      ],
+      "source": "railway",
+      "stratum": "calibration-pure-initials"
+    },
+    {
+      "id": "current-20261024-calibration-008",
+      "tag": "news-calibration-pure-initials",
+      "code": "fbs",
+      "expected": "分布式",
+      "reading": [
+        "fen",
+        "bu",
+        "shi"
+      ],
+      "source": "dredger",
+      "stratum": "calibration-pure-initials"
+    },
+    {
+      "id": "current-20261024-calibration-009",
+      "tag": "hotpost-calibration-pure-initials",
+      "code": "sjk",
+      "expected": "数据库",
+      "reading": [
+        "shu",
+        "ju",
+        "ku"
+      ],
+      "source": "editor",
+      "stratum": "calibration-pure-initials"
+    },
+    {
+      "id": "current-20261024-calibration-010",
+      "tag": "hotpost-calibration-pure-initials",
+      "code": "fhjb",
+      "expected": "非黑即白",
+      "reading": [
+        "fei",
+        "hei",
+        "ji",
+        "bai"
+      ],
+      "source": "marriage",
+      "stratum": "calibration-pure-initials"
+    },
+    {
+      "id": "current-20261024-calibration-011",
+      "tag": "news-calibration-mixed-head-full",
+      "code": "nongzw",
+      "expected": "农作物",
+      "reading": [
+        "nong",
+        "zuo",
+        "wu"
+      ],
+      "source": "satellite",
+      "stratum": "calibration-mixed-head-full"
+    },
+    {
+      "id": "current-20261024-calibration-012",
+      "tag": "news-calibration-mixed-head-full",
+      "code": "dongxm",
+      "expected": "冬小麦",
+      "reading": [
+        "dong",
+        "xiao",
+        "mai"
+      ],
+      "source": "frost",
+      "stratum": "calibration-mixed-head-full"
+    },
+    {
+      "id": "current-20261024-calibration-013",
+      "tag": "hotpost-calibration-mixed-head-full",
+      "code": "gongztd",
+      "expected": "工作态度",
+      "reading": [
+        "gong",
+        "zuo",
+        "tai",
+        "du"
+      ],
+      "source": "layoff",
+      "stratum": "calibration-mixed-head-full"
+    },
+    {
+      "id": "current-20261024-calibration-014",
+      "tag": "hotpost-calibration-mixed-head-full",
+      "code": "chayy",
+      "expected": "查引用",
+      "reading": [
+        "cha",
+        "yin",
+        "yong"
+      ],
+      "source": "editor",
+      "stratum": "calibration-mixed-head-full"
+    },
+    {
+      "id": "current-20261024-calibration-015",
+      "tag": "hotpost-calibration-mixed-head-full",
+      "code": "gongzgl",
+      "expected": "工资管理",
+      "reading": [
+        "gong",
+        "zi",
+        "guan",
+        "li"
+      ],
+      "source": "marriage",
+      "stratum": "calibration-mixed-head-full"
+    },
+    {
+      "id": "current-20261024-calibration-016",
+      "tag": "news-calibration-mixed-second-full",
+      "code": "jzhusj",
+      "expected": "建筑设计",
+      "reading": [
+        "jian",
+        "zhu",
+        "she",
+        "ji"
+      ],
+      "source": "museum",
+      "stratum": "calibration-mixed-second-full"
+    },
+    {
+      "id": "current-20261024-calibration-017",
+      "tag": "news-calibration-mixed-second-full",
+      "code": "cneinb",
+      "expected": "舱内泥泵",
+      "reading": [
+        "cang",
+        "nei",
+        "ni",
+        "beng"
+      ],
+      "source": "dredger",
+      "stratum": "calibration-mixed-second-full"
+    },
+    {
+      "id": "current-20261024-calibration-018",
+      "tag": "hotpost-calibration-mixed-second-full",
+      "code": "glic",
+      "expected": "管理层",
+      "reading": [
+        "guan",
+        "li",
+        "ceng"
+      ],
+      "source": "career",
+      "stratum": "calibration-mixed-second-full"
+    },
+    {
+      "id": "current-20261024-calibration-019",
+      "tag": "hotpost-calibration-mixed-second-full",
+      "code": "smenwx",
+      "expected": "上门维修",
+      "reading": [
+        "shang",
+        "men",
+        "wei",
+        "xiu"
+      ],
+      "source": "warranty",
+      "stratum": "calibration-mixed-second-full"
+    },
+    {
+      "id": "current-20261024-calibration-020",
+      "tag": "hotpost-calibration-mixed-second-full",
+      "code": "hfulx",
+      "expected": "恢复联系",
+      "reading": [
+        "hui",
+        "fu",
+        "lian",
+        "xi"
+      ],
+      "source": "memory",
+      "stratum": "calibration-mixed-second-full"
+    },
+    {
+      "id": "current-20261024-calibration-021",
+      "tag": "news-calibration-mixed-boundaries-full",
+      "code": "jinkzhan",
+      "expected": "进口展",
+      "reading": [
+        "jin",
+        "kou",
+        "zhan"
+      ],
+      "source": "canton",
+      "stratum": "calibration-mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-calibration-022",
+      "tag": "news-calibration-mixed-boundaries-full",
+      "code": "bianzchang",
+      "expected": "编组场",
+      "reading": [
+        "bian",
+        "zu",
+        "chang"
+      ],
+      "source": "railway",
+      "stratum": "calibration-mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-calibration-023",
+      "tag": "news-calibration-mixed-boundaries-full",
+      "code": "maibmang",
+      "expected": "麦播忙",
+      "reading": [
+        "mai",
+        "bo",
+        "mang"
+      ],
+      "source": "frost",
+      "stratum": "calibration-mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-calibration-024",
+      "tag": "hotpost-calibration-mixed-boundaries-full",
+      "code": "zhongdckou",
+      "expected": "终端窗口",
+      "reading": [
+        "zhong",
+        "duan",
+        "chuang",
+        "kou"
+      ],
+      "source": "editor",
+      "stratum": "calibration-mixed-boundaries-full"
+    },
+    {
+      "id": "current-20261024-calibration-025",
+      "tag": "hotpost-calibration-mixed-boundaries-full",
+      "code": "shuangfzjin",
+      "expected": "双方资金",
+      "reading": [
+        "shuang",
+        "fang",
+        "zi",
+        "jin"
+      ],
+      "source": "marriage",
+      "stratum": "calibration-mixed-boundaries-full"
+    }
+  ]
+}

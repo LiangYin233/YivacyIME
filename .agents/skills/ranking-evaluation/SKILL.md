@@ -13,6 +13,7 @@ This skill answers one question: did candidate ranking get better, worse, or nei
 | --- | --- | --- |
 | Did ranking regress? | `decoder-1000.json`, all 1000 cases | `yivacy-harness --evaluate` |
 | Which way is a change moving, quickly? | `decoder-calibration-100.json` | same |
+| Tune sentence behavior | `decoder-sentence-calibration.json`, 12 cases | same |
 | Did the action and snapshot contract change? | `golden.json` + `golden.expected.json` | `cargo xtask test-core --golden` |
 | Index build or single-lookup cost | synthetic dictionary | `cargo xtask benchmark --sizes 100k,500k,1m` |
 | Which stage is slow? | same evaluation, stage timings | build with `--features benchmark-timings` |
@@ -56,7 +57,7 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 ## Interpretation boundaries
 
 - Rows sampled from the pack under test measure in-pack recall and ranking. They are not an estimate of how accurately users type. The dataset metadata states it directly: "Lexicon-derived rows measure in-pack word recall and ranking; they are not a general user-accuracy estimate."
-- `authored-sentence` and `user-example` are reported separately because they are not sampled from the lexicon. Folding them into the total hides what each stratum measures.
+- News, hotpost, `authored-sentence`, and `user-example` tags are reported separately because they are not sampled from the lexicon. Folding them into the total hides what each stratum measures.
 - Two numbers are comparable only when the pack sha256, the fixture sha256, and the refresh mode all match. If any of the three differs, the delta is neither a regression nor an improvement.
 - One run is not a conclusion. A conclusion is a delta against a baseline you can name.
 - Do not introduce a pass threshold. The repository defines no baseline gate, and a number invented in a skill becomes a rule nobody chose.
@@ -66,7 +67,7 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 - There is no `cargo xtask evaluate`. The only entry point is the `yivacy-harness` binary built from `yivacy-harness-cli`.
 - The cases file must be the argument immediately after `--evaluate`. Putting a flag there makes the parser read it as the cases path, and the command fails with the usage line instead of a useful message.
 - Never tune on `decoder-1000.json`; it is the regression set. Tune on `decoder-calibration-100.json`, which shares no expected text and no input code with it.
-- The calibration set covers 1-4 character inputs and contains no sentences, so a clean calibration run says nothing about sentence behavior.
+- The word calibration set covers 1-4 character inputs and contains no sentences. Use the disjoint sentence calibration fixture to tune sentence behavior.
 - `--incremental` refreshes once per character: 1000 cases produce about 6484 refreshes instead of 1000, and the latency distribution changes with it.
 - A different pack means a different score. A report is only interpretable next to the pack it came from.
 - `cargo xtask benchmark` builds synthetic dictionaries and times index construction and one lookup. Its `lookup_us` swings by more than an order of magnitude between runs and says nothing about ranking quality.
@@ -76,10 +77,12 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 
 | File | Cases | Use |
 | --- | --- | --- |
-| `tests/fixtures/decoder-1000.json` | 1000 | Regression, eight stratified tags |
+| `tests/fixtures/decoder-1000.json` | 1000 | Regression; exact tag distribution is recorded in metadata |
 | `tests/fixtures/decoder-calibration-100.json` | 100 | Tuning; disjoint from the test set by text and by code |
+| `tests/fixtures/decoder-sentence-calibration.json` | 12 | Sentence tuning; disjoint from both word fixtures |
+| `tests/fixtures/decoder-current-events.json` | 75 terms + 12 sources | Reviewed news/hotpost generator input and source registry |
 | `tests/fixtures/golden.json` | 12 actions | Snapshot contract, not an evaluation input |
-| `tests/fixtures/decoder-sentences.json` | 50 | Source material for the generator, not an entry point |
+| `tests/fixtures/decoder-sentences.json` | 70 | Source material for the generator, not an entry point |
 
 Open [references/datasets.md](references/datasets.md) before regenerating a fixture, or when a tag count looks wrong.
 

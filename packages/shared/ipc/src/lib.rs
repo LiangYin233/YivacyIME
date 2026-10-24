@@ -2,9 +2,8 @@
 //!
 //! This contract is compiled by the Windows TSF bridge (`yivacy-tsf`), the
 //! engine server (`yivacy-server`), and the Tauri candidate window. Transport
-//! implementations live in `yivacy-winpipe`; the optional `transport` feature
-//! re-exports that API to hosts which want one dependency for both. This layer
-//! owns wire values and payload validation.
+//! implementations live in `yivacy-winpipe`. This layer owns wire values and
+//! payload validation.
 //!
 //! Channels:
 //!
@@ -23,8 +22,6 @@ use serde::{Deserialize, Serialize};
 
 pub mod candidate;
 pub mod engine;
-#[cfg(feature = "transport")]
-pub mod transport;
 pub mod ui;
 
 pub use candidate::{

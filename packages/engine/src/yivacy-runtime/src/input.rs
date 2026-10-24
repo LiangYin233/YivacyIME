@@ -149,6 +149,3 @@ impl InputBuffer {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-mod tests;

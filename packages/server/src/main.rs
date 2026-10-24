@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use yivacy_host::DataRoot;
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 #[cfg(windows)]
-use yivacy_ipc::transport::ProcessMutex;
+use yivacy_winpipe::ProcessMutex;
 
 /// Usage or unsupported platform.
 const EXIT_USAGE: u8 = 2;

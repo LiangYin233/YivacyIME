@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-server"
-version = "0.1.4"
+version = "0.1.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,11 +14,11 @@ path = "src/main.rs"
 [dependencies]
 yivacy-host.workspace = true
 yivacy-engine.workspace = true
-yivacy-ipc = { workspace = true, features = ["transport"] }
+yivacy-ipc.workspace = true
+yivacy-winpipe.workspace = true
 
 [dev-dependencies]
 yivacy-pack.workspace = true
-yivacy-winpipe.workspace = true
 
 [lints]
 workspace = true

@@ -34,7 +34,7 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
                 "--locked",
                 "--offline",
                 "-p",
-                "yivacy-harness-cli",
+                "yivacy-harness",
                 "--",
                 "--script",
                 script,

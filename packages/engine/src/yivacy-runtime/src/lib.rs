@@ -22,6 +22,7 @@ macro_rules! measure_stage {
 mod candidate_merge;
 mod candidates;
 mod engine;
+mod input;
 mod selection;
 mod session;
 

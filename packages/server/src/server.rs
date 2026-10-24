@@ -22,10 +22,8 @@ use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
     EngineRequest, EngineResponse, InputInterruptRequest, InputInterruptResponse,
 };
-use yivacy_ipc::transport::{
-    read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
-};
 use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
+use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME};
 
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 

@@ -17,19 +17,16 @@ pub use yivacy_types::{
     ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
-    KeyPattern as ConfigKeyPattern, KeyStroke, LearnedWord, LearnedWordGroup, LearnedWordIndex,
-    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, Modifiers, Segment,
-    SegmentKind, Snapshot, SnapshotStatus, YivacyError,
+    KeyPattern as ConfigKeyPattern, KeyStroke, LearningEvent, LearningSelectionSignal,
+    LearningSink, LearningToken, Modifiers, Segment, Snapshot, SnapshotStatus, YivacyError,
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore, UserOverlay};
-pub use yivacy_user::{
-    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
-};
+pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
 
 mod key_routing;
 pub use key_routing::{
     input_invalidates_refresh, EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyRoutingDecision, PhysicalKeyStroke,
+    KeyEventPhase, KeyInputEvent, KeyRoutingContext, PhysicalKeyStroke,
 };
 
 #[cfg(test)]

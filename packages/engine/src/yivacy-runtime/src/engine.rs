@@ -1,11 +1,11 @@
 //! Immutable engine resources, configuration, and session creation.
 
+use super::input::InputBuffer;
 use super::session::Session;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
-use yivacy_input::InputBuffer;
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{ErrorCode, LearningSink, Snapshot, SnapshotStatus, YivacyError};
 
@@ -133,19 +133,6 @@ impl Engine {
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
         self.max_correction_edits =
             max_correction_edits.min(ENGINE_RULES.pinyin.max_correction_edits);
-        self
-    }
-
-    /// Sets the advanced path scoring preferences.
-    pub fn with_decode_preferences(
-        mut self,
-        user_context_weight_percent: u8,
-        boundary_penalty_units: u8,
-    ) -> Self {
-        self.user_context_weight_percent =
-            user_context_weight_percent.min(ENGINE_RULES.decoder.max_user_context_weight_percent);
-        self.boundary_penalty_units =
-            boundary_penalty_units.min(ENGINE_RULES.decoder.max_segment_boundary_penalty_units);
         self
     }
 

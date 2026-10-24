@@ -57,7 +57,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 "run",
                 "--offline",
                 "--package",
-                "yivacy-harness-cli",
+                "yivacy-harness",
                 "--",
                 flag,
                 &script,

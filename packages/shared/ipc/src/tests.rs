@@ -846,15 +846,4 @@ macro_rules! yivacy_tests {
             );
         }
     };
-    (transport) => {
-        #[test]
-        fn transport_limits_and_pipe_names_match_the_wire_contract() {
-            assert_eq!(crate::transport::MAX_FRAME_BYTES, crate::MAX_REQUEST_BYTES);
-            assert_eq!(
-                crate::transport::ENGINE_PIPE_NAME,
-                crate::engine::ENGINE_PIPE_NAME
-            );
-            assert_eq!(crate::transport::UI_PIPE_NAME, crate::UI_PIPE_NAME);
-        }
-    };
 }

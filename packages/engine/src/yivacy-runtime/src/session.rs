@@ -2,6 +2,7 @@
 
 use super::candidate_merge::has_annotation;
 use super::engine::CandidateStageTimings;
+use super::input::InputBuffer;
 use super::selection::{
     candidate_learning_path, candidate_selection_signal, default_commit_candidate,
 };
@@ -11,7 +12,6 @@ use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
 use yivacy_dict::MemoryDictionary;
-use yivacy_input::InputBuffer;
 use yivacy_pinyin::{canonicalize_code, is_single_vowel_syllable, split_pinyin};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{

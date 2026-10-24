@@ -2,6 +2,7 @@ use crate::candidate_merge::{
     append_correction_candidates, candidate_order, has_annotation, merge_candidates,
 };
 use crate::engine::{Engine, EngineConfig};
+use crate::input::InputBuffer;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
-    LearningSink, LearningToken, SnapshotStatus,
+    LearningSink, LearningToken, Modifiers, SnapshotStatus,
 };
 
 #[test]
@@ -1081,8 +1082,15 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
         DictionaryEntry::from_syllables("见", ["jian"], 10_000),
     ]);
     for (boundary, expected) in [(0, "是见"), (64, "世间")] {
-        let engine =
-            Engine::with_dictionary(dictionary.clone()).with_decode_preferences(20, boundary);
+        let engine = Engine::from_config(
+            dictionary.clone(),
+            EngineConfig {
+                user_context_weight_percent: 20,
+                boundary_penalty_units: boundary,
+                ..EngineConfig::default()
+            },
+        )
+        .unwrap();
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, "sjijian");
         let candidate = session
@@ -1372,12 +1380,18 @@ fn adaptive_word_frequency_ranking_is_scale_invariant_and_keeps_learning_paths()
 #[test]
 fn full_decode_remains_default_commit_when_prefix_scores_higher() {
     let sink = Arc::new(RecordingSink::default());
-    let engine = Engine::with_dictionary(MemoryDictionary::new([
-        DictionaryEntry::from_syllables("春风", ["chun", "feng"], 1_000_000_000),
-        DictionaryEntry::from_syllables("啊", ["a"], 1),
-    ]))
-    .with_max_correction_edits(0)
-    .with_decode_preferences(20, 64)
+    let engine = Engine::from_config(
+        MemoryDictionary::new([
+            DictionaryEntry::from_syllables("春风", ["chun", "feng"], 1_000_000_000),
+            DictionaryEntry::from_syllables("啊", ["a"], 1),
+        ]),
+        EngineConfig {
+            max_correction_edits: 0,
+            user_context_weight_percent: 20,
+            boundary_penalty_units: 64,
+        },
+    )
+    .expect("engine should create")
     .with_learning_sink(Arc::clone(&sink));
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "chunfenga");
@@ -2856,9 +2870,15 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     assert_eq!(baseline_first, "你们");
     assert_eq!(with_history.snapshot().candidates[0].text, "你好");
 
-    let context_disabled = baseline
-        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))))
-        .with_decode_preferences(0, 32);
+    let context_disabled = Engine::from_config(
+        dictionary.clone(),
+        EngineConfig {
+            user_context_weight_percent: 0,
+            ..EngineConfig::default()
+        },
+    )
+    .expect("engine should create")
+    .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
     let mut without_context_weight = context_disabled
         .new_session()
         .expect("session should create");
@@ -2878,9 +2898,15 @@ fn corrected_sentences_follow_the_user_context_weight() {
         DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     for (weight, expected) in [(0, "你们"), (20, "你好")] {
-        let engine = Engine::with_dictionary(dictionary.clone())
-            .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))))
-            .with_decode_preferences(weight, 32);
+        let engine = Engine::from_config(
+            dictionary.clone(),
+            EngineConfig {
+                user_context_weight_percent: weight,
+                ..EngineConfig::default()
+            },
+        )
+        .expect("engine should create")
+        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, "mihao");
         let corrected = session
@@ -3727,4 +3753,82 @@ fn merged_direct_word_keeps_the_beams_word_level_learning_path() {
             },
         ]
     );
+}
+
+#[test]
+fn insertion_deletion_and_cursor_never_split_utf8() {
+    let mut input = InputBuffer::new();
+    input
+        .apply(&Action::Key(KeyStroke::text('你')))
+        .expect("key should be accepted");
+    input
+        .apply(&Action::Key(KeyStroke::text('😀')))
+        .expect("key should be accepted");
+    assert_eq!(input.cursor_utf16(), 3);
+    input.move_cursor(-1);
+    input.backspace();
+    assert_eq!(input.as_string(), "😀");
+    input.delete();
+    assert!(input.is_empty());
+}
+
+#[test]
+fn non_printable_and_host_shortcuts_are_not_consumed() {
+    let mut input = InputBuffer::new();
+    let ctrl_a = KeyStroke {
+        unicode: Some('a'),
+        modifiers: Modifiers(Modifiers::CONTROL),
+        ..KeyStroke::default()
+    };
+    assert!(!input
+        .apply(&Action::Key(ctrl_a))
+        .expect("shortcut should be ignored"));
+    assert!(!input
+        .apply(&Action::Key(KeyStroke::default()))
+        .expect("non-text key should be ignored"));
+    assert!(input.is_empty());
+}
+
+#[test]
+fn full_pinyin_length_limit_is_enforced_before_mutation() {
+    let mut input = InputBuffer::new();
+    for _ in 0..64 {
+        input
+            .apply(&Action::Key(KeyStroke::text('a')))
+            .expect("each of the first 64 characters should fit");
+    }
+    assert_eq!(input.as_string().chars().count(), 64);
+    assert!(input.apply(&Action::Key(KeyStroke::text('a'))).is_err());
+    assert_eq!(input.as_string().chars().count(), 64);
+}
+
+#[test]
+fn prefix_consumption_and_undo_preserve_the_raw_cursor() {
+    let mut input = InputBuffer::new();
+    for key in "womenni".chars() {
+        input
+            .apply(&Action::Key(KeyStroke::text(key)))
+            .expect("key should be accepted");
+    }
+    input.move_cursor(-2);
+    assert_eq!(input.consume_prefix(5).as_deref(), Some("women"));
+    assert_eq!(input.as_string(), "ni");
+    assert_eq!(input.cursor(), 0);
+    input.prepend("women").expect("restored code should fit");
+    assert_eq!(input.as_string(), "womenni");
+    assert_eq!(input.cursor(), 5);
+}
+
+#[test]
+fn prepend_rejects_restoration_past_the_input_limit() {
+    let mut input = InputBuffer::new();
+    input
+        .apply(&Action::InsertText("a".repeat(64)))
+        .expect("the input limit should fit");
+
+    assert_eq!(
+        input.prepend("ni").unwrap_err().code(),
+        ErrorCode::InputTooLong
+    );
+    assert_eq!(input.as_string().chars().count(), 64);
 }

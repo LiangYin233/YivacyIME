@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "yivacy-harness"
+path = "src/main.rs"
+
 [features]
 benchmark-timings = ["yivacy-engine/benchmark-timings"]
 

@@ -26,7 +26,7 @@ Run from the repository root, with a release build. The dev profile is far slowe
 
 ```powershell
 $pack = 'assets\dictionary\yivacyime.yvp'   # change this line when evaluating another pack
-cargo build --release --offline --locked -p yivacy-harness-cli
+cargo build --release --offline --locked -p yivacy-harness
 
 .\target\release\yivacy-harness.exe --evaluate tests/fixtures/decoder-calibration-100.json --pack $pack --report build\eval-calibration.json --incremental
 .\target\release\yivacy-harness.exe --evaluate tests/fixtures/decoder-1000.json --pack $pack --report build\eval-decoder-1000.json --incremental
@@ -64,7 +64,7 @@ Open [references/metrics.md](references/metrics.md) for the full field list and 
 
 ## Gotchas
 
-- There is no `cargo xtask evaluate`. The only entry point is the `yivacy-harness` binary built from `yivacy-harness-cli`.
+- There is no `cargo xtask evaluate`. The only entry point is the `yivacy-harness` binary from the `yivacy-harness` package.
 - The cases file must be the argument immediately after `--evaluate`. Putting a flag there makes the parser read it as the cases path, and the command fails with the usage line instead of a useful message.
 - Never tune on `decoder-1000.json`; it is the regression set. Tune on `decoder-calibration-100.json`, which shares no expected text and no input code with it.
 - The word calibration set covers 1-4 character inputs and contains no sentences. Use the disjoint sentence calibration fixture to tune sentence behavior.

@@ -29,7 +29,6 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-dict",
     "yivacy-model",
     "yivacy-pack",
-    "yivacy-input",
     "yivacy-pinyin",
     "yivacy-user",
     "yivacy-engine",
@@ -47,6 +46,7 @@ const SERVER_ALLOWED: &[&str] = &[
     "yivacy-engine",
     "yivacy-ipc",
     "yivacy-host",
+    "yivacy-winpipe",
 ];
 
 /// Portable crates the engine facade exposes to its hosts.

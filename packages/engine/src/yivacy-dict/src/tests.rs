@@ -258,31 +258,6 @@ fn abbreviation_code_limit_retains_high_frequency_long_spellings() {
 }
 
 #[test]
-fn prefix_code_limit_retains_high_frequency_late_dictionary_keys() {
-    let mut entries = (1..=5_000)
-        .map(|index| {
-            let code = format!("niha{index:04}");
-            DictionaryEntry::from_literal_code(code.clone(), code, 1)
-        })
-        .collect::<Vec<_>>();
-    entries.push(DictionaryEntry::from_syllables(
-        "你好",
-        ["ni", "hao"],
-        10_000,
-    ));
-    let dictionary = MemoryDictionary::new(entries);
-
-    let codes = dictionary.ranked_codes_with_prefix("niha", 64);
-    assert_eq!(codes.len(), 64);
-    assert_eq!(codes[0], "nihao");
-    assert!(dictionary.ranked_codes_with_prefix("niha", 0).is_empty());
-    let cancellation = std::sync::atomic::AtomicBool::new(true);
-    assert!(dictionary
-        .ranked_codes_with_prefix_cancellable("niha", 64, &cancellation)
-        .is_none());
-}
-
-#[test]
 fn frozen_code_edges_preserve_sorted_branches_and_terminal_paths() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_literal_code("甲", "a", 10),
@@ -296,30 +271,6 @@ fn frozen_code_edges_preserve_sorted_branches_and_terminal_paths() {
 
     let codes = dictionary.codes().collect::<Vec<_>>();
     assert_eq!(codes, ["a", "ab", "abz", "ac", "b", "ba", "猫"]);
-    assert_eq!(
-        dictionary.ranked_codes_with_prefix("a", 3),
-        vec!["ab", "abz", "ac"]
-    );
-}
-
-#[test]
-fn ranked_prefix_codes_use_code_order_for_equal_weights() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("你好么", ["ni", "hao", "me"], 10),
-        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
-        DictionaryEntry::from_syllables("你好了", ["ni", "hao", "le"], 10),
-        DictionaryEntry::from_syllables("你好的", ["ni", "hao", "de"], 10),
-        DictionaryEntry::from_syllables("你好嘛", ["ni", "hao", "ma"], 10),
-    ]);
-
-    assert_eq!(
-        dictionary.ranked_codes_with_prefix("niha", 3),
-        vec![
-            "nihao".to_owned(),
-            "nihaode".to_owned(),
-            "nihaole".to_owned()
-        ]
-    );
 }
 
 #[test]
@@ -426,7 +377,6 @@ fn empty_fixture_uses_the_same_image_schema_and_has_stable_bytes() {
     assert!(first.entries().is_empty());
     assert!(first.lookup("ni", 8).is_empty());
     assert!(first.codes_matching_spelling("n", 64, 8).is_empty());
-    assert!(first.ranked_codes_with_prefix("n", 8).is_empty());
 }
 
 #[derive(Debug)]

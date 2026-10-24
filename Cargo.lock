@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "semver",
  "serde_json",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-cli"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -671,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-harness"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-rime-import"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-tsf"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde",
  "windows",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "windows",
 ]

@@ -102,6 +102,8 @@ export type CandidateUiConfig = {
   highlight_ms: number;
 };
 
+export type ToggleShortcutKeyId = "left_shift" | "right_shift" | "ctrl_space";
+
 export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   learning_enabled: boolean;
@@ -116,6 +118,10 @@ export type SettingsState = {
   user_dictionary_counts: UserDictionaryCounts | null;
   /** Read-only serialized effective engine key mappings. */
   key_mapping_json: string;
+  /** Enabled input-mode toggle preset key ids from config.json. */
+  toggle_input_shortcuts: ToggleShortcutKeyId[];
+  /** Display labels of expert-edited toggle mappings from config.json. */
+  custom_toggle_keys: string[];
 };
 
 export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system";

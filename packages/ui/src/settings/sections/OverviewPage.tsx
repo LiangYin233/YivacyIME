@@ -6,10 +6,26 @@ import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 import { DecodingSettings } from "./DecodingSettings";
+import type { ToggleShortcutKeyId } from "../../types";
+
+const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
+  { id: "left_shift", label: "左 Shift" },
+  { id: "right_shift", label: "右 Shift" },
+  { id: "ctrl_space", label: "Ctrl + 空格" },
+];
 
 export function OverviewPage() {
   const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
+
+  const setToggleShortcut = (id: ToggleShortcutKeyId, enabled: boolean) => {
+    const keys = TOGGLE_SHORTCUTS
+      .filter((shortcut) => (shortcut.id === id ? enabled : settings.toggle_input_shortcuts.includes(shortcut.id)))
+      .map((shortcut) => shortcut.id);
+    void update("settings_set_toggle_shortcuts", { keys }, (draft) => {
+      draft.toggle_input_shortcuts = keys;
+    }, "切换快捷键已保存，重启引擎后生效");
+  };
 
   return (
     <div className="overview-layout">
@@ -19,11 +35,29 @@ export function OverviewPage() {
             <div><h2>快捷键</h2></div>
             <span className="panel-meta">全局</span>
           </div>
-          <div className="setting-surface">
-            <div className="mode-row">
-              <div><strong>切换中英文模式</strong><small>按 Shift 切换，也可点击 Windows 语言栏图标。</small></div>
-              <kbd className="shortcut-key" aria-label="切换快捷键：Shift">Shift</kbd>
+          <div className="setting-list">
+            <div className="setting-line shortcut-setting">
+              <span><strong>切换中英文模式</strong><small>点按所选按键切换，也可点击 Windows 语言栏图标</small></span>
+              <div className="shortcut-toggle-group">
+                {TOGGLE_SHORTCUTS.map((shortcut) => (
+                  <span className="shortcut-toggle" key={shortcut.id}>
+                    <Toggle
+                      id={`toggle-shortcut-${shortcut.id}`}
+                      ariaLabel={`${shortcut.label}切换中英文`}
+                      checked={settings.toggle_input_shortcuts.includes(shortcut.id)}
+                      onChange={(enabled) => setToggleShortcut(shortcut.id, enabled)}
+                    />
+                    <label htmlFor={`toggle-shortcut-${shortcut.id}`}>{shortcut.label}</label>
+                  </span>
+                ))}
+              </div>
             </div>
+            {settings.custom_toggle_keys.length > 0 ? (
+              <div className="setting-line">
+                <span><strong>自定义切换键</strong><small>来自配置文件，修改需编辑 config.json</small></span>
+                <div className="shortcut-custom-keys">{settings.custom_toggle_keys.join("、")}</div>
+              </div>
+            ) : null}
           </div>
         </section>
         <section className="panel settings-card">

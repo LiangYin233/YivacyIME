@@ -48,6 +48,8 @@ macro_rules! yivacy_tests {
                 octagram_models: Vec::new(),
                 user_dictionary_counts: None,
                 key_mapping_json: "[]".to_owned(),
+                toggle_input_shortcuts: Vec::new(),
+                custom_toggle_keys: Vec::new(),
             }))))
         }
     };
@@ -518,6 +520,8 @@ macro_rules! yivacy_tests {
                 octagram_models: Vec::new(),
                 user_dictionary_counts: None,
                 key_mapping_json: "[]".to_owned(),
+                toggle_input_shortcuts: Vec::new(),
+                custom_toggle_keys: Vec::new(),
             };
 
             let settings = SettingsStateStore(Arc::new(Mutex::new(Some(state))));
@@ -714,6 +718,8 @@ macro_rules! yivacy_tests {
                 octagram_models: Vec::new(),
                 user_dictionary_counts: None,
                 key_mapping_json: "custom".to_owned(),
+                toggle_input_shortcuts: Vec::new(),
+                custom_toggle_keys: Vec::new(),
             }))));
 
             let updated = settings
@@ -879,6 +885,237 @@ macro_rules! yivacy_tests {
                 serde_json::to_value(before).unwrap(),
             );
             assert!(temporary.root.desired_config_path().is_dir());
+        }
+    };
+    (toggle_shortcut) => {
+        use crate::settings::toggle_shortcut::{
+            detect_toggle_shortcuts, toggle_shortcut_mappings, CTRL_SPACE, LEFT_SHIFT,
+            RIGHT_SHIFT,
+        };
+        use yivacy_ipc::engine::{KeyMapping, KeyOutput};
+
+        fn preset_toggle(preset: &str) -> KeyMapping {
+            toggle_shortcut_mappings(&[preset.to_owned()])
+                .expect("a single preset id should be valid")
+                .into_iter()
+                .next()
+                .expect("a preset id should map to one mapping")
+        }
+
+        fn toggle_from_json(virtual_key: u16, modifiers: u16, trigger: &str) -> KeyMapping {
+            serde_json::from_value(serde_json::json!({
+                "key": {
+                    "virtual_key": virtual_key,
+                    "modifiers": modifiers
+                },
+                "trigger": trigger,
+                "output": { "type": "toggle_input_mode" }
+            }))
+            .expect("toggle mapping fixture should parse")
+        }
+
+        fn toggle_mappings_of(mappings: &[KeyMapping]) -> Vec<KeyMapping> {
+            mappings
+                .iter()
+                .filter(|mapping| matches!(mapping.output, KeyOutput::ToggleInputMode))
+                .cloned()
+                .collect()
+        }
+
+        #[test]
+        fn default_mappings_detect_both_shift_keys_without_custom() {
+            let defaults = default_runtime_config().unwrap();
+
+            let selection = detect_toggle_shortcuts(&defaults.key_mappings);
+
+            assert_eq!(selection.presets, [LEFT_SHIFT, RIGHT_SHIFT]);
+            assert!(selection.custom.is_empty());
+        }
+
+        #[test]
+        fn generic_shift_toggle_counts_as_both_shift_keys() {
+            let mappings = [toggle_from_json(16, 1, "tap")];
+
+            let selection = detect_toggle_shortcuts(&mappings);
+
+            assert_eq!(selection.presets, [LEFT_SHIFT, RIGHT_SHIFT]);
+            assert!(selection.custom.is_empty());
+        }
+
+        #[test]
+        fn selecting_ctrl_space_replaces_presets_and_keeps_other_mappings() {
+            let temporary = TemporaryDataRoot::new();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig::default())
+                .unwrap();
+            let settings = dictionary_settings();
+
+            let updated = settings
+                .set_toggle_shortcuts(&temporary.root, vec![CTRL_SPACE.to_owned()])
+                .expect("a valid selection should persist");
+
+            assert_eq!(updated.toggle_input_shortcuts, [CTRL_SPACE]);
+            assert!(updated.custom_toggle_keys.is_empty());
+            let config = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(config.generation, 1);
+            assert_eq!(
+                toggle_mappings_of(&config.key_mappings),
+                [preset_toggle(CTRL_SPACE)]
+            );
+            let defaults = default_runtime_config().unwrap();
+            for mapping in &defaults.key_mappings {
+                if !matches!(mapping.output, KeyOutput::ToggleInputMode) {
+                    assert!(config.key_mappings.contains(mapping));
+                }
+            }
+        }
+
+        #[test]
+        fn both_shift_keys_rebuild_the_default_toggle_layout() {
+            let temporary = TemporaryDataRoot::new();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig::default())
+                .unwrap();
+            let settings = dictionary_settings();
+
+            settings
+                .set_toggle_shortcuts(
+                    &temporary.root,
+                    vec![LEFT_SHIFT.to_owned(), RIGHT_SHIFT.to_owned()],
+                )
+                .expect("both shift keys should persist");
+
+            let config = temporary.root.read_runtime_config().unwrap().unwrap();
+            let defaults = default_runtime_config().unwrap();
+            assert_eq!(
+                toggle_mappings_of(&config.key_mappings),
+                toggle_mappings_of(&defaults.key_mappings)
+            );
+        }
+
+        #[test]
+        fn empty_selection_removes_every_toggle_mapping() {
+            let temporary = TemporaryDataRoot::new();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig::default())
+                .unwrap();
+            let settings = dictionary_settings();
+
+            let updated = settings
+                .set_toggle_shortcuts(&temporary.root, Vec::new())
+                .expect("an empty selection should persist");
+
+            assert!(updated.toggle_input_shortcuts.is_empty());
+            assert!(updated.custom_toggle_keys.is_empty());
+            let config = temporary.root.read_runtime_config().unwrap().unwrap();
+            let defaults = default_runtime_config().unwrap();
+            assert!(toggle_mappings_of(&config.key_mappings).is_empty());
+            assert_eq!(
+                config.key_mappings.len(),
+                defaults.key_mappings.len() - toggle_mappings_of(&defaults.key_mappings).len()
+            );
+        }
+
+        #[test]
+        fn custom_toggle_mappings_are_labeled_and_preserved() {
+            let temporary = TemporaryDataRoot::new();
+            let mut stored = StoredRuntimeConfig::default();
+            stored.key_mappings = vec![preset_toggle(LEFT_SHIFT), toggle_from_json(123, 0, "tap")];
+            temporary.root.write_runtime_config(&stored).unwrap();
+            let settings = dictionary_settings();
+
+            let updated = settings
+                .set_toggle_shortcuts(
+                    &temporary.root,
+                    vec![LEFT_SHIFT.to_owned(), RIGHT_SHIFT.to_owned()],
+                )
+                .expect("a selection alongside custom mappings should persist");
+
+            assert_eq!(updated.toggle_input_shortcuts, [LEFT_SHIFT, RIGHT_SHIFT]);
+            assert_eq!(updated.custom_toggle_keys, ["F12"]);
+            let config = temporary.root.read_runtime_config().unwrap().unwrap();
+            let toggles = toggle_mappings_of(&config.key_mappings);
+            assert_eq!(toggles.len(), 4);
+            assert_eq!(toggles[3].key.virtual_key, 123);
+        }
+
+        #[test]
+        fn unknown_or_duplicate_keys_are_rejected_without_side_effects() {
+            let temporary = TemporaryDataRoot::new();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig::default())
+                .unwrap();
+            let settings = dictionary_settings();
+            let before = settings.get().unwrap();
+            let before_disk = std::fs::read(temporary.root.desired_config_path()).unwrap();
+
+            for keys in [
+                vec!["shift".to_owned()],
+                vec![LEFT_SHIFT.to_owned(), LEFT_SHIFT.to_owned()],
+                vec![CTRL_SPACE.to_owned(), "ctrl+space".to_owned()],
+            ] {
+                let error = settings
+                    .set_toggle_shortcuts(&temporary.root, keys)
+                    .expect_err("an invalid selection should fail");
+                assert_eq!(error.code, "invalid_toggle_shortcut");
+            }
+
+            assert_eq!(
+                serde_json::to_value(settings.get().unwrap()).unwrap(),
+                serde_json::to_value(before).unwrap(),
+            );
+            assert_eq!(
+                std::fs::read(temporary.root.desired_config_path()).unwrap(),
+                before_disk
+            );
+        }
+
+        #[test]
+        fn overlapping_custom_toggle_rejects_the_write_and_keeps_state() {
+            let temporary = TemporaryDataRoot::new();
+            let mut stored = StoredRuntimeConfig::default();
+            // A tapped Ctrl+Space toggle overlaps the pressed preset pattern.
+            stored.key_mappings = vec![toggle_from_json(32, 2, "tap")];
+            temporary.root.write_runtime_config(&stored).unwrap();
+            let settings = dictionary_settings();
+            let before = settings.get().unwrap();
+            let before_disk = std::fs::read(temporary.root.desired_config_path()).unwrap();
+
+            let error = settings
+                .set_toggle_shortcuts(&temporary.root, vec![CTRL_SPACE.to_owned()])
+                .expect_err("an overlapping selection should fail the config validation");
+
+            assert_eq!(error.code, "runtime_config_write_failed");
+            assert_eq!(
+                serde_json::to_value(settings.get().unwrap()).unwrap(),
+                serde_json::to_value(before).unwrap(),
+            );
+            assert_eq!(
+                std::fs::read(temporary.root.desired_config_path()).unwrap(),
+                before_disk
+            );
+        }
+
+        #[test]
+        fn state_projection_refreshes_from_hand_edited_config() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            let mut stored = StoredRuntimeConfig::default();
+            stored.key_mappings = vec![
+                toggle_from_json(161, 1, "tap"),
+                toggle_from_json(190, 2, "tap"),
+            ];
+            temporary.root.write_runtime_config(&stored).unwrap();
+
+            let refreshed = settings.get_with_key_mapping_json(&temporary.root).unwrap();
+
+            assert_eq!(refreshed.toggle_input_shortcuts, [RIGHT_SHIFT]);
+            assert_eq!(refreshed.custom_toggle_keys, ["Ctrl + ."]);
+            assert!(refreshed.key_mapping_json.contains("toggle_input_mode"));
         }
     };
 }

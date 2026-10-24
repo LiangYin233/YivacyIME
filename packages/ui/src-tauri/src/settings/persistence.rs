@@ -2,6 +2,7 @@
 
 use crate::error::UiError;
 use crate::settings::catalog::{discover_imported_dictionaries, discover_octagram_models};
+use crate::settings::toggle_shortcut;
 use crate::settings::SettingsState;
 use crate::ui_preferences;
 use yivacy_host::{DataRoot, RuntimeConfig as StoredRuntimeConfig, RUNTIME_CONFIG_VERSION};
@@ -25,9 +26,12 @@ pub(crate) fn settings_from_runtime_config(
 ) -> SettingsState {
     let dictionaries = discover_imported_dictionaries(root, &config.dictionary_ids);
     let octagram_models = discover_octagram_models(root, config.octagram_model_id.as_deref());
+    let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     let key_mapping_json =
         serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
     SettingsState {
+        toggle_input_shortcuts: selection.presets,
+        custom_toggle_keys: selection.custom,
         candidate_ui: ui_preferences::load(root).candidate_ui,
         learning_enabled: config.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
@@ -96,12 +100,4 @@ pub(crate) fn persist_runtime_settings_at(
     };
     root.write_runtime_config(&stored)
         .map_err(|_| UiError::new("runtime_config_write_failed"))
-}
-
-pub(crate) fn read_key_mapping_json(root: &DataRoot) -> Result<String, UiError> {
-    let config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
-    serde_json::to_string_pretty(&config.key_mappings)
-        .map_err(|_| UiError::new("runtime_config_read_failed"))
 }

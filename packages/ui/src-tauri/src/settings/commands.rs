@@ -85,6 +85,18 @@ pub(crate) async fn settings_reset_key_mappings(
 }
 
 #[tauri::command]
+pub(crate) async fn settings_set_toggle_shortcuts(
+    settings: State<'_, SettingsStateStore>,
+    keys: Vec<String>,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || settings.set_toggle_shortcuts(&root, keys))
+        .await
+        .map_err(|_| UiError::new("toggle_shortcut_set_task_failed"))?
+}
+
+#[tauri::command]
 pub(crate) async fn settings_restart_engine(
     settings: State<'_, SettingsStateStore>,
     request: SettingsRuntimeRequest,

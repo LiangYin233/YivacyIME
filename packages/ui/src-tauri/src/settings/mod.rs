@@ -2,14 +2,12 @@
 
 use crate::error::UiError;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
-use crate::settings::persistence::{
-    default_settings, persist_runtime_settings_at, read_key_mapping_json,
-};
+use crate::settings::persistence::{default_settings, persist_runtime_settings_at};
 use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-use yivacy_host::{default_runtime_config, DataRoot};
+use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredRuntimeConfig};
 use yivacy_ipc::engine::RuntimeConfig;
 
 pub(crate) mod catalog;
@@ -18,6 +16,7 @@ pub(crate) mod dictionaries;
 pub(crate) mod lifecycle;
 pub(crate) mod octagram;
 pub(crate) mod persistence;
+pub(crate) mod toggle_shortcut;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct DictionaryItem {
@@ -75,6 +74,12 @@ pub(crate) struct SettingsState {
     user_dictionary_counts: Option<UserDictionaryCounts>,
     /// Effective key mappings parsed from the expert-edited config.json.
     key_mapping_json: String,
+    /// Enabled input-mode toggle preset key ids from config.json.
+    #[serde(default)]
+    toggle_input_shortcuts: Vec<String>,
+    /// Display labels of expert-edited toggle mappings from config.json.
+    #[serde(default)]
+    custom_toggle_keys: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -160,7 +165,10 @@ impl SettingsStateStore {
         let mut next = current.clone();
         update(&mut next)?;
         persist_runtime_settings_at(root, &next)?;
-        next.key_mapping_json = read_key_mapping_json(root)?;
+        let config = root
+            .read_or_create_runtime_config()
+            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        refresh_key_mapping_projection(&mut next, &config)?;
         *current = next;
         Ok(current.clone())
     }
@@ -188,6 +196,53 @@ impl SettingsStateStore {
     pub(crate) fn reset_key_mappings(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
         let defaults =
             default_runtime_config().map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        self.rewrite_key_mappings(root, move |config| {
+            config.key_mappings = defaults.key_mappings;
+            Ok(())
+        })
+    }
+
+    /// Replaces the preset toggle shortcuts while keeping expert-edited
+    /// toggle mappings and all other mappings from config.json verbatim.
+    pub(crate) fn set_toggle_shortcuts(
+        &self,
+        root: &DataRoot,
+        keys: Vec<String>,
+    ) -> Result<SettingsState, UiError> {
+        let preset_mappings = toggle_shortcut::toggle_shortcut_mappings(&keys)
+            .ok_or_else(|| UiError::new("invalid_toggle_shortcut"))?;
+        self.rewrite_key_mappings(root, move |config| {
+            let split = toggle_shortcut::split_toggle_mappings(&config.key_mappings);
+            config.key_mappings = preset_mappings
+                .into_iter()
+                .chain(split.custom_toggles)
+                .chain(split.others)
+                .collect();
+            Ok(())
+        })
+    }
+
+    pub(crate) fn get_with_key_mapping_json(
+        &self,
+        root: &DataRoot,
+    ) -> Result<SettingsState, UiError> {
+        let config = root
+            .read_or_create_runtime_config()
+            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
+        let current = state.get_or_insert_with(default_settings);
+        refresh_key_mapping_projection(current, &config)?;
+        Ok(current.clone())
+    }
+
+    /// Under the lifecycle lock, prepares the runtime config's key mappings
+    /// with `prepare`, bumps the generation, persists, and refreshes the
+    /// key-mapping projection of the settings state.
+    fn rewrite_key_mappings(
+        &self,
+        root: &DataRoot,
+        prepare: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
+    ) -> Result<SettingsState, UiError> {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
@@ -197,29 +252,32 @@ impl SettingsStateStore {
         let mut config = root
             .read_or_create_runtime_config()
             .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        prepare(&mut config)?;
         config.generation = config
             .generation
             .checked_add(1)
             .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
-        config.key_mappings = defaults.key_mappings;
-        next.key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
-            .map_err(|_| UiError::new("runtime_config_write_failed"))?;
         root.write_runtime_config(&config)
             .map_err(|_| UiError::new("runtime_config_write_failed"))?;
+        refresh_key_mapping_projection(&mut next, &config)?;
         *current = next.clone();
         Ok(next)
     }
+}
 
-    pub(crate) fn get_with_key_mapping_json(
-        &self,
-        root: &DataRoot,
-    ) -> Result<SettingsState, UiError> {
-        let key_mapping_json = read_key_mapping_json(root)?;
-        let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
-        let current = state.get_or_insert_with(default_settings);
-        current.key_mapping_json = key_mapping_json;
-        Ok(current.clone())
-    }
+/// Projects the effective key mappings of a runtime config onto the
+/// settings state: toggle shortcut presets, custom toggle labels, and the
+/// serialized mapping list shown by the read-only view.
+fn refresh_key_mapping_projection(
+    state: &mut SettingsState,
+    config: &StoredRuntimeConfig,
+) -> Result<(), UiError> {
+    let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
+    state.toggle_input_shortcuts = selection.presets;
+    state.custom_toggle_keys = selection.custom;
+    state.key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -227,4 +285,5 @@ mod tests {
     include!("tests.rs");
     yivacy_tests!(fixtures);
     yivacy_tests!(system_settings);
+    yivacy_tests!(toggle_shortcut);
 }

@@ -35,6 +35,8 @@ const defaultSettings: SettingsState = {
   octagram_models: hasTauri ? [] : PREVIEW_OCTAGRAM_MODELS,
   user_dictionary_counts: hasTauri ? null : PREVIEW_USER_DICTIONARY_COUNTS,
   key_mapping_json: hasTauri ? "[]" : PREVIEW_KEY_MAPPING_JSON,
+  toggle_input_shortcuts: ["left_shift", "right_shift"],
+  custom_toggle_keys: [],
 };
 
 function cloneDefault(): SettingsState {

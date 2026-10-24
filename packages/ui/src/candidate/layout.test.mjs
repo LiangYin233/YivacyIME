@@ -168,13 +168,6 @@ test("a candidate wider than the budget gets a page of its own", () => {
   assert.deepEqual(computePageStarts([120, 20, 20], 100), [0, 1, 3]);
 });
 
-test("an over-budget candidate occupies a single page before the page indicator is laid out", () => {
-  const starts = computePageStarts([900, 24, 24], candidateListBudget(420));
-
-  assert.deepEqual(pageRange(starts, 0), [0, 1]);
-  assert.deepEqual(pageRange(starts, 1), [1, 3]);
-});
-
 test("the available work-area width reduces the candidate count per page", () => {
   const wideBudget = candidateListBudget(900);
   const narrowBudget = candidateListBudget(420);

@@ -454,7 +454,7 @@ fn clear_removes_all_full_pinyin_learning_rows() {
 }
 
 #[test]
-fn runtime_sink_adapter_enqueues_without_store_lock_and_flushes() {
+fn runtime_sink_adapter_records_flushes_and_reports_stats() {
     let path = path("adapter");
     let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
     assert!(yivacy_types::LearningSink::record(

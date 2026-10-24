@@ -3326,6 +3326,8 @@ fn one_letter_input_keeps_single_characters_and_word_order() {
 
     let candidates = &session.snapshot().candidates;
     assert!(!candidates.is_empty());
+    assert!(candidates.iter().any(|candidate| candidate.text == "我"));
+    assert!(candidates.iter().any(|candidate| candidate.text == "哇"));
     assert_word_candidate_budget(candidates);
     assert!(candidates
         .windows(2)

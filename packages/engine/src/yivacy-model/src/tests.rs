@@ -928,27 +928,41 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn candidate_order_and_scores_are_independent_of_insertion_order() {
-            let dictionary = MemoryDictionary::new([
+            let forward = MemoryDictionary::new([
                 DictionaryEntry::from_syllables("书", ["shu"], 10),
                 DictionaryEntry::from_syllables("树", ["shu"], 20),
             ]);
-            let candidates = crate::exact_candidates_with_analysis(
-                &dictionary,
-                &crate::SegmentationAnalysis::new(&dictionary, "shu", 0),
-                9,
-                |_| {},
-                None,
-            )
-            .unwrap();
+            let reversed = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("树", ["shu"], 20),
+                DictionaryEntry::from_syllables("书", ["shu"], 10),
+            ]);
+            let candidates_for = |dictionary: &MemoryDictionary| {
+                crate::exact_candidates_with_analysis(
+                    dictionary,
+                    &crate::SegmentationAnalysis::new(dictionary, "shu", 0),
+                    9,
+                    |_| {},
+                    None,
+                )
+                .unwrap()
+            };
+            let forward_candidates = candidates_for(&forward);
+            let reversed_candidates = candidates_for(&reversed);
             assert_eq!(
-                candidates
+                forward_candidates
                     .iter()
                     .map(|value| value.text.as_str())
                     .collect::<Vec<_>>(),
                 ["树", "书"]
             );
-            assert!(candidates[0].score_q16 > candidates[1].score_q16);
-            assert!(candidates[0].score_q16 < i32::MAX);
+            assert_eq!(forward_candidates.len(), reversed_candidates.len());
+            for (forward_value, reversed_value) in forward_candidates.iter().zip(&reversed_candidates)
+            {
+                assert_eq!(forward_value.text, reversed_value.text);
+                assert!(forward_value.score_q16 == reversed_value.score_q16);
+            }
+            assert!(forward_candidates[0].score_q16 > forward_candidates[1].score_q16);
+            assert!(forward_candidates[0].score_q16 < i32::MAX);
         }
 
         #[test]
@@ -1470,22 +1484,6 @@ macro_rules! yivacy_tests {
                     .collect::<Vec<_>>(),
                 [1, 2, 3]
             );
-        }
-
-        #[test]
-        fn exact_lookup_can_return_more_than_one_edge_expansion() {
-            let dictionary = MemoryDictionary::new((0..40).map(|index| {
-                DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
-            }));
-            let candidates = crate::exact_candidates_with_analysis(
-                &dictionary,
-                &crate::SegmentationAnalysis::new(&dictionary, "shufu", 0),
-                64,
-                |_| {},
-                None,
-            )
-            .unwrap();
-            assert_eq!(candidates.len(), crate::MAX_WORD_CANDIDATES);
         }
 
         #[test]

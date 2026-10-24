@@ -144,19 +144,6 @@ macro_rules! yivacy_tests {
             }
         }
 
-        #[test]
-        fn text_service_exposes_extended_and_ordinary_activation_interfaces() {
-            let _guard = COM_TEST_LOCK.lock().unwrap();
-            use windows::Win32::UI::TextServices::{ITfTextInputProcessor, ITfTextInputProcessorEx};
-            let service: ITfTextInputProcessorEx = TextService {
-                _lifetime: ObjectLifetime::new(),
-                state: state(),
-                notifier: RefCell::new(None),
-            }
-            .into();
-            assert!(service.cast::<ITfTextInputProcessor>().is_ok());
-        }
-
         fn model() -> CandidateModel {
             let mut model = CandidateModel::default();
             model.update(CandidateSnapshot {

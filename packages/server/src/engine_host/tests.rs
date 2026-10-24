@@ -773,13 +773,6 @@ fn refresh() -> EngineRequest {
     EngineRequest::RefreshCandidates { refresh_id: 1 }
 }
 
-fn view_of(response: EngineResponse) -> SessionView {
-    match response {
-        EngineResponse::Update(update) => update.view,
-        other => panic!("expected an update, got {other:?}"),
-    }
-}
-
 fn code_of(response: EngineResponse) -> u32 {
     match response {
         EngineResponse::Error(ErrorResponse { code }) => code,
@@ -865,15 +858,15 @@ fn cancelled_refresh_returns_the_existing_view_as_nonselectable() {
 fn attach_then_input_updates_the_current_session() {
     let mut host = host();
     host.handle(1, hello());
-    let attached = view_of(host.handle(1, attach()));
+    let attached = update(host.handle(1, attach()));
     assert!(!attached.composing);
     assert_eq!(host.session_count(), 1);
 
     for ch in ['s', 'h', 'u'] {
-        let update = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
+        let update = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
         assert!(update.composing);
     }
-    let view = view_of(host.handle(1, input(EngineAction::Commit)));
+    let view = update(host.handle(1, input(EngineAction::Commit)));
     assert!(view.end_composition);
     assert_eq!(
         view.commit_utf16,
@@ -909,9 +902,9 @@ fn reattaching_resets_the_single_active_session() {
     host.handle(1, hello());
     host.handle(1, attach());
     for ch in ['s', 'h', 'u'] {
-        let _ = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
+        let _ = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
     }
-    let reattached = view_of(host.handle(1, attach()));
+    let reattached = update(host.handle(1, attach()));
     assert!(!reattached.composing);
     assert_eq!(host.session_count(), 1);
 }
@@ -922,21 +915,20 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
     host.handle(1, hello());
     host.handle(1, attach());
     for ch in ['s', 'h', 'u'] {
-        let _ = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
+        let _ = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
     }
-    let cancelled = view_of(host.handle(1, input(EngineAction::Cancel)));
+    let cancelled = update(host.handle(1, input(EngineAction::Cancel)));
     assert!(!cancelled.composing);
 
     let mut candidates = Vec::new();
     for ch in ['s', 'h', 'u'] {
-        let view = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
+        let view = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
         candidates = view.candidates;
     }
     // The window resolves the highlighted row to a candidate id, and the
     // bridge forwards that id; the engine accepts any candidate in the list.
     let candidate_id = candidates.first().expect("candidate list").id;
-    let committed =
-        view_of(host.handle(1, input(EngineAction::CommitCandidateId { candidate_id })));
+    let committed = update(host.handle(1, input(EngineAction::CommitCandidateId { candidate_id })));
     assert!(committed.end_composition);
     assert_eq!(
         code_of(host.handle(
@@ -963,9 +955,9 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
 
     let mut keys = "womenni".chars();
     let first = keys.next().expect("the test code is non-empty");
-    let mut view = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(first)))));
+    let mut view = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(first)))));
     for ch in keys {
-        view = view_of(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
+        view = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(ch)))));
     }
     let word_id = view
         .candidates
@@ -974,7 +966,7 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
         .expect("the full input should include a leading word choice")
         .id;
 
-    let partial = view_of(host.handle(
+    let partial = update(host.handle(
         1,
         input(EngineAction::CommitCandidateId {
             candidate_id: word_id,
@@ -994,7 +986,7 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
         .find(|candidate| candidate.text == "你")
         .expect("the suffix should be offered as a full-span candidate")
         .id;
-    let completed = view_of(host.handle(
+    let completed = update(host.handle(
         1,
         input(EngineAction::CommitCandidateId {
             candidate_id: sentence_id,
@@ -1025,7 +1017,7 @@ fn repeating_hello_releases_only_the_callers_active_session() {
         code_of(host.handle(1, input(EngineAction::Commit))),
         error_code::NO_ACTIVE_SESSION
     );
-    let view = view_of(host.handle(2, input(EngineAction::Key(KeyStrokeView::text('a')))));
+    let view = update(host.handle(2, input(EngineAction::Key(KeyStrokeView::text('a')))));
     assert_eq!(view.preedit_utf16, vec![u16::from(b'a')]);
     assert_eq!(host.status().clients.len(), 2);
 }

@@ -8,8 +8,16 @@ use package::package;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+/// Application workspace manifest.
+const APP_MANIFEST: &str = "Cargo.toml";
+/// Independent engine workspace manifest.
+const ENGINE_MANIFEST: &str = "packages/engine/Cargo.toml";
+/// Default output directory for the independent engine workspace.
+const ENGINE_TARGET_DIR: &str = "packages/engine/target";
 /// Frontend manifest checked by the dependency boundary guard.
 const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
+/// Cargo workspaces covered by repository-wide Rust checks.
+const WORKSPACE_MANIFESTS: &[&str] = &[APP_MANIFEST, ENGINE_MANIFEST];
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -31,7 +39,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         [command] if command == "test-core" => {
-            run_cargo(&root, &["test", "--workspace", "--locked", "--offline"])
+            run_workspace_cargo(&root, &["test", "--workspace", "--locked", "--offline"])
         }
         [command, flag] if command == "test-core" && flag == "--golden" => run_cargo(
             &root,
@@ -139,11 +147,11 @@ fn run(args: Vec<String>) -> Result<i32, String> {
 fn check_workspace(root: &Path) -> Result<i32, String> {
     versions::check(root)?;
     check_boundaries_inner(root)?;
-    let code = run_cargo(root, &["fmt", "--all", "--", "--check"])?;
+    let code = run_workspace_cargo(root, &["fmt", "--all", "--", "--check"])?;
     if code != 0 {
         return Ok(code);
     }
-    run_cargo(
+    run_workspace_cargo(
         root,
         &[
             "check",
@@ -153,6 +161,22 @@ fn check_workspace(root: &Path) -> Result<i32, String> {
             "--offline",
         ],
     )
+}
+
+fn run_cargo_for_manifest(root: &Path, manifest: &str, arguments: &[&str]) -> Result<i32, String> {
+    let mut cargo_arguments = vec![arguments[0], "--manifest-path", manifest];
+    cargo_arguments.extend_from_slice(&arguments[1..]);
+    run_cargo(root, &cargo_arguments)
+}
+
+fn run_workspace_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
+    for manifest in WORKSPACE_MANIFESTS {
+        let code = run_cargo_for_manifest(root, manifest, arguments)?;
+        if code != 0 {
+            return Ok(code);
+        }
+    }
+    Ok(0)
 }
 
 fn argument_value(args: &[String], key: &str) -> Option<String> {

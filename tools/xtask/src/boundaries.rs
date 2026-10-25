@@ -1,11 +1,10 @@
-use super::FRONTEND_MANIFEST;
+use super::{APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
 use std::path::Path;
 use std::process::Command;
 
 /// Windows engine server manifest: engine, IPC, shared host services, and JSON.
 const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
-/// Engine facade manifest: portable runtime and host-facing components.
-const CORE_MANIFEST: &str = "packages/engine/Cargo.toml";
+/// Shared host service dependency surface.
 const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
 const HOST_ALLOWED: &[&str] = &["serde", "serde_json", "yivacy-ipc", "windows"];
 
@@ -61,7 +60,7 @@ const CORE_ALLOWED: &[&str] = &[
 
 /// Verifies the dependency seams before anything is built.
 pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
-    let bridge = dependency_tree(root, "yivacy-tsf")?;
+    let bridge = dependency_tree(root, APP_MANIFEST, "yivacy-tsf")?;
     for forbidden in BRIDGE_FORBIDDEN {
         if bridge
             .iter()
@@ -76,7 +75,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
         return Err("the TSF bridge must depend on yivacy-ipc".to_owned());
     }
 
-    let server = dependency_tree(root, "yivacy-server")?;
+    let server = dependency_tree(root, ENGINE_MANIFEST, "yivacy-server")?;
     for forbidden in SERVER_FORBIDDEN {
         if server
             .iter()
@@ -112,12 +111,12 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     }
 
     // The engine facade is the library, so it carries no platform-specific part.
-    let library_manifest = read_manifest(root, CORE_MANIFEST)?;
+    let library_manifest = read_manifest(root, ENGINE_MANIFEST)?;
     if let Some(section) =
         manifest_sections(&library_manifest).find(|section| section.starts_with("target."))
     {
         return Err(format!(
-            "the engine facade must stay platform-neutral; remove [{section}] from {CORE_MANIFEST}"
+            "the engine facade must stay platform-neutral; remove [{section}] from {ENGINE_MANIFEST}"
         ));
     }
     check_manifest_dependencies(&library_manifest, CORE_ALLOWED, "the engine facade")?;
@@ -202,6 +201,7 @@ fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
 
 fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
     let engine_root = root.join("packages/engine");
+    let engine_target = root.join(ENGINE_TARGET_DIR);
     let mut pending = vec![engine_root.clone()];
     while let Some(directory) = pending.pop() {
         let entries = std::fs::read_dir(&directory)
@@ -210,6 +210,9 @@ fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
             let entry = entry.map_err(|error| format!("could not read engine entry: {error}"))?;
             let path = entry.path();
             if path.is_dir() {
+                if path == engine_target {
+                    continue;
+                }
                 pending.push(path);
                 continue;
             }
@@ -326,7 +329,7 @@ fn manifest_dependencies(manifest: &str) -> Vec<(String, String)> {
             section = header.trim().to_owned();
             continue;
         }
-        if !section.ends_with("dependencies") {
+        if !section.ends_with("dependencies") || section == "workspace.dependencies" {
             continue;
         }
         if let Some((key, _)) = line.split_once('=') {
@@ -339,7 +342,7 @@ fn manifest_dependencies(manifest: &str) -> Vec<(String, String)> {
     dependencies
 }
 
-fn dependency_tree(root: &Path, package: &str) -> Result<Vec<String>, String> {
+fn dependency_tree(root: &Path, manifest: &str, package: &str) -> Result<Vec<String>, String> {
     let output = Command::new("cargo")
         .args([
             "tree",
@@ -349,6 +352,8 @@ fn dependency_tree(root: &Path, package: &str) -> Result<Vec<String>, String> {
             "none",
             "-e",
             "normal",
+            "--manifest-path",
+            manifest,
             "-p",
             package,
         ])

@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-engine"
-version = "0.1.12"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,3 +21,60 @@ yivacy-user.workspace = true
 
 [lints]
 workspace = true
+
+[workspace]
+resolver = "2"
+members = [
+    "src/yivacy-types",
+    "src/yivacy-rules",
+    "src/yivacy-user",
+    "src/yivacy-pinyin",
+    "src/yivacy-dict",
+    "src/yivacy-model",
+    "src/yivacy-pack",
+    "src/yivacy-runtime",
+    "../server",
+]
+exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe"]
+
+[workspace.package]
+version = "0.1.13"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT"
+
+[workspace.dependencies]
+yivacy-types = { path = "src/yivacy-types" }
+yivacy-rules = { path = "src/yivacy-rules" }
+yivacy-pinyin = { path = "src/yivacy-pinyin" }
+yivacy-dict = { path = "src/yivacy-dict" }
+yivacy-model = { path = "src/yivacy-model" }
+yivacy-pack = { path = "src/yivacy-pack" }
+yivacy-runtime = { path = "src/yivacy-runtime" }
+yivacy-user = { path = "src/yivacy-user" }
+yivacy-engine = { path = "." }
+yivacy-host = { path = "../shared/host" }
+yivacy-ipc = { path = "../shared/ipc" }
+yivacy-winpipe = { path = "../shared/winpipe" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.149" }
+crc32fast = { version = "=1.5.0" }
+memmap2 = { version = "=0.9.11" }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+large_futures = "deny"
+result_large_err = "allow"
+
+[profile.dev]
+debug = 1
+
+[profile.test]
+debug = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

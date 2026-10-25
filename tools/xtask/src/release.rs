@@ -1,5 +1,5 @@
 use super::versions::{self, Group};
-use super::{check_workspace, package, run_cargo, run_in, FRONTEND_MANIFEST};
+use super::{check_workspace, package, run_cargo, run_in, run_workspace_cargo, FRONTEND_MANIFEST};
 use std::path::Path;
 use std::process::Command;
 
@@ -9,7 +9,7 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
-    let code = run_cargo(
+    let code = run_workspace_cargo(
         root,
         &[
             "clippy",
@@ -22,7 +22,7 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
-    let code = run_cargo(root, &["test", "--workspace", "--locked", "--offline"])?;
+    let code = run_workspace_cargo(root, &["test", "--workspace", "--locked", "--offline"])?;
     if code != 0 {
         return Ok(code);
     }

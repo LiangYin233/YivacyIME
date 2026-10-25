@@ -4,55 +4,38 @@ members = [
     "packages/shared/ipc",
     "packages/shared/host",
     "packages/shared/winpipe",
-    "packages/engine/src/yivacy-types",
-    "packages/engine/src/yivacy-rules",
-    "packages/engine/src/yivacy-user",
-    "packages/engine/src/yivacy-pinyin",
-    "packages/engine/src/yivacy-dict",
-    "packages/engine/src/yivacy-model",
-    "packages/engine/src/yivacy-pack",
-    "packages/engine/src/yivacy-runtime",
-    "packages/engine",
-    "packages/server",
     "packages/tsf",
     "tools/yivacy-harness",
     "tools/yivacy-rime-import",
     "tools/yivacy-cli",
     "tools/xtask",
 ]
+exclude = ["packages/engine", "packages/engine/src/*", "packages/server"]
 
 [workspace.package]
-version = "0.2.7"
+version = "0.2.8"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
-yivacy-host = { path = "packages/shared/host", version = "0.2.7" }
-yivacy-types = { path = "packages/engine/src/yivacy-types", version = "0.1.12" }
-yivacy-rules = { path = "packages/engine/src/yivacy-rules", version = "0.1.12" }
-yivacy-pinyin = { path = "packages/engine/src/yivacy-pinyin", version = "0.1.12" }
-yivacy-dict = { path = "packages/engine/src/yivacy-dict", version = "0.1.12" }
-yivacy-model = { path = "packages/engine/src/yivacy-model", version = "0.1.12" }
-yivacy-pack = { path = "packages/engine/src/yivacy-pack", version = "0.1.12" }
-yivacy-runtime = { path = "packages/engine/src/yivacy-runtime", version = "0.1.12" }
-yivacy-user = { path = "packages/engine/src/yivacy-user", version = "0.1.12" }
-yivacy-engine = { path = "packages/engine", version = "0.1.12" }
-yivacy-server = { path = "packages/server", version = "0.1.12" }
-yivacy-tsf = { path = "packages/tsf", version = "0.2.7" }
-yivacy-ipc = { path = "packages/shared/ipc", version = "0.2.7" }
-yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.2.7" }
-yivacy-harness = { path = "tools/yivacy-harness", version = "0.2.7" }
-yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.2.7" }
+yivacy-host = { path = "packages/shared/host", version = "0.2.8" }
+yivacy-types = { path = "packages/engine/src/yivacy-types" }
+yivacy-pinyin = { path = "packages/engine/src/yivacy-pinyin" }
+yivacy-dict = { path = "packages/engine/src/yivacy-dict" }
+yivacy-pack = { path = "packages/engine/src/yivacy-pack" }
+yivacy-user = { path = "packages/engine/src/yivacy-user" }
+yivacy-engine = { path = "packages/engine" }
+yivacy-tsf = { path = "packages/tsf", version = "0.2.8" }
+yivacy-ipc = { path = "packages/shared/ipc", version = "0.2.8" }
+yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.2.8" }
+yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.2.8" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 serde_yaml = "=0.9.34"
-crc32fast = { version = "=1.5.0" }
-memmap2 = { version = "=0.9.11" }
 sha2 = { version = "=0.10.9" }
 semver = "=1.0.28"
 toml_edit = "=0.20.2"
-rusqlite = { version = "=0.40.2", features = ["bundled"] }
 windows = { version = "=0.62.2", features = [
     "Win32_Foundation",
     "Win32_System_Com",

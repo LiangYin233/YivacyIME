@@ -3,8 +3,9 @@
 #   artifacts/.gitignore     打包交付物
 #   build/.gitignore         本机临时目录（pack、日志、验收报告）
 
-# Rust workspace 目标目录：packages/engine 与 packages/tsf 的产物都落在这里
+# APP 与 ENGINE workspace 的 Rust 目标目录
 /target/
+/packages/engine/target/
 
 # 本机运行产物
 *.log

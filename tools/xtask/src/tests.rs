@@ -10,24 +10,129 @@ macro_rules! tests {
                 fixture.write("Cargo.toml", r#"
 [workspace]
 resolver = "2"
-members = ["packages/engine", "packages/engine/src/yivacy-pack", "packages/server", "packages/tsf"]
+members = [
+    "packages/shared/host",
+    "packages/shared/ipc",
+    "packages/shared/winpipe",
+    "packages/tsf",
+    "tools/yivacy-harness",
+    "tools/yivacy-rime-import",
+    "tools/yivacy-cli",
+    "tools/xtask",
+]
+exclude = ["packages/engine", "packages/engine/src/*", "packages/server"]
 [workspace.package]
 version = "0.1.0"
+edition = "2021"
+
 [workspace.dependencies]
-yivacy-engine = { path = "packages/engine", version = "0.1.0" }
-yivacy-pack = { path = "packages/engine/src/yivacy-pack", version = "0.1.0" }
+yivacy-host = { path = "packages/shared/host", version = "0.1.0" }
+yivacy-ipc = { path = "packages/shared/ipc", version = "0.1.0" }
+yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.1.0" }
 yivacy-tsf = { path = "packages/tsf", version = "0.1.0" }
+yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.1.0" }
+yivacy-engine = { path = "packages/engine" }
+yivacy-pack = { path = "packages/engine/src/yivacy-pack" }
 "#);
-                for (path, name, engine) in [
-                    ("packages/engine", "yivacy-engine", true),
-                    ("packages/engine/src/yivacy-pack", "yivacy-pack", true),
-                    ("packages/server", "yivacy-server", true),
-                    ("packages/tsf", "yivacy-tsf", false),
+
+                for (path, name) in [
+                    ("packages/shared/host", "yivacy-host"),
+                    ("packages/shared/ipc", "yivacy-ipc"),
+                    ("packages/shared/winpipe", "yivacy-winpipe"),
+                    ("packages/tsf", "yivacy-tsf"),
+                    ("tools/yivacy-harness", "yivacy-harness"),
+                    ("tools/yivacy-rime-import", "yivacy-rime-import"),
+                    ("tools/yivacy-cli", "yivacy-cli"),
+                    ("tools/xtask", "xtask"),
                 ] {
-                    let version = if engine { "version = \"0.1.0\"" } else { "version.workspace = true" };
-                    fixture.write(&format!("{path}/Cargo.toml"), &format!("[package]\nname = \"{name}\"\n{version}\nedition = \"2021\"\n"));
+                    let dependencies = if name == "yivacy-tsf" {
+                        "\n[dependencies]\nyivacy-host.workspace = true\nyivacy-engine.workspace = true\n"
+                    } else {
+                        ""
+                    };
+                    fixture.write(
+                        &format!("{path}/Cargo.toml"),
+                        &format!("[package]\nname = \"{name}\"\nversion.workspace = true\nedition.workspace = true\n{dependencies}"),
+                    );
                     fixture.write(&format!("{path}/src/lib.rs"), "");
                 }
+                fixture.write("packages/engine/Cargo.toml", r#"
+[package]
+name = "yivacy-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+yivacy-pack.workspace = true
+
+[workspace]
+resolver = "2"
+members = [
+    "src/yivacy-types",
+    "src/yivacy-rules",
+    "src/yivacy-user",
+    "src/yivacy-pinyin",
+    "src/yivacy-dict",
+    "src/yivacy-model",
+    "src/yivacy-pack",
+    "src/yivacy-runtime",
+    "../server",
+]
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+yivacy-types = { path = "src/yivacy-types" }
+yivacy-rules = { path = "src/yivacy-rules" }
+yivacy-user = { path = "src/yivacy-user" }
+yivacy-pinyin = { path = "src/yivacy-pinyin" }
+yivacy-dict = { path = "src/yivacy-dict" }
+yivacy-model = { path = "src/yivacy-model" }
+yivacy-pack = { path = "src/yivacy-pack" }
+yivacy-runtime = { path = "src/yivacy-runtime" }
+yivacy-engine = { path = "." }
+yivacy-host = { path = "../shared/host" }
+"#);
+                fixture.write("packages/engine/src/lib.rs", "");
+                for (path, name) in [
+                    ("packages/engine/src/yivacy-types", "yivacy-types"),
+                    ("packages/engine/src/yivacy-rules", "yivacy-rules"),
+                    ("packages/engine/src/yivacy-user", "yivacy-user"),
+                    ("packages/engine/src/yivacy-pinyin", "yivacy-pinyin"),
+                    ("packages/engine/src/yivacy-dict", "yivacy-dict"),
+                    ("packages/engine/src/yivacy-model", "yivacy-model"),
+                    ("packages/engine/src/yivacy-pack", "yivacy-pack"),
+                    ("packages/engine/src/yivacy-runtime", "yivacy-runtime"),
+                ] {
+                    let dependencies = if name == "yivacy-pack" {
+                        "\n[dependencies]\nyivacy-types.workspace = true\n"
+                    } else {
+                        ""
+                    };
+                    fixture.write(
+                        &format!("{path}/Cargo.toml"),
+                        &format!("[package]\nname = \"{name}\"\nversion.workspace = true\nedition.workspace = true\n{dependencies}"),
+                    );
+                    fixture.write(&format!("{path}/src/lib.rs"), "");
+                }
+                fixture.write("packages/server/Cargo.toml", r#"
+[package]
+name = "yivacy-server"
+version.workspace = true
+workspace = "../engine"
+edition.workspace = true
+
+[[bin]]
+name = "yivacy-server"
+path = "src/main.rs"
+
+[dependencies]
+yivacy-host.workspace = true
+yivacy-engine.workspace = true
+"#);
+                fixture.write("packages/server/src/main.rs", "fn main() {}\n");
+
                 fixture.write("packages/ui/src-tauri/Cargo.toml", r#"
 [package]
 name = "yivacy-ui"
@@ -41,7 +146,7 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
                 fixture.write("packages/ui/package.json", "{\"name\":\"yivacy-ui\",\"version\":\"0.1.0\",\"private\":true}\n");
                 fixture.write("packages/ui/package-lock.json", "{\"name\":\"yivacy-ui\",\"version\":\"0.1.0\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"yivacy-ui\",\"version\":\"0.1.0\"}}}\n");
                 fixture.write("packages/ui/src-tauri/tauri.conf.json", "{\"version\":\"0.1.0\"}\n");
-                for manifest in ["Cargo.toml", "packages/ui/src-tauri/Cargo.toml"] {
+                for manifest in ["Cargo.toml", "packages/engine/Cargo.toml", "packages/ui/src-tauri/Cargo.toml"] {
                     assert_eq!(crate::run_cargo(&fixture.0, &["generate-lockfile", "--offline", "--manifest-path", manifest]).unwrap(), 0);
                 }
                 fixture
@@ -72,15 +177,18 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
         }
 
         #[test]
-        fn engine_bump_preserves_app_and_updates_both_cargo_locks() {
+        fn engine_bump_preserves_app_and_updates_all_cargo_locks() {
             let fixture = VersionFixture::new();
             let npm_before = fixture.read("packages/ui/package-lock.json");
             let versions = super::bump(&fixture.0, super::Group::Engine, "patch").unwrap();
             assert_eq!(versions.engine.to_string(), "0.1.1");
             assert_eq!(versions.app.to_string(), "0.1.0");
             assert_eq!(fixture.read("packages/ui/package-lock.json"), npm_before);
-            assert!(fixture.read("packages/ui/src-tauri/Cargo.lock").contains("version = \"0.1.1\""));
-            assert!(fixture.read("packages/server/Cargo.toml").contains("version = \"0.1.1\""));
+            assert!(fixture.read("Cargo.lock").contains("name = \"yivacy-engine\"\nversion = \"0.1.1\""));
+            assert!(fixture.read("packages/engine/Cargo.lock").contains("name = \"yivacy-engine\"\nversion = \"0.1.1\""));
+            assert!(fixture.read("packages/ui/src-tauri/Cargo.lock").contains("name = \"yivacy-pack\"\nversion = \"0.1.1\""));
+            assert!(fixture.read("packages/engine/Cargo.toml").contains("version = \"0.1.1\""));
+            assert!(fixture.read("packages/server/Cargo.toml").contains("version.workspace = true"));
         }
 
         #[test]
@@ -91,6 +199,10 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
             assert_eq!(versions.app.to_string(), "0.2.0");
             assert_eq!(versions.engine.to_string(), "0.1.0");
             assert_eq!(fixture.read("packages/engine/Cargo.toml"), engine_before);
+            assert!(fixture.read("Cargo.toml").contains("yivacy-host = { path = \"packages/shared/host\", version = \"0.2.0\" }"));
+            assert!(fixture.read("Cargo.lock").contains("name = \"yivacy-host\"\nversion = \"0.2.0\""));
+            assert!(fixture.read("packages/engine/Cargo.lock").contains("name = \"yivacy-host\"\nversion = \"0.2.0\""));
+            assert!(fixture.read("packages/ui/src-tauri/Cargo.lock").contains("name = \"yivacy-ui\"\nversion = \"0.2.0\""));
             assert!(fixture.read("packages/ui/package-lock.json").contains("\"version\": \"0.2.0\""));
             assert!(fixture.read("packages/ui/src-tauri/tauri.conf.json").contains("\"version\": \"0.2.0\""));
         }
@@ -110,19 +222,45 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
         #[test]
         fn version_check_detects_manifest_dependency_and_lockfile_drift() {
             for (path, before, after) in [
-                ("packages/engine/src/yivacy-pack/Cargo.toml", "0.1.0", "0.9.0"),
+                ("packages/engine/src/yivacy-pack/Cargo.toml", "version.workspace = true", "version = \"0.1.0\""),
                 ("packages/tsf/Cargo.toml", "version.workspace = true", "version = \"0.1.0\""),
+                ("packages/engine/Cargo.toml", "yivacy-types = { path = \"src/yivacy-types\" }", "yivacy-types = { path = \"src/yivacy-types\", version = \"0.1.0\" }"),
                 ("Cargo.toml", "version = \"0.1.0\" }", "version = \"0.9.0\" }"),
                 ("packages/ui/package-lock.json", "0.1.0", "0.9.0"),
                 ("packages/ui/src-tauri/tauri.conf.json", "0.1.0", "0.9.0"),
-                ("Cargo.lock", "0.1.0", "0.9.0"),
-                ("packages/ui/src-tauri/Cargo.lock", "0.1.0", "0.9.0"),
+                ("Cargo.lock", "name = \"yivacy-engine\"\nversion = \"0.1.0\"", "name = \"yivacy-engine\"\nversion = \"0.9.0\""),
+                ("packages/engine/Cargo.lock", "name = \"yivacy-engine\"\nversion = \"0.1.0\"", "name = \"yivacy-engine\"\nversion = \"0.9.0\""),
+                ("packages/ui/src-tauri/Cargo.lock", "name = \"yivacy-pack\"\nversion = \"0.1.0\"", "name = \"yivacy-pack\"\nversion = \"0.9.0\""),
             ] {
                 let fixture = VersionFixture::new();
                 let changed = fixture.read(path).replace(before, after);
                 fixture.write(path, &changed);
                 assert!(super::check(&fixture.0).is_err(), "undetected drift in {path}");
             }
+        }
+
+        #[test]
+        fn version_check_detects_workspace_ownership_drift() {
+            let fixture = VersionFixture::new();
+            let changed = fixture
+                .read("packages/server/Cargo.toml")
+                .replace("workspace = \"../engine\"", "workspace = \"../\"");
+            fixture.write("packages/server/Cargo.toml", &changed);
+            assert!(super::check(&fixture.0).is_err());
+
+            let fixture = VersionFixture::new();
+            let changed = fixture
+                .read("Cargo.toml")
+                .replace("\"tools/xtask\",", "\"tools/xtask\", \"packages/server\",");
+            fixture.write("Cargo.toml", &changed);
+            assert!(super::check(&fixture.0).is_err());
+
+            let fixture = VersionFixture::new();
+            let changed = fixture
+                .read("packages/engine/Cargo.toml")
+                .replace("    \"../server\",\n", "");
+            fixture.write("packages/engine/Cargo.toml", &changed);
+            assert!(super::check(&fixture.0).is_err());
         }
 
         #[test]
@@ -413,7 +551,7 @@ fn the_server_manifest_links_only_the_engine_ipc_and_host_facades() {
 #[test]
 fn the_engine_facade_manifest_has_no_platform_section() {
     let root = workspace_root().expect("repository root is discoverable");
-    let manifest = std::fs::read_to_string(root.join(super::CORE_MANIFEST))
+    let manifest = std::fs::read_to_string(root.join(super::ENGINE_MANIFEST))
         .expect("the engine facade manifest is tracked");
     assert!(
         !super::manifest_sections(&manifest).any(|section| section.starts_with("target.")),
@@ -438,6 +576,27 @@ fn engine_platform_guard_rejects_os_specific_sources() {
             "platform-specific source should be rejected: {source}"
         );
     }
+}
+
+#[test]
+fn engine_platform_guard_checks_sources_and_skips_build_output() {
+    let root = std::env::temp_dir().join(format!(
+        "yivacy-engine-platform-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    let engine = root.join("packages/engine");
+    std::fs::create_dir_all(engine.join("src")).unwrap();
+    std::fs::create_dir_all(engine.join("target/debug/build")).unwrap();
+    std::fs::write(engine.join("src/lib.rs"), "pub fn portable() {}\n").unwrap();
+    std::fs::write(engine.join("target/debug/build/generated.rs"), "windows::Win32\n").unwrap();
+    super::check_engine_platform_neutral(&root).expect("build output is outside the source boundary");
+
+    std::fs::write(engine.join("src/lib.rs"), "windows::Win32\n").unwrap();
+    assert!(super::check_engine_platform_neutral(&root)
+        .expect_err("platform-specific source is still rejected")
+        .contains("lib.rs"));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -473,6 +632,9 @@ yivacy-engine = { path = "../engine" }
 
 [dev-dependencies]
 yivacy-dict = { path = "../engine/src/yivacy-dict" }
+
+[workspace.dependencies]
+yivacy-model = { path = "src/yivacy-model" }
 "#;
     assert_eq!(
         super::manifest_dependencies(manifest),

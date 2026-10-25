@@ -1,4 +1,7 @@
-use super::{run_cargo, run_in, FRONTEND_MANIFEST};
+use super::{
+    run_cargo_for_manifest, run_in, APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR,
+    FRONTEND_MANIFEST,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -49,20 +52,20 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
         ));
     }
 
-    let mut backend_args = vec!["build", "--locked", "--offline"];
-    if !debug {
-        backend_args.push("--release");
-    }
-    backend_args.extend([
-        "-p",
-        "yivacy-server",
-        "-p",
-        "yivacy-cli",
-        "-p",
-        "yivacy-tsf",
-    ]);
-    if let Some(code) = stop_on_failure(run_cargo(root, &backend_args)?) {
-        return Ok(code);
+    for (manifest, packages) in [
+        (ENGINE_MANIFEST, &["yivacy-server"][..]),
+        (APP_MANIFEST, &["yivacy-cli", "yivacy-tsf"][..]),
+    ] {
+        let mut arguments = vec!["build", "--locked", "--offline"];
+        if !debug {
+            arguments.push("--release");
+        }
+        for &package in packages {
+            arguments.extend(["-p", package]);
+        }
+        if let Some(code) = stop_on_failure(run_cargo_for_manifest(root, manifest, &arguments)?) {
+            return Ok(code);
+        }
     }
 
     // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
@@ -79,13 +82,15 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
         "--offline",
         "--features",
         "custom-protocol",
-        "--manifest-path",
-        FRONTEND_MANIFEST,
     ];
     if !debug {
         window_args.push("--release");
     }
-    if let Some(code) = stop_on_failure(run_cargo(root, &window_args)?) {
+    if let Some(code) = stop_on_failure(run_cargo_for_manifest(
+        root,
+        FRONTEND_MANIFEST,
+        &window_args,
+    )?) {
         return Ok(code);
     }
 
@@ -234,11 +239,12 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
 /// against each other.
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     let target = Path::new("target").join(profile);
+    let engine_target = Path::new(ENGINE_TARGET_DIR).join(profile);
     let mut artifacts = vec![
         Artifact {
             part: "server",
             name: "yivacy-server.exe",
-            source: target.join("yivacy-server.exe"),
+            source: engine_target.join("yivacy-server.exe"),
         },
         Artifact {
             part: "dictionary",

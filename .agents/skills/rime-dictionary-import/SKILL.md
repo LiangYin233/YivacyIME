@@ -81,4 +81,4 @@ Open [references/parsing-rules.md](references/parsing-rules.md) when a row parse
 
 ## When changing importer code
 
-Run `cargo fmt --package yivacy-dict --package yivacy-rime-import --package yivacy-cli -- --check` and `cargo test --offline --locked -p yivacy-dict -p yivacy-rime-import -p yivacy-cli`. Run the workspace suite for shared changes. Then run `git diff --check`.
+Run `cargo fmt --manifest-path packages/engine/Cargo.toml --package yivacy-dict -- --check` and `cargo test --manifest-path packages/engine/Cargo.toml --offline --locked -p yivacy-dict` for the dictionary crate. Run `cargo fmt --package yivacy-rime-import --package yivacy-cli -- --check` and `cargo test --offline --locked -p yivacy-rime-import -p yivacy-cli` for the APP tools. Use `cargo xtask test-core` for shared changes across both workspaces. Then run `git diff --check`.

@@ -30,6 +30,8 @@ param(
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $root
+$engineRoot = Join-Path $root "packages\engine"
+$engineManifest = Join-Path $engineRoot "Cargo.toml"
 $artifacts = Join-Path $root "artifacts"
 $exe = Join-Path $artifacts "yivacy-server.exe"
 
@@ -51,11 +53,11 @@ if ($Stop) {
 Stop-ServerProcesses
 
 if (-not $NoBuild) {
-    cargo build --offline -p yivacy-server
-    if ($LASTEXITCODE -ne 0) { throw "cargo build -p yivacy-server failed" }
+    cargo build --manifest-path $engineManifest --locked --offline -p yivacy-server
+    if ($LASTEXITCODE -ne 0) { throw "cargo build for yivacy-server failed" }
 }
 
-$built = Join-Path $root "target\debug\yivacy-server.exe"
+$built = Join-Path $engineRoot "target\debug\yivacy-server.exe"
 if (-not (Test-Path $built)) { throw "server binary not found: $built" }
 New-Item -ItemType Directory -Force $artifacts | Out-Null
 Copy-Item $built $exe -Force

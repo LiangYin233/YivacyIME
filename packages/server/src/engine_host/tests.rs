@@ -749,6 +749,7 @@ fn host() -> EngineHost {
         DictionaryEntry::from_syllables("树", ["shu"], 80),
     ]);
     EngineHost::new(Engine::with_dictionary(dictionary), None, "abcdef0")
+        .with_key_mappings(default_engine_key_mappings())
 }
 
 fn hello() -> EngineRequest {
@@ -1197,8 +1198,113 @@ fn key_decision(response: EngineResponse) -> KeyDecisionResponse {
 }
 
 #[test]
+fn mapped_abcd_is_applied_immediately_during_pending_navigation() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    let mut expected = String::new();
+    for letter in "abcd".chars() {
+        expected.push(letter);
+        let down = key_decision(host.handle(
+            1,
+            routed_key_while_navigation_pending(
+                letter.to_ascii_uppercase() as u16,
+                Some(letter),
+                KeyModifiers(0),
+                None,
+            ),
+        ));
+        assert_eq!(down.disposition, KeyDisposition::Consume);
+        assert_eq!(
+            String::from_utf16(&down.view.unwrap().preedit_utf16).unwrap(),
+            expected
+        );
+        let up = key_decision(host.handle(
+            1,
+            routed_key_up(
+                letter.to_ascii_uppercase() as u16,
+                Some(letter),
+                KeyModifiers(0),
+            ),
+        ));
+        assert_eq!(up.disposition, KeyDisposition::Consume);
+        assert!(up.view.is_none());
+    }
+}
+
+#[test]
+fn default_page_key_mappings_navigate_on_down_and_pair_up() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for letter in "shu".chars() {
+        host.handle(1, input(EngineAction::Key(KeyStrokeView::text(letter))));
+    }
+    for (virtual_key, delta) in [(0x21, -1), (0x22, 1)] {
+        for modifiers in [0, KeyModifiers::SHIFT] {
+            for pending in [false, true] {
+                for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                    let mut request =
+                        routed_key_phase(virtual_key, None, KeyModifiers(modifiers), None, phase);
+                    let EngineRequest::RouteKeyEvent(route) = &mut request else {
+                        unreachable!()
+                    };
+                    route.context.navigation_pending = pending;
+                    let decision = key_decision(host.handle(1, request));
+                    assert_eq!(decision.disposition, KeyDisposition::Consume);
+                    assert_eq!(
+                        decision.effect,
+                        (phase == KeyEventPhase::Down).then_some(
+                            yivacy_ipc::engine::KeyEffect::Navigate {
+                                nav: yivacy_ipc::CandidateNav::Page { delta }
+                            }
+                        )
+                    );
+                    assert!(decision.view.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mapped_digit_selects_its_ordinal_from_the_reported_page() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    let mut view = None;
+    for letter in "shu".chars() {
+        let EngineResponse::Update(update) =
+            host.handle(1, input(EngineAction::Key(KeyStrokeView::text(letter))))
+        else {
+            panic!("expected input update");
+        };
+        view = Some(update.view);
+    }
+    let candidate = &view.as_ref().unwrap().candidates[1];
+    let viewport = yivacy_ipc::CandidateViewport {
+        navigation_id: 0,
+        page_index: 1,
+        page_count: 2,
+        page_starts: vec![0, 1],
+        visible_ids: vec![candidate.id],
+        selected_id: Some(candidate.id),
+    };
+    let decision = key_decision(host.handle(
+        1,
+        routed_key(0x31, Some('1'), KeyModifiers(0), Some(viewport)),
+    ));
+    assert_eq!(decision.disposition, KeyDisposition::Consume);
+    assert_eq!(
+        String::from_utf16(&decision.view.unwrap().commit_utf16.unwrap()).unwrap(),
+        candidate.text
+    );
+}
+
+#[test]
 fn route_key_starts_composition_on_the_first_letter() {
     let mut backend = Backend::open(BackendOptions {
+        key_mappings: default_engine_key_mappings(),
         learning_enabled: false,
         ..BackendOptions::new(temp_root("route-first-letter"))
     })
@@ -1221,6 +1327,7 @@ fn route_key_starts_composition_on_the_first_letter() {
 #[test]
 fn composing_letters_are_normalized_to_lowercase_with_shift_or_caps_lock() {
     let mut backend = Backend::open(BackendOptions {
+        key_mappings: default_engine_key_mappings(),
         learning_enabled: false,
         ..BackendOptions::new(temp_root("route-uppercase"))
     })
@@ -1502,6 +1609,7 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
 #[test]
 fn reset_key_state_clears_pending_pairs_without_ending_composition() {
     let mut backend = Backend::open(BackendOptions {
+        key_mappings: default_engine_key_mappings(),
         learning_enabled: false,
         ..BackendOptions::new(temp_root("route-reset-key-state"))
     })
@@ -1552,8 +1660,9 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
 }
 
 #[test]
-fn english_mode_passes_text_to_the_host_and_pairs_key_up() {
+fn unmapped_english_keys_pass_through_without_changing_the_preedit() {
     let mut backend = Backend::open(BackendOptions {
+        key_mappings: default_engine_key_mappings(),
         learning_enabled: false,
         ..BackendOptions::new(temp_root("route-english-mode"))
     })
@@ -1576,17 +1685,8 @@ fn english_mode_passes_text_to_the_host_and_pairs_key_up() {
         ),
     ));
     assert_eq!(english_down.disposition, KeyDisposition::PassThrough);
-    assert_eq!(
-        String::from_utf16(
-            &english_down
-                .view
-                .expect("the raw pre-edit is submitted before English text")
-                .commit_utf16
-                .expect("the raw pre-edit is kept")
-        )
-        .unwrap(),
-        "s"
-    );
+    assert!(english_down.view.is_none());
+    assert!(english_down.effect.is_none());
 
     let english_up = key_decision(backend.handle(
         1,
@@ -1599,7 +1699,14 @@ fn english_mode_passes_text_to_the_host_and_pairs_key_up() {
 
 #[test]
 fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() {
+    let mut mappings = default_engine_key_mappings();
+    mappings
+        .iter_mut()
+        .find(|mapping| mapping.key.virtual_key == 0xbc && mapping.key.modifiers.0 == 0)
+        .unwrap()
+        .output = ConfigKeyOutput::PassThrough;
     let mut backend = Backend::open(BackendOptions {
+        key_mappings: mappings,
         learning_enabled: false,
         ..BackendOptions::new(temp_root("route-pass-through"))
     })
@@ -1776,17 +1883,7 @@ fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
                     Vec::new()
                 };
                 let mut host = host().with_key_mappings(mappings);
-                let EngineResponse::Hello(greeting) = host.handle(1, hello()) else {
-                    panic!("expected greeting");
-                };
-                assert_eq!(
-                    greeting.mapped_virtual_keys,
-                    if enabled {
-                        vec![virtual_key]
-                    } else {
-                        Vec::new()
-                    }
-                );
+                host.handle(1, hello());
                 host.handle(1, attach());
                 for mode in [InputMode::Chinese, InputMode::English] {
                     let decision = key_decision(host.handle(
@@ -1816,18 +1913,6 @@ fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
             }
         }
     }
-}
-
-#[test]
-fn greeting_groups_mapping_conditions_by_virtual_key() {
-    let mut mappings = default_engine_key_mappings();
-    mappings.retain(|mapping| mapping.key.virtual_key == 0xde);
-    assert!(mappings.len() > 1);
-    let mut host = host().with_key_mappings(mappings);
-    let EngineResponse::Hello(greeting) = host.handle(1, hello()) else {
-        panic!("expected greeting");
-    };
-    assert_eq!(greeting.mapped_virtual_keys, [0xde]);
 }
 
 #[test]

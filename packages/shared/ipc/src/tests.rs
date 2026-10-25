@@ -566,6 +566,26 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn candidate_ordinal_and_consume_mappings_round_trip_and_validate() {
+            let mut mapping = KeyMapping {
+                key: KeyPattern {
+                    virtual_key: 0x31, scan_code: None, extended: None, unicode: None,
+                    modifiers: KeyModifiers(0), input_mode: Some(InputMode::Chinese), when_composing: Some(true),
+                },
+                trigger: KeyMappingTrigger::Down,
+                output: KeyOutput::SelectCandidateAt { ordinal: 1 },
+            };
+            for output in [KeyOutput::SelectCandidateAt { ordinal: 1 }, KeyOutput::Consume] {
+                mapping.output = output;
+                assert!(validate_key_mappings(std::slice::from_ref(&mapping)));
+                let encoded = serde_json::to_vec(&mapping).unwrap();
+                assert_eq!(serde_json::from_slice::<KeyMapping>(&encoded).unwrap(), mapping);
+            }
+            mapping.output = KeyOutput::SelectCandidateAt { ordinal: 0 };
+            assert!(!validate_key_mappings(&[mapping]));
+        }
+
+        #[test]
         fn runtime_settings_validate_the_correction_limit() {
             let config = RuntimeConfig {
                 dictionary_ids: Vec::new(),

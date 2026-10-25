@@ -8,11 +8,6 @@ use crate::{
     ConfigKeyOutput, ConfigKeyPattern, ErrorCode, HandleResult, Session, Snapshot, YivacyError,
 };
 
-const SHIFT: u16 = 1;
-const CONTROL: u16 = 2;
-const ALT: u16 = 4;
-const SUPER: u16 = 8;
-
 /// Which edge of a physical key press is being routed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum KeyEventPhase {
@@ -208,13 +203,7 @@ impl EngineSession {
             Some((mapping_index, ConfigKeyMappingTrigger::Down, mapping)) => {
                 self.apply_key_output(mapping_index, mapping, context, stroke)?
             }
-            None if context.navigation_pending
-                && (0x31..=0x37).contains(&stroke.virtual_key)
-                && stroke.modifiers == 0 =>
-            {
-                self.decision(KeyDisposition::Consume, None, None)
-            }
-            None => self.route_builtin_key(stroke, context)?,
+            None => self.pass_through(),
         };
 
         self.key_dispositions.insert(identity, decision.disposition);
@@ -290,6 +279,9 @@ impl EngineSession {
             }
             ConfigKeyOutput::Commit => self.commit_active(context),
             ConfigKeyOutput::SelectCandidate => self.select_current_candidate(context),
+            ConfigKeyOutput::SelectCandidateAt { ordinal } => {
+                self.select_candidate_at(context, usize::from(ordinal), stroke)
+            }
             ConfigKeyOutput::MoveCursor { delta } if self.is_composing() => {
                 self.apply_action(Action::MoveCursor { delta })
             }
@@ -301,6 +293,7 @@ impl EngineSession {
                 None,
             )),
             ConfigKeyOutput::PassThrough => self.pass_key_to_host(stroke),
+            ConfigKeyOutput::Consume => Ok(self.decision(KeyDisposition::Consume, None, None)),
         }
     }
 
@@ -329,70 +322,6 @@ impl EngineSession {
             committed.text.push_str(&text);
         }
         Ok(decision)
-    }
-
-    fn route_builtin_key(
-        &mut self,
-        stroke: PhysicalKeyStroke,
-        context: &KeyRoutingContext,
-    ) -> Result<KeyRoutingDecision, YivacyError> {
-        let vk = stroke.virtual_key;
-        let composing = self.is_composing();
-        if has_host_shortcut(stroke.modifiers) {
-            return Ok(self.pass_through());
-        }
-        if context.input_mode == ConfigInputMode::English {
-            return self.pass_key_to_host(stroke);
-        }
-        match vk {
-            0x08 if composing => self.apply_edit(Action::Backspace),
-            0x2e if composing => self.apply_edit(Action::Delete),
-            0x1b if composing => self.apply_action(Action::Cancel),
-            0x21 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: -1 })),
-            0x22 if composing => Ok(self.navigate(ConfigCandidateNav::Page { delta: 1 })),
-            0x30 | 0x38 | 0x39 | 0x60 | 0x68 | 0x69
-                if composing && stroke.modifiers & SHIFT == 0 =>
-            {
-                Ok(self.decision(KeyDisposition::Consume, None, None))
-            }
-            0x31..=0x37 if composing && stroke.modifiers & SHIFT == 0 => {
-                let ordinal = usize::from(vk - 0x30);
-                if !self.session.candidates_current() {
-                    Ok(self.decision(KeyDisposition::Consume, None, None))
-                } else if let Some(id) = self.candidate_at(context, ordinal) {
-                    self.commit_candidate(id)
-                } else {
-                    self.pass_key_to_host(stroke)
-                }
-            }
-            0x41..=0x5a => {
-                let character = stroke
-                    .unicode
-                    .or_else(|| char::from_u32(u32::from(vk + 32)));
-                match character {
-                    Some(character) if composing && character.is_ascii_alphabetic() => self
-                        .apply_edit(Action::Key(crate::KeyStroke {
-                            virtual_key: stroke.virtual_key,
-                            unicode: Some(character.to_ascii_lowercase()),
-                            modifiers: crate::Modifiers(stroke.modifiers),
-                        })),
-                    Some(character)
-                        if character.is_ascii_lowercase()
-                            && !stroke.caps_lock
-                            && stroke.modifiers & SHIFT == 0 =>
-                    {
-                        self.apply_edit(Action::Key(crate::KeyStroke {
-                            virtual_key: stroke.virtual_key,
-                            unicode: Some(character),
-                            modifiers: crate::Modifiers(stroke.modifiers),
-                        }))
-                    }
-                    _ => self.pass_key_to_host(stroke),
-                }
-            }
-            _ if composing && is_text_key(stroke) => self.pass_key_to_host(stroke),
-            _ => Ok(self.pass_through()),
-        }
     }
 
     fn apply_edit(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
@@ -445,6 +374,24 @@ impl EngineSession {
         match self.selected_candidate(context) {
             Some(id) => self.commit_candidate(id),
             None => Ok(self.decision(KeyDisposition::Consume, None, None)),
+        }
+    }
+
+    fn select_candidate_at(
+        &mut self,
+        context: &KeyRoutingContext,
+        ordinal: usize,
+        stroke: PhysicalKeyStroke,
+    ) -> Result<KeyRoutingDecision, YivacyError> {
+        if !self.is_composing() {
+            return Ok(self.pass_through());
+        }
+        if context.navigation_pending || !self.session.candidates_current() {
+            return Ok(self.decision(KeyDisposition::Consume, None, None));
+        }
+        match self.candidate_at(context, ordinal) {
+            Some(id) => self.commit_candidate(id),
+            None => self.pass_key_to_host(stroke),
         }
     }
 
@@ -583,20 +530,7 @@ pub fn input_invalidates_refresh(
                     | ConfigKeyOutput::Cancel
             );
     }
-    if phase != KeyEventPhase::Down
-        || mode != ConfigInputMode::Chinese
-        || has_host_shortcut(stroke.modifiers)
-    {
-        return false;
-    }
-    if matches!(stroke.virtual_key, 0x08 | 0x2e | 0x1b) {
-        return true;
-    }
-    let character = stroke
-        .unicode
-        .or_else(|| char::from_u32(u32::from(stroke.virtual_key + 32)));
-    (0x41..=0x5a).contains(&stroke.virtual_key)
-        && character.is_some_and(|character| character.is_ascii_alphabetic())
+    false
 }
 
 fn key_matches(
@@ -624,12 +558,10 @@ fn key_matches(
 fn is_candidate_action(output: &ConfigKeyOutput) -> bool {
     matches!(
         output,
-        ConfigKeyOutput::Commit | ConfigKeyOutput::SelectCandidate
+        ConfigKeyOutput::Commit
+            | ConfigKeyOutput::SelectCandidate
+            | ConfigKeyOutput::SelectCandidateAt { .. }
     )
-}
-
-fn has_host_shortcut(modifiers: u16) -> bool {
-    modifiers & (CONTROL | ALT | SUPER) != 0
 }
 
 fn is_text_key(stroke: PhysicalKeyStroke) -> bool {

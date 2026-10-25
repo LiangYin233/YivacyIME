@@ -3,45 +3,81 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn mapped_keys_preserve_both_edges_with_distinct_identities() {
-            let virtual_keys: Vec<_> = (1..=255).collect();
-            let keys = mapped_preserved_keys(&virtual_keys);
-            assert_eq!(keys.len(), virtual_keys.len() * 2);
+        fn all_virtual_keys_preserve_both_edges_with_distinct_identities() {
+            let keys: Vec<_> = all_preserved_keys().collect();
+            assert_eq!(keys.len(), 255 * 2);
             for (index, key) in keys.iter().enumerate() {
-                assert_eq!(key.virtual_key, virtual_keys[index / 2]);
+                assert_eq!(usize::from(key.virtual_key), index / 2 + 1);
                 assert!(!keys[..index].iter().any(|prior| prior.guid() == key.guid()));
                 let flags = key.key().uModifiers;
                 assert_eq!(flags & TF_MOD_IGNORE_ALL_MODIFIER, TF_MOD_IGNORE_ALL_MODIFIER);
                 assert_eq!(flags & TF_MOD_ON_KEYUP != 0, key.phase == KeyEventPhase::Up);
             }
-            assert!(mapped_preserved_keys(&[]).is_empty());
         }
 
         #[test]
-        fn preserved_key_repeats_end_at_key_up_and_focus_loss() {
-            let state = SharedState::new("preserved-edges".to_owned());
-            for virtual_key in [0x20, 0x41, 0x7b] {
-                for (phase, repeat) in [
-                    (KeyEventPhase::Down, false),
-                    (KeyEventPhase::Down, true),
-                    (KeyEventPhase::Up, false),
-                    (KeyEventPhase::Down, false),
-                ] {
-                    let key = PreservedKey { virtual_key, phase };
-                    let (wparam, lparam) = state.preserved_key_message(key);
-                    let mut event = normalize_key(wparam, lparam);
-                    event.phase = phase;
-                    assert_eq!(event.repeat, repeat);
-                    assert_eq!(event.virtual_key, virtual_key);
-                    state.remember_key(event);
+        fn preserved_keys_retain_native_sides_extended_bits_and_edges() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let state = SharedState::new("preserved-native-keys".to_owned());
+            state.preserved_keys.borrow_mut().extend(all_preserved_keys());
+            let trace: ITfKeyTraceEventSink = TextService {
+                _lifetime: ObjectLifetime::new(),
+                state: state.clone(),
+                notifier: RefCell::new(None),
+            }.into();
+            for (virtual_key, bits, scan_code, extended, repeat, phase) in [
+                (0x10, 0x002a0001u32, 0x2a, false, false, KeyEventPhase::Down),
+                (0x10, 0x00360001, 0x36, false, false, KeyEventPhase::Down),
+                (0x11, 0x001d0001, 0x1d, false, false, KeyEventPhase::Down),
+                (0x11, 0x011d0001, 0x1d, true, false, KeyEventPhase::Down),
+                (0x12, 0x00380001, 0x38, false, false, KeyEventPhase::Down),
+                (0x12, 0x01380001, 0x38, true, false, KeyEventPhase::Down),
+                (0x0d, 0x001c0001, 0x1c, false, false, KeyEventPhase::Down),
+                (0x0d, 0x011c0001, 0x1c, true, false, KeyEventPhase::Down),
+                (0x20, 0x40390001, 0x39, false, true, KeyEventPhase::Down),
+                (0x10, 0xc0360001, 0x36, false, false, KeyEventPhase::Up),
+                (0x0d, 0xc11c0001, 0x1c, true, false, KeyEventPhase::Up),
+            ] {
+                let key = PreservedKey { virtual_key, phase };
+                assert!(state.take_preserved_key(&key.guid()).is_none());
+                unsafe {
+                    match phase {
+                        KeyEventPhase::Down => trace.OnKeyTraceDown(WPARAM(usize::from(virtual_key)), LPARAM(bits as isize)),
+                        KeyEventPhase::Up => trace.OnKeyTraceUp(WPARAM(usize::from(virtual_key)), LPARAM(bits as isize)),
+                    }.unwrap();
                 }
-                state.on_service_focus_lost();
-                let key = PreservedKey { virtual_key, phase: KeyEventPhase::Down };
-                let (wparam, lparam) = state.preserved_key_message(key);
-                assert!(!normalize_key(wparam, lparam).repeat);
+                assert!(state.take_preserved_key(&GUID_YIVACY_PINYIN_PROFILE).is_none());
+                let (wparam, lparam) = state.take_preserved_key(&key.guid()).unwrap();
+                let event = normalize_key(wparam, lparam);
+                assert_eq!(
+                    (event.virtual_key, event.scan_code, event.extended, event.repeat, event.phase),
+                    (virtual_key, scan_code, extended, repeat, phase)
+                );
+                assert!(state.take_preserved_key(&key.guid()).is_none());
             }
         }
 
+        #[test]
+        fn key_traces_are_discarded_by_native_callbacks_and_focus_loss() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let state = SharedState::new("preserved-native-focus".to_owned());
+            state.preserved_keys.borrow_mut().extend(all_preserved_keys());
+            let trace: ITfKeyTraceEventSink = TextService {
+                _lifetime: ObjectLifetime::new(),
+                state: state.clone(),
+                notifier: RefCell::new(None),
+            }.into();
+            let key = PreservedKey { virtual_key: 0x10, phase: KeyEventPhase::Down };
+            let keys: ITfKeyEventSink = trace.cast().unwrap();
+            unsafe {
+                trace.OnKeyTraceDown(WPARAM(0x10), LPARAM(0x00360001)).unwrap();
+                assert!(!keys.OnKeyDown(None, WPARAM(0x10), LPARAM(0x00360001)).unwrap().as_bool());
+                assert!(state.take_preserved_key(&key.guid()).is_none());
+                trace.OnKeyTraceDown(WPARAM(0x10), LPARAM(0x00360001)).unwrap();
+            }
+            state.on_service_focus_lost();
+            assert!(state.take_preserved_key(&key.guid()).is_none());
+        }
     };
     (candidate_ui) => {
         use super::*;

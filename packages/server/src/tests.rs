@@ -13,6 +13,15 @@ use yivacy_ipc::CandidateItem;
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
 
+fn default_key_mappings() -> Vec<ConfigKeyMapping> {
+    yivacy_host::default_runtime_config()
+        .unwrap()
+        .key_mappings
+        .iter()
+        .map(crate::server::engine_host::wire_key_mapping)
+        .collect()
+}
+
 #[test]
 fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
     let candidates = (1..=5_422)
@@ -124,7 +133,7 @@ fn logger_uses_the_configured_level_and_accepts_updates() {
 
 #[test]
 fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
-    let control = crate::server::RefreshControl::new(Vec::new());
+    let control = crate::server::RefreshControl::new(default_key_mappings());
     let client_a_old = control.register("client-a", 41);
     let client_a_current = control.register("client-a", 42);
     let client_b = control.register("client-b", 41);
@@ -167,7 +176,7 @@ fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
 
 #[test]
 fn input_interrupt_before_register_is_retained_for_that_refresh() {
-    let control = crate::server::RefreshControl::new(Vec::new());
+    let control = crate::server::RefreshControl::new(default_key_mappings());
     let previous = control.register("client-a", 41);
     let response = control.interrupt(InputInterruptRequest {
         composing: true,
@@ -190,7 +199,7 @@ fn input_interrupt_before_register_is_retained_for_that_refresh() {
 
 #[test]
 fn stale_interrupt_and_register_cannot_replace_a_newer_refresh() {
-    let control = crate::server::RefreshControl::new(Vec::new());
+    let control = crate::server::RefreshControl::new(default_key_mappings());
     let current = control.register("client-a", 43);
 
     let stale_interrupt = control.interrupt(InputInterruptRequest {
@@ -240,8 +249,25 @@ fn candidate_dependent_and_host_keys_do_not_cancel_candidate_refreshes() {
 }
 
 #[test]
-fn builtin_composition_edits_invalidate_refresh_only_on_key_down() {
+fn unmapped_keys_do_not_interrupt_refresh() {
     let control = crate::server::RefreshControl::new(Vec::new());
+    let token = control.register("unmapped", 1);
+    let response = control.interrupt(InputInterruptRequest {
+        composing: true,
+        client_id: "unmapped".to_owned(),
+        refresh_id: 1,
+        stroke: text_key('a'),
+        phase: KeyEventPhase::Down,
+        input_mode: InputMode::Chinese,
+    });
+    assert!(!response.invalidates_refresh);
+    assert!(!response.cancellation_requested);
+    assert!(!token.load(Ordering::Acquire));
+}
+
+#[test]
+fn mapped_composition_edits_invalidate_refresh_only_on_key_down() {
+    let control = crate::server::RefreshControl::new(default_key_mappings());
     for (index, virtual_key) in [0x08, 0x2e, 0x1b].into_iter().enumerate() {
         for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
             let client_id = format!("client-{index}-{phase:?}");

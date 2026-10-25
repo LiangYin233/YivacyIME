@@ -1,8 +1,4 @@
 use super::*;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, MapVirtualKeyExW, MAPVK_VK_TO_VSC_EX,
-};
 use windows::Win32::UI::TextServices::{
     TF_MOD_IGNORE_ALL_MODIFIER, TF_MOD_ON_KEYUP, TF_PRESERVEDKEY,
 };
@@ -35,76 +31,33 @@ impl PreservedKey {
                 },
         }
     }
-
-    fn message(self, repeat: bool) -> (WPARAM, LPARAM) {
-        // Preserved callbacks supply a GUID rather than a native key message.
-        // Resolve the scan code with the active layout, then use the same
-        // keyboard-state normalization as ordinary callbacks.
-        let scan = unsafe {
-            MapVirtualKeyExW(
-                u32::from(self.virtual_key),
-                MAPVK_VK_TO_VSC_EX,
-                Some(GetKeyboardLayout(0)),
-            )
-        };
-        let bits = ((scan & 0xff) << 16)
-            | (u32::from(scan & 0xff00 != 0) << 24)
-            | (u32::from(repeat) << 30);
-        (WPARAM(usize::from(self.virtual_key)), LPARAM(bits as isize))
-    }
 }
 
-fn mapped_preserved_keys(virtual_keys: &[u16]) -> Vec<PreservedKey> {
-    virtual_keys
-        .iter()
-        .flat_map(|&virtual_key| {
-            [KeyEventPhase::Down, KeyEventPhase::Up]
-                .map(|phase| PreservedKey { virtual_key, phase })
-        })
-        .collect()
+fn all_preserved_keys() -> impl Iterator<Item = PreservedKey> {
+    (1..=0xff).flat_map(|virtual_key| {
+        [KeyEventPhase::Down, KeyEventPhase::Up].map(|phase| PreservedKey { virtual_key, phase })
+    })
 }
 
 impl SharedState {
-    fn preserved_key_message(&self, key: PreservedKey) -> (WPARAM, LPARAM) {
-        let repeat = key.phase == KeyEventPhase::Down
-            && self.pressed_keys.borrow().contains(&key.virtual_key);
-        key.message(repeat)
-    }
-
-    fn remember_key(&self, event: super::super::bridge::TsfKeyEvent) {
-        let mut pressed = self.pressed_keys.borrow_mut();
-        match event.phase {
-            KeyEventPhase::Down => {
-                pressed.insert(event.virtual_key);
-            }
-            KeyEventPhase::Up => {
-                pressed.remove(&event.virtual_key);
-            }
-        }
-    }
-
-    pub(super) fn sync_preserved_keys(&self, virtual_keys: &[u16]) -> windows::core::Result<()> {
-        let manager: ITfKeystrokeMgr = self
-            .thread_manager
+    fn take_preserved_key(&self, guid: &GUID) -> Option<(WPARAM, LPARAM)> {
+        let phase = self
+            .preserved_keys
             .borrow()
-            .as_ref()
-            .ok_or(E_FAIL)?
-            .cast()?;
-        let desired = mapped_preserved_keys(virtual_keys);
-        let current = self.preserved_keys.borrow().clone();
-        for key in current.iter().filter(|key| !desired.contains(key)) {
-            unsafe {
-                manager.UnpreserveKey(&key.guid(), &key.key())?;
-            }
-            self.preserved_keys
-                .borrow_mut()
-                .retain(|entry| entry != key);
-        }
-        for key in desired.iter().filter(|key| !current.contains(key)) {
+            .iter()
+            .find(|key| key.guid() == *guid)?
+            .phase;
+        self.traced_key.take().filter(|(_, lparam)| {
+            (lparam.0 as u32 & (1 << 31) != 0) == (phase == KeyEventPhase::Up)
+        })
+    }
+
+    fn preserve_keys(&self, manager: &ITfKeystrokeMgr) -> windows::core::Result<()> {
+        for key in all_preserved_keys() {
             unsafe {
                 manager.PreserveKey(self.thread_id.get(), &key.guid(), &key.key(), &[])?;
             }
-            self.preserved_keys.borrow_mut().push(*key);
+            self.preserved_keys.borrow_mut().push(key);
         }
         Ok(())
     }
@@ -124,17 +77,15 @@ impl SharedState {
         context: Ref<ITfContext>,
         wparam: WPARAM,
         lparam: LPARAM,
-        phase: KeyEventPhase,
     ) -> windows::core::Result<windows::core::BOOL> {
+        self.traced_key.set(None);
         let _busy = self.enter_callback();
         if !self.allow_input_context(context.ok().ok()) {
             return Ok(false.into());
         }
         self.reconcile();
         self.apply_pending_candidate_actions();
-        let mut event = normalize_key(wparam, lparam);
-        event.phase = phase;
-        self.remember_key(event);
+        let event = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
         let key = edit_session::context_key(&context);
         Ok(self.apply_engine_key(&context, key, event).into())
@@ -160,12 +111,12 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.thread_manager.borrow_mut().take();
         self.active_context.borrow_mut().take();
         self.generation.set(0);
-        self.pressed_keys.borrow_mut().clear();
+        self.traced_key.set(None);
         self.thread_id.set(thread_id);
         self.busy.set(false);
         self.candidate_visibility
             .set(CandidateVisibility::default());
-        self.thread_manager_event_cookie.set(None);
+        self.thread_manager_event_cookies.set([None; 2]);
         runtime::ensure_runtime_processes();
 
         let manager = thread_manager.ok()?.clone();
@@ -182,21 +133,29 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let key_sink: ITfKeyEventSink = self.to_interface();
         let keystroke_manager: ITfKeystrokeMgr =
             tsf_result("QueryInterface(ITfKeystrokeMgr)", manager.cast())?;
-        let focus_sink: ITfThreadMgrEventSink = self.to_interface();
-        let focus_sink_unknown: IUnknown = focus_sink.cast()?;
+        let event_sink: IUnknown = key_sink.cast()?;
         tsf_result("AdviseKeyEventSink", unsafe {
             keystroke_manager.AdviseKeyEventSink(thread_id, &key_sink, true)
         })?;
-        let focus_cookie = match unsafe {
-            event_source.AdviseSink(&ITfThreadMgrEventSink::IID, &focus_sink_unknown)
-        } {
-            Ok(cookie) => cookie,
-            Err(error) => {
-                let _ = unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id) };
-                return Err(error);
+        let mut cookies = [None; 2];
+        let registration = (|| {
+            for (index, iid) in [ITfThreadMgrEventSink::IID, ITfKeyTraceEventSink::IID]
+                .into_iter()
+                .enumerate()
+            {
+                cookies[index] = Some(unsafe { event_source.AdviseSink(&iid, &event_sink)? });
             }
-        };
-        self.thread_manager_event_cookie.set(Some(focus_cookie));
+            self.preserve_keys(&keystroke_manager)
+        })();
+        if let Err(error) = registration {
+            let _ = self.unpreserve_keys(&keystroke_manager);
+            for cookie in cookies.into_iter().flatten() {
+                let _ = unsafe { event_source.UnadviseSink(cookie) };
+            }
+            let _ = unsafe { keystroke_manager.UnadviseKeyEventSink(thread_id) };
+            return Err(error);
+        }
+        self.thread_manager_event_cookies.set(cookies);
         self.thread_manager.borrow_mut().replace(manager);
         match CandidateTransport::start() {
             Ok(transport) => {
@@ -247,9 +206,6 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     "engine initial connection {}",
                     if connected { "ready" } else { "pending" }
                 ));
-                if let Some(notifier) = self.notifier.borrow().as_ref() {
-                    client.set_connection_waker(notifier.waker());
-                }
                 self.engine.borrow_mut().replace(client);
             }
             Err(error) => {
@@ -275,7 +231,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.set_action_waker(None);
         self.busy.set(false);
         self.detach_all();
-        self.pressed_keys.borrow_mut().clear();
+        self.traced_key.set(None);
         self.end_candidate_ui();
         self.remove_language_bar();
         self.transport.borrow_mut().take();
@@ -284,13 +240,20 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         let thread_id = self.thread_id.replace(0);
         self.active_context.borrow_mut().take();
         if let Some(manager) = manager {
-            let event_unadvise = if let Some(cookie) = self.thread_manager_event_cookie.take() {
-                manager
-                    .cast::<ITfSource>()
-                    .and_then(|event_source| unsafe { event_source.UnadviseSink(cookie) })
-            } else {
-                Ok(())
-            };
+            let event_unadvise = manager.cast::<ITfSource>().and_then(|event_source| {
+                let mut result = Ok(());
+                for cookie in self
+                    .thread_manager_event_cookies
+                    .take()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Err(error) = unsafe { event_source.UnadviseSink(cookie) } {
+                        result = Err(error);
+                    }
+                }
+                result
+            });
             let key_unadvise =
                 manager
                     .cast::<ITfKeystrokeMgr>()
@@ -359,7 +322,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        self.route_key_message(context, wparam, lparam, KeyEventPhase::Down)
+        self.route_key_message(context, wparam, lparam)
     }
 
     fn OnKeyUp(
@@ -368,7 +331,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         wparam: windows::Win32::Foundation::WPARAM,
         lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
-        self.route_key_message(context, wparam, lparam, KeyEventPhase::Up)
+        self.route_key_message(context, wparam, lparam)
     }
 
     fn OnPreservedKey(
@@ -376,17 +339,22 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         context: Ref<ITfContext>,
         guid: *const GUID,
     ) -> windows::core::Result<windows::core::BOOL> {
-        let key = self
-            .preserved_keys
-            .borrow()
-            .iter()
-            .find(|key| key.guid() == unsafe { *guid })
-            .copied();
-        let Some(key) = key else {
+        let Some((wparam, lparam)) = self.take_preserved_key(unsafe { &*guid }) else {
             return Ok(false.into());
         };
-        let (wparam, lparam) = self.preserved_key_message(key);
-        self.route_key_message(context, wparam, lparam, key.phase)
+        self.route_key_message(context, wparam, lparam)
+    }
+}
+
+impl ITfKeyTraceEventSink_Impl for TextService_Impl {
+    fn OnKeyTraceDown(&self, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<()> {
+        self.traced_key.set(Some((wparam, lparam)));
+        Ok(())
+    }
+
+    fn OnKeyTraceUp(&self, wparam: WPARAM, lparam: LPARAM) -> windows::core::Result<()> {
+        self.traced_key.set(Some((wparam, lparam)));
+        Ok(())
     }
 }
 

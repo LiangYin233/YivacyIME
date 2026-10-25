@@ -544,8 +544,34 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
 }
 
 #[test]
-fn consumed_key_down_pairs_its_key_up_disposition() {
+fn unmapped_keys_leave_composition_unchanged_on_both_edges() {
     let mut session = routed_session(Vec::new());
+    session.handle(Action::InsertText("shi".into())).unwrap();
+    let before = session.snapshot().clone();
+    for pending in [false, true] {
+        let context = KeyRoutingContext {
+            navigation_pending: pending,
+            ..routing_context()
+        };
+        for virtual_key in [
+            0x41, 0x42, 0x43, 0x44, 0x08, 0x2e, 0x1b, 0x21, 0x22, 0x31, 0x37, 0x38,
+        ] {
+            for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                let decision = session
+                    .route_key_event(key_event(phase, virtual_key, None, 0), &context)
+                    .unwrap();
+                assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+                assert!(decision.snapshot.is_none());
+                assert!(decision.effect.is_none());
+                assert_eq!(session.snapshot(), &before);
+            }
+        }
+    }
+}
+
+#[test]
+fn consumed_key_down_pairs_its_key_up_disposition() {
+    let mut session = routed_session(test_default_key_mappings());
     let context = routing_context();
     let down = session
         .route_key_event(key_event(KeyEventPhase::Down, 0x41, Some('a'), 0), &context)
@@ -571,7 +597,7 @@ fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
     ];
     for pending in [false, true] {
         for stale in [false, true] {
-            let mut session = routed_session(Vec::new());
+            let mut session = routed_session(test_default_key_mappings());
             session.handle(Action::InsertText("shi".into())).unwrap();
             assert!(!session.snapshot().candidates.is_empty());
             if stale {
@@ -618,7 +644,7 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
         (0x69, '9'),
         (0x60, '0'),
     ] {
-        let mut session = routed_session(Vec::new());
+        let mut session = routed_session(test_default_key_mappings());
         let context = routing_context();
         let decision = session
             .route_key_event(key_event(KeyEventPhase::Down, vk, Some(digit), 0), &context)
@@ -644,7 +670,15 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
         }
     }
     for (vk, symbol) in [(0x38, '*'), (0x39, '('), (0x30, ')')] {
-        let mut session = routed_session(Vec::new());
+        let mut session = routed_session(vec![{
+            let mut mapping = key_mapping(
+                vk,
+                ConfigKeyMappingTrigger::Down,
+                ConfigKeyOutput::PassThrough,
+            );
+            mapping.key.modifiers = ConfigKeyModifiers(1);
+            mapping
+        }]);
         session.handle(Action::InsertText("shi".into())).unwrap();
         let decision = session
             .route_key_event(
@@ -664,7 +698,8 @@ fn seventh_candidate_selects_the_current_page() {
             .chars()
             .map(|ch| DictionaryEntry::from_syllables(ch.to_string(), ["shi"], 100)),
     ));
-    let mut session = EngineSession::new(engine.new_session().unwrap(), Vec::new());
+    let mut session =
+        EngineSession::new(engine.new_session().unwrap(), test_default_key_mappings());
     session.handle(Action::InsertText("shi".into())).unwrap();
     let page = session
         .snapshot()
@@ -795,7 +830,7 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
     );
     single_quote.key.when_composing = Some(false);
 
-    vec![
+    let mut mappings = vec![
         shift,
         key_mapping(0x20, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit),
         key_mapping(0x0d, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit),
@@ -812,7 +847,54 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
         shifted_enter,
         separator,
         single_quote,
-    ]
+    ];
+    for (virtual_key, output) in [
+        (0x08, ConfigKeyOutput::Backspace),
+        (0x2e, ConfigKeyOutput::Delete),
+        (0x1b, ConfigKeyOutput::Cancel),
+    ] {
+        let mut mapping = key_mapping(virtual_key, ConfigKeyMappingTrigger::Down, output);
+        mapping.key.when_composing = Some(true);
+        mappings.push(mapping);
+    }
+    for ordinal in 1..=7 {
+        let mut mapping = key_mapping(
+            0x30 + u16::from(ordinal),
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::SelectCandidateAt { ordinal },
+        );
+        mapping.key.when_composing = Some(true);
+        mappings.push(mapping);
+    }
+    for virtual_key in [0x30, 0x38, 0x39, 0x60, 0x68, 0x69] {
+        let mut mapping = key_mapping(
+            virtual_key,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::Consume,
+        );
+        mapping.key.when_composing = Some(true);
+        mappings.push(mapping);
+    }
+    for letter in b'a'..=b'z' {
+        for (modifiers, unicode, when_composing) in [
+            (0, Some(char::from(letter)), Some(false)),
+            (0, None, Some(true)),
+            (1, None, Some(true)),
+        ] {
+            let mut mapping = key_mapping(
+                u16::from(letter.to_ascii_uppercase()),
+                ConfigKeyMappingTrigger::Down,
+                ConfigKeyOutput::InsertCode {
+                    text: char::from(letter).to_string(),
+                },
+            );
+            mapping.key.modifiers = ConfigKeyModifiers(modifiers);
+            mapping.key.unicode = unicode;
+            mapping.key.when_composing = when_composing;
+            mappings.push(mapping);
+        }
+    }
+    mappings
 }
 
 fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {

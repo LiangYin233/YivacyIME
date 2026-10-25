@@ -104,7 +104,6 @@ impl SharedState {
                 self.apply_viewport(viewport);
             }
         }
-        self.apply_deferred_keys();
     }
 
     /// Caches the viewport the window reported for the current view.
@@ -126,13 +125,6 @@ impl SharedState {
         if accepted {
             self.notify_candidate_ui(candidate_ui::VIEWPORT_UPDATED);
         }
-    }
-
-    pub(super) fn navigation_pending(&self, key: usize) -> bool {
-        self.active_context
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.key == key && state.navigation.pending())
     }
 
     /// Applies queued candidate actions for the wake window.

@@ -64,8 +64,10 @@ pub enum KeyOutput {
     Cancel,
     Commit,
     SelectCandidate,
+    SelectCandidateAt { ordinal: u8 },
     Navigate { nav: CandidateNav },
     ToggleInputMode,
+    Consume,
     PassThrough,
 }
 

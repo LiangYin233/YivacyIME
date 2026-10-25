@@ -139,8 +139,10 @@ function outputDescription(output: JsonObject): { title: string; value?: string 
     case "cancel": return { title: "取消当前输入" };
     case "commit": return { title: "提交当前输入" };
     case "select_candidate": return { title: "选中当前候选" };
+    case "select_candidate_at": return { title: `选择第 ${output.ordinal} 个候选` };
     case "navigate": return { title: navigationDescription(output.nav) };
     case "toggle_input_mode": return { title: "切换中英文模式" };
+    case "consume": return { title: "忽略按键" };
     case "pass_through": return { title: "交由当前应用处理" };
     default: return { title: "映射动作无法识别" };
   }

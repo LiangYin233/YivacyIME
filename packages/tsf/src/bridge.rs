@@ -10,7 +10,6 @@
 //! and a TSF host restart.
 
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{KeyEventPhase, KeyModifiers, SessionView};
 use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
@@ -63,12 +62,11 @@ impl CandidateRefresh {
     }
 }
 
-/// Orders host keys behind a navigation report without waiting on the key thread.
+/// Tracks acknowledgement of the candidate viewport after navigation.
 #[derive(Default)]
 pub(crate) struct CandidateNavigation {
     pub(crate) navigation_id: u32,
     waiting_since: Option<Instant>,
-    keys: VecDeque<TsfKeyEvent>,
 }
 
 impl CandidateNavigation {
@@ -101,71 +99,9 @@ impl CandidateNavigation {
             .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
     }
 
-    pub(crate) fn push(&mut self, event: TsfKeyEvent) -> bool {
-        if self.keys.len() == 64 {
-            return false;
-        }
-        self.keys.push_back(event);
-        true
-    }
-
-    pub(crate) fn has_queued_key_down(&self, event: TsfKeyEvent) -> bool {
-        event.phase == KeyEventPhase::Up
-            && self.keys.iter().any(|queued| {
-                queued.phase == KeyEventPhase::Down
-                    && queued.virtual_key == event.virtual_key
-                    && queued.scan_code == event.scan_code
-                    && queued.extended == event.extended
-            })
-    }
-
-    pub(crate) fn has_queued_shifted_key_down(&self) -> bool {
-        self.keys.iter().any(|queued| {
-            queued.phase == KeyEventPhase::Down && queued.modifiers.0 & KeyModifiers::SHIFT != 0
-        })
-    }
-
-    pub(crate) fn take_ready_keys(&mut self) -> Vec<TsfKeyEvent> {
-        if self.pending() {
-            Vec::new()
-        } else {
-            self.keys.drain(..).collect()
-        }
-    }
-
     pub(crate) fn reset_view(&mut self) {
         self.navigation_id = 0;
         self.waiting_since = None;
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.reset_view();
-        self.keys.clear();
-    }
-
-    /// Preserve typed text when the UI or owning context disappears mid-navigation.
-    pub(crate) fn append_fallback_text(&mut self, text: &mut Vec<u16>) {
-        for event in self.keys.drain(..) {
-            if event.phase == KeyEventPhase::Up {
-                continue;
-            }
-            if event.virtual_key == virtual_key::BACKSPACE {
-                if text
-                    .pop()
-                    .is_some_and(|unit| (0xdc00..=0xdfff).contains(&unit))
-                {
-                    text.pop();
-                }
-            } else if let Some(ch) = event
-                .unicode
-                .or_else(|| ascii_from_virtual_key(event.virtual_key))
-            {
-                // Digits and Enter were consumed as selection commands.
-                if !ch.is_control() && !('1'..='9').contains(&ch) {
-                    text.extend(ch.encode_utf16(&mut [0; 2]).iter().copied());
-                }
-            }
-        }
     }
 }
 

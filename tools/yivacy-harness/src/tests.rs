@@ -408,7 +408,7 @@ fn tsf_script_commits_the_candidate_the_arrows_pick() {
 }
 
 #[test]
-fn tsf_script_ends_the_composition_for_an_unmapped_text_key() {
+fn tsf_script_ends_the_composition_for_an_explicit_passthrough_text_mapping() {
     let mut actions = tsf_keys("shu");
     actions.push(TsfScriptedAction {
         key: TsfKeyEvent {

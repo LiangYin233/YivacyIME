@@ -66,8 +66,7 @@ impl SharedState {
             if !view.composing {
                 return;
             }
-            let mut preedit = view.preedit_utf16.clone();
-            state.navigation.append_fallback_text(&mut preedit);
+            let preedit = view.preedit_utf16.clone();
             (
                 state._context.clone(),
                 Rc::clone(&state.composition),

@@ -40,7 +40,7 @@ use std::time::Duration;
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF,
-    ERROR_ALREADY_EXISTS, E_FAIL, E_NOINTERFACE, E_POINTER, RECT, S_FALSE, S_OK,
+    ERROR_ALREADY_EXISTS, E_FAIL, E_NOINTERFACE, E_POINTER, LPARAM, RECT, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, IClassFactory, IClassFactory_Impl, CLSCTX_INPROC_SERVER,
@@ -53,12 +53,13 @@ use windows::Win32::UI::TextServices::{
     ITfContext, ITfContextComposition, ITfContextView, ITfDisplayAttributeInfo,
     ITfDisplayAttributeInfo_Impl, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
     ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl, ITfInputProcessorProfileMgr,
-    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton,
-    ITfLangBarItemMgr, ITfProperty, ITfRange, ITfSource, ITfTextInputProcessor_Impl,
-    ITfTextLayoutSink, ITfTextLayoutSink_Impl, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl, TfLayoutCode, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
-    GUID_PROP_ATTRIBUTE, GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-    GUID_TFCAT_TIPCAP_COMLESS, GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
+    ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeyTraceEventSink, ITfKeyTraceEventSink_Impl,
+    ITfKeystrokeMgr, ITfLangBarItem, ITfLangBarItemButton, ITfLangBarItemMgr, ITfProperty,
+    ITfRange, ITfSource, ITfTextInputProcessor_Impl, ITfTextLayoutSink, ITfTextLayoutSink_Impl,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TfLayoutCode,
+    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, GUID_PROP_ATTRIBUTE,
+    GUID_TFCAT_CATEGORY_OF_TIP, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, GUID_TFCAT_TIPCAP_COMLESS,
+    GUID_TFCAT_TIPCAP_DUALMODE, GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT,
     GUID_TFCAT_TIPCAP_SECUREMODE, GUID_TFCAT_TIPCAP_UIELEMENTENABLED, GUID_TFCAT_TIP_KEYBOARD,
     TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CT_COLORREF, TF_DA_COLOR, TF_DA_COLOR_0,
     TF_DISPLAYATTRIBUTE, TF_ES_ASYNC, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
@@ -140,6 +141,7 @@ struct CompositionSlot {
 #[implement(
     windows::Win32::UI::TextServices::ITfTextInputProcessorEx,
     ITfKeyEventSink,
+    ITfKeyTraceEventSink,
     ITfDisplayAttributeProvider,
     ITfThreadMgrEventSink
 )]
@@ -167,7 +169,8 @@ struct SharedState {
     engine: RefCell<Option<EngineClient>>,
     generation: Cell<u64>,
     preserved_keys: RefCell<Vec<service_interfaces::PreservedKey>>,
-    pressed_keys: RefCell<std::collections::HashSet<u16>>,
+    // Trace callbacks run before TSF filters keys into preserved-key callbacks.
+    traced_key: Cell<Option<(WPARAM, LPARAM)>>,
     active_context: RefCell<Option<ContextState>>,
     refresh_mailbox: Arc<Mutex<RefreshMailbox>>,
     candidate_refresh: Cell<CandidateRefresh>,
@@ -175,7 +178,7 @@ struct SharedState {
     candidate_visibility: Cell<CandidateVisibility>,
     wake_pending: Cell<bool>,
     thread_manager: RefCell<Option<ITfThreadMgr>>,
-    thread_manager_event_cookie: Cell<Option<u32>>,
+    thread_manager_event_cookies: Cell<[Option<u32>; 2]>,
     thread_id: Cell<u32>,
     transport: RefCell<Option<CandidateTransport>>,
     mode: Rc<LanguageBarState>,
@@ -250,7 +253,7 @@ impl SharedState {
             engine: RefCell::new(None),
             generation: Cell::new(0),
             preserved_keys: RefCell::new(Vec::new()),
-            pressed_keys: RefCell::default(),
+            traced_key: Cell::new(None),
             active_context: RefCell::new(None),
             refresh_mailbox: Arc::default(),
             candidate_refresh: Cell::new(CandidateRefresh::default()),
@@ -258,7 +261,7 @@ impl SharedState {
             candidate_visibility: Cell::new(CandidateVisibility::default()),
             wake_pending: Cell::new(false),
             thread_manager: RefCell::new(None),
-            thread_manager_event_cookie: Cell::new(None),
+            thread_manager_event_cookies: Cell::new([None; 2]),
             thread_id: Cell::new(0),
             transport: RefCell::new(None),
             mode: Rc::new(LanguageBarState::default()),

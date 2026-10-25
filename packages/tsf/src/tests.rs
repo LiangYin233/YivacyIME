@@ -113,7 +113,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn navigation_waits_for_the_new_page_before_resolving_enter_or_digits() {
+        fn navigation_uses_only_the_acknowledged_viewport() {
             let old = CandidateViewport {
                 page_starts: vec![0, 2],
                 navigation_id: 0, page_index: 0, page_count: 2,
@@ -121,70 +121,22 @@ macro_rules! yivacy_tests {
             };
             let mut navigation = CandidateNavigation::default();
             navigation.begin(1);
-            let enter = TsfKeyEvent { virtual_key: virtual_key::ENTER, ..Default::default() };
-            assert!(navigation.push(enter));
-            let typed_down = TsfKeyEvent::text('1');
-            assert!(navigation.push(typed_down));
-            let typed_up = TsfKeyEvent {
-                phase: KeyEventPhase::Up,
-                ..typed_down
-            };
-            assert!(navigation.push(typed_up));
-            assert!(navigation.has_queued_key_down(typed_up));
-            let shifted_down = TsfKeyEvent {
-                phase: KeyEventPhase::Down,
-                virtual_key: 0xbc,
-                unicode: Some('<'),
-                modifiers: yivacy_ipc::engine::KeyModifiers(yivacy_ipc::engine::KeyModifiers::SHIFT),
-                ..Default::default()
-            };
-            assert!(navigation.push(shifted_down));
-            let shift_up = TsfKeyEvent {
-                phase: KeyEventPhase::Up,
-                virtual_key: virtual_key::SHIFT,
-                ..Default::default()
-            };
-            assert!(navigation.has_queued_shifted_key_down());
-            assert!(navigation.push(shift_up));
+            assert!(navigation.pending());
             assert!(!navigation.acknowledge(old.navigation_id));
-            assert!(navigation.take_ready_keys().is_empty());
-
+            assert_eq!(navigation.current_viewport(Some(&old)), None);
             let new = CandidateViewport {
-                page_starts: vec![0, 2],
                 navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
                 selected_id: Some(11), ..old.clone()
             };
             assert!(navigation.acknowledge(new.navigation_id));
-            let keys = navigation.take_ready_keys();
-            assert_eq!(
-                keys,
-                vec![enter, typed_down, typed_up, shifted_down, shift_up]
-            );
+            assert!(!navigation.pending());
             assert_eq!(navigation.current_viewport(Some(&new)), Some(&new));
-
             navigation.begin(2);
             assert!(!navigation.acknowledge(new.navigation_id));
-            assert_eq!(navigation.current_viewport(Some(&new)), None);
-            assert!(navigation.acknowledge(2));
-        }
-
-        #[test]
-        fn deferred_keys_stay_ordered_across_view_updates_and_are_bounded() {
-            let mut navigation = CandidateNavigation::default();
-            navigation.begin(1);
-            for _ in 0..64 { assert!(navigation.push(TsfKeyEvent::text('a'))); }
-            assert!(!navigation.push(TsfKeyEvent::text('b')));
-            assert!(navigation.take_ready_keys().is_empty());
-            assert!(navigation.acknowledge(1));
             navigation.reset_view();
-            assert_eq!(navigation.take_ready_keys(), vec![TsfKeyEvent::text('a'); 64]);
-            navigation.begin(1);
-            assert!(navigation.push(TsfKeyEvent::text('b')));
-            navigation.clear();
-            assert!(navigation.take_ready_keys().is_empty());
             assert!(!navigation.pending());
+            assert_eq!(navigation.current_viewport(Some(&old)), Some(&old));
         }
-
         #[test]
         fn a_literal_commit_inserts_the_pending_preedit_verbatim() {
             let preedit: Vec<u16> = "shu".encode_utf16().collect();
@@ -309,6 +261,62 @@ macro_rules! yivacy_tests {
         fn default_engine_request_timeout_is_five_seconds() {
             assert_eq!(DEFAULT_REQUEST_TIMEOUT, Duration::from_secs(5));
             assert_eq!(KEY_ROUTE_TIMEOUT, Duration::from_secs(5));
+        }
+
+        #[test]
+        fn every_virtual_key_and_edge_reaches_the_engine_with_its_metadata() {
+            let requests: Vec<_> = (1..=0xff).flat_map(|virtual_key| {
+                [KeyEventPhase::Down, KeyEventPhase::Up].map(move |phase| {
+                    EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                        stroke: KeyStrokeView {
+                            virtual_key,
+                            scan_code: virtual_key,
+                            extended: virtual_key % 2 == 0,
+                            repeat: phase == KeyEventPhase::Down && virtual_key % 3 == 0,
+                            caps_lock: virtual_key % 2 != 0,
+                            unicode: Some('键'),
+                            modifiers: yivacy_ipc::engine::KeyModifiers(virtual_key & 0xf),
+                        },
+                        phase,
+                        context: KeyContext {
+                            input_mode: if virtual_key % 2 == 0 { InputMode::Chinese } else { InputMode::English },
+                            viewport: None,
+                            navigation_pending: false,
+                        },
+                    })
+                })
+            }).collect();
+            let name = pipe_name();
+            let server_name = name.clone();
+            let expected = requests.clone();
+            let server = thread::spawn(move || {
+                let mut stream = accept(&server_name, true);
+                greet(&mut stream);
+                for (index, request) in expected.iter().enumerate() {
+                    let mut received = read_request(&mut stream);
+                    while matches!(received, EngineRequest::Status) {
+                        write_response(&mut stream, &status(1));
+                        received = read_request(&mut stream);
+                    }
+                    assert_eq!(&received, request);
+                    write_response(&mut stream, &EngineResponse::KeyDecision(KeyDecisionResponse {
+                        disposition: if index % 2 == 0 { KeyDisposition::Consume } else { KeyDisposition::PassThrough },
+                        effect: None,
+                        view: None,
+                    }));
+                }
+            });
+            let client = EngineClient::start_on_pipe("all-keys-test", Duration::from_secs(2), name).unwrap();
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            for (index, request) in requests.iter().enumerate() {
+                let EngineResponse::KeyDecision(decision) = client.route_key(request).unwrap() else {
+                    panic!("expected key decision");
+                };
+                assert_eq!(decision.disposition,
+                    if index % 2 == 0 { KeyDisposition::Consume } else { KeyDisposition::PassThrough });
+            }
+            drop(client);
+            server.join().unwrap();
         }
 
         #[test]
@@ -468,11 +476,11 @@ macro_rules! yivacy_tests {
             let server_name = name.clone();
             let server = thread::spawn(move || {
                 let mut first = accept(&server_name, true);
-                greet_with_keys(&mut first, vec![0x20]);
+                greet(&mut first);
                 drop(first);
 
                 let mut second = accept(&server_name, false);
-                greet_with_keys(&mut second, vec![0x41, 0x7b]);
+                greet(&mut second);
             });
 
             let shared = Arc::new(Shared {
@@ -482,8 +490,6 @@ macro_rules! yivacy_tests {
                 interrupt_connection: Mutex::new(None),
                 connected: std::sync::atomic::AtomicBool::new(false),
                 generation: AtomicU64::new(0),
-                mapped_virtual_keys: Mutex::new(Vec::new()),
-                connection_waker: Mutex::new(None),
                 stop: std::sync::atomic::AtomicBool::new(false),
                 active_stream: Mutex::new(None),
             });
@@ -491,7 +497,6 @@ macro_rules! yivacy_tests {
             super::greet(&shared);
             assert!(shared.connected.load(Ordering::Acquire));
             assert_eq!(shared.generation.load(Ordering::Acquire), 1);
-            assert_eq!(*shared.mapped_virtual_keys.lock().unwrap(), [0x20]);
 
             let poison_shared = Arc::clone(&shared);
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -508,7 +513,6 @@ macro_rules! yivacy_tests {
             super::greet(&shared);
             assert!(shared.connected.load(Ordering::Acquire));
             assert_eq!(shared.generation.load(Ordering::Acquire), 2);
-            assert_eq!(*shared.mapped_virtual_keys.lock().unwrap(), [0x41, 0x7b]);
             server.join().unwrap();
         }
 
@@ -539,16 +543,11 @@ macro_rules! yivacy_tests {
         }
 
         fn greet(stream: &mut PipeStream) {
-            greet_with_keys(stream, Vec::new());
-        }
-
-        fn greet_with_keys(stream: &mut PipeStream, mapped_virtual_keys: Vec<u16>) {
             assert!(matches!(read_request(stream), EngineRequest::Hello(_)));
             write_response(
                 stream,
                 &EngineResponse::Hello(HelloResponse {
                     started_ms: 1,
-                    mapped_virtual_keys,
                 }),
             );
         }

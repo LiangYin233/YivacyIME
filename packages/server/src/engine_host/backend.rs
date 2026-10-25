@@ -467,6 +467,9 @@ pub(crate) fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> Conf
             KeyOutput::Cancel => StoredOutput::Cancel,
             KeyOutput::Commit => StoredOutput::Commit,
             KeyOutput::SelectCandidate => StoredOutput::SelectCandidate,
+            KeyOutput::SelectCandidateAt { ordinal } => {
+                StoredOutput::SelectCandidateAt { ordinal: *ordinal }
+            }
             KeyOutput::Navigate { nav } => StoredOutput::Navigate {
                 nav: match nav {
                     yivacy_ipc::CandidateNav::Move { delta } => StoredNav::Move { delta: *delta },
@@ -474,6 +477,7 @@ pub(crate) fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> Conf
                 },
             },
             KeyOutput::ToggleInputMode => StoredOutput::ToggleInputMode,
+            KeyOutput::Consume => StoredOutput::Consume,
             KeyOutput::PassThrough => StoredOutput::PassThrough,
         },
     }

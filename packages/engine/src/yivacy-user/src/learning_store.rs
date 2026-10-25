@@ -240,17 +240,9 @@ impl LearningStore {
     pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let export = parse_user_export(bytes)?;
         export.validate()?;
-        self.flush()?;
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        self.sender
-            .send(WriterMessage::Replace {
-                export: export.clone(),
-                ack: ack_sender,
-            })
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        ack_receiver
-            .recv()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
+        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
+            WriterMessage::Replace { export, ack }
+        })?;
         Ok(())
     }
 
@@ -258,13 +250,7 @@ impl LearningStore {
     /// while events remain pending.
     /// Intended for shutdown and tests; input callbacks should only call `record`.
     pub fn flush(&self) -> Result<(), YivacyError> {
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        self.sender
-            .send(WriterMessage::Flush(ack_sender))
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        ack_receiver
-            .recv()
-            .map_err(|_| YivacyError::new(ErrorCode::Io))?
+        send_writer_request(&self.sender, ErrorCode::Io, WriterMessage::Flush)
     }
 
     pub fn dictionary_page(
@@ -273,19 +259,14 @@ impl LearningStore {
         offset: u64,
         page_size: u8,
     ) -> Result<UserDictionaryPage, YivacyError> {
-        self.flush()?;
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        self.sender
-            .send(WriterMessage::Page {
+        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
+            WriterMessage::Page {
                 layer,
                 offset,
                 page_size,
-                ack: ack_sender,
-            })
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        ack_receiver
-            .recv()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+                ack,
+            }
+        })
     }
 
     pub fn delete_dictionary_entry(
@@ -294,40 +275,41 @@ impl LearningStore {
         code: String,
         text: String,
     ) -> Result<(), YivacyError> {
-        self.flush()?;
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        self.sender
-            .send(WriterMessage::Delete {
+        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
+            WriterMessage::Delete {
                 layer,
                 code,
                 text,
-                ack: ack_sender,
-            })
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        ack_receiver
-            .recv()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
+                ack,
+            }
+        })?;
         Ok(())
     }
 
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
-        self.flush()?;
-        let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
-        self.sender
-            .send(WriterMessage::Clear {
-                scope,
-                ack: ack_sender,
-            })
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
-        ack_receiver
-            .recv()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))??;
+        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
+            WriterMessage::Clear { scope, ack }
+        })?;
         Ok(())
     }
 
     pub fn clear(&self) -> Result<(), YivacyError> {
         self.clear_dictionary(UserDictionaryClearScope::All)
     }
+}
+
+fn send_writer_request<T>(
+    sender: &SyncSender<WriterMessage>,
+    disconnected_code: ErrorCode,
+    build_message: impl FnOnce(SyncSender<Result<T, YivacyError>>) -> WriterMessage,
+) -> Result<T, YivacyError> {
+    let (ack_sender, ack_receiver) = mpsc::sync_channel(0);
+    sender
+        .send(build_message(ack_sender))
+        .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+    ack_receiver
+        .recv()
+        .map_err(|_| YivacyError::new(disconnected_code))?
 }
 
 impl Drop for LearningStore {

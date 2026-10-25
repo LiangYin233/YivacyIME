@@ -30,193 +30,7 @@ $runDirectory = Join-Path $resolvedReportDirectory "run-01"
 $dataDirectory = Join-Path $runDirectory "data"
 New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
 
-$nativeSource = @'
-using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Threading;
-
-namespace YivacyServerFirstQuery {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct ProcessMemoryCountersEx {
-        public uint Cb;
-        public uint PageFaultCount;
-        public UIntPtr PeakWorkingSetSize;
-        public UIntPtr WorkingSetSize;
-        public UIntPtr QuotaPeakPagedPoolUsage;
-        public UIntPtr QuotaPagedPoolUsage;
-        public UIntPtr QuotaPeakNonPagedPoolUsage;
-        public UIntPtr QuotaNonPagedPoolUsage;
-        public UIntPtr PagefileUsage;
-        public UIntPtr PeakPagefileUsage;
-        public UIntPtr PrivateUsage;
-    }
-
-    public sealed class MemorySample {
-        public ulong WorkingSetSize { get; set; }
-        public ulong PeakWorkingSetSize { get; set; }
-        public ulong PrivateUsage { get; set; }
-    }
-
-    public sealed class TimedMemorySample {
-        public string TimestampLocal { get; set; }
-        public double ElapsedMs { get; set; }
-        public ulong WorkingSetSize { get; set; }
-        public ulong PeakWorkingSetSize { get; set; }
-        public ulong PrivateUsage { get; set; }
-    }
-
-    public static class Native {
-        [DllImport("psapi.dll", SetLastError = true)]
-        private static extern bool GetProcessMemoryInfo(
-            IntPtr process,
-            out ProcessMemoryCountersEx counters,
-            uint size
-        );
-
-        public static MemorySample ReadProcessMemory(int processId) {
-            using (var process = Process.GetProcessById(processId)) {
-                ProcessMemoryCountersEx counters = new ProcessMemoryCountersEx();
-                counters.Cb = (uint)Marshal.SizeOf(typeof(ProcessMemoryCountersEx));
-                if (!GetProcessMemoryInfo(process.Handle, out counters, counters.Cb)) {
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
-                }
-                return new MemorySample {
-                    WorkingSetSize = counters.WorkingSetSize.ToUInt64(),
-                    PeakWorkingSetSize = counters.PeakWorkingSetSize.ToUInt64(),
-                    PrivateUsage = counters.PrivateUsage.ToUInt64()
-                };
-            }
-        }
-    }
-
-    public sealed class ActiveMemorySampler {
-        private readonly int processId;
-        private readonly int intervalMilliseconds;
-        private readonly object gate = new object();
-        private readonly List<TimedMemorySample> samples = new List<TimedMemorySample>();
-        private readonly Stopwatch stopwatch = new Stopwatch();
-        private readonly Thread thread;
-        private volatile bool stopRequested;
-        private string error;
-
-        public string Error { get { return error; } }
-
-        public ActiveMemorySampler(int processId, int intervalMilliseconds) {
-            this.processId = processId;
-            this.intervalMilliseconds = intervalMilliseconds;
-            thread = new Thread(SampleLoop);
-            thread.IsBackground = true;
-            stopwatch.Start();
-            thread.Start();
-        }
-
-        private void SampleLoop() {
-            while (!stopRequested) {
-                try {
-                    MemorySample memory = Native.ReadProcessMemory(processId);
-                    var sample = new TimedMemorySample {
-                        TimestampLocal = DateTimeOffset.Now.ToString("o"),
-                        ElapsedMs = stopwatch.Elapsed.TotalMilliseconds,
-                        WorkingSetSize = memory.WorkingSetSize,
-                        PeakWorkingSetSize = memory.PeakWorkingSetSize,
-                        PrivateUsage = memory.PrivateUsage
-                    };
-                    lock (gate) {
-                        samples.Add(sample);
-                    }
-                }
-                catch (Exception failure) {
-                    error = failure.ToString();
-                    return;
-                }
-                Thread.Sleep(intervalMilliseconds);
-            }
-        }
-
-        public TimedMemorySample[] StopAndRead() {
-            stopRequested = true;
-            if (!thread.Join(5000)) {
-                throw new TimeoutException("Active memory sampler did not stop");
-            }
-            lock (gate) {
-                return samples.ToArray();
-            }
-        }
-    }
-}
-'@
-Add-Type -TypeDefinition $nativeSource -Language CSharp
-
-function Read-ExactBytes {
-    param([System.IO.Stream]$Stream, [int]$Length)
-    $buffer = New-Object byte[] $Length
-    $offset = 0
-    while ($offset -lt $Length) {
-        $read = $Stream.Read($buffer, $offset, $Length - $offset)
-        if ($read -le 0) { throw "Engine pipe closed in the middle of a frame" }
-        $offset += $read
-    }
-    return ,$buffer
-}
-
-function Send-EngineFrame {
-    param([System.IO.Stream]$Stream, [hashtable]$Message)
-    $json = ConvertTo-Json -InputObject $Message -Depth 30 -Compress
-    $payload = [System.Text.Encoding]::UTF8.GetBytes($json)
-    if ($payload.Length -eq 0 -or $payload.Length -gt 65536) {
-        throw "Engine frame payload is outside the 1..65536 byte limit"
-    }
-    $header = [BitConverter]::GetBytes([uint32]$payload.Length)
-    if ([BitConverter]::IsLittleEndian) { [Array]::Reverse($header) }
-    $Stream.Write($header, 0, $header.Length)
-    $Stream.Write($payload, 0, $payload.Length)
-    $Stream.Flush()
-}
-
-function Receive-EngineFrame {
-    param([System.IO.Stream]$Stream)
-    [byte[]]$header = Read-ExactBytes -Stream $Stream -Length 4
-    if ([BitConverter]::IsLittleEndian) { [Array]::Reverse($header) }
-    $length = [BitConverter]::ToUInt32($header, 0)
-    if ($length -eq 0 -or $length -gt 65536) {
-        throw "Engine server returned an invalid frame length: $length"
-    }
-    [byte[]]$payload = Read-ExactBytes -Stream $Stream -Length ([int]$length)
-    return ConvertFrom-Json -InputObject ([System.Text.Encoding]::UTF8.GetString($payload))
-}
-
-function Get-FileSha256 {
-    param([string]$Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-}
-
-function Get-HostMetadata {
-    $os = Get-CimInstance Win32_OperatingSystem
-    $computer = Get-CimInstance Win32_ComputerSystem
-    $processors = @(Get-CimInstance Win32_Processor | ForEach-Object { $_.Name.Trim() } | Select-Object -Unique)
-    return [ordered]@{
-        windows_caption = $os.Caption
-        windows_version = $os.Version
-        windows_build = $os.BuildNumber
-        cpu_models = $processors
-        logical_processors = $computer.NumberOfLogicalProcessors
-        installed_memory_bytes = [uint64]$computer.TotalPhysicalMemory
-    }
-}
-
-function Get-RepositoryMetadata {
-    param([string]$RepositoryRoot)
-    $head = (& git -C $RepositoryRoot rev-parse HEAD).Trim()
-    $statusLines = @(& git -C $RepositoryRoot status --short)
-    return [ordered]@{
-        measurement_worktree_head = $head
-        measurement_worktree_dirty = ($statusLines.Count -gt 0)
-        measurement_worktree_status_short = $statusLines
-    }
-}
+. (Join-Path $PSScriptRoot "server-memory-common.ps1")
 
 $hostMetadata = Get-HostMetadata
 $repositoryMetadata = Get-RepositoryMetadata -RepositoryRoot $repositoryRoot
@@ -278,7 +92,7 @@ try {
     Copy-Item -LiteralPath $configPath -Destination (Join-Path $runDirectory "config.json")
 
     $readyAt = [DateTimeOffset]::Now
-    $readyMemory = [YivacyServerFirstQuery.Native]::ReadProcessMemory($process.Id)
+    $readyMemory = [YivacyServerMemory.Native]::ReadProcessMemory($process.Id)
     Send-EngineFrame -Stream $pipe -Message @{ kind = "attach"; payload = @{} }
     $attachFrame = Receive-EngineFrame -Stream $pipe
     if ($attachFrame.kind -ne "update") { throw "Expected attach update, received $($attachFrame.kind)" }
@@ -290,8 +104,8 @@ try {
     if ($attachedStatus.session_count -ne 1) { throw "Attached status session_count must be 1" }
 
     $beforeQueryAt = [DateTimeOffset]::Now
-    $beforeQueryMemory = [YivacyServerFirstQuery.Native]::ReadProcessMemory($process.Id)
-    $sampler = [YivacyServerFirstQuery.ActiveMemorySampler]::new($process.Id, $ActiveSampleIntervalMilliseconds)
+    $beforeQueryMemory = [YivacyServerMemory.Native]::ReadProcessMemory($process.Id)
+    $sampler = [YivacyServerMemory.ActiveMemorySampler]::new($process.Id, $ActiveSampleIntervalMilliseconds)
     $queryStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $lastEditView = $null
     foreach ($character in $Query.ToCharArray()) {
@@ -347,7 +161,7 @@ try {
     $sampler = $null
     if ($activeSamples.Count -eq 0) { throw "Active memory sampling returned no samples" }
     $afterRefreshAt = [DateTimeOffset]::Now
-    $afterRefreshMemory = [YivacyServerFirstQuery.Native]::ReadProcessMemory($process.Id)
+    $afterRefreshMemory = [YivacyServerMemory.Native]::ReadProcessMemory($process.Id)
 
     $allCandidates = New-Object System.Collections.Generic.List[object]
     foreach ($page in $candidatePages) {

@@ -127,7 +127,7 @@ macro_rules! yivacy_tests {
             assert_eq!(received.candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
             let mut routing = CandidateRouting::default();
             routing.connected(&peer);
-            routing.apply_snapshot(&received_peer, received).unwrap();
+            routing.apply_snapshot(&received_peer, received);
             for message in messages { send_candidate(&mut host, message); }
             while routing.snapshot().unwrap().candidates.len() < state.candidates.len() {
                 let (peer, CandidateMessage::CandidatePage { candidates }) = receive_message(&event_rx) else { panic!("append batch"); };
@@ -178,7 +178,7 @@ macro_rules! yivacy_tests {
             routing.connected(&owner);
             routing.connected(&other);
             let original = snapshot(11, true);
-            routing.apply_snapshot(&owner, original.clone()).unwrap();
+            routing.apply_snapshot(&owner, original.clone());
             let anchor = ScreenRect { left: 100, top: 200, right: 100, bottom: 220 };
             assert!(!routing.apply_anchor(&other, anchor));
             assert_eq!(routing.snapshot(), Some(&original));
@@ -223,8 +223,7 @@ macro_rules! yivacy_tests {
             assert_eq!(received_peer_a.connection, peer_a.connection);
             assert_eq!(received_a, snapshot_a);
             assert!(routing
-                .apply_snapshot(&received_peer_a, received_a)
-                .unwrap());
+                .apply_snapshot(&received_peer_a, received_a));
 
             send_candidate(
                 &mut host_b,
@@ -242,8 +241,7 @@ macro_rules! yivacy_tests {
             assert_eq!(received_peer_b.connection, peer_b.connection);
             assert_eq!(received_b, snapshot_b);
             assert!(routing
-                .apply_snapshot(&received_peer_b, received_b)
-                .unwrap());
+                .apply_snapshot(&received_peer_b, received_b));
             let intent_a = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_a,
@@ -288,7 +286,7 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Snapshot { snapshot } = message else {
                 panic!("host A should send a hidden snapshot");
             };
-            assert!(!routing.apply_snapshot(&hidden_peer, snapshot).unwrap());
+            assert!(!routing.apply_snapshot(&hidden_peer, snapshot));
             assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
 
             let mut waiting = snapshot_b.clone();
@@ -301,7 +299,7 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Snapshot { snapshot: waiting } = message else {
                 panic!("host B should publish a pending snapshot");
             };
-            assert!(routing.apply_snapshot(&waiting_peer, waiting).unwrap());
+            assert!(routing.apply_snapshot(&waiting_peer, waiting));
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
                     action: CandidateAction::Select { candidate_id: 11 },
@@ -318,7 +316,7 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Snapshot { snapshot: ready } = message else {
                 panic!("host B should publish refreshed candidates");
             };
-            assert!(routing.apply_snapshot(&ready_peer, ready).unwrap());
+            assert!(routing.apply_snapshot(&ready_peer, ready));
             assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
@@ -423,7 +421,7 @@ macro_rules! yivacy_tests {
                 };
                 assert_eq!(received_peer.connection, peer.connection);
                 assert_eq!(received, value);
-                assert!(routing.apply_snapshot(&received_peer, received).unwrap());
+                assert!(routing.apply_snapshot(&received_peer, received));
                 assert_eq!(routing.snapshot().unwrap().visible, visible);
             }
             assert!(!routing.snapshot().unwrap().visible);
@@ -456,8 +454,7 @@ macro_rules! yivacy_tests {
                         CandidateMessage::Snapshot { snapshot } => snapshot,
                         _ => panic!("old connection should send a snapshot"),
                     }
-                )
-                .unwrap());
+                ));
 
             let mut new_stream = connect(&name, "stable-host");
             let new_peer = receive_connected(&event_rx);
@@ -485,8 +482,7 @@ macro_rules! yivacy_tests {
                         CandidateMessage::Snapshot { snapshot } => snapshot,
                         _ => panic!("new connection should send a snapshot"),
                     }
-                )
-                .unwrap());
+                ));
             assert_eq!(routing.snapshot().unwrap().candidates[0].id, 2);
 
             new_stream.shutdown();

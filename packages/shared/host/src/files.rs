@@ -18,40 +18,39 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Dat
     write_to_temporary(path, &temporary, &bytes).map_err(|_| DataError::Io)
 }
 
-pub(crate) fn atomic_copy_if_absent(source: &Path, target: &Path) -> Result<bool, DataError> {
-    let parent = target.parent().ok_or(DataError::InvalidPath)?;
-    std::fs::create_dir_all(parent).map_err(|_| DataError::Io)?;
-    let temporary = temporary_path(target).map_err(|_| DataError::Io)?;
-    let mut source_file = std::fs::File::open(source).map_err(|_| DataError::Io)?;
-    let mut temporary_file = match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-    {
-        Ok(file) => file,
-        Err(_) => return Err(DataError::Io),
-    };
-    let copy_result = (|| -> Result<(), DataError> {
-        std::io::copy(&mut source_file, &mut temporary_file).map_err(|_| DataError::Io)?;
-        temporary_file.sync_all().map_err(|_| DataError::Io)?;
-        Ok(())
-    })();
-    drop(temporary_file);
-    if let Err(error) = copy_result {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
+/// Atomically copies a file only when its target does not already exist.
+pub fn atomic_copy_if_absent(source: &Path, target: &Path) -> Result<bool, DataError> {
+    if target.parent().is_none() {
+        return Err(DataError::InvalidPath);
     }
-    match std::fs::rename(&temporary, target) {
+    copy_atomic_inner(source, target).map_err(|_| DataError::Io)
+}
+
+fn copy_atomic_inner(source: &Path, target: &Path) -> io::Result<bool> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing output directory"))?;
+    std::fs::create_dir_all(parent)?;
+    let temporary = temporary_path(target)?;
+    let mut source_file = std::fs::File::open(source)?;
+    if target.is_file() {
+        return Ok(false);
+    }
+    write_temporary_file(&temporary, |temporary_file| {
+        std::io::copy(&mut source_file, temporary_file).map(|_| ())
+    })?;
+    let result = match std::fs::rename(&temporary, target) {
         Ok(()) => Ok(true),
         Err(_) if target.is_file() => {
             let _ = std::fs::remove_file(&temporary);
             Ok(false)
         }
-        Err(_) => {
-            let _ = std::fs::remove_file(&temporary);
-            Err(DataError::Io)
-        }
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
+    result
 }
 
 /// Atomically writes host-owned files through a same-directory temporary file.
@@ -79,14 +78,11 @@ fn temporary_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 fn write_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temporary)?;
-    let result = (|| {
+    write_temporary_file(temporary, |file| {
         file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
+        Ok(())
+    })?;
+    let result = (|| {
         if std::fs::read(temporary)? != bytes {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -95,6 +91,25 @@ fn write_to_temporary(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result
         }
         replace_file(temporary, path)
     })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
+fn write_temporary_file(
+    temporary: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temporary)?;
+    let result = write(&mut file).and_then(|()| {
+        file.flush()?;
+        file.sync_all()
+    });
+    drop(file);
     if result.is_err() {
         let _ = std::fs::remove_file(temporary);
     }

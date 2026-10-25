@@ -184,22 +184,14 @@ impl EngineSession {
             || (self.is_composing()
                 && !self.session.candidates_current()
                 && self
-                    .key_mappings
-                    .iter()
-                    .find(|mapping| {
-                        key_matches(&mapping.key, event.stroke, context.input_mode, true)
-                    })
+                    .triggered_key_mapping(event, context)
                     .is_some_and(|mapping| {
-                        matches!(
-                            (mapping.trigger, event.phase),
-                            (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
-                                | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
-                        ) && (is_candidate_action(&mapping.output)
+                        is_candidate_action(&mapping.output)
                             || matches!(
                                 mapping.output,
                                 ConfigKeyOutput::CommitTextAfterComposition { .. }
                                     | ConfigKeyOutput::AlternateTextAfterComposition { .. }
-                            ))
+                            )
                     }))
     }
 
@@ -207,16 +199,25 @@ impl EngineSession {
         context.navigation_pending
             && self.is_composing()
             && self
-                .key_mappings
-                .iter()
-                .find(|mapping| key_matches(&mapping.key, event.stroke, context.input_mode, true))
-                .is_some_and(|mapping| {
-                    matches!(
-                        (mapping.trigger, event.phase),
-                        (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
-                            | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
-                    ) && is_candidate_action(&mapping.output)
-                })
+                .triggered_key_mapping(event, context)
+                .is_some_and(|mapping| is_candidate_action(&mapping.output))
+    }
+
+    fn triggered_key_mapping(
+        &self,
+        event: KeyInputEvent,
+        context: &KeyRoutingContext,
+    ) -> Option<&ConfigKeyMapping> {
+        self.key_mappings
+            .iter()
+            .find(|mapping| key_matches(&mapping.key, event.stroke, context.input_mode, true))
+            .filter(|mapping| {
+                matches!(
+                    (mapping.trigger, event.phase),
+                    (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
+                        | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
+                )
+            })
     }
 
     pub fn pending_text(&self) -> bool {

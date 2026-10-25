@@ -471,6 +471,30 @@ macro_rules! yivacy_tests {
         use crate::ui_preferences;
 
         #[test]
+        fn restart_config_validation_uses_the_persisted_runtime_values() {
+            let mut config = default_runtime_config().expect("default config should be valid");
+            crate::settings::validate_runtime_config(&config)
+                .expect("default config should pass restart validation");
+
+            config.user_context_weight_percent = 51;
+            assert_eq!(
+                crate::settings::validate_runtime_config(&config)
+                    .expect_err("out-of-range context weight should be rejected")
+                    .code,
+                "invalid_runtime_config"
+            );
+
+            config.user_context_weight_percent = 20;
+            config.max_correction_edits = 3;
+            assert_eq!(
+                crate::settings::validate_runtime_config(&config)
+                    .expect_err("engine-invalid correction limit should be rejected")
+                    .code,
+                "invalid_runtime_config"
+            );
+        }
+
+        #[test]
         fn engine_status_poll_only_maps_known_offline_errors_to_none() {
             for code in ["engine_unavailable", "engine_disconnected"] {
                 assert!(matches!(

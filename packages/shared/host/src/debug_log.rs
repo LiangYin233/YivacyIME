@@ -1,6 +1,7 @@
 //! Runtime-config gate for verbose bridge and UI diagnostics.
 
 use serde::Deserialize;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -17,6 +18,20 @@ struct Cache {
 #[derive(Deserialize)]
 struct RuntimeLogSettings {
     log_level: String,
+}
+
+/// Appends a diagnostic line when the destination can be opened.
+pub fn append_line(path: &Path, line: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 /// Returns true only when the saved Settings-page level is `debug`.

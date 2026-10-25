@@ -7,7 +7,7 @@ use crate::settings::catalog::{discover_imported_dictionaries, validate_octagram
 use crate::settings::persistence::{
     default_data_root, settings_for_root, settings_from_runtime_config,
 };
-use crate::settings::{SettingsRuntimeRequest, SettingsStateStore};
+use crate::settings::{validate_runtime_config, SettingsStateStore};
 use crate::ui_preferences;
 use crate::ui_preferences::{CandidateUiConfig, UiPreferences};
 use std::path::Path;
@@ -15,9 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use yivacy_host::{
-    default_runtime_config, DataRoot, RuntimeConfig as StoredRuntimeConfig, RUNTIME_CONFIG_VERSION,
-};
+use yivacy_host::{default_runtime_config, DataRoot};
 use yivacy_ipc::engine::EngineStatus;
 
 pub(crate) fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
@@ -121,29 +119,27 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
     }
 }
 
-pub(crate) fn restart_engine(
-    settings: &SettingsStateStore,
-    request: SettingsRuntimeRequest,
-) -> Result<EngineStatus, UiError> {
+pub(crate) fn restart_engine(settings: &SettingsStateStore) -> Result<EngineStatus, UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
-    request
-        .validate()
-        .map_err(|_| UiError::new("invalid_runtime_config"))?;
     let server_path = engine_server_path()?;
     let root = default_data_root();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    let mut config = root
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+    validate_runtime_config(&config)?;
     let available_dictionaries = discover_imported_dictionaries(&root, &[]);
-    if request.dictionary_ids.iter().any(|id| {
+    if config.dictionary_ids.iter().any(|id| {
         !available_dictionaries
             .iter()
             .any(|dictionary| dictionary.id == id.as_str())
     }) {
         return Err(UiError::new("runtime_dictionary_unavailable"));
     }
-    if let Some(id) = request.octagram_model_id.as_deref() {
+    if let Some(id) = config.octagram_model_id.as_deref() {
         let model = root
             .octagram_model(id)
             .map_err(|_| UiError::new("runtime_octagram_unavailable"))?;
@@ -154,47 +150,17 @@ pub(crate) fn restart_engine(
         Err(error) if error.code == "engine_unavailable" => None,
         Err(error) => return Err(error),
     };
-    let existing = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     let generation = engine_status
         .as_ref()
         .map(|status| status.config_generation)
-        .unwrap_or(existing.generation)
-        .max(existing.generation)
+        .unwrap_or(config.generation)
+        .max(config.generation)
         .checked_add(1)
         .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
-    let stored = StoredRuntimeConfig {
-        protocol_version: RUNTIME_CONFIG_VERSION,
-        generation,
-        dictionary_ids: request.dictionary_ids.clone(),
-        default_dictionary_enabled: request.default_dictionary_enabled,
-        octagram_model_id: request.octagram_model_id.clone(),
-        learning_enabled: request.learning_enabled,
-        max_correction_edits: request.max_correction_edits,
-        user_context_weight_percent: request.user_context_weight_percent,
-        boundary_penalty_units: request.boundary_penalty_units,
-        log_level: request.log_level.clone(),
-        key_mappings: existing.key_mappings.clone(),
-    };
-    root.write_runtime_config(&stored)
+    config.generation = generation;
+    root.write_runtime_config(&config)
         .map_err(|_| UiError::new("runtime_config_write_failed"))?;
-    settings.update(|state| {
-        state.learning_enabled = request.learning_enabled;
-        state.default_dictionary_enabled = request.default_dictionary_enabled;
-        state.max_correction_edits = request.max_correction_edits;
-        state.user_context_weight_percent = request.user_context_weight_percent;
-        state.boundary_penalty_units = request.boundary_penalty_units;
-        state.log_level = request.log_level;
-        state.key_mapping_json = serde_json::to_string_pretty(&existing.key_mappings)
-            .unwrap_or_else(|_| "[]".to_owned());
-        for model in &mut state.octagram_models {
-            model.enabled = request.octagram_model_id.as_deref() == Some(model.id.as_str());
-        }
-        for dictionary in &mut state.dictionaries {
-            dictionary.enabled = request.dictionary_ids.iter().any(|id| id == &dictionary.id);
-        }
-    })?;
+    settings.replace(settings_from_runtime_config(&root, &config))?;
 
     if engine_status.is_some() {
         stop_engine_for_lifecycle()?;

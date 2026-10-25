@@ -160,7 +160,7 @@ impl MemoryDictionary {
             return DictionaryEntryIter::empty(self);
         }
         let (start, end) = self.code_range(code);
-        DictionaryEntryIter::new_by_code(self, start, end, limit)
+        DictionaryEntryIter::new_by_code(self, start, end, limit, false)
     }
 
     pub fn lookup_edge<'a>(
@@ -187,7 +187,7 @@ impl MemoryDictionary {
             None => {
                 let start = self.lower_bound_code(code);
                 let end = self.upper_bound_code(code);
-                DictionaryEntryIter::new_literal_by_code(self, start, end, limit)
+                DictionaryEntryIter::new_by_code(self, start, end, limit, true)
             }
         }
     }

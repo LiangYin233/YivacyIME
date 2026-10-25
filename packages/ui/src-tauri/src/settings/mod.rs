@@ -82,37 +82,20 @@ pub(crate) struct SettingsState {
     custom_toggle_keys: Vec<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-pub(crate) struct SettingsRuntimeRequest {
-    dictionary_ids: Vec<String>,
-    #[serde(default = "default_true")]
-    default_dictionary_enabled: bool,
-    #[serde(default)]
-    octagram_model_id: Option<String>,
-    learning_enabled: bool,
-    max_correction_edits: u8,
-    #[serde(default = "default_user_context_weight_percent")]
-    user_context_weight_percent: u8,
-    #[serde(default = "default_boundary_penalty_units")]
-    boundary_penalty_units: u8,
-    log_level: String,
-}
-
-impl SettingsRuntimeRequest {
-    pub(crate) fn validate(&self) -> Result<(), yivacy_ipc::ProtocolErrorCode> {
-        if self.user_context_weight_percent > 50 || self.boundary_penalty_units > 64 {
-            return Err(yivacy_ipc::ProtocolErrorCode::InvalidRequest);
-        }
-        RuntimeConfig {
-            dictionary_ids: self.dictionary_ids.clone(),
-            default_dictionary_enabled: self.default_dictionary_enabled,
-            learning_enabled: self.learning_enabled,
-            max_correction_edits: self.max_correction_edits,
-            log_level: self.log_level.clone(),
-            key_mappings: Vec::new(),
-        }
-        .validate()
+pub(crate) fn validate_runtime_config(config: &StoredRuntimeConfig) -> Result<(), UiError> {
+    if config.user_context_weight_percent > 50 || config.boundary_penalty_units > 64 {
+        return Err(UiError::new("invalid_runtime_config"));
     }
+    RuntimeConfig {
+        dictionary_ids: config.dictionary_ids.clone(),
+        default_dictionary_enabled: config.default_dictionary_enabled,
+        learning_enabled: config.learning_enabled,
+        max_correction_edits: config.max_correction_edits,
+        log_level: config.log_level.clone(),
+        key_mappings: config.key_mappings.clone(),
+    }
+    .validate()
+    .map_err(|_| UiError::new("invalid_runtime_config"))
 }
 
 pub(crate) const fn default_user_context_weight_percent() -> u8 {

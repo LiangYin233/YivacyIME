@@ -301,7 +301,7 @@ macro_rules! tests {
         }
     };
     (files) => {
-        use super::{write_atomic, write_to_temporary};
+        use super::{atomic_copy_if_absent, write_atomic, write_to_temporary};
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -345,6 +345,38 @@ macro_rules! tests {
                 b"second"
             );
             let _ = std::fs::remove_file(path);
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn atomic_copy_creates_and_preserves_existing_targets() {
+            let directory = temporary_path();
+            std::fs::create_dir_all(&directory).unwrap();
+            let source = directory.join("source.bin");
+            let target = directory.join("target.bin");
+            std::fs::write(&source, b"source").unwrap();
+
+            assert!(atomic_copy_if_absent(&source, &target).unwrap());
+            assert_eq!(std::fs::read(&target).unwrap(), b"source");
+            std::fs::write(&source, b"replacement").unwrap();
+            assert!(!atomic_copy_if_absent(&source, &target).unwrap());
+            assert_eq!(std::fs::read(&target).unwrap(), b"source");
+
+            let _ = std::fs::remove_dir_all(directory);
+        }
+
+        #[test]
+        fn atomic_copy_writes_the_source_to_an_empty_target() {
+            let directory = temporary_path();
+            std::fs::create_dir_all(&directory).unwrap();
+            let source = directory.join("source.bin");
+            let target = directory.join("nested").join("target.bin");
+            std::fs::write(&source, b"model bytes").unwrap();
+
+            assert!(atomic_copy_if_absent(&source, &target).expect("copy should be atomic"));
+            assert_eq!(std::fs::read(&target).unwrap(), b"model bytes");
+
+            let _ = std::fs::remove_dir_all(directory);
         }
 
         #[cfg(windows)]

@@ -7,7 +7,7 @@ use crate::engine_client::{
 use crate::error::UiError;
 use crate::settings::lifecycle::{reset_application_data, restart_engine};
 use crate::settings::persistence::default_data_root;
-use crate::settings::{SettingsRuntimeRequest, SettingsState, SettingsStateStore};
+use crate::settings::{SettingsState, SettingsStateStore};
 use crate::ui_preferences::CandidateUiConfig;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
@@ -99,10 +99,9 @@ pub(crate) async fn settings_set_toggle_shortcuts(
 #[tauri::command]
 pub(crate) async fn settings_restart_engine(
     settings: State<'_, SettingsStateStore>,
-    request: SettingsRuntimeRequest,
 ) -> Result<EngineStatus, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || restart_engine(&settings, request))
+    tauri::async_runtime::spawn_blocking(move || restart_engine(&settings))
         .await
         .map_err(|_| UiError::new("engine_restart_task_failed"))?
 }

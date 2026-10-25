@@ -8,7 +8,7 @@ mod pack;
 mod user;
 
 use benchmark::benchmark;
-use dictionary::{check_jsonl, import_jsonl, run_dict_extended};
+use dictionary::run_dictionary;
 use host::{engine_command, tsf_activate, tsf_registration};
 use model::run_model_extended;
 use pack::{build_fixture, inspect_pack, verify_pack, verify_pack_with_source};
@@ -38,12 +38,7 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command, output] if domain == "pack" && command == "build-fixture" => {
             build_fixture(Path::new(output))
         }
-        [domain, command, file] if domain == "dict" && command == "check" => {
-            check_jsonl(Path::new(file))
-        }
-        [domain, command, input, output] if domain == "dict" && command == "import-jsonl" => {
-            import_jsonl(Path::new(input), Path::new(output))
-        }
+        [domain, ..] if domain == "dict" => run_dictionary(&args),
         [domain, command, database, output] if domain == "user" && command == "export" => {
             export_user_data(Path::new(database), Path::new(output))
         }
@@ -63,9 +58,7 @@ fn run(args: Vec<String>) -> i32 {
         [domain, command] if domain == "tsf" && command == "activate" => tsf_activate(),
         [domain, command] if domain == "engine" => engine_command(command),
         _ => {
-            if args.first().is_some_and(|value| value == "dict") {
-                run_dict_extended(&args)
-            } else if args.first().is_some_and(|value| value == "model") {
+            if args.first().is_some_and(|value| value == "model") {
                 run_model_extended(&args)
             } else {
                 eprintln!("usage: yivacy pack verify|inspect <pack.yvp> [--source <manifest>] | pack build-fixture <pack.yvp> | dict check <entries.jsonl> | dict check <rime.yaml> [--strict] | dict import-rime <path> --out <pack.yvp> [--allow-invalid] | dict import-jsonl <entries.jsonl> <pack.yvp> | model import <source.gram> --data-dir <absolute> [--enable] | user export <db> <json> | user import <db> <json> | benchmark --sizes <list> | tsf register [dll] | tsf unregister | tsf activate | engine status|stop");
@@ -73,4 +66,10 @@ fn run(args: Vec<String>) -> i32 {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    tests!(main);
 }

@@ -5,7 +5,7 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_rime_import::{dictionary_from_jsonl, import_rime_path, RimeImportReport};
 use yivacy_types::ErrorCode;
 
-pub(super) fn run_dict_extended(args: &[String]) -> i32 {
+pub(super) fn run_dictionary(args: &[String]) -> i32 {
     match args.get(1).map(String::as_str) {
         Some("check") => {
             let Some(input) = args.get(2) else {
@@ -28,6 +28,10 @@ pub(super) fn run_dict_extended(args: &[String]) -> i32 {
             let allow_invalid = args.iter().any(|arg| arg == "--allow-invalid");
             import_rime(Path::new(input), Path::new(&output), allow_invalid)
         }
+        Some("import-jsonl") => match args {
+            [_, _, input, output] => import_jsonl(Path::new(input), Path::new(output)),
+            _ => 2,
+        },
         _ => 2,
     }
 }
@@ -128,7 +132,7 @@ fn load_jsonl(path: &Path) -> Result<MemoryDictionary, i32> {
     })
 }
 
-pub(super) fn check_jsonl(path: &Path) -> i32 {
+fn check_jsonl(path: &Path) -> i32 {
     match load_jsonl(path) {
         Ok(dictionary) => {
             println!("checked {} candidate rows", dictionary.candidate_count());
@@ -138,7 +142,7 @@ pub(super) fn check_jsonl(path: &Path) -> i32 {
     }
 }
 
-pub(super) fn import_jsonl(input: &Path, output: &Path) -> i32 {
+fn import_jsonl(input: &Path, output: &Path) -> i32 {
     let dictionary = match load_jsonl(input) {
         Ok(dictionary) => dictionary,
         Err(code) => return code,

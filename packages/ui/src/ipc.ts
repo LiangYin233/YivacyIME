@@ -74,6 +74,10 @@ export function subscribeCandidateIntent(handler: (intent: CandidateIntent) => v
   return subscribeEvent("candidate-intent", handler);
 }
 
+export function subscribeCandidateDisplayChanged(handler: () => void): () => void {
+  return subscribeEvent("candidate-display-changed", handler);
+}
+
 function subscribeEvent<T>(name: string, handler: (payload: T) => void): () => void {
   if (!hasTauri) return () => {};
   let unlisten: (() => void) | undefined;

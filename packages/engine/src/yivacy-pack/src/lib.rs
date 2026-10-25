@@ -89,7 +89,7 @@ pub fn load_file_with_manifest(
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
     // SAFETY: the file handle remains alive while the read-only map is created;
-    // the returned backing owns an Arc to the map for every image view.
+    // the returned Arc-backed dictionary keeps the map alive for every image view.
     let mapping = unsafe {
         memmap2::MmapOptions::new()
             .map(&file)
@@ -97,10 +97,7 @@ pub fn load_file_with_manifest(
     };
     let image = parse_header(expected_manifest_hash, &mapping)?;
     let range = HEADER_SIZE..image.len() + HEADER_SIZE;
-    let backing: Arc<dyn DictionaryBacking> = Arc::new(MappedImageBacking {
-        mapping: Arc::new(mapping),
-        range,
-    });
+    let backing: Arc<dyn DictionaryBacking> = Arc::new(MappedImageBacking { mapping, range });
     MemoryDictionary::from_backing(backing)
 }
 
@@ -138,7 +135,7 @@ fn parse_header<'a>(
 }
 
 struct MappedImageBacking {
-    mapping: Arc<memmap2::Mmap>,
+    mapping: memmap2::Mmap,
     range: Range<usize>,
 }
 

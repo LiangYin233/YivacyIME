@@ -14,16 +14,8 @@ pub(crate) fn ui_debug(message: &str) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(
-            file,
-            "{}",
-            log_timestamp::timestamped(&format!("Yivacy UI DEBUG {message}"))
-        );
-    }
+    debug_log::append_line(
+        &path,
+        &log_timestamp::timestamped(&format!("Yivacy UI DEBUG {message}")),
+    );
 }

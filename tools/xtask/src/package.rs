@@ -1,5 +1,5 @@
 use super::{run_cargo, run_in, FRONTEND_MANIFEST};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Folder that holds the built product. It is also the single runtime location:
@@ -21,7 +21,7 @@ const DEFAULT_DICTIONARY_LICENSES_NAME: &str = "LICENSES";
 struct Artifact {
     part: &'static str,
     name: &'static str,
-    source: Vec<String>,
+    source: PathBuf,
 }
 
 fn stop_on_failure(code: i32) -> Option<i32> {
@@ -112,10 +112,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     }
     let mut entries = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
-        let source = artifact
-            .source
-            .iter()
-            .fold(root.to_path_buf(), |path, part| path.join(part));
+        let source = root.join(&artifact.source);
         let bytes = std::fs::metadata(&source)
             .map_err(|error| {
                 format!(
@@ -236,102 +233,63 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
 /// detail: `every_file_the_installer_requires_is_packaged` checks the two sides
 /// against each other.
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
-    vec![
+    let target = Path::new("target").join(profile);
+    let mut artifacts = vec![
         Artifact {
             part: "server",
             name: "yivacy-server.exe",
-            source: vec!["target".into(), profile.into(), "yivacy-server.exe".into()],
+            source: target.join("yivacy-server.exe"),
         },
         Artifact {
             part: "dictionary",
             name: DEFAULT_DICTIONARY_PACK_NAME,
-            source: vec![
-                "assets".into(),
-                "dictionary".into(),
-                DEFAULT_DICTIONARY_PACK_NAME.into(),
-            ],
+            source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_PACK_NAME),
         },
         Artifact {
             part: "dictionary-license",
             name: DEFAULT_DICTIONARY_LICENSES_NAME,
-            source: vec![
-                "assets".into(),
-                "dictionary".into(),
-                DEFAULT_DICTIONARY_LICENSES_NAME.into(),
-            ],
+            source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_LICENSES_NAME),
         },
         Artifact {
             part: "tsf",
             name: "yivacy_tsf.dll",
-            source: vec!["target".into(), profile.into(), "yivacy_tsf.dll".into()],
+            source: target.join("yivacy_tsf.dll"),
         },
         Artifact {
             part: "ui",
             name: "yivacy-ui.exe",
-            source: vec![
-                FRONTEND_DIR.into(),
-                "src-tauri".into(),
-                "target".into(),
-                profile.into(),
-                "yivacy-ui.exe".into(),
-            ],
+            source: Path::new(FRONTEND_DIR)
+                .join("src-tauri")
+                .join(&target)
+                .join("yivacy-ui.exe"),
         },
         Artifact {
             part: "tool",
             name: "yivacy.exe",
-            source: vec!["target".into(), profile.into(), "yivacy.exe".into()],
+            source: target.join("yivacy.exe"),
         },
-        Artifact {
+    ];
+    artifacts.extend(
+        [
+            "assets/logoWithoutBg.svg",
+            "assets/logoWithBg.svg",
+            "assets/yivacy-zh.svg",
+            "assets/yivacy-en.svg",
+            "assets/yivacy-zh.png",
+            "assets/yivacy-en.png",
+            "assets/logo.png",
+            "assets/logo.ico",
+            "assets/yivacy-zh.ico",
+            "assets/yivacy-en.ico",
+        ]
+        .into_iter()
+        .map(|name| Artifact {
             part: "asset",
-            name: "assets/logoWithoutBg.svg",
-            source: vec!["assets".into(), "logoWithoutBg.svg".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/logoWithBg.svg",
-            source: vec!["assets".into(), "logoWithBg.svg".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/yivacy-zh.svg",
-            source: vec!["assets".into(), "yivacy-zh.svg".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/yivacy-en.svg",
-            source: vec!["assets".into(), "yivacy-en.svg".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/yivacy-zh.png",
-            source: vec!["assets".into(), "yivacy-zh.png".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/yivacy-en.png",
-            source: vec!["assets".into(), "yivacy-en.png".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/logo.png",
-            source: vec!["assets".into(), "logo.png".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/logo.ico",
-            source: vec!["assets".into(), "logo.ico".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/yivacy-zh.ico",
-            source: vec!["assets".into(), "yivacy-zh.ico".into()],
-        },
-        Artifact {
-            part: "asset",
-            name: "assets/yivacy-en.ico",
-            source: vec!["assets".into(), "yivacy-en.ico".into()],
-        },
-    ]
+            name,
+            source: PathBuf::from(name),
+        }),
+    );
+    artifacts
 }
 
 /// Writes the register/install/run script next to the built files.

@@ -165,17 +165,11 @@ fn parse_rime_file(
         .and_then(|name| name.to_str())
         .unwrap_or("dictionary.yaml")
         .to_owned();
-    let marker = contents.lines().position(|line| line.trim() == "...");
     let lines: Vec<&str> = contents.lines().collect();
+    let marker = lines.iter().position(|line| line.trim() == "...");
     let (header, row_start, rows) = marker
-        .map(|index| {
-            (
-                lines[..=index].join("\n"),
-                index + 2,
-                lines[index + 1..].to_vec(),
-            )
-        })
-        .unwrap_or_else(|| (contents.to_owned(), 1, lines.clone()));
+        .map(|index| (lines[..=index].join("\n"), index + 2, &lines[index + 1..]))
+        .unwrap_or_else(|| (contents.to_owned(), 1, lines.as_slice()));
     let parsed_header = match serde_yaml::from_str::<serde_yaml::Value>(&header) {
         Ok(value) => parse_rime_header(&value, &file, diagnostics),
         Err(_) => {
@@ -206,7 +200,7 @@ fn parse_rime_file(
         });
         return;
     }
-    for (offset, line) in rows.into_iter().enumerate() {
+    for (offset, line) in rows.iter().enumerate() {
         let line_number = row_start + offset;
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {

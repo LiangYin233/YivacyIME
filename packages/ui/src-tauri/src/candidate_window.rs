@@ -172,117 +172,92 @@ pub(crate) fn start_candidate_server(_app: AppHandle, _state: CandidateState) {}
 
 #[cfg(windows)]
 fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: CandidatePipeEvent) {
-    match event {
+    let target = app.clone();
+    let current = state.clone();
+    let _ = app.run_on_main_thread(move || match event {
         CandidatePipeEvent::Connected { peer } => {
-            let target = app.clone();
-            let current = state.clone();
-            let _ = app.run_on_main_thread(move || {
-                let cleared = current
-                    .routing
-                    .lock()
-                    .map(|mut routing| routing.connected(&peer))
-                    .unwrap_or(false);
-                if cleared {
-                    ui_debug(&format!(
-                        "candidate window hidden reason=candidate_owner_connected connection={}",
-                        peer.connection
-                    ));
-                    schedule_candidate_window_hide(&target, &current);
-                }
-            });
+            let cleared = current
+                .routing
+                .lock()
+                .map(|mut routing| routing.connected(&peer))
+                .unwrap_or(false);
+            if cleared {
+                ui_debug(&format!(
+                    "candidate window hidden reason=candidate_owner_connected connection={}",
+                    peer.connection
+                ));
+                schedule_candidate_window_hide(&target, &current);
+            }
         }
         CandidatePipeEvent::Message { peer, message } => match message {
             CandidateMessage::CandidatePage { candidates } => {
-                let target = app.clone();
-                let current = state.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let revision = current
-                        .routing
-                        .lock()
-                        .ok()
-                        .and_then(|mut routing| routing.append_candidates(&peer, &candidates));
-                    if let Some(native_revision) = revision {
-                        #[derive(serde::Serialize, Clone)]
-                        struct Append {
-                            candidates: Vec<yivacy_ipc::CandidateItem>,
-                            native_revision: u64,
-                        }
-                        let _ = target.emit(
-                            "candidate-append",
-                            Append {
-                                candidates,
-                                native_revision,
-                            },
-                        );
+                let revision = current
+                    .routing
+                    .lock()
+                    .ok()
+                    .and_then(|mut routing| routing.append_candidates(&peer, &candidates));
+                if let Some(native_revision) = revision {
+                    #[derive(serde::Serialize, Clone)]
+                    struct Append {
+                        candidates: Vec<yivacy_ipc::CandidateItem>,
+                        native_revision: u64,
                     }
-                });
+                    let _ = target.emit(
+                        "candidate-append",
+                        Append {
+                            candidates,
+                            native_revision,
+                        },
+                    );
+                }
             }
             CandidateMessage::Snapshot { snapshot } => {
-                let target = app.clone();
-                let current = state.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let result = current
-                        .routing
-                        .lock()
-                        .map_err(|_| RoutingError::Disconnected)
-                        .and_then(|mut routing| {
-                            if routing.apply_snapshot(&peer, snapshot)? {
-                                Ok(routing.snapshot().cloned())
-                            } else {
-                                Ok(None)
-                            }
-                        });
-                    match result {
-                        Ok(Some(snapshot)) => {
-                            if let Err(error) =
-                                render_candidate_snapshot(&target, &current, &snapshot)
-                            {
-                                ui_debug(&format!("snapshot apply failed {}", error.code));
-                            }
+                let result = current
+                    .routing
+                    .lock()
+                    .map(|mut routing| {
+                        routing
+                            .apply_snapshot(&peer, snapshot)
+                            .then(|| routing.snapshot().cloned())
+                            .flatten()
+                    });
+                match result {
+                    Ok(Some(snapshot)) => {
+                        if let Err(error) = render_candidate_snapshot(&target, &current, &snapshot) {
+                            ui_debug(&format!("snapshot apply failed {}", error.code));
                         }
-                        Ok(None) | Err(RoutingError::Stale) => {}
-                        Err(error) => ui_debug(&format!("snapshot rejected {error:?}")),
                     }
-                });
+                    Ok(None) => {}
+                    Err(error) => ui_debug(&format!("snapshot routing lock failed: {error}")),
+                }
             }
             CandidateMessage::Anchor { anchor } => {
-                let target = app.clone();
-                let current = state.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let update = current.routing.lock().ok().and_then(|mut routing| {
-                        routing
-                            .apply_anchor(&peer, anchor)
-                            .then(|| CandidateAnchorUpdate {
-                                anchor,
-                                native_revision: routing.revision(),
-                            })
-                    });
-                    if let Some(update) = update {
-                        let _ = target.emit("candidate-anchor", update);
-                    }
+                let update = current.routing.lock().ok().and_then(|mut routing| {
+                    routing
+                        .apply_anchor(&peer, anchor)
+                        .then(|| CandidateAnchorUpdate {
+                            anchor,
+                            native_revision: routing.revision(),
+                        })
                 });
+                if let Some(update) = update {
+                    let _ = target.emit("candidate-anchor", update);
+                }
             }
             CandidateMessage::Intent { intent } => {
-                let target = app.clone();
-                let current = state.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let intent = current
-                        .routing
-                        .lock()
-                        .ok()
-                        .and_then(|routing| routing.route_intent(&peer, &intent));
-                    if let Some(intent) = intent {
-                        let _ = target.emit("candidate-intent", intent);
-                    }
-                });
+                let intent = current
+                    .routing
+                    .lock()
+                    .ok()
+                    .and_then(|routing| routing.route_intent(&peer, &intent));
+                if let Some(intent) = intent {
+                    let _ = target.emit("candidate-intent", intent);
+                }
             }
             CandidateMessage::SettingsOpen => {
-                let target = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Err(error) = show_settings_window(&target) {
-                        ui_debug(&format!("settings signal failed {}", error.code));
-                    }
-                });
+                if let Err(error) = show_settings_window(&target) {
+                    ui_debug(&format!("settings signal failed {}", error.code));
+                }
             }
             CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
         },
@@ -290,23 +265,19 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
             connection,
             client_id,
         } => {
-            let target = app.clone();
-            let current = state.clone();
-            let _ = app.run_on_main_thread(move || {
-                let cleared = current
-                    .routing
-                    .lock()
-                    .map(|mut routing| routing.disconnected(connection, &client_id))
-                    .unwrap_or(false);
-                if cleared {
-                    ui_debug(&format!(
-                        "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
-                    ));
-                    schedule_candidate_window_hide(&target, &current);
-                }
-            });
+            let cleared = current
+                .routing
+                .lock()
+                .map(|mut routing| routing.disconnected(connection, &client_id))
+                .unwrap_or(false);
+            if cleared {
+                ui_debug(&format!(
+                    "candidate window hidden reason=candidate_owner_disconnected connection={connection}"
+                ));
+                schedule_candidate_window_hide(&target, &current);
+            }
         }
-    }
+    });
 }
 
 pub(crate) fn set_candidate_snapshot_inner(
@@ -318,8 +289,7 @@ pub(crate) fn set_candidate_snapshot_inner(
         .routing
         .lock()
         .map_err(|_| UiError::new("state_lock"))?
-        .set_local_snapshot(snapshot)
-        .map_err(|error| UiError::new(format!("{error:?}")))?;
+        .set_local_snapshot(snapshot);
     render_candidate_snapshot(app, state, &snapshot)
 }
 

@@ -10,6 +10,7 @@ import {
   sendViewport,
   subscribeCandidate,
   subscribeCandidateAnchor,
+  subscribeCandidateDisplayChanged,
   subscribeCandidateHide,
   subscribeCandidateIntent,
   syncCandidateContentSize,
@@ -191,10 +192,16 @@ export function CandidateApp() {
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
 
+  const clearExitTimer = () => {
+    if (exitTimer.current !== null) {
+      window.clearTimeout(exitTimer.current);
+      exitTimer.current = null;
+    }
+  };
+
   const finishExit = () => {
     if (!exitActiveRef.current) return;
-    if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
-    exitTimer.current = null;
+    clearExitTimer();
     ++visibilityTransition.current;
     exitActiveRef.current = false;
     shownRef.current = false;
@@ -206,12 +213,6 @@ export function CandidateApp() {
   };
 
   useEffect(() => {
-    const clearExitTimer = () => {
-      if (exitTimer.current !== null) {
-        window.clearTimeout(exitTimer.current);
-        exitTimer.current = null;
-      }
-    };
     const applySnapshot = (incoming: CandidateSnapshot) => {
       // An initial invoke response can arrive after newer native events.
       if (incoming.native_revision !== undefined && snapshotRef.current.native_revision !== undefined
@@ -229,8 +230,7 @@ export function CandidateApp() {
       const hasContent = next.visible && next.candidates.length > 0;
       if (hasContent && !next.selectable && shownRef.current) preservedNavigationSnapshot.current = next;
       if (hasContent) {
-        if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
-        exitTimer.current = null;
+        clearExitTimer();
         ++visibilityTransition.current;
         exitActiveRef.current = false;
         setExiting(false);
@@ -293,7 +293,7 @@ export function CandidateApp() {
       unsubscribeAppend();
       unsubscribeAnchor();
       unsubscribeHide();
-      if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
+      clearExitTimer();
     };
   }, []);
 
@@ -310,9 +310,7 @@ export function CandidateApp() {
 
   useEffect(() => {
     if (!hasTauri) return;
-    let dispose: (() => void) | undefined;
-    let disposed = false;
-    void listen("candidate-display-changed", () => {
+    return subscribeCandidateDisplayChanged(() => {
       latestLimitsRequest.current += 1;
       rowWidths.current.clear();
       setMeasurementEpoch((epoch) => epoch + 1);
@@ -324,8 +322,7 @@ export function CandidateApp() {
         snapshotRef.current = next;
         setSnapshot(next);
       }
-    }).then((unlisten) => { if (disposed) unlisten(); else dispose = unlisten; });
-    return () => { disposed = true; dispose?.(); };
+    });
   }, []);
 
   // Measure every row and break pages to fit the anchor display's work area.
@@ -394,8 +391,7 @@ export function CandidateApp() {
           const wasShown = shownRef.current;
           setActivePresentation(nextPresentation);
           if (!wasShown) {
-            if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);
-            exitTimer.current = null;
+            clearExitTimer();
             ++visibilityTransition.current;
             exitActiveRef.current = false;
             shownRef.current = true;

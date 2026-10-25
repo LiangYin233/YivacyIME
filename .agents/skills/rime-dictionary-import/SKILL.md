@@ -16,13 +16,13 @@ Turning Rime YAML into a `.yvp` pack is easy to run and easy to misread. This sk
 
 ## Check before import
 
-For a Rime input, `check` only runs the Rime checker when `-Strict` is present. Without it the command silently becomes a JSONL check:
+`check` selects the Rime checker for YAML files and directories. Add `-Strict` when warnings should fail the check:
 
 ```powershell
 .\tools\dev\import-rime.ps1 check build\my-dictionary.dict.yaml -Strict
 ```
 
-The mechanism is argument routing, not parser strictness. The CLI matches `dict check <file>` as a three-argument shape and sends it to the JSONL reader, so a YAML file is parsed as JSONL and the result is `dictionary input is malformed (4005)` with exit code 3. That message means the wrong reader ran, not that the dictionary is broken. Adding `-Strict` makes it a four-argument command, which falls through to the Rime path.
+Both ordinary and strict checks use the same dictionary command dispatcher. A non-strict check fails on errors; a strict check fails on any diagnostic, including warnings. Other file inputs use the JSONL reader.
 
 When the script is unavailable, the equivalent is:
 

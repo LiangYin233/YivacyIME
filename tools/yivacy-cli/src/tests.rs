@@ -13,6 +13,35 @@ macro_rules! tests {
 
 
     };
+    (main) => {
+        tests!(support);
+
+        #[test]
+        fn dictionary_check_routes_rime_files_and_directories_with_optional_strictness() {
+            let root = temporary_root("check-routing");
+            std::fs::create_dir_all(&root).unwrap();
+            let source = root.join("fixture.dict.yaml");
+            std::fs::write(
+                &source,
+                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n",
+            ).unwrap();
+            for input in [&source, &root] {
+                let mut args = vec!["dict".to_owned(), "check".to_owned(), input.to_string_lossy().into_owned()];
+                assert_eq!(super::run(args.clone()), 0);
+                args.push("--strict".to_owned());
+                assert_eq!(super::run(args), 0);
+            }
+            std::fs::write(
+                &source,
+                "---\nname: fixture\ncolumns: [text, code, weight]\n...\n书 shu 100\n书 shu 200\n",
+            ).unwrap();
+            let mut args = vec!["dict".to_owned(), "check".to_owned(), source.to_string_lossy().into_owned()];
+            assert_eq!(super::run(args.clone()), 0);
+            args.push("--strict".to_owned());
+            assert_eq!(super::run(args), 3);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    };
     (user) => {
         use super::*;
         tests!(support);

@@ -133,9 +133,13 @@ pub(crate) fn import_octagram_model_from_path(
         }
     };
 
+    let mut copied_model = false;
     let install_result = (|| {
-        copy_file_atomic(source_path, &target)
+        copied_model = host_file::atomic_copy_if_absent(source_path, &target)
             .map_err(|_| UiError::new("octagram_write_failed"))?;
+        if !copied_model {
+            return Err(UiError::new("octagram_write_failed"));
+        }
         validate_octagram_file(&target)?;
         let installed_metadata =
             std::fs::metadata(&target).map_err(|_| UiError::new("octagram_write_failed"))?;
@@ -180,44 +184,15 @@ pub(crate) fn import_octagram_model_from_path(
         Ok(updated) => Ok(updated),
         Err(error) => {
             if let Some(directory) = target.parent() {
-                let _ = std::fs::remove_dir_all(directory);
+                if copied_model {
+                    let _ = std::fs::remove_dir_all(directory);
+                } else {
+                    let _ = std::fs::remove_dir(directory);
+                }
             }
             Err(error)
         }
     }
-}
-
-fn copy_file_atomic(source: &Path, target: &Path) -> Result<(), std::io::Error> {
-    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    use std::io::Write;
-    use std::sync::atomic::Ordering;
-
-    let parent = target.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing target parent")
-    })?;
-    std::fs::create_dir_all(parent)?;
-    let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temporary = parent.join(format!(
-        ".model.gram.{}.{}.tmp",
-        std::process::id(),
-        sequence
-    ));
-    let result = (|| {
-        let mut input = std::fs::File::open(source)?;
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        std::io::copy(&mut input, &mut output)?;
-        output.flush()?;
-        output.sync_all()?;
-        drop(output);
-        std::fs::rename(&temporary, target)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
 }
 
 #[tauri::command]

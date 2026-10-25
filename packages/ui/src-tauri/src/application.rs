@@ -58,20 +58,10 @@ pub(crate) fn disable_candidate_dwm_transitions(window: &WebviewWindow) {
 }
 
 #[cfg(windows)]
-pub(crate) fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS};
-    use windows::Win32::System::Threading::CreateMutexW;
-
-    let name: Vec<u16> = "Local\\YivacyIME-UI\0".encode_utf16().collect();
-    let handle = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) }.ok()?;
-    if unsafe { windows::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
-        return None;
-    }
-    Some(handle)
+pub(crate) fn acquire_single_instance() -> Option<yivacy_winpipe::ProcessMutex> {
+    yivacy_winpipe::ProcessMutex::acquire("Local\\YivacyIME-UI")
+        .ok()
+        .flatten()
 }
 
 #[cfg(not(windows))]

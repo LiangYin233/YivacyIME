@@ -56,9 +56,10 @@ pub(super) fn merge_decoded_beam_results(
                     has_learning_preference,
                 );
             }
-            if let Some(target) = exact_candidates.iter_mut().find(|candidate| {
-                candidate_path_key(candidate) == candidate_path_key(&decoded_candidate)
-            }) {
+            if let Some(target) = exact_candidates
+                .iter_mut()
+                .find(|candidate| same_candidate_path(candidate, &decoded_candidate))
+            {
                 let decoded_order = candidate_order(&decoded_candidate, target);
                 if decoded_order == Ordering::Less {
                     *target = decoded_candidate.clone();
@@ -78,7 +79,7 @@ pub(super) fn merge_decoded_beam_results(
             let key = candidate_path_key(&candidate);
             if let Some(index) = supplemental
                 .iter()
-                .position(|existing| candidate_path_key(existing) == key)
+                .position(|existing| same_candidate_path(existing, &candidate))
             {
                 if candidate_order(&candidate, &supplemental[index]) == Ordering::Less {
                     supplemental[index] = candidate;
@@ -159,6 +160,10 @@ pub(super) fn candidate_path_key(candidate: &Candidate) -> CandidatePathKey {
     (candidate.consumed_code_len, candidate.text.clone())
 }
 
+fn same_candidate_path(left: &Candidate, right: &Candidate) -> bool {
+    left.consumed_code_len == right.consumed_code_len && left.text == right.text
+}
+
 pub(super) fn has_annotation(annotation: Option<&str>, label: &str) -> bool {
     annotation.is_some_and(|annotation| annotation.split(" · ").any(|item| item == label))
 }
@@ -181,19 +186,24 @@ pub(super) fn append_correction_candidates(
     corrections: Vec<Candidate>,
     limit: usize,
 ) -> Vec<Candidate> {
-    let ordinary_scores = ranked
-        .iter()
-        .filter(|candidate| {
-            !has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            ) && (has_annotation(candidate.annotation.as_deref(), "abbrev")
-                || usize::from(candidate.consumed_code_len) == candidate.code.chars().count())
-        })
-        .map(|candidate| candidate.score_q16)
-        .collect::<Vec<_>>();
-    let ordinary_floor = ordinary_scores.iter().copied().min();
-    let ordinary_best = ordinary_scores.iter().copied().max();
+    let (ordinary_floor, ordinary_best) =
+        ranked
+            .iter()
+            .fold((None, None), |(floor, best), candidate| {
+                if has_annotation(
+                    candidate.annotation.as_deref(),
+                    ENGINE_RULES.runtime.correction_annotation,
+                ) || (!has_annotation(candidate.annotation.as_deref(), "abbrev")
+                    && usize::from(candidate.consumed_code_len) != candidate.code.chars().count())
+                {
+                    return (floor, best);
+                }
+                let score = candidate.score_q16;
+                (
+                    Some(floor.map_or(score, |floor: i32| floor.min(score))),
+                    Some(best.map_or(score, |best: i32| best.max(score))),
+                )
+            });
     let mut corrected = Vec::new();
     let mut corrected_words = 0;
     for candidate in corrections {
@@ -211,9 +221,7 @@ pub(super) fn append_correction_candidates(
         if ranked
             .iter()
             .chain(corrected.iter())
-            .any(|existing: &Candidate| {
-                candidate_path_key(existing) == candidate_path_key(&candidate)
-            })
+            .any(|existing: &Candidate| same_candidate_path(existing, &candidate))
         {
             continue;
         }

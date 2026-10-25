@@ -7,11 +7,8 @@
     repository root before invoking cargo, so --offline and --locked always
     resolve against the workspace manifest.
 
-    check requires -Strict for Rime input, whether a file or a directory.
-    Without it the underlying call is a three-argument "dict check <file>",
-    which the CLI routes to the JSONL reader, and a YAML file fails with
-    "dictionary input is malformed (4005)". With -Strict, any diagnostic at all,
-    warnings included, fails the check.
+    check selects the Rime reader for YAML files and directories. With -Strict,
+    any diagnostic at all, warnings included, fails the check.
 
     import refuses to write a pack when the report contains any diagnostic,
     warnings included. -AllowInvalid writes the rows that parsed; entries whose
@@ -34,7 +31,7 @@
     Ignored by check.
 
 .PARAMETER Strict
-    Passes --strict to dict check. Required for Rime input.
+    Passes --strict to dict check, treating warnings as errors.
 
 .PARAMETER AllowInvalid
     Passes --allow-invalid to dict import-rime, writing the rows that parsed.

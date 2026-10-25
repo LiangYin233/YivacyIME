@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useSettings } from "../store";
+import { useSettingsDraft } from "../useSettingsDraft";
 
 export function DecodingSettings() {
   const { settings, update } = useSettings();
@@ -7,17 +8,8 @@ export function DecodingSettings() {
     userContextWeightPercent: settings.user_context_weight_percent,
     boundaryPenaltyUnits: settings.boundary_penalty_units,
   }), [settings.user_context_weight_percent, settings.boundary_penalty_units]);
-  const [draft, setDraft] = useState(saved);
+  const { draft, setDraft, changed } = useSettingsDraft(saved);
   const [saving, setSaving] = useState(false);
-  const previousSaved = useRef(saved);
-  useEffect(() => {
-    const previous = previousSaved.current;
-    previousSaved.current = saved;
-    setDraft((current) => current.userContextWeightPercent === previous.userContextWeightPercent
-      && current.boundaryPenaltyUnits === previous.boundaryPenaltyUnits ? saved : current);
-  }, [saved]);
-  const changed = draft.userContextWeightPercent !== saved.userContextWeightPercent
-    || draft.boundaryPenaltyUnits !== saved.boundaryPenaltyUnits;
   const save = async () => {
     setSaving(true);
     try {

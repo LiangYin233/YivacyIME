@@ -1,9 +1,10 @@
 import CheckCircleRoundedIcon from "@mui/icons-material/CheckCircleRounded";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { CandidateUiConfig } from "../../types";
 import { candidateAppearanceStyle, DEFAULT_CANDIDATE_UI } from "../../candidate/appearance";
 import { CANDIDATE_THEMES } from "../../themes";
 import { useSettings } from "../store";
+import { useSettingsDraft } from "../useSettingsDraft";
 
 const durations = [
   { key: "enter_ms", label: "入场动画", max: 2000 },
@@ -13,16 +14,9 @@ const durations = [
 
 export function AppearancePage() {
   const { settings, update } = useSettings();
-  const [draft, setDraft] = useState<CandidateUiConfig>(settings.candidate_ui);
+  const { draft, setDraft, changed } = useSettingsDraft<CandidateUiConfig>(settings.candidate_ui);
   const [saving, setSaving] = useState(false);
   const [previewKey, setPreviewKey] = useState(0);
-  const previousSaved = useRef(settings.candidate_ui);
-  useEffect(() => {
-    const previous = previousSaved.current;
-    previousSaved.current = settings.candidate_ui;
-    setDraft((current) => JSON.stringify(current) === JSON.stringify(previous) ? settings.candidate_ui : current);
-  }, [settings.candidate_ui]);
-  const changed = JSON.stringify(draft) !== JSON.stringify(settings.candidate_ui);
   const save = async () => {
     setSaving(true);
     try {

@@ -22,18 +22,12 @@ pub struct PeerSender {
     sender: SyncSender<UiMessage>,
 }
 
-#[derive(Clone)]
-pub struct CandidatePeer {
-    pub connection: u64,
-    sender: PeerSender,
-}
-
 #[derive(Default)]
 pub struct CandidateRouting {
     revision: u64,
     snapshot: Option<CandidateSnapshot>,
     snapshot_owner: Option<u64>,
-    active_peer: Option<CandidatePeer>,
+    active_peer: Option<PeerSender>,
     current_connections: HashMap<String, u64>,
 }
 
@@ -71,14 +65,11 @@ impl CandidateRouting {
         self.snapshot.as_ref()
     }
 
-    pub fn set_local_snapshot(
-        &mut self,
-        snapshot: CandidateSnapshot,
-    ) -> Result<CandidateSnapshot, RoutingError> {
+    pub fn set_local_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
         let snapshot = self.publish_snapshot(snapshot);
         self.snapshot_owner = None;
         self.active_peer = None;
-        Ok(snapshot)
+        snapshot
     }
 
     fn publish_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
@@ -109,34 +100,27 @@ impl CandidateRouting {
     /// A hidden snapshot is accepted only from the peer that owns the visible
     /// candidate surface. Snapshots from the current connection are processed
     /// in pipe arrival order.
-    pub fn apply_snapshot(
-        &mut self,
-        peer: &PeerSender,
-        snapshot: CandidateSnapshot,
-    ) -> Result<bool, RoutingError> {
+    pub fn apply_snapshot(&mut self, peer: &PeerSender, snapshot: CandidateSnapshot) -> bool {
         if self.current_connections.get(&peer.client_id) != Some(&peer.connection) {
-            return Ok(false);
+            return false;
         }
         if snapshot.visible {
             self.publish_snapshot(snapshot);
             self.snapshot_owner = Some(peer.connection);
-            self.active_peer = Some(CandidatePeer {
-                connection: peer.connection,
-                sender: peer.clone(),
-            });
-            return Ok(true);
+            self.active_peer = Some(peer.clone());
+            return true;
         }
 
         let Some(active) = self.active_peer.as_ref() else {
-            return Ok(false);
+            return false;
         };
         if active.connection != peer.connection {
-            return Ok(false);
+            return false;
         }
         self.publish_snapshot(snapshot);
         self.snapshot_owner = Some(peer.connection);
         self.active_peer = None;
-        Ok(true)
+        true
     }
 
     pub fn apply_anchor(&mut self, peer: &PeerSender, anchor: ScreenRect) -> bool {
@@ -196,7 +180,7 @@ impl CandidateRouting {
         let snapshot = self.snapshot.as_ref().ok_or(RoutingError::Unavailable)?;
         let active = self.active_peer.as_ref().ok_or(RoutingError::Unavailable)?;
         if !snapshot.visible
-            || self.current_connections.get(&active.sender.client_id) != Some(&active.connection)
+            || self.current_connections.get(&active.client_id) != Some(&active.connection)
         {
             return Err(RoutingError::Stale);
         }
@@ -213,7 +197,7 @@ impl CandidateRouting {
                 return Err(RoutingError::Invalid);
             }
         }
-        match active.sender.sender.try_send(UiMessage::Candidate(message)) {
+        match active.sender.try_send(UiMessage::Candidate(message)) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(RoutingError::Full),
             Err(TrySendError::Disconnected(_)) => Err(RoutingError::Disconnected),

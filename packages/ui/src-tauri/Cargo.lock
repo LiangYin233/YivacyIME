@@ -4376,7 +4376,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "crc32fast",
  "yivacy-pinyin",
@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -4395,7 +4395,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -4403,7 +4403,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pack"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -4412,25 +4412,25 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rules"
-version = "0.1.11"
+version = "0.1.12"
 
 [[package]]
 name = "yivacy-types"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "yivacy-ui"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -4448,7 +4448,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "windows",
 ]

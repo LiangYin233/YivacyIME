@@ -163,18 +163,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     try {
       const status = await invokeSettings<EngineRuntimeStatus>(
         "settings_restart_engine",
-        {
-          request: {
-            dictionary_ids: settings.dictionaries.filter((item) => item.enabled && item.id.startsWith("import-")).map((item) => item.id),
-            default_dictionary_enabled: settings.default_dictionary_enabled,
-            learning_enabled: settings.learning_enabled,
-            max_correction_edits: settings.max_correction_edits,
-            user_context_weight_percent: settings.user_context_weight_percent,
-            boundary_penalty_units: settings.boundary_penalty_units,
-            log_level: settings.log_level,
-            octagram_model_id: settings.octagram_models.find((item) => item.enabled)?.id ?? null,
-          },
-        },
+        undefined,
         (message) => showToast(message, "error"),
       );
       if (!status) return;
@@ -185,7 +174,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [settings.dictionaries, settings.default_dictionary_enabled, settings.octagram_models, settings.learning_enabled, settings.max_correction_edits, settings.user_context_weight_percent, settings.boundary_penalty_units, settings.log_level, refresh, showToast]);
+  }, [refresh, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {

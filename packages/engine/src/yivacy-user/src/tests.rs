@@ -268,6 +268,20 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
             .map(|error| error.code()),
         Some(yivacy_types::ErrorCode::Io)
     );
+    assert_eq!(
+        adapter
+            .dictionary_page(UserDictionaryLayer::Frequency, 0, 8)
+            .unwrap_err()
+            .code(),
+        yivacy_types::ErrorCode::Io
+    );
+    assert_eq!(
+        adapter
+            .clear_dictionary(UserDictionaryClearScope::All)
+            .unwrap_err()
+            .code(),
+        yivacy_types::ErrorCode::Io
+    );
 
     connection
         .execute_batch("DROP TRIGGER temporarily_reject_learning;")
@@ -664,7 +678,6 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
     permanent.permanent = true;
     assert!(store.record(event()));
     assert!(store.record(permanent.clone()));
-    store.flush().expect("both layers should persist");
 
     let frequency_page = store
         .dictionary_page(UserDictionaryLayer::Frequency, 0, 1)
@@ -698,7 +711,6 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
     );
 
     assert!(store.record(permanent.clone()));
-    store.flush().expect("permanent row should return");
     store
         .clear_dictionary(UserDictionaryClearScope::Permanent)
         .expect("permanent layer should clear");
@@ -709,7 +721,6 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
     );
 
     assert!(store.record(permanent));
-    store.flush().expect("permanent row should return");
     store
         .clear_dictionary(UserDictionaryClearScope::Frequency)
         .expect("frequency layer should clear");

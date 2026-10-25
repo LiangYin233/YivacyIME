@@ -21,7 +21,6 @@ pub(crate) struct TrieNodeView {
 
 enum KeyCursor {
     Empty,
-    Single(Option<u32>),
     All {
         next_key: usize,
     },
@@ -61,7 +60,7 @@ impl<'a> DictionaryEntryIter<'a> {
         let remaining = end.saturating_sub(start).min(limit);
         Self {
             dictionary,
-            cursor: KeyCursor::Single(None),
+            cursor: KeyCursor::Empty,
             key_id,
             next_row: start,
             row_end: start + remaining,
@@ -85,35 +84,15 @@ impl<'a> DictionaryEntryIter<'a> {
         start: usize,
         end: usize,
         limit: usize,
+        literal_only: bool,
     ) -> Self {
-        let remaining = dictionary.sum_key_rows(start, end, limit, false);
+        let remaining = dictionary.sum_key_rows(start, end, limit, literal_only);
         Self {
             dictionary,
             cursor: KeyCursor::ByCode {
                 next: start,
                 end,
-                literal_only: false,
-            },
-            key_id: 0,
-            next_row: 0,
-            row_end: 0,
-            remaining,
-        }
-    }
-
-    pub(crate) fn new_literal_by_code(
-        dictionary: &'a MemoryDictionary,
-        start: usize,
-        end: usize,
-        limit: usize,
-    ) -> Self {
-        let remaining = dictionary.sum_key_rows(start, end, limit, true);
-        Self {
-            dictionary,
-            cursor: KeyCursor::ByCode {
-                next: start,
-                end,
-                literal_only: true,
+                literal_only,
             },
             key_id: 0,
             next_row: 0,
@@ -158,7 +137,6 @@ impl<'a> DictionaryEntryIter<'a> {
         loop {
             let key_id = match &mut self.cursor {
                 KeyCursor::Empty => return false,
-                KeyCursor::Single(key_id) => key_id.take(),
                 KeyCursor::All { next_key } => {
                     if *next_key >= self.dictionary.key_count() {
                         return false;
@@ -236,7 +214,7 @@ pub struct CodeIter<'a> {
     pub(crate) dictionary: &'a MemoryDictionary,
     pub(crate) prefix: Option<String>,
     pub(crate) next_position: usize,
-    pub(crate) previous: Option<String>,
+    pub(crate) previous: Option<&'a str>,
 }
 
 impl Iterator for CodeIter<'_> {
@@ -260,9 +238,8 @@ impl Iterator for CodeIter<'_> {
             if self.previous.as_deref() == Some(code) {
                 continue;
             }
-            let owned = code.to_owned();
-            self.previous = Some(owned.clone());
-            return Some(owned);
+            self.previous = Some(code);
+            return Some(code.to_owned());
         }
         None
     }

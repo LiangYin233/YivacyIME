@@ -85,6 +85,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     subscribeCandidate: fn => { handlers.snapshot = fn; return () => {}; },
     subscribeCandidateAppend: fn => { handlers.append = fn; return () => {}; },
     subscribeCandidateAnchor: fn => { handlers.anchor = fn; return () => {}; },
+    subscribeCandidateDisplayChanged: fn => { handlers['candidate-display-changed'] = fn; return () => {}; },
     subscribeCandidateHide: fn => { handlers.hide = fn; return () => {}; },
     subscribeCandidateIntent: fn => { handlers.intent = fn; return () => {}; },
   };
@@ -96,7 +97,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
       builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
       builder.onLoad({filter:/.*/,namespace:'candidate-test'},args=>({contents:args.path==='event'
         ? 'export const listen=globalThis.candidateTest.listen;'
-        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateAnchor,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
+        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
     }}],
   });
   // A temporary module in this package keeps external React imports shared with the renderer.

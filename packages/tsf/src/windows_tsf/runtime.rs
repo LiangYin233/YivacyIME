@@ -124,24 +124,16 @@ fn spawn_logged(
 /// This path is deliberately separate from the input trace: it records only
 /// paths, process ids, endpoint state, and OS errors, never user text.
 pub(super) fn runtime_log(message: &str) {
-    use std::io::Write;
     let root = crate::data::root();
     let _ = crate::data::ensure_layout(&root);
     let path = crate::data::logs_dir(&root).join("tsf-runtime.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(
-            file,
-            "{}",
-            crate::log_timestamp::timestamped(&format!(
-                "Yivacy runtime pid={} {message}",
-                std::process::id()
-            ))
-        );
-    }
+    crate::debug_log::append_line(
+        &path,
+        &crate::log_timestamp::timestamped(&format!(
+            "Yivacy runtime pid={} {message}",
+            std::process::id()
+        )),
+    );
 }
 
 fn candidate_ui_running() -> bool {

@@ -19,7 +19,7 @@ use crate::candidate_window::{
 };
 use crate::diagnostics::ui_debug;
 use crate::settings::SettingsStateStore;
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 use yivacy_ipc::{CandidateSnapshot, ScreenRect};
 
 fn main() {
@@ -78,6 +78,9 @@ fn main() {
                 let candidate_app = app.handle().clone();
                 let candidate_state = state.clone();
                 window.on_window_event(move |event| {
+                    if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+                        let _ = candidate_app.emit("candidate-display-changed", ());
+                    }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
                         ui_debug("candidate window hidden reason=close_requested");

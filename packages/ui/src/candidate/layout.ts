@@ -57,12 +57,12 @@ export function updateCandidateWindowLimits(
   if (
     current.maxWindowWidth === resolved.maxWindowWidth
     && current.maxWindowHeight === resolved.maxWindowHeight
+    && (current.displayBounds === resolved.displayBounds || (current.displayBounds && resolved.displayBounds && sameCandidateAnchor(current.displayBounds, resolved.displayBounds)))
   ) return current;
   return resolved;
 }
 
 export type CandidateWindowGeometry = {
-  snapshot: CandidateSnapshot;
   width: number;
   height: number;
   anchor: ScreenRect;
@@ -75,15 +75,26 @@ export function sameCandidateWindowGeometry(
   right: CandidateWindowGeometry,
 ): boolean {
   return left !== null
-    && left.snapshot === right.snapshot
     && left.width === right.width
     && left.height === right.height
-    && left.anchor.left === right.anchor.left
-    && left.anchor.top === right.anchor.top
-    && left.anchor.right === right.anchor.right
-    && left.anchor.bottom === right.anchor.bottom
+    && sameCandidateAnchor(left.anchor, right.anchor)
     && left.limits.maxWindowWidth === right.limits.maxWindowWidth
     && left.limits.maxWindowHeight === right.limits.maxWindowHeight;
+}
+
+export function sameCandidateAnchor(left: ScreenRect, right: ScreenRect): boolean {
+  return left.left === right.left && left.top === right.top && left.right === right.right && left.bottom === right.bottom;
+}
+
+export function candidateLimitsContainAnchor(limits: CandidateWindowLimits, anchor: ScreenRect): boolean {
+  const bounds = limits.displayBounds;
+  if (!bounds || (anchor.right <= anchor.left && anchor.bottom <= anchor.top)) return false;
+  const x = (anchor.left + anchor.right) / 2, y = (anchor.top + anchor.bottom) / 2;
+  return x >= bounds.left && x < bounds.right && y >= bounds.top && y < bounds.bottom;
+}
+
+export function candidateRowKey(item: CandidateItem): string {
+  return JSON.stringify([item.text, item.annotation ?? ""]);
 }
 
 export type CandidateNavigationState = {

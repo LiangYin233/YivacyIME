@@ -3,6 +3,7 @@ mod host;
 mod view;
 
 pub(crate) use backend::wire_key_mapping;
+pub(crate) use backend::PreparedConfig;
 pub use backend::{Backend, BackendError, BackendOptions};
 pub use host::ConnectionId;
 

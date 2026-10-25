@@ -136,7 +136,7 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
         };
         let decision = session.route_key_event(to_engine_event(scripted_action.key), &context)?;
         let consumed = decision.disposition == KeyDisposition::Consume;
-        let committed = decision
+        let mut committed = decision
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.committed.clone());
@@ -156,7 +156,11 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
             None => {}
         }
         if !decision.candidates_current {
-            snapshot = session.refresh_candidates()?.snapshot;
+            let refreshed = session.refresh_candidates()?;
+            if refreshed.committed.is_some() {
+                committed = refreshed.committed;
+            }
+            snapshot = refreshed.snapshot;
         }
         if snapshot.preedit != current.preedit {
             selected_id = None;

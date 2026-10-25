@@ -32,6 +32,9 @@ pub(super) fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
 
 /// A single-thread-owned, deterministic input state machine.
 pub struct Session {
+    pub(super) instance: u64,
+    pub(super) revision: u64,
+    pub(super) refresh_cancellation: Option<Arc<AtomicBool>>,
     pub(super) dictionary: Arc<MemoryDictionary>,
     pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
@@ -44,7 +47,7 @@ pub struct Session {
     pub(super) selected_code: String,
     pub(super) selection_history: Vec<PartialSelection>,
     pub(super) candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
-    pub(super) analysis_cache: Option<yivacy_model::SegmentationAnalysis>,
+    pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
     pub(super) next_candidate_id: u32,
     pub(super) candidates_current: bool,
     #[cfg(feature = "benchmark-timings")]
@@ -83,6 +86,17 @@ pub(super) fn make_snapshot(
 }
 
 impl Session {
+    pub(super) fn input_changed(&mut self) {
+        self.revision += 1;
+        self.cancel_candidate_query();
+    }
+
+    pub fn cancel_candidate_query(&mut self) {
+        if let Some(token) = self.refresh_cancellation.take() {
+            token.store(true, AtomicOrdering::Release);
+        }
+    }
+
     /// Returns and clears the last refresh's phase timings.
     #[cfg(feature = "benchmark-timings")]
     pub fn take_candidate_stage_timings(&mut self) -> CandidateStageTimings {
@@ -119,8 +133,11 @@ impl Session {
 
     /// Recomputes the candidate list for the current input.
     pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
-        let cancellation = AtomicBool::new(false);
-        self.refresh_candidates_cancellable(&cancellation)?
+        let query = self.prepare_candidate_query(Arc::new(AtomicBool::new(false)))?;
+        let result = query
+            .run()?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        self.apply_candidate_query(result)?
             .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
     }
 
@@ -165,7 +182,7 @@ impl Session {
                     &self.dictionary,
                     &code,
                     correction_edits,
-                    self.analysis_cache.as_ref(),
+                    self.analysis_cache.as_deref(),
                     cancellation,
                 )
             }) else {
@@ -218,7 +235,7 @@ impl Session {
             self.next_candidate_id = next_candidate_id;
             self.candidate_paths = candidate_paths;
             if let Some(analysis) = analysis_update {
-                self.analysis_cache = Some(analysis);
+                self.analysis_cache = Some(Arc::new(analysis));
             } else if code.is_empty() {
                 self.analysis_cache = None;
             }
@@ -432,7 +449,7 @@ impl Session {
                 &code,
                 next_candidate_id,
                 &selection_history,
-                self.analysis_cache.as_ref(),
+                self.analysis_cache.as_deref(),
             )?;
             analysis_update = Some(analysis);
             #[cfg(feature = "benchmark-timings")]
@@ -483,11 +500,12 @@ impl Session {
         }
         if refresh_candidates {
             if let Some(analysis) = analysis_update {
-                self.analysis_cache = Some(analysis);
+                self.analysis_cache = Some(Arc::new(analysis));
             } else if code.is_empty() {
                 self.analysis_cache = None;
             }
         }
+        self.input_changed();
         self.snapshot = snapshot.clone();
 
         if let (Some(sink), Some(commit), Some(code_before_action)) =

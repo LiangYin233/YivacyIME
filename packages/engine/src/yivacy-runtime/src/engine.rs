@@ -153,7 +153,11 @@ impl Engine {
 
     /// Opens the single active session, pinned to the caller thread.
     pub fn new_session(&self) -> Result<Session, YivacyError> {
+        static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Session {
+            instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            revision: 0,
+            refresh_cancellation: None,
             dictionary: Arc::clone(&self.dictionary),
             octagram_model: self.octagram_model.clone(),
             learning_sink: self.learning_sink.clone(),

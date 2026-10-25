@@ -421,8 +421,34 @@ impl SharedState {
         self.send_candidate_snapshot_raw(snapshot);
     }
 
-    pub(super) fn update_candidate_anchor(&self, anchor: ScreenRect) {
-        self.candidate_ui.model.borrow_mut().snapshot.anchor = anchor;
+    pub(super) fn update_candidate_anchor(&self, anchor: ScreenRect) -> bool {
+        let mut model = self.candidate_ui.model.borrow_mut();
+        if model.snapshot.anchor == anchor {
+            return false;
+        }
+        model.snapshot.anchor = anchor;
+        true
+    }
+
+    pub(super) fn project_candidate_navigation(
+        &self,
+        nav: CandidateNav,
+        navigation_id: u32,
+    ) -> CandidateViewport {
+        let mut model = self.candidate_ui.model.borrow_mut();
+        let old_page = model.page;
+        let old_selection = model.selection;
+        model.navigate(nav);
+        if matches!(nav, CandidateNav::Page { .. }) {
+            model.selection = if model.page == old_page {
+                old_selection
+            } else {
+                Some(model.pages[model.page] as usize)
+            };
+        }
+        let mut viewport = model.viewport();
+        viewport.navigation_id = navigation_id;
+        viewport
     }
 
     fn update_host_viewport(&self) {

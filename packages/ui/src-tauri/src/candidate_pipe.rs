@@ -30,6 +30,7 @@ pub struct CandidatePeer {
 
 #[derive(Default)]
 pub struct CandidateRouting {
+    revision: u64,
     snapshot: Option<CandidateSnapshot>,
     snapshot_owner: Option<u64>,
     active_peer: Option<CandidatePeer>,
@@ -46,6 +47,9 @@ pub enum RoutingError {
 }
 
 impl CandidateRouting {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     pub fn snapshot(&self) -> Option<&CandidateSnapshot> {
         self.snapshot.as_ref()
     }
@@ -61,6 +65,7 @@ impl CandidateRouting {
     }
 
     fn publish_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
+        self.revision += 1;
         self.snapshot = Some(snapshot.clone());
         snapshot
     }
@@ -124,7 +129,11 @@ impl CandidateRouting {
             return false;
         }
         if let Some(snapshot) = self.snapshot.as_mut() {
+            if snapshot.anchor == anchor {
+                return false;
+            }
             snapshot.anchor = anchor;
+            self.revision += 1;
         }
         true
     }

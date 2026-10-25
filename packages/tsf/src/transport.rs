@@ -150,6 +150,7 @@ struct Shared {
     snapshot: Mutex<Option<Arc<CandidateSnapshot>>>,
     actions: Mutex<VecDeque<CandidateAction>>,
     viewports: Mutex<VecDeque<CandidateViewport>>,
+    viewport_changed: Condvar,
     outbound: OutboundQueue,
     wake: Mutex<Option<ActionWaker>>,
     active: Mutex<Option<PipeStream>>,
@@ -162,6 +163,7 @@ impl Shared {
             snapshot: Mutex::new(None),
             actions: Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)),
             viewports: Mutex::new(VecDeque::with_capacity(1)),
+            viewport_changed: Condvar::new(),
             outbound: OutboundQueue::new(),
             wake: Mutex::new(None),
             active: Mutex::new(None),
@@ -296,6 +298,15 @@ impl CandidateTransport {
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
     }
+    pub fn wait_viewport(&self, timeout: Duration) -> Option<CandidateViewport> {
+        let queue = self.shared.viewports.lock().ok()?;
+        let (mut queue, _) = self
+            .shared
+            .viewport_changed
+            .wait_timeout_while(queue, timeout, |queue| queue.is_empty())
+            .ok()?;
+        queue.pop_back()
+    }
 }
 
 impl Drop for CandidateTransport {
@@ -404,6 +415,7 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
                     false
                 };
                 if inserted {
+                    shared.viewport_changed.notify_all();
                     wake_owner(&shared);
                 }
             }

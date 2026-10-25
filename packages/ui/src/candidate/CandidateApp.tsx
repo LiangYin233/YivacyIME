@@ -18,6 +18,8 @@ import {
   applyCandidateIntent,
   candidateNavigationForLayout,
   candidateListBudget,
+  candidateLimitsContainAnchor,
+  candidateRowKey,
   candidatePresentation,
   CANDIDATE_FRAME_PADDING_X,
   computePageStarts,
@@ -25,6 +27,7 @@ import {
   measureRowWidths,
   pageRange,
   sameCandidateWindowGeometry,
+  sameCandidateAnchor,
   updateCandidateWindowLimits,
   type CandidateNavigationState,
   type CandidatePageLayout,
@@ -155,6 +158,12 @@ export function CandidateApp() {
   const [intentEpoch, setIntentEpoch] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
+  const rowWidths = useRef(new Map<string, number>());
+  const [measurementEpoch, setMeasurementEpoch] = useState(0);
+  const measurementRows = useMemo(() => {
+    const unique = new Map(snapshot.candidates.map((item) => [candidateRowKey(item), item]));
+    return [...unique].filter(([key]) => !rowWidths.current.has(key));
+  }, [snapshot.candidates, measurementEpoch]);
   const latestLimitsRequest = useRef(0);
   const visibilityTransition = useRef(0);
   const exitTimer = useRef<number | null>(null);
@@ -168,7 +177,7 @@ export function CandidateApp() {
     pendingPresentation: CandidatePresentation | null;
     applied: CandidateWindowGeometry | null;
   }>({ version: 0, pending: null, pendingPresentation: null, applied: null });
-  const limitsReady = !hasTauri || limitsSnapshot === snapshot;
+  const limitsReady = !hasTauri || limitsSnapshot === snapshot || candidateLimitsContainAnchor(windowLimits, snapshot.anchor);
   const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
   const presentation = useMemo(
     () => limitsReady ? candidatePresentation(snapshot, pageLayout, windowLimits, navigation) : null,
@@ -240,11 +249,12 @@ export function CandidateApp() {
     };
 
     const unsubscribeSnapshot = subscribeCandidate(applySnapshot);
-    const unsubscribeAnchor = subscribeCandidateAnchor((anchor) => {
+    const unsubscribeAnchor = subscribeCandidateAnchor((anchor, revision) => {
       const current = snapshotRef.current;
       if (!current.visible || current.candidates.length === 0) return;
+      if (sameCandidateAnchor(current.anchor, anchor)) return;
       latestLimitsRequest.current += 1;
-      const next = { ...current, anchor };
+      const next = { ...current, anchor, native_revision: revision };
       setAnimatedHighlightNavigationId(null);
       preservedNavigationSnapshot.current = next;
       snapshotRef.current = next;
@@ -266,6 +276,7 @@ export function CandidateApp() {
 
   useEffect(() => {
     if (!snapshot.visible || !hasTauri) return;
+    if (candidateLimitsContainAnchor(windowLimits, snapshot.anchor)) return;
     const request = latestLimitsRequest.current;
     void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
       if (request !== latestLimitsRequest.current) return;
@@ -273,6 +284,26 @@ export function CandidateApp() {
       setLimitsSnapshot(snapshot);
     });
   }, [snapshot]);
+
+  useEffect(() => {
+    if (!hasTauri) return;
+    let dispose: (() => void) | undefined;
+    let disposed = false;
+    void listen("candidate-display-changed", () => {
+      latestLimitsRequest.current += 1;
+      rowWidths.current.clear();
+      setMeasurementEpoch((epoch) => epoch + 1);
+      setWindowLimits((current) => ({ ...current, displayBounds: undefined }));
+      setLimitsSnapshot(null);
+      const current = snapshotRef.current;
+      if (current.visible) {
+        const next = { ...current };
+        snapshotRef.current = next;
+        setSnapshot(next);
+      }
+    }).then((unlisten) => { if (disposed) unlisten(); else dispose = unlisten; });
+    return () => { disposed = true; dispose?.(); };
+  }, []);
 
   // Measure every row and break pages to fit the anchor display's work area.
   useLayoutEffect(() => {
@@ -284,8 +315,13 @@ export function CandidateApp() {
     if (!limitsReady) return;
     const preserveNavigation = preservedNavigationSnapshot.current === snapshot;
     if (preserveNavigation) preservedNavigationSnapshot.current = null;
+    const widths = measureRowWidths(measureRef.current);
+    measurementRows.forEach(([key], index) => rowWidths.current.set(key, widths[index]));
+    const used = new Set(snapshot.candidates.map(candidateRowKey));
+    for (const key of rowWidths.current.keys()) if (!used.has(key)) rowWidths.current.delete(key);
+    if (measurementRows.length > 0) setMeasurementEpoch((epoch) => epoch + 1);
     const starts = computePageStarts(
-      measureRowWidths(measureRef.current),
+      snapshot.candidates.map((item) => rowWidths.current.get(candidateRowKey(item))!),
       candidateListBudget(windowLimits.maxWindowWidth),
     );
     setPageLayout({ snapshot, limits: windowLimits, starts });
@@ -301,7 +337,6 @@ export function CandidateApp() {
     const sync = () => {
       const bounds = frame.getBoundingClientRect();
       const geometry: CandidateWindowGeometry = {
-        snapshot,
         width: Math.ceil(bounds.width),
         height: Math.ceil(bounds.height),
         anchor: snapshot.anchor,
@@ -453,9 +488,9 @@ export function CandidateApp() {
       ) : null}
       {/* Off-screen measurement: identical rows give exact pixel widths. */}
       <div className="candidate-measure" aria-hidden="true" ref={measureRef}>
-        {snapshot.candidates.map((item) => (
-          <span className="candidate-row" key={item.id}>
-            <span className="ordinal">{item.ordinal}.</span>
+        {measurementRows.map(([key, item]) => (
+          <span className="candidate-row" key={key}>
+            <span className="ordinal">7.</span>
             <span className="text">{item.text}</span>
             {item.annotation ? <span className="annotation">{item.annotation}</span> : null}
           </span>

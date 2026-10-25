@@ -32,7 +32,7 @@ test('candidate event subscriptions release listeners before or after setup comp
         const unsubscribe = subscribe(payload => received.push(payload));
         const listener = pending.shift();
         assert.equal(listener.name, name);
-        listener.handler({ payload: 42 });
+        listener.handler({ payload: name === 'candidate-anchor' ? { anchor: 42, native_revision: 1 } : 42 });
         assert.deepEqual(received, [42]);
         if (closeBeforeSetup) unsubscribe();
         listener.resolve(() => released++);
@@ -55,7 +55,9 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   }
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  let measuredRows = 0;
   window.HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.parentElement?.classList.contains('candidate-measure')) measuredRows++;
     return { width: this.classList.contains('candidate-row') ? 70 : 420, height: 92, top: 0, left: 0, right: 420, bottom: 92 };
   };
   Object.defineProperties(window.HTMLElement.prototype, {
@@ -69,11 +71,14 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   });
   const handlers = {}, exits = [], pending = [], viewports = [], selections = [];
   let delaySizing = false;
+  let limitsCalls = 0, sizingCalls = 0;
+  let maxWindowWidth = 260;
   globalThis.candidateTest = {
     hasTauri: true,
+    listen: async (name, handler) => { handlers[name] = handler; return () => {}; },
     invokeSettings: async () => ({theme:'green', enter_ms:280, exit_ms:280, highlight_ms:140}),
-    getCandidateWindowLimits: async () => ({maxWindowWidth:260,maxWindowHeight:800}),
-    syncCandidateContentSize: () => delaySizing ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(true),
+    getCandidateWindowLimits: async () => { limitsCalls++; return {maxWindowWidth,maxWindowHeight:800,displayBounds:{left:0,top:0,right:1000,bottom:800}}; },
+    syncCandidateContentSize: () => { sizingCalls++; return delaySizing ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(true); },
     finishCandidateExit: generation => exits.push(generation),
     sendCandidate: action => selections.push(action),
     sendViewport: viewport => viewports.push(viewport),
@@ -89,7 +94,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
       builder.onResolve({filter:/^\.\.\/ipc$/},()=>({path:'ipc',namespace:'candidate-test'}));
       builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
       builder.onLoad({filter:/.*/,namespace:'candidate-test'},args=>({contents:args.path==='event'
-        ? 'export const listen=async()=>()=>{};'
+        ? 'export const listen=globalThis.candidateTest.listen;'
         : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAnchor,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
     }}],
   });
@@ -117,8 +122,16 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(0px, 0px, 0)');
     assert.equal(frame().querySelector('.candidate-kind'), null);
     assert.equal(document.querySelector('.candidate-measure .candidate-kind'), null);
+    const beforeDuplicate = {limitsCalls,sizingCalls,measuredRows};
+    await act(async()=>handlers.anchor({left:10,top:20,right:10,bottom:40},1));
+    assert.deepEqual({limitsCalls,sizingCalls,measuredRows},beforeDuplicate);
+    delaySizing = true;
     await act(async()=>handlers.snapshot(snapshot('入场期间更新')));
     assert.match(frame().textContent,/入场期间更新/);
+    assert.equal(sizingCalls,beforeDuplicate.sizingCalls,'same-sized content appears without a native resize reply');
+    assert.equal(limitsCalls,beforeDuplicate.limitsCalls,'same monitor reuses its limits');
+    assert.equal(measuredRows-beforeDuplicate.measuredRows,1,'only the changed candidate text is measured');
+    delaySizing = false;
     assert.equal(frame().classList.contains('candidate-entering'),true);
     await act(async()=>{ handlers.snapshot({...snapshot('旧候选'),visible:false}); handlers.hide(1); });
     const reportedPages = viewports.length;
@@ -145,7 +158,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(viewports.at(-1).navigation_id,1);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
-    await act(async()=>handlers.anchor({left:100,top:200,right:100,bottom:220}));
+    await act(async()=>handlers.anchor({left:100,top:200,right:100,bottom:220},2));
     assert.match(frame().textContent,/新候选/);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
@@ -178,6 +191,19 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.deepEqual(exits,[2]);
     await act(async()=>handlers.snapshot(snapshot('再次打开')));
     assert.equal(frame().classList.contains('candidate-entering'),true);
+    const readsBeforeLargePool = measuredRows;
+    await act(async()=>handlers.snapshot({...snapshot('批量候选'),candidates:Array.from({length:5422},(_,index)=>({id:index+1,ordinal:index+1,text:'重复候选',annotation:null}))}));
+    assert.equal(measuredRows-readsBeforeLargePool,1);
+    assert.equal(document.querySelectorAll('.candidate-measure .candidate-row').length,0,'measurement nodes are released after widths are cached');
+    assert.ok(frame().querySelectorAll('li').length<=7);
+    const beforeDisplayChange = {limitsCalls,sizingCalls,measuredRows,viewports:viewports.length};
+    maxWindowWidth = 340;
+    await act(async()=>handlers['candidate-display-changed']());
+    assert.equal(limitsCalls,beforeDisplayChange.limitsCalls+1);
+    assert.equal(sizingCalls,beforeDisplayChange.sizingCalls+1);
+    assert.equal(measuredRows,beforeDisplayChange.measuredRows+1);
+    assert.ok(viewports.length>beforeDisplayChange.viewports,'a display change applies the resized presentation');
+    assert.match(frame().textContent,/重复候选/);
   } finally {
     await act(async()=>root.unmount());
     await unlink(modulePath);

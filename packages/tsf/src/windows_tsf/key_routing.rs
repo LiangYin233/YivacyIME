@@ -143,7 +143,6 @@ impl SharedState {
             unicode: event.unicode,
             modifiers: event.modifiers,
         };
-        self.interrupt_candidate_refresh(key, event, stroke, input_mode);
         let request = EngineRequest::RouteKeyEvent(KeyRouteRequest {
             stroke,
             phase: event.phase,
@@ -160,7 +159,7 @@ impl SharedState {
         &self,
         key: usize,
         event: TsfKeyEvent,
-        request: EngineRequest,
+        mut request: EngineRequest,
     ) -> bool {
         let response = self
             .engine
@@ -168,6 +167,50 @@ impl SharedState {
             .as_ref()
             .map(|client| client.route_key(&request));
         match response {
+            Some(Ok(EngineResponse::KeyDecision(decision)))
+                if matches!(
+                    decision.effect,
+                    Some(yivacy_ipc::engine::KeyEffect::AwaitViewport)
+                ) =>
+            {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                while self
+                    .active_context
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.navigation.pending())
+                {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let viewport = self
+                        .transport
+                        .borrow()
+                        .as_ref()
+                        .and_then(|transport| transport.wait_viewport(remaining));
+                    let Some(viewport) = viewport else {
+                        break;
+                    };
+                    self.apply_viewport(viewport);
+                }
+                let viewport = self.active_context.borrow().as_ref().and_then(|state| {
+                    state
+                        .navigation
+                        .current_viewport(state.viewport.as_ref())
+                        .cloned()
+                });
+                if let (Some(viewport), EngineRequest::RouteKeyEvent(route)) =
+                    (viewport, &mut request)
+                {
+                    route.context.viewport = Some(viewport);
+                    route.context.navigation_pending = false;
+                    self.route_key_event(key, event, request)
+                } else {
+                    self.fail_key_event_to_host(key, event.phase, "candidate_viewport_unavailable");
+                    false
+                }
+            }
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 self.apply_key_decision(key, decision)
             }
@@ -220,6 +263,9 @@ impl SharedState {
             }
         }
         match decision.effect {
+            Some(yivacy_ipc::engine::KeyEffect::AwaitViewport) => {
+                unreachable!("viewport wait precedes applying decisions")
+            }
             Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {
                 if let Err(error) = self.mode.toggle() {
                     tsf_error("engine input mode toggle", &error);

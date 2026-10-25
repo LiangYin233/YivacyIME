@@ -177,6 +177,22 @@ impl Session {
     /// Selects a candidate only when it is in the current selectable list.
     /// Partial selections stay in the composition; full-span selections commit.
     pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
+        self.commit_candidate_with_refresh(candidate_id, true)
+    }
+
+    /// Applies selection immediately and leaves suffix candidates for the query worker.
+    pub fn select_candidate_deferred(
+        &mut self,
+        candidate_id: u32,
+    ) -> Result<HandleResult, YivacyError> {
+        self.commit_candidate_with_refresh(candidate_id, false)
+    }
+
+    fn commit_candidate_with_refresh(
+        &mut self,
+        candidate_id: u32,
+        refresh: bool,
+    ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
@@ -275,25 +291,37 @@ impl Session {
                 ),
             });
             let suffix = draft_input.as_string();
-            let (ranked, analysis) = self.rank_candidates(
-                &suffix,
-                next_candidate_id,
-                &selection_history,
-                self.analysis_cache.as_ref(),
-            )?;
-            analysis_update = Some(analysis);
+            let ranked = if refresh {
+                let (ranked, analysis) = self.rank_candidates(
+                    &suffix,
+                    next_candidate_id,
+                    &selection_history,
+                    self.analysis_cache.as_deref(),
+                )?;
+                analysis_update = Some(analysis);
+                Some(ranked)
+            } else {
+                None
+            };
             #[cfg(feature = "benchmark-timings")]
             {
-                self.last_candidate_timings = ranked.timings;
+                if let Some(ranked) = &ranked {
+                    self.last_candidate_timings = ranked.timings;
+                }
             }
-            next_candidate_id = ranked.next_candidate_id;
+            let (segments, candidates, paths) = if let Some(ranked) = ranked {
+                next_candidate_id = ranked.next_candidate_id;
+                (ranked.segments, ranked.candidates, ranked.candidate_paths)
+            } else {
+                (Vec::new(), Vec::new(), BTreeMap::new())
+            };
             (
                 selected_text,
                 selected_code,
                 selection_history,
-                ranked.segments,
-                ranked.candidates,
-                ranked.candidate_paths,
+                segments,
+                candidates,
+                paths,
                 SnapshotStatus::CandidateVisible,
                 None,
             )
@@ -312,12 +340,13 @@ impl Session {
         self.selection_history = selection_history;
         self.candidate_paths = candidate_paths;
         self.next_candidate_id = next_candidate_id;
-        self.candidates_current = true;
+        self.candidates_current = commit.is_some() || refresh;
         if let Some(analysis) = analysis_update {
-            self.analysis_cache = Some(analysis);
+            self.analysis_cache = Some(std::sync::Arc::new(analysis));
         } else if self.input.is_empty() {
             self.analysis_cache = None;
         }
+        self.input_changed();
         self.snapshot = snapshot.clone();
 
         if let Some(commit) = &commit {

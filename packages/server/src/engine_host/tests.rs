@@ -981,6 +981,8 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
         "我们ni".encode_utf16().collect::<Vec<_>>()
     );
 
+    assert!(!partial.candidates_selectable);
+    let partial = update(host.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 }));
     let sentence_id = partial
         .candidates
         .iter()
@@ -1230,6 +1232,44 @@ fn mapped_abcd_is_applied_immediately_during_pending_navigation() {
         assert_eq!(up.disposition, KeyDisposition::Consume);
         assert!(up.view.is_none());
     }
+}
+
+#[test]
+fn confirmation_retries_after_the_viewport_arrives_and_keeps_the_key_pair() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    let view = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text('s')))));
+    assert!(view.composing);
+    let waiting = key_decision(host.handle(
+        1,
+        routed_key_while_navigation_pending(13, Some('\r'), KeyModifiers(0), None),
+    ));
+    assert_eq!(
+        waiting.effect,
+        Some(yivacy_ipc::engine::KeyEffect::AwaitViewport)
+    );
+    assert!(waiting.view.is_none());
+    let candidate = view.candidates.first().unwrap();
+    let viewport = yivacy_ipc::CandidateViewport {
+        page_starts: vec![0],
+        navigation_id: 1,
+        page_index: 0,
+        page_count: 1,
+        visible_ids: vec![candidate.id],
+        selected_id: Some(candidate.id),
+    };
+    let committed = key_decision(host.handle(
+        1,
+        routed_key(13, Some('\r'), KeyModifiers(0), Some(viewport)),
+    ));
+    assert_eq!(
+        committed.view.unwrap().commit_utf16,
+        Some(candidate.text.encode_utf16().collect())
+    );
+    let released = key_decision(host.handle(1, routed_key_up(13, Some('\r'), KeyModifiers(0))));
+    assert_eq!(released.disposition, KeyDisposition::Consume);
+    assert!(released.view.is_none());
 }
 
 #[test]

@@ -88,12 +88,14 @@ struct Shared {
     client_id: String,
     connection: Mutex<Option<Connection>>,
     interrupt_connection: Mutex<Option<Connection>>,
+    query_connection: Mutex<Option<Connection>>,
     /// Lets health checks return promptly even while a request or probe owns the pipe.
     connected: AtomicBool,
     generation: AtomicU64,
     stop: AtomicBool,
     /// A clone of the active stream lets Drop cancel an in-flight monitor operation.
     active_stream: Mutex<Option<PipeStream>>,
+    connection_waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Blocking client for the engine Named Pipe channel.
@@ -127,10 +129,12 @@ impl EngineClient {
             client_id: client_id.into(),
             connection: Mutex::new(None),
             interrupt_connection: Mutex::new(None),
+            query_connection: Mutex::new(None),
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             active_stream: Mutex::new(None),
+            connection_waker: Mutex::new(None),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new().spawn(move || monitor(worker_shared))?;
@@ -144,6 +148,18 @@ impl EngineClient {
     /// Returns the client identifier reported to the backend.
     pub fn client_id(&self) -> &str {
         &self.shared.client_id
+    }
+
+    pub fn set_connection_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        *self
+            .shared
+            .connection_waker
+            .lock()
+            .expect("connection waker lock") = Some(Arc::clone(&wake));
+        if self.health().connected {
+            wake();
+        }
     }
 
     /// Returns the current connection health without waiting for pipe I/O.
@@ -216,6 +232,39 @@ impl EngineClient {
 }
 
 impl EngineRequestHandle {
+    /// Uses a separate connection so candidate transfer never owns the key pipe.
+    pub fn query_candidates(&self, refresh_id: u64) -> Result<EngineResponse, EngineClientError> {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if !self.shared.connected.load(Ordering::Acquire) {
+            return Err(EngineClientError::NotConnected);
+        }
+        let request = EngineRequest::QueryCandidates {
+            client_id: self.shared.client_id.clone(),
+            refresh_id,
+        };
+        let bytes = encode_engine_request(&request)
+            .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
+        let deadline = Instant::now() + self.request_timeout;
+        let mut slot = lock_until(&self.shared.query_connection, deadline, |_| {
+            Err(EngineClientError::NotConnected)
+        })?;
+        if slot.is_none() {
+            *slot = Some(Connection::open(&self.shared, remaining(deadline)?)?);
+        }
+        let result = slot
+            .as_mut()
+            .expect("query connection opened")
+            .round_trip_engine(&bytes, deadline)
+            .and_then(|response| validate_response(&request, response));
+        if result.is_err() || generation != self.shared.generation.load(Ordering::Acquire) {
+            if let Some(connection) = slot.take() {
+                connection.stream.shutdown();
+            }
+            return result.and(Err(EngineClientError::NotConnected));
+        }
+        result
+    }
+
     /// Performs one bounded request on the shared main engine connection.
     pub fn request(&self, request: &EngineRequest) -> Result<EngineResponse, EngineClientError> {
         request_shared(&self.shared, request, self.request_timeout)
@@ -433,6 +482,7 @@ fn validate_response(
         | (EngineRequest::Input(_), EngineResponse::Update(_))
         | (EngineRequest::Edit(_), EngineResponse::Update(_))
         | (EngineRequest::RefreshCandidates { .. }, EngineResponse::Update(_))
+        | (EngineRequest::QueryCandidates { .. }, EngineResponse::Update(_))
         | (EngineRequest::InputInterrupt(_), EngineResponse::InputInterrupt(_))
         | (EngineRequest::Detach | EngineRequest::ResetKeyState, EngineResponse::Ack)
         | (EngineRequest::Status, EngineResponse::Status(_))
@@ -626,6 +676,14 @@ fn greet(shared: &Shared) {
             *slot = Some(connection);
             shared.connected.store(true, Ordering::Release);
             drop(slot);
+            let wake = shared
+                .connection_waker
+                .lock()
+                .ok()
+                .and_then(|slot| slot.clone());
+            if let Some(wake) = wake {
+                wake();
+            }
             debug::log(
                 "engine",
                 &format!("pipe connected (generation {generation})"),

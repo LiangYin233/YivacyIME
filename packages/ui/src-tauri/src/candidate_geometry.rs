@@ -17,9 +17,10 @@ const CANDIDATE_WINDOW_MIN_HEIGHT_PX: u32 = CANDIDATE_SURFACE_MIN_HEIGHT_PX
     + 1;
 const CANDIDATE_WINDOW_MAX_HEIGHT_PX: u32 = 360;
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CandidateWindowLimits {
+    display_bounds: ScreenRect,
     max_window_width: u32,
     max_window_height: u32,
 }
@@ -190,6 +191,12 @@ pub(super) fn candidate_window_limits_for_display(
     display: CandidateDisplay,
 ) -> CandidateWindowLimits {
     CandidateWindowLimits {
+        display_bounds: ScreenRect {
+            left: display.work_area.left,
+            top: display.work_area.top,
+            right: display.work_area.right,
+            bottom: display.work_area.bottom,
+        },
         max_window_width: (f64::from(display.work_area.width()) / display.scale_factor)
             .floor()
             .max(1.0) as u32,

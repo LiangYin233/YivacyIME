@@ -42,7 +42,9 @@ impl SharedState {
             right: anchor.right,
             bottom: anchor.bottom,
         };
-        self.update_candidate_anchor(anchor);
+        if !self.update_candidate_anchor(anchor) {
+            return;
+        }
         if let Some(transport) = self.transport.borrow().as_ref() {
             let _ = transport.send_anchor(anchor);
         }
@@ -68,14 +70,24 @@ impl SharedState {
         };
         if let Some(transport) = self.transport.borrow().as_ref() {
             if transport.send_intent(CandidateIntent::new(navigation_id, nav)) {
+                let measured = self
+                    .active_context
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.viewport.is_some());
+                let projected =
+                    measured.then(|| self.project_candidate_navigation(nav, navigation_id));
                 if let Some(state) = self
                     .active_context
                     .borrow_mut()
                     .as_mut()
                     .filter(|state| state.key == key)
                 {
-                    state.viewport = None;
+                    state.viewport = projected;
                     state.navigation.begin(navigation_id);
+                    if measured {
+                        state.navigation.acknowledge(navigation_id);
+                    }
                 }
             }
         }

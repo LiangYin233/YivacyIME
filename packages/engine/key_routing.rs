@@ -77,6 +77,7 @@ pub struct KeyRoutingDecision {
 
 /// One input session plus the pressed-key state needed to pair key-up events.
 pub struct EngineSession {
+    pending_text: Option<String>,
     session: Session,
     key_mappings: Vec<ConfigKeyMapping>,
     key_dispositions: HashMap<KeyIdentity, KeyDisposition>,
@@ -146,6 +147,7 @@ impl EngineSession {
     /// Associates configured mappings and route state with one input session.
     pub fn new(session: Session, key_mappings: Vec<ConfigKeyMapping>) -> Self {
         Self {
+            pending_text: None,
             session,
             key_mappings,
             key_dispositions: HashMap::new(),
@@ -170,6 +172,84 @@ impl EngineSession {
     pub fn reset_key_state(&mut self) {
         self.key_dispositions.clear();
         self.tap_mapping_gesture.reset();
+    }
+
+    /// Candidate-dependent keys wait on the query worker before changing key state.
+    pub fn key_requires_candidates(
+        &self,
+        event: KeyInputEvent,
+        context: &KeyRoutingContext,
+    ) -> bool {
+        self.pending_text.is_some()
+            || (self.is_composing()
+                && !self.session.candidates_current()
+                && self
+                    .key_mappings
+                    .iter()
+                    .find(|mapping| {
+                        key_matches(&mapping.key, event.stroke, context.input_mode, true)
+                    })
+                    .is_some_and(|mapping| {
+                        matches!(
+                            (mapping.trigger, event.phase),
+                            (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
+                                | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
+                        ) && (is_candidate_action(&mapping.output)
+                            || matches!(
+                                mapping.output,
+                                ConfigKeyOutput::CommitTextAfterComposition { .. }
+                                    | ConfigKeyOutput::AlternateTextAfterComposition { .. }
+                            ))
+                    }))
+    }
+
+    pub fn key_requires_viewport(&self, event: KeyInputEvent, context: &KeyRoutingContext) -> bool {
+        context.navigation_pending
+            && self.is_composing()
+            && self
+                .key_mappings
+                .iter()
+                .find(|mapping| key_matches(&mapping.key, event.stroke, context.input_mode, true))
+                .is_some_and(|mapping| {
+                    matches!(
+                        (mapping.trigger, event.phase),
+                        (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
+                            | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
+                    ) && is_candidate_action(&mapping.output)
+                })
+    }
+
+    pub fn pending_text(&self) -> bool {
+        self.pending_text.is_some()
+    }
+
+    pub fn refresh_candidates(&mut self) -> Result<HandleResult, YivacyError> {
+        let query = self.session.prepare_candidate_query(std::sync::Arc::new(
+            std::sync::atomic::AtomicBool::new(false),
+        ))?;
+        let result = query
+            .run()?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
+        self.complete_candidate_query(result)?
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+    }
+
+    pub fn complete_candidate_query(
+        &mut self,
+        result: yivacy_runtime::CandidateQueryResult,
+    ) -> Result<Option<HandleResult>, YivacyError> {
+        let Some(applied) = self.session.apply_candidate_query(result)? else {
+            return Ok(None);
+        };
+        let Some(text) = self.pending_text.take() else {
+            return Ok(Some(applied));
+        };
+        let mut result = self.session.handle(Action::Commit)?;
+        if let Some(commit) = result.snapshot.committed.as_mut() {
+            commit.text.push_str(&text);
+        }
+        result.committed = result.snapshot.committed.clone();
+        Ok(Some(result))
     }
 
     fn route_key_down(
@@ -312,7 +392,8 @@ impl EngineSession {
 
         let mut decision = self.commit_active(context)?;
         if self.is_composing() {
-            decision = self.apply_action(Action::Commit)?;
+            self.pending_text = Some(text);
+            return Ok(decision);
         }
         if let Some(committed) = decision
             .snapshot
@@ -430,7 +511,7 @@ impl EngineSession {
     }
 
     fn commit_candidate(&mut self, id: u32) -> Result<KeyRoutingDecision, YivacyError> {
-        let result = self.session.commit_candidate(id)?;
+        let result = self.session.select_candidate_deferred(id)?;
         Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
     }
 

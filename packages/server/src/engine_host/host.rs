@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yivacy_engine::{
-    Action, ConfigKeyMapping, Engine, EngineSession, KeyCandidateViewport,
-    KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect, KeyInputEvent,
-    KeyRoutingContext,
+    Action, CandidateQuery, CandidateQueryResult, ConfigKeyMapping, Engine, EngineSession,
+    KeyCandidateViewport, KeyDisposition as EngineKeyDisposition, KeyEffect as EngineKeyEffect,
+    KeyInputEvent, KeyRoutingContext,
 };
 use yivacy_ipc::engine::{
     error_code, AttachRequest, ClientStatus, EditRequest, EngineAction, EngineRequest,
@@ -32,6 +32,12 @@ pub type ConnectionId = u64;
 struct ActiveSession {
     owner: ConnectionId,
     session: EngineSession,
+}
+
+impl Drop for ActiveSession {
+    fn drop(&mut self) {
+        self.session.cancel_candidate_query();
+    }
 }
 
 /// Single-threaded owner of the engine and its active session.
@@ -104,6 +110,7 @@ impl EngineHost {
             // Configuration assembly is owned by Backend.
             EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
             EngineRequest::InputInterrupt(_)
+            | EngineRequest::QueryCandidates { .. }
             | EngineRequest::UserDictionaryPage(_)
             | EngineRequest::UserDictionaryDelete(_)
             | EngineRequest::UserDictionaryClear(_)
@@ -202,6 +209,102 @@ impl EngineHost {
             .map(|active| &mut active.session)
     }
 
+    fn query_session(&mut self, client_id: &str) -> Option<&mut EngineSession> {
+        let active = self.session.as_mut()?;
+        (self.clients.get(&active.owner).map(String::as_str) == Some(client_id))
+            .then_some(&mut active.session)
+    }
+
+    pub(super) fn refresh_client(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<String, EngineResponse> {
+        if !self.has_client(connection) {
+            return Err(error(error_code::HELLO_REQUIRED));
+        }
+        self.session
+            .as_ref()
+            .filter(|active| active.owner == connection)
+            .map(|_| self.clients[&connection].clone())
+            .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))
+    }
+
+    pub(super) fn deferred_key_client(
+        &self,
+        connection: ConnectionId,
+        request: &EngineRequest,
+    ) -> Option<String> {
+        let EngineRequest::RouteKeyEvent(route) = request else {
+            return None;
+        };
+        let active = self
+            .session
+            .as_ref()
+            .filter(|active| active.owner == connection)?;
+        let event = KeyInputEvent {
+            phase: view::to_engine_key_event_phase(route.phase),
+            stroke: view::to_engine_physical_key_stroke(route.stroke),
+        };
+        let context = KeyRoutingContext {
+            input_mode: view::to_engine_input_mode(route.context.input_mode),
+            viewport: None,
+            navigation_pending: route.context.navigation_pending,
+        };
+        active
+            .session
+            .key_requires_candidates(event, &context)
+            .then(|| self.clients[&connection].clone())
+    }
+
+    pub(super) fn pending_text_client(&self, connection: ConnectionId) -> Option<String> {
+        self.session
+            .as_ref()
+            .filter(|active| active.owner == connection && active.session.pending_text())
+            .map(|_| self.clients[&connection].clone())
+    }
+
+    pub(super) fn prepare_query(
+        &mut self,
+        client_id: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<CandidateQuery, EngineResponse> {
+        self.query_session(client_id)
+            .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))?
+            .prepare_candidate_query(cancellation)
+            .map_err(|failure| error(failure.code().as_u32()))
+    }
+
+    pub(super) fn query_pending(&mut self, client_id: &str) -> bool {
+        self.query_session(client_id)
+            .is_some_and(|session| session.candidate_query_pending())
+    }
+
+    pub(super) fn finish_query(
+        &mut self,
+        client_id: &str,
+        result: Result<Option<CandidateQueryResult>, yivacy_engine::YivacyError>,
+    ) -> EngineResponse {
+        let Some(session) = self.query_session(client_id) else {
+            return error(error_code::NO_ACTIVE_SESSION);
+        };
+        let applied = match result {
+            Ok(Some(result)) => session.complete_candidate_query(result),
+            Ok(None) => Ok(None),
+            Err(failure) => Err(failure),
+        };
+        match applied {
+            Ok(result) => EngineResponse::Update(UpdateResponse {
+                view: view::session_view(
+                    result
+                        .as_ref()
+                        .map_or(session.snapshot(), |result| &result.snapshot),
+                    session.candidates_current(),
+                ),
+            }),
+            Err(failure) => error(failure.code().as_u32()),
+        }
+    }
+
     fn input(&mut self, connection: ConnectionId, input: InputRequest) -> EngineResponse {
         let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
@@ -213,7 +316,7 @@ impl EngineHost {
             EngineAction::Cancel => session.handle(Action::Cancel),
             EngineAction::Commit => session.handle(Action::Commit),
             EngineAction::CommitCandidateId { candidate_id } => {
-                session.commit_candidate(candidate_id)
+                session.select_candidate_deferred(candidate_id)
             }
         };
         match result {
@@ -253,6 +356,13 @@ impl EngineHost {
             }),
             navigation_pending: route.context.navigation_pending,
         };
+        if session.key_requires_viewport(event, &context) {
+            return EngineResponse::KeyDecision(KeyDecisionResponse {
+                disposition: KeyDisposition::Consume,
+                effect: Some(KeyEffect::AwaitViewport),
+                view: None,
+            });
+        }
         match session.route_key_event(event, &context) {
             Ok(decision) => {
                 let disposition = match decision.disposition {

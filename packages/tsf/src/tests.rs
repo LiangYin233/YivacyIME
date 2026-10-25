@@ -488,10 +488,12 @@ macro_rules! yivacy_tests {
                 client_id: "poison-recovery-test".to_owned(),
                 connection: Mutex::new(None),
                 interrupt_connection: Mutex::new(None),
+                query_connection: Mutex::new(None),
                 connected: std::sync::atomic::AtomicBool::new(false),
                 generation: AtomicU64::new(0),
                 stop: std::sync::atomic::AtomicBool::new(false),
                 active_stream: Mutex::new(None),
+                connection_waker: Mutex::new(None),
             });
 
             super::greet(&shared);
@@ -669,6 +671,44 @@ macro_rules! yivacy_tests {
             assert!(client.health().connected);
             assert_eq!(client.request(&EngineRequest::Status).unwrap(), status(0));
 
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn query_connection_does_not_delay_a_key_up() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (started_tx, started_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut main = accept(&server_name, true);
+                greet(&mut main);
+                let mut query = accept(&server_name, false);
+                assert!(matches!(read_request(&mut query), EngineRequest::QueryCandidates { refresh_id: 17, .. }));
+                started_tx.send(()).unwrap();
+                assert!(matches!(read_request(&mut main), EngineRequest::RouteKeyEvent(KeyRouteRequest { phase: KeyEventPhase::Up, .. })));
+                write_response(&mut main, &EngineResponse::KeyDecision(KeyDecisionResponse { disposition: KeyDisposition::Consume, effect: None, view: None }));
+                release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                write_response(&mut query, &EngineResponse::Update(UpdateResponse { view: SessionView {
+                    composing: true, preedit_utf16: vec![110], cursor_utf16: 1, commit_utf16: None,
+                    end_composition: false, candidates_selectable: true, candidates: Vec::new(),
+                } }));
+            });
+            let client = EngineClient::start_on_pipe("independent-query-test", Duration::from_secs(2), name).unwrap();
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let handle = client.request_handle();
+            let query = thread::spawn(move || handle.query_candidates(17));
+            started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            let result = client.route_key(&EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                stroke: KeyStrokeView { virtual_key: 78, unicode: Some('n'), ..KeyStrokeView::default() },
+                phase: KeyEventPhase::Up,
+                context: KeyContext { input_mode: InputMode::Chinese, viewport: None, navigation_pending: false },
+            })).unwrap();
+            assert!(matches!(result, EngineResponse::KeyDecision(_)));
+            assert!(!query.is_finished(), "query is still deliberately held by the server");
+            release_tx.send(()).unwrap();
+            assert!(matches!(query.join().unwrap(), Ok(EngineResponse::Update(_))));
             drop(client);
             server.join().unwrap();
         }

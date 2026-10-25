@@ -1,7 +1,6 @@
 //! Background candidate queries, cancellation, and completion delivery.
 
 use super::super::bridge::CandidateRefresh;
-use super::super::bridge::TsfKeyEvent;
 use super::super::engine_client::EngineClient;
 use super::super::engine_client::EngineClientError;
 use super::super::notify::ThreadWaker;
@@ -11,10 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
-use yivacy_ipc::engine::EngineRequest;
 use yivacy_ipc::engine::EngineResponse;
-use yivacy_ipc::engine::InputMode as IpcInputMode;
-use yivacy_ipc::engine::KeyStrokeView;
 use yivacy_ipc::engine::SessionView;
 
 pub(super) struct RefreshTarget {
@@ -138,11 +134,8 @@ impl SharedState {
         let spawned = thread::Builder::new()
             .name("yivacy-candidate-refresh".to_owned())
             .spawn(move || {
-                let result = (!cancellation.load(Ordering::Acquire)).then(|| {
-                    handle.request(&EngineRequest::RefreshCandidates {
-                        refresh_id: refresh.id,
-                    })
-                });
+                let result = (!cancellation.load(Ordering::Acquire))
+                    .then(|| handle.query_candidates(refresh.id));
                 publish_refresh_completion(
                     &mailbox,
                     RefreshCompletion {
@@ -245,47 +238,6 @@ impl SharedState {
                 self.degrade_all("candidate_refresh_transport_failed", false);
             }
             None => {}
-        }
-    }
-
-    pub(super) fn interrupt_candidate_refresh(
-        &self,
-        key: usize,
-        event: TsfKeyEvent,
-        stroke: KeyStrokeView,
-        input_mode: IpcInputMode,
-    ) {
-        let refresh_id = self.candidate_refresh.get().running();
-        let Some(refresh_id) = refresh_id else {
-            return;
-        };
-        let interrupt = self.engine.borrow().as_ref().map(|client| {
-            client.interrupt_input(
-                refresh_id,
-                stroke,
-                input_mode,
-                event.phase,
-                self.composing(key),
-            )
-        });
-        match interrupt {
-            Some(Ok(response)) if response.invalidates_refresh => {
-                if let Some(cancellation) = self.refresh_cancellation.borrow().as_ref() {
-                    cancellation.store(true, Ordering::Release);
-                }
-                // Tap mappings can be suppressed by a chord. Even when no edit
-                // follows, a cancelled query still needs a current result.
-                let mut refresh = self.candidate_refresh.get();
-                if refresh.pending() {
-                    refresh.schedule();
-                }
-                self.candidate_refresh.set(refresh);
-                self.wake_candidate_actions();
-            }
-            Some(Err(error)) => tsf_debug(&format!(
-                "input interrupt failed refresh_id={refresh_id} context={key:#x}; route continues: {error}"
-            )),
-            _ => {}
         }
     }
 }

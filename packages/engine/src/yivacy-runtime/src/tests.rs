@@ -14,6 +14,76 @@ use yivacy_types::{
 };
 
 #[test]
+fn background_query_matches_foreground_and_rejects_changed_input_or_session() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 90),
+    ]));
+    let mut foreground = engine.new_session().unwrap();
+    let mut background = engine.new_session().unwrap();
+    foreground.edit(Action::InsertText("nihao".into())).unwrap();
+    background.edit(Action::InsertText("nihao".into())).unwrap();
+    let expected = foreground.refresh_candidates().unwrap().snapshot;
+    let query = background
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    assert_eq!(
+        background
+            .apply_candidate_query(result)
+            .unwrap()
+            .unwrap()
+            .snapshot,
+        expected
+    );
+
+    let query = background
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    background.edit(Action::Backspace).unwrap();
+    let before = background.snapshot().clone();
+    assert!(background.apply_candidate_query(result).unwrap().is_none());
+    assert_eq!(*background.snapshot(), before);
+
+    let query = background
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    let mut other = engine.new_session().unwrap();
+    assert!(other.apply_candidate_query(result).unwrap().is_none());
+}
+
+#[test]
+fn a_replaced_query_cannot_publish_or_consume_candidate_ids() {
+    let mut session = Engine::new().new_session().unwrap();
+    session.edit(Action::InsertText("ni".into())).unwrap();
+    let old = session
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || old.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    let current = session
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let next_id = session.next_candidate_id;
+    assert!(session.apply_candidate_query(result).unwrap().is_none());
+    assert_eq!(session.next_candidate_id, next_id);
+    let result = std::thread::spawn(move || current.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    assert!(session.apply_candidate_query(result).unwrap().is_some());
+}
+
+#[test]
 fn refresh_reading_cache_matches_single_candidate_resolution_across_readings() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("先", ["xian"], 100),

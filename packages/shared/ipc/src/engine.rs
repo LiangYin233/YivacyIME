@@ -316,6 +316,11 @@ pub enum EngineRequest {
     RefreshCandidates {
         refresh_id: u64,
     },
+    /// Background query for the active session owned by this main client.
+    QueryCandidates {
+        client_id: String,
+        refresh_id: u64,
+    },
     InputInterrupt(InputInterruptRequest),
     /// Returns a bounded page and the current total for one dictionary layer.
     UserDictionaryPage(UserDictionaryPageRequest),
@@ -451,6 +456,7 @@ pub enum KeyDisposition {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyEffect {
+    AwaitViewport,
     ToggleInputMode,
     Navigate { nav: crate::CandidateNav },
 }
@@ -600,6 +606,16 @@ impl EngineRequest {
             }
             Self::RefreshCandidates { refresh_id } => {
                 if *refresh_id == 0 {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::QueryCandidates {
+                client_id,
+                refresh_id,
+            } => {
+                if !validate_client_id(client_id) || *refresh_id == 0 {
                     Err(ProtocolErrorCode::InvalidEngineMessage)
                 } else {
                     Ok(())

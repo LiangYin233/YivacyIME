@@ -237,6 +237,16 @@ fn log_level_value(level: &str) -> u8 {
 }
 
 enum HostMessage {
+    ApplyComplete {
+        result: Result<engine_host::PreparedConfig, EngineResponse>,
+        log_level: String,
+        reply: Sender<EngineResponse>,
+    },
+    QueryComplete {
+        client_id: String,
+        result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
+        reply: Option<Sender<EngineResponse>>,
+    },
     Request {
         connection: ConnectionId,
         request: EngineRequest,
@@ -266,10 +276,17 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     let (done_tx, done_rx) = mpsc::channel::<bool>();
     let host_logger = logger.clone();
     let host_refresh_control = Arc::clone(&refresh_control);
+    let completion_tx = host_tx.clone();
     thread::Builder::new()
         .name("yivacy-server-host".to_owned())
         .spawn(move || {
-            let clean = run_backend(backend, host_rx, host_logger, host_refresh_control);
+            let clean = run_backend(
+                backend,
+                host_rx,
+                host_logger,
+                host_refresh_control,
+                completion_tx,
+            );
             let _ = done_tx.send(clean);
         })?;
 
@@ -391,10 +408,15 @@ fn serve_connection(
             _ => None,
         };
         let refresh_id = match &request {
-            EngineRequest::RefreshCandidates { refresh_id } => Some(*refresh_id),
+            EngineRequest::RefreshCandidates { refresh_id }
+            | EngineRequest::QueryCandidates { refresh_id, .. } => Some(*refresh_id),
             _ => None,
         };
-        let refresh_cancellation = client_id
+        let query_client = match &request {
+            EngineRequest::QueryCandidates { client_id, .. } => Some(client_id.clone()),
+            _ => client_id.clone(),
+        };
+        let refresh_cancellation = query_client
             .as_deref()
             .zip(refresh_id)
             .map(|(client_id, refresh_id)| refresh_control.register(client_id, refresh_id));
@@ -431,7 +453,7 @@ fn serve_connection(
         if let Some(greeted_client) = greeted_client {
             client_id = Some(greeted_client);
         }
-        if let (Some(client_id), Some(refresh_id)) = (client_id.as_deref(), refresh_id) {
+        if let (Some(client_id), Some(refresh_id)) = (query_client.as_deref(), refresh_id) {
             refresh_control.finish(client_id, refresh_id);
         }
         let close_after_response = matches!(
@@ -502,14 +524,85 @@ fn encode_response_frames(
     Ok(frames)
 }
 
+type PendingTextReply = (
+    String,
+    ConnectionId,
+    yivacy_ipc::engine::KeyDecisionResponse,
+    Sender<EngineResponse>,
+);
+
+fn start_candidate_query(
+    backend: &mut Backend,
+    client_id: &str,
+    cancellation: Arc<AtomicBool>,
+    completion_tx: &Sender<HostMessage>,
+    reply: Option<Sender<EngineResponse>>,
+) -> Result<(), EngineResponse> {
+    let query = backend.prepare_query(client_id, cancellation)?;
+    let client_id = client_id.to_owned();
+    let tx = completion_tx.clone();
+    thread::Builder::new()
+        .name("yivacy-engine-query".into())
+        .spawn(move || {
+            let result = query.run();
+            let _ = tx.send(HostMessage::QueryComplete {
+                client_id,
+                result,
+                reply,
+            });
+        })
+        .map(|_| ())
+        .map_err(|_| {
+            EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                code: error_code::INTERNAL,
+            })
+        })
+}
+
+fn defer_pending_text(
+    backend: &mut Backend,
+    connection: ConnectionId,
+    response: &EngineResponse,
+    reply: &Sender<EngineResponse>,
+    completion_tx: &Sender<HostMessage>,
+    pending: &mut Vec<PendingTextReply>,
+) -> bool {
+    let (Some(client_id), EngineResponse::KeyDecision(decision)) =
+        (backend.pending_text_client(connection), response)
+    else {
+        return false;
+    };
+    let token = Arc::new(AtomicBool::new(false));
+    match start_candidate_query(backend, &client_id, token, completion_tx, None) {
+        Ok(()) => {
+            pending.push((client_id, connection, decision.clone(), reply.clone()));
+        }
+        Err(response) => {
+            let _ = reply.send(response);
+        }
+    }
+    true
+}
+
 fn run_backend(
     mut backend: Backend,
     rx: Receiver<HostMessage>,
     logger: Logger,
     refresh_control: Arc<RefreshControl>,
+    completion_tx: Sender<HostMessage>,
 ) -> bool {
+    let mut pending_keys: Vec<(String, ConnectionId, EngineRequest, Sender<EngineResponse>)> =
+        Vec::new();
+    let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
+    let mut applying = false;
+    let mut queued_applies = std::collections::VecDeque::new();
     loop {
-        let Ok(message) = rx.recv() else {
+        let queued = if applying {
+            None
+        } else {
+            queued_applies.pop_front()
+        };
+        let Some(message) = queued.or_else(|| rx.recv().ok()) else {
             let teardown = backend.shutdown();
             logger.log(
                 LogSeverity::Error,
@@ -521,6 +614,98 @@ fn run_backend(
             return false;
         };
         match message {
+            HostMessage::ApplyComplete {
+                result,
+                log_level,
+                reply,
+            } => {
+                let response = match result {
+                    Ok(prepared) => backend.finish_apply(prepared),
+                    Err(response) => response,
+                };
+                if matches!(response, EngineResponse::Applied { .. }) {
+                    refresh_control.set_mappings(backend.key_mappings().to_vec());
+                    logger.set_level(&log_level);
+                    for (_, _, _, response_tx) in pending_text_replies.drain(..) {
+                        let _ = response_tx.send(EngineResponse::Error(
+                            yivacy_ipc::engine::ErrorResponse {
+                                code: error_code::HELLO_REQUIRED,
+                            },
+                        ));
+                    }
+                    for (_, _, _, response_tx) in pending_keys.drain(..) {
+                        let _ = response_tx.send(EngineResponse::Error(
+                            yivacy_ipc::engine::ErrorResponse {
+                                code: error_code::HELLO_REQUIRED,
+                            },
+                        ));
+                    }
+                }
+                let _ = reply.send(response);
+                applying = false;
+            }
+            HostMessage::QueryComplete {
+                client_id,
+                result,
+                reply,
+            } => {
+                let response = backend.finish_query(&client_id, result);
+                let failed = matches!(response, EngineResponse::Error(_)).then(|| response.clone());
+                for (pending_client, connection, mut decision, response_tx) in
+                    std::mem::take(&mut pending_text_replies)
+                {
+                    if pending_client != client_id
+                        || (backend.pending_text_client(connection).is_some() && failed.is_none())
+                    {
+                        pending_text_replies.push((
+                            pending_client,
+                            connection,
+                            decision,
+                            response_tx,
+                        ));
+                        continue;
+                    }
+                    let completed = match &response {
+                        EngineResponse::Update(update) => {
+                            decision.view = Some(update.view.clone());
+                            EngineResponse::KeyDecision(decision)
+                        }
+                        response => response.clone(),
+                    };
+                    let _ = response_tx.send(completed);
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(response);
+                }
+                for (pending_client, connection, mut request, response_tx) in
+                    std::mem::take(&mut pending_keys)
+                {
+                    if pending_client != client_id
+                        || (backend.deferred_key_client(connection, &request).is_some()
+                            && failed.is_none())
+                    {
+                        pending_keys.push((pending_client, connection, request, response_tx));
+                        continue;
+                    }
+                    // The newly computed list starts on its first page.
+                    if let EngineRequest::RouteKeyEvent(route) = &mut request {
+                        route.context.viewport = None;
+                    }
+                    let response = failed.clone().unwrap_or_else(|| {
+                        backend.handle_with_refresh_cancellation(connection, request, None)
+                    });
+                    if !defer_pending_text(
+                        &mut backend,
+                        connection,
+                        &response,
+                        &response_tx,
+                        &completion_tx,
+                        &mut pending_text_replies,
+                    ) {
+                        let _ = response_tx.send(response);
+                    }
+                }
+            }
             HostMessage::Disconnect { connection } => backend.disconnect(connection),
             HostMessage::Request {
                 connection,
@@ -529,20 +714,118 @@ fn run_backend(
                 reply,
                 shutdown_written,
             } => {
-                let requested_log_level = match &request {
-                    EngineRequest::Apply(config) => Some(config.log_level.clone()),
+                if let EngineRequest::Apply(config) = &request {
+                    if applying {
+                        queued_applies.push_back(HostMessage::Request {
+                            connection,
+                            request,
+                            refresh_cancellation,
+                            reply,
+                            shutdown_written,
+                        });
+                        continue;
+                    }
+                    if !backend.has_client(connection) {
+                        let _ =
+                            reply.send(EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                                code: error_code::HELLO_REQUIRED,
+                            }));
+                        continue;
+                    }
+                    match backend.prepare_apply(config.clone()) {
+                        Ok(task) => {
+                            let tx = completion_tx.clone();
+                            let log_level = config.log_level.clone();
+                            let worker_reply = reply.clone();
+                            applying = true;
+                            if thread::Builder::new()
+                                .name("yivacy-config-prepare".into())
+                                .spawn(move || {
+                                    let result = task.run();
+                                    let _ = tx.send(HostMessage::ApplyComplete {
+                                        result,
+                                        log_level,
+                                        reply: worker_reply,
+                                    });
+                                })
+                                .is_err()
+                            {
+                                applying = false;
+                                let _ = reply.send(EngineResponse::Error(
+                                    yivacy_ipc::engine::ErrorResponse {
+                                        code: error_code::INTERNAL,
+                                    },
+                                ));
+                            }
+                        }
+                        Err(response) => {
+                            let _ = reply.send(response);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(client_id) = backend.deferred_key_client(connection, &request) {
+                    if backend.query_pending(&client_id) {
+                        pending_keys.push((client_id, connection, request, reply));
+                        continue;
+                    }
+                    let token = Arc::new(AtomicBool::new(false));
+                    match start_candidate_query(
+                        &mut backend,
+                        &client_id,
+                        token,
+                        &completion_tx,
+                        None,
+                    ) {
+                        Ok(()) => pending_keys.push((client_id, connection, request, reply)),
+                        Err(response) => {
+                            let _ = reply.send(response);
+                        }
+                    }
+                    continue;
+                }
+                let query_client = match &request {
+                    EngineRequest::QueryCandidates { client_id, .. } => Some(Ok(client_id.clone())),
+                    EngineRequest::RefreshCandidates { .. } => {
+                        Some(backend.refresh_client(connection))
+                    }
                     _ => None,
                 };
+                if let Some(query_client) = query_client {
+                    let client_id = match query_client {
+                        Ok(client_id) => client_id,
+                        Err(response) => {
+                            let _ = reply.send(response);
+                            continue;
+                        }
+                    };
+                    let cancellation =
+                        refresh_cancellation.expect("query cancellation registered by pipe");
+                    if let Err(response) = start_candidate_query(
+                        &mut backend,
+                        &client_id,
+                        cancellation,
+                        &completion_tx,
+                        Some(reply.clone()),
+                    ) {
+                        let _ = reply.send(response);
+                    }
+                    continue;
+                }
                 let response = backend.handle_with_refresh_cancellation(
                     connection,
                     request,
                     refresh_cancellation,
                 );
-                if matches!(&response, EngineResponse::Applied { .. }) {
-                    refresh_control.set_mappings(backend.key_mappings().to_vec());
-                    if let Some(level) = requested_log_level.as_deref() {
-                        logger.set_level(level);
-                    }
+                if defer_pending_text(
+                    &mut backend,
+                    connection,
+                    &response,
+                    &reply,
+                    &completion_tx,
+                    &mut pending_text_replies,
+                ) {
+                    continue;
                 }
                 if matches!(response, EngineResponse::Shutdown) {
                     let teardown = backend.shutdown();

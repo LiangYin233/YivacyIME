@@ -315,6 +315,22 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn custom_navigation_projects_the_measured_page_before_the_ui_ack() {
+            let owner = state();
+            *owner.candidate_ui.model.borrow_mut() = model();
+            owner.candidate_ui.model.borrow_mut().set_pages(&[0, 2, 5, 12]).unwrap();
+            owner.candidate_ui.model.borrow_mut().select(1).unwrap();
+            let viewport = owner.project_candidate_navigation(CandidateNav::Move { delta: 1 }, 1);
+            assert_eq!(viewport.page_index, 1);
+            assert_eq!(viewport.selected_id, Some(owner.candidate_ui.model.borrow().snapshot.candidates[2].id));
+            let viewport = owner.project_candidate_navigation(CandidateNav::Page { delta: 1 }, 2);
+            assert_eq!(viewport.page_index, 2);
+            assert_eq!(viewport.selected_id, Some(owner.candidate_ui.model.borrow().snapshot.candidates[5].id));
+            let viewport = owner.project_candidate_navigation(CandidateNav::Move { delta: 1 }, 3);
+            assert_eq!(viewport.selected_id, Some(owner.candidate_ui.model.borrow().snapshot.candidates[6].id));
+        }
+
+        #[test]
         fn host_rejects_invalid_pages_and_selection_without_changing_state() {
             let mut model = model();
             for pages in [&[][..], &[1][..], &[0, 0][..], &[0, 8, 4][..], &[0, 16][..]] {

@@ -11,7 +11,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use yivacy_dict::{built_in_entries, DictionaryEntry, DictionaryEntryView, MemoryDictionary};
 pub use yivacy_model::{validate_octagram_file, OctagramModel};
 pub use yivacy_pack::load_file as load_dictionary_pack;
-pub use yivacy_runtime::{CandidateStageTimings, Engine, EngineConfig, Session};
+pub use yivacy_runtime::{
+    CandidateQuery, CandidateQueryResult, CandidateStageTimings, Engine, EngineConfig, Session,
+};
 pub use yivacy_types::{
     Action, Candidate, CandidateNav as ConfigCandidateNav, CandidateSource, CommitResult,
     ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,

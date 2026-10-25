@@ -20,12 +20,14 @@ macro_rules! measure_stage {
 }
 
 mod candidate_merge;
+mod candidate_query;
 mod candidates;
 mod engine;
 mod input;
 mod selection;
 mod session;
 
+pub use candidate_query::{CandidateQuery, CandidateQueryResult};
 pub use engine::{CandidateStageTimings, Engine, EngineConfig};
 pub use session::Session;
 

@@ -119,6 +119,45 @@ pub struct Backend {
 }
 
 impl Backend {
+    pub(crate) fn pending_text_client(&self, connection: ConnectionId) -> Option<String> {
+        self.host.pending_text_client(connection)
+    }
+    pub(crate) fn refresh_client(
+        &self,
+        connection: ConnectionId,
+    ) -> Result<String, EngineResponse> {
+        self.host.refresh_client(connection)
+    }
+    pub(crate) fn has_client(&self, connection: ConnectionId) -> bool {
+        self.host.has_client(connection)
+    }
+    pub(crate) fn deferred_key_client(
+        &self,
+        connection: ConnectionId,
+        request: &EngineRequest,
+    ) -> Option<String> {
+        self.host.deferred_key_client(connection, request)
+    }
+
+    pub(crate) fn query_pending(&mut self, client_id: &str) -> bool {
+        self.host.query_pending(client_id)
+    }
+    pub(crate) fn prepare_query(
+        &mut self,
+        client_id: &str,
+        cancellation: Arc<AtomicBool>,
+    ) -> Result<yivacy_engine::CandidateQuery, EngineResponse> {
+        self.host.prepare_query(client_id, cancellation)
+    }
+
+    pub(crate) fn finish_query(
+        &mut self,
+        client_id: &str,
+        result: Result<Option<yivacy_engine::CandidateQueryResult>, YivacyError>,
+    ) -> EngineResponse {
+        self.host.finish_query(client_id, result)
+    }
+
     /// Builds the state from validated options.
     ///
     /// The dictionary (a verified `.yvp` pack, the built-in entries, or both)
@@ -273,13 +312,17 @@ impl Backend {
         &self.options.key_mappings
     }
 
-    fn apply(&mut self, config: RuntimeConfig) -> EngineResponse {
+    pub(crate) fn prepare_apply(
+        &self,
+        config: RuntimeConfig,
+    ) -> Result<ConfigTask, EngineResponse> {
         if config.validate().is_err() {
-            return failure(error_code::INVALID_INPUT);
+            return Err(failure(error_code::INVALID_INPUT));
         }
-        let Some(generation) = self.config_generation.checked_add(1) else {
-            return failure(error_code::RESOURCE_LIMIT);
-        };
+        let generation = self
+            .config_generation
+            .checked_add(1)
+            .ok_or_else(|| failure(error_code::RESOURCE_LIMIT))?;
         let options = BackendOptions {
             pack: None,
             default_pack: self.options.default_pack.clone(),
@@ -295,56 +338,34 @@ impl Backend {
             key_mappings: config.key_mappings.iter().map(wire_key_mapping).collect(),
             engine_commit: self.options.engine_commit.clone(),
         };
-        // Build and validate before touching either live sessions or persisted settings.
-        let dictionary = match load_dictionary(&options, &self.root) {
-            Ok(dictionary) => dictionary,
-            Err(BackendError::Dictionary(code)) => return failure(code),
-            Err(_) => return failure(error_code::INTERNAL),
-        };
-        let octagram_model = match load_octagram_model(&options, &self.root) {
-            Ok(model) => model,
-            Err(BackendError::Octagram(code)) => return failure(code),
-            Err(_) => return failure(error_code::INTERNAL),
-        };
-        let learning = if self.learning.is_none() && options.learning_enabled {
-            open_learning(&self.root)
-        } else {
-            self.learning.clone()
-        };
-        let engine = match build_engine(&options, dictionary, octagram_model, learning.as_ref()) {
-            Ok(engine) => engine,
-            Err(engine_error) => return failure(engine_error.code().as_u32()),
-        };
-        let stored = StoredConfig {
-            protocol_version: RUNTIME_CONFIG_VERSION,
-            generation,
-            dictionary_ids: options.dictionary_ids.clone(),
-            default_dictionary_enabled: options.default_dictionary_enabled,
-            octagram_model_id: options.octagram_model_id.clone(),
-            learning_enabled: options.learning_enabled,
-            max_correction_edits: options.max_correction_edits,
-            user_context_weight_percent: options.user_context_weight_percent,
-            boundary_penalty_units: options.boundary_penalty_units,
-            log_level: config.log_level,
-            key_mappings: config.key_mappings.clone(),
-        };
-        if self.root.write_runtime_config(&stored).is_err() {
-            return failure(error_code::INTERNAL);
-        }
-        if self.learning.is_none() && options.learning_enabled {
-            self.learning = learning;
-        }
-        self.options = options;
+        Ok(ConfigTask {
+            options,
+            root: self.root.clone(),
+            learning: self.learning.clone(),
+            config,
+        })
+    }
+
+    pub(crate) fn finish_apply(&mut self, prepared: PreparedConfig) -> EngineResponse {
+        self.learning = prepared.learning;
+        self.options = prepared.options;
         self.host = EngineHost::new(
-            engine,
+            prepared.engine,
             loaded_pack_id(&self.options),
             &self.options.engine_commit,
         )
         .with_key_mappings(self.options.key_mappings.clone());
-        self.config_generation = generation;
-        // Old connections must greet again. This uses the same reconnection path
-        // as a process restart, including ending pending TSF compositions.
-        EngineResponse::Applied { generation }
+        self.config_generation = self.options.config_generation;
+        EngineResponse::Applied {
+            generation: self.config_generation,
+        }
+    }
+
+    fn apply(&mut self, config: RuntimeConfig) -> EngineResponse {
+        match self.prepare_apply(config).and_then(ConfigTask::run) {
+            Ok(prepared) => self.finish_apply(prepared),
+            Err(response) => response,
+        }
     }
 
     /// Releases sessions owned by a disconnected Named Pipe client.
@@ -581,4 +602,60 @@ fn load_octagram_model(
 fn open_learning(root: &DataRoot) -> Option<Arc<LearningSinkAdapter>> {
     let store = LearningStore::open(root.user_db()).ok()?;
     Some(LearningSinkAdapter::new(store))
+}
+
+pub(crate) struct ConfigTask {
+    options: BackendOptions,
+    root: DataRoot,
+    learning: Option<Arc<LearningSinkAdapter>>,
+    config: RuntimeConfig,
+}
+
+pub(crate) struct PreparedConfig {
+    options: BackendOptions,
+    engine: Engine,
+    learning: Option<Arc<LearningSinkAdapter>>,
+}
+
+impl ConfigTask {
+    pub(crate) fn run(self) -> Result<PreparedConfig, EngineResponse> {
+        let options = self.options;
+        let dictionary = load_dictionary(&options, &self.root).map_err(|error| match error {
+            BackendError::Dictionary(code) => failure(code),
+            _ => failure(error_code::INTERNAL),
+        })?;
+        let octagram_model =
+            load_octagram_model(&options, &self.root).map_err(|error| match error {
+                BackendError::Octagram(code) => failure(code),
+                _ => failure(error_code::INTERNAL),
+            })?;
+        let learning = if self.learning.is_none() && options.learning_enabled {
+            open_learning(&self.root)
+        } else {
+            self.learning
+        };
+        let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref())
+            .map_err(|error| failure(error.code().as_u32()))?;
+        let stored = StoredConfig {
+            protocol_version: RUNTIME_CONFIG_VERSION,
+            generation: options.config_generation,
+            dictionary_ids: options.dictionary_ids.clone(),
+            default_dictionary_enabled: options.default_dictionary_enabled,
+            octagram_model_id: options.octagram_model_id.clone(),
+            learning_enabled: options.learning_enabled,
+            max_correction_edits: options.max_correction_edits,
+            user_context_weight_percent: options.user_context_weight_percent,
+            boundary_penalty_units: options.boundary_penalty_units,
+            log_level: self.config.log_level,
+            key_mappings: self.config.key_mappings,
+        };
+        self.root
+            .write_runtime_config(&stored)
+            .map_err(|_| failure(error_code::INTERNAL))?;
+        Ok(PreparedConfig {
+            options,
+            engine,
+            learning,
+        })
+    }
 }

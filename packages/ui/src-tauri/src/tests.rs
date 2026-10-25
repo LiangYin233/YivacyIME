@@ -778,30 +778,30 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 }],
             };
-            assert!(candidate_content_size_is_current(Some(&measured), &measured));
-            assert!(!candidate_content_size_is_current(None, &measured));
+            assert!(candidate_content_size_is_current(Some(&measured), 1, 1));
+            assert!(!candidate_content_size_is_current(None, 1, 1));
 
             let mut current = measured.clone();
             current.candidates.clear();
-            assert!(!candidate_content_size_is_current(Some(&current), &current));
-            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            assert!(!candidate_content_size_is_current(Some(&current), 2, 2));
+            assert!(!candidate_content_size_is_current(Some(&current), 2, 1));
             current = measured.clone();
             current.visible = false;
-            assert!(!candidate_content_size_is_current(Some(&current), &measured));
-            assert!(!candidate_content_size_is_current(Some(&current), &current));
+            assert!(!candidate_content_size_is_current(Some(&current), 3, 1));
+            assert!(!candidate_content_size_is_current(Some(&current), 3, 3));
 
             // The caret can stay in place across several edits. Matching only
             // the anchor would accept these reports from a previous input.
             current = measured.clone();
             current.candidates[0].text = "新候选".to_owned();
-            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            assert!(!candidate_content_size_is_current(Some(&current), 4, 1));
             current = measured.clone();
             current.selectable = false;
-            assert!(!candidate_content_size_is_current(Some(&current), &measured));
-            assert!(candidate_content_size_is_current(Some(&current), &current));
+            assert!(!candidate_content_size_is_current(Some(&current), 5, 1));
+            assert!(candidate_content_size_is_current(Some(&current), 5, 5));
             current = measured.clone();
             current.anchor.left = 100;
-            assert!(!candidate_content_size_is_current(Some(&current), &measured));
+            assert!(!candidate_content_size_is_current(Some(&current), 6, 1));
         }
 
         #[test]

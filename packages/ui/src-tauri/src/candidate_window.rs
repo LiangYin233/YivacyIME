@@ -23,23 +23,34 @@ use yivacy_winpipe::UI_PIPE_NAME;
 pub(crate) struct CandidateState {
     pub(crate) routing: Arc<Mutex<CandidateRouting>>,
     visibility_generation: Arc<AtomicU64>,
+    display_limits: Arc<Mutex<Option<CandidateWindowLimits>>>,
+}
+
+#[derive(serde::Serialize, Clone)]
+pub(crate) struct CandidateView<T> {
+    #[serde(flatten)]
+    snapshot: T,
+    native_revision: u64,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct CandidateAnchorUpdate {
+    anchor: ScreenRect,
+    native_revision: u64,
 }
 
 #[tauri::command]
 pub(crate) fn get_candidate_snapshot(
     state: State<'_, CandidateState>,
-) -> Result<Option<CandidateSnapshot>, UiError> {
-    current_candidate_snapshot(&state)
-}
-
-fn current_candidate_snapshot(
-    state: &CandidateState,
-) -> Result<Option<CandidateSnapshot>, UiError> {
+) -> Result<Option<CandidateView<CandidateSnapshot>>, UiError> {
     let routing = state
         .routing
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
-    Ok(routing.snapshot().cloned())
+    Ok(routing.snapshot().cloned().map(|snapshot| CandidateView {
+        snapshot,
+        native_revision: routing.revision(),
+    }))
 }
 
 #[tauri::command]
@@ -58,29 +69,47 @@ pub(crate) fn candidate_window_limits(
 pub(crate) fn candidate_content_size(
     app: AppHandle,
     state: State<'_, CandidateState>,
-    snapshot: CandidateSnapshot,
+    revision: u64,
     width: u32,
     height: u32,
 ) -> Result<bool, UiError> {
     let window = app
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
-    let current = current_candidate_snapshot(&state)?;
-    if !candidate_content_size_is_current(current.as_ref(), &snapshot) {
+    let routing = state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    if !candidate_content_size_is_current(routing.snapshot(), routing.revision(), revision) {
         return Ok(false);
     }
-    let display = candidate_display(&window, snapshot.anchor)?;
+    let anchor = routing.snapshot().expect("current visible snapshot").anchor;
+    drop(routing);
+    let display = candidate_display(&window, anchor)?;
     let size = candidate_physical_size(width, height, display);
     apply_candidate_window_geometry(&window, display, size)?;
+    let limits = candidate_window_limits_for_display(display);
+    let mut last_limits = state
+        .display_limits
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?;
+    let changed = last_limits.is_some_and(|previous| previous != limits);
+    *last_limits = Some(limits);
+    drop(last_limits);
+    if changed {
+        let _ = window.emit("candidate-display-changed", ());
+    }
     show_candidate_window(&state, &window).map_err(|_| UiError::new("candidate_show_failed"))?;
     Ok(true)
 }
 
 pub(crate) fn candidate_content_size_is_current(
     current: Option<&CandidateSnapshot>,
-    measured: &CandidateSnapshot,
+    current_revision: u64,
+    measured_revision: u64,
 ) -> bool {
-    measured.visible && !measured.candidates.is_empty() && current == Some(measured)
+    current_revision == measured_revision
+        && current.is_some_and(|snapshot| snapshot.visible && !snapshot.candidates.is_empty())
 }
 
 #[tauri::command]
@@ -195,13 +224,16 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                 let target = app.clone();
                 let current = state.clone();
                 let _ = app.run_on_main_thread(move || {
-                    let applied = current
-                        .routing
-                        .lock()
-                        .map(|mut routing| routing.apply_anchor(&peer, anchor))
-                        .unwrap_or(false);
-                    if applied {
-                        let _ = target.emit("candidate-anchor", anchor);
+                    let update = current.routing.lock().ok().and_then(|mut routing| {
+                        routing
+                            .apply_anchor(&peer, anchor)
+                            .then(|| CandidateAnchorUpdate {
+                                anchor,
+                                native_revision: routing.revision(),
+                            })
+                    });
+                    if let Some(update) = update {
+                        let _ = target.emit("candidate-anchor", update);
                     }
                 });
             }
@@ -362,7 +394,18 @@ fn render_candidate_snapshot(
     if snapshot.visible && !snapshot.candidates.is_empty() {
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
     }
-    let emit_result = window.emit("candidate-snapshot", snapshot);
+    let revision = state
+        .routing
+        .lock()
+        .map_err(|_| UiError::new("state_lock"))?
+        .revision();
+    let emit_result = window.emit(
+        "candidate-snapshot",
+        CandidateView {
+            snapshot,
+            native_revision: revision,
+        },
+    );
     // A visible snapshot permits display, but only a measured nonempty page
     // may open the window through candidate_content_size. Empty snapshots and
     // ended compositions still close any previously presented page.

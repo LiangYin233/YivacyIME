@@ -11,6 +11,191 @@ use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
 struct Server(Child);
 
+#[test]
+fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() {
+    use yivacy_ipc::engine::{
+        EditAction, EditRequest, InputMode, KeyContext, KeyEventPhase, KeyRouteRequest,
+    };
+    let serial = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let name = format!(r"\\.\pipe\YivacyInputFlow-{}-{serial}", std::process::id());
+    let path =
+        std::env::temp_dir().join(format!("yivacy-input-flow-{}-{serial}", std::process::id()));
+    let root = yivacy_host::DataRoot::from_path(&path).unwrap();
+    root.ensure_layout().unwrap();
+    let mut config = yivacy_host::default_runtime_config().unwrap();
+    config.learning_enabled = false;
+    config.dictionary_ids = vec!["flow".into()];
+    let pack_path = root.dictionary_pack("flow").unwrap();
+    std::fs::create_dir_all(pack_path.parent().unwrap()).unwrap();
+    let dictionary = yivacy_engine::MemoryDictionary::new([
+        yivacy_engine::DictionaryEntry::from_syllables("书", ["shu"], 100),
+        yivacy_engine::DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+        yivacy_engine::DictionaryEntry::from_syllables("你", ["ni"], 100),
+    ]);
+    std::fs::write(pack_path, yivacy_pack::encode(&dictionary)).unwrap();
+    root.write_runtime_config(&config).unwrap();
+    let mut server = Server::start(&name, &path);
+    let mut main = connect(&name);
+    exchange(&mut main, EngineRequest::Attach(AttachRequest {}));
+    let edit_code = |main: &mut PipeStream, code: &str| {
+        for ch in code.chars() {
+            let response = exchange(
+                main,
+                EngineRequest::Edit(EditRequest {
+                    action: EditAction::Key(KeyStrokeView::text(ch)),
+                }),
+            );
+            assert!(
+                matches!(response, EngineResponse::Update(update) if !update.view.candidates_selectable)
+            );
+        }
+    };
+    edit_code(&mut main, "shu");
+    let mut query = PipeStream::connect(&name, Duration::from_secs(2)).unwrap();
+    let query = std::thread::spawn(move || {
+        exchange(
+            &mut query,
+            EngineRequest::QueryCandidates {
+                client_id: "communication-test".into(),
+                refresh_id: 1,
+            },
+        )
+    });
+    let up = exchange(
+        &mut main,
+        EngineRequest::RouteKeyEvent(KeyRouteRequest {
+            stroke: KeyStrokeView {
+                virtual_key: 85,
+                unicode: Some('u'),
+                ..KeyStrokeView::default()
+            },
+            phase: KeyEventPhase::Up,
+            context: KeyContext {
+                input_mode: InputMode::Chinese,
+                viewport: None,
+                navigation_pending: false,
+            },
+        }),
+    );
+    assert!(matches!(up, EngineResponse::KeyDecision(_)));
+    let EngineResponse::Update(update) = query.join().unwrap() else {
+        panic!("query view");
+    };
+    let expected = update
+        .view
+        .candidates
+        .first()
+        .unwrap()
+        .text
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    assert!(update.view.candidates_selectable);
+    assert_eq!(expected, "书".encode_utf16().collect::<Vec<_>>());
+    exchange(
+        &mut main,
+        EngineRequest::Input(InputRequest {
+            action: EngineAction::Cancel,
+        }),
+    );
+    edit_code(&mut main, "shu");
+    let request = |virtual_key, unicode, phase| {
+        EngineRequest::RouteKeyEvent(KeyRouteRequest {
+            stroke: KeyStrokeView {
+                virtual_key,
+                unicode,
+                ..KeyStrokeView::default()
+            },
+            phase,
+            context: KeyContext {
+                input_mode: InputMode::Chinese,
+                viewport: None,
+                navigation_pending: false,
+            },
+        })
+    };
+    let EngineResponse::KeyDecision(committed) =
+        exchange(&mut main, request(32, Some(' '), KeyEventPhase::Down))
+    else {
+        panic!("commit decision");
+    };
+    assert_eq!(committed.view.unwrap().commit_utf16, Some(expected));
+    let EngineResponse::KeyDecision(released) =
+        exchange(&mut main, request(32, Some(' '), KeyEventPhase::Up))
+    else {
+        panic!("key release");
+    };
+    assert!(released.view.is_none());
+    let EngineResponse::KeyDecision(next) =
+        exchange(&mut main, request(78, Some('n'), KeyEventPhase::Down))
+    else {
+        panic!("next input");
+    };
+    assert_eq!(next.view.unwrap().preedit_utf16, vec![110]);
+    exchange(
+        &mut main,
+        EngineRequest::Input(InputRequest {
+            action: EngineAction::Cancel,
+        }),
+    );
+    edit_code(&mut main, "womenni");
+    let EngineResponse::Update(ready) = exchange(
+        &mut main,
+        EngineRequest::RefreshCandidates { refresh_id: 2 },
+    ) else {
+        panic!("partial candidates");
+    };
+    let prefix = ready
+        .view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "我们")
+        .unwrap()
+        .id;
+    let EngineRequest::RouteKeyEvent(mut comma) = request(188, Some(','), KeyEventPhase::Down)
+    else {
+        unreachable!();
+    };
+    comma.context.viewport = Some(yivacy_ipc::CandidateViewport {
+        page_starts: vec![0],
+        navigation_id: 0,
+        page_index: 0,
+        page_count: 1,
+        visible_ids: vec![prefix],
+        selected_id: Some(prefix),
+    });
+    let EngineResponse::KeyDecision(completed) =
+        exchange(&mut main, EngineRequest::RouteKeyEvent(comma))
+    else {
+        panic!("punctuation commit");
+    };
+    assert_eq!(
+        completed.view.unwrap().commit_utf16,
+        Some("我们你，".encode_utf16().collect())
+    );
+    for (code, expected) in [("womenni", "我们你，"), ("womenvv", "我们vv，")] {
+        edit_code(&mut main, code);
+        let EngineResponse::KeyDecision(completed) =
+            exchange(&mut main, request(188, Some(','), KeyEventPhase::Down))
+        else {
+            panic!("punctuation before candidates are ready");
+        };
+        assert_eq!(
+            completed.view.unwrap().commit_utf16,
+            Some(expected.encode_utf16().collect()),
+            "{code}"
+        );
+    }
+    assert_eq!(
+        exchange(&mut main, EngineRequest::Shutdown),
+        EngineResponse::Shutdown
+    );
+    server.wait_stopped();
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 impl Server {
     fn start(pipe: &str, root: &std::path::Path) -> Self {
         Self(

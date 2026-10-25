@@ -539,7 +539,22 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
     let decision = session
         .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
         .unwrap();
-    let committed = decision.snapshot.unwrap().committed.unwrap();
+    assert!(!decision.candidates_current);
+    assert!(decision.snapshot.unwrap().committed.is_none());
+    let query = session
+        .prepare_candidate_query(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    let committed = session
+        .complete_candidate_query(result)
+        .unwrap()
+        .unwrap()
+        .committed
+        .unwrap();
     assert_eq!(committed.text, "你好吗，");
 }
 

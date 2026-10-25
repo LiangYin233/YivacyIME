@@ -111,7 +111,7 @@ export function syncCandidateContentSize(
   return invoke<boolean>("candidate_content_size", {
     width: Math.ceil(width),
     height: Math.ceil(height),
-    snapshot,
+    revision: snapshot.native_revision,
   })
     .catch((error) => {
       uiDebug(`candidate resize failed: ${String(error)}`);
@@ -171,8 +171,8 @@ export function subscribeCandidateHide(handler: (generation: number) => void): (
 }
 
 /** Subscribes to anchor-only updates for the current candidate snapshot. */
-export function subscribeCandidateAnchor(handler: (anchor: ScreenRect) => void): () => void {
-  return subscribeEvent("candidate-anchor", handler);
+export function subscribeCandidateAnchor(handler: (anchor: ScreenRect, revision: number) => void): () => void {
+  return subscribeEvent<{anchor: ScreenRect; native_revision: number}>("candidate-anchor", (payload) => handler(payload.anchor, payload.native_revision));
 }
 
 /** Finish only the native hide transition that produced this event. */

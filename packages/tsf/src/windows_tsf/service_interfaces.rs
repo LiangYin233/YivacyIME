@@ -117,7 +117,14 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.candidate_visibility
             .set(CandidateVisibility::default());
         self.thread_manager_event_cookies.set([None; 2]);
-        runtime::ensure_runtime_processes();
+        let lifetime = ObjectLifetime::new();
+        std::thread::Builder::new()
+            .name("yivacy-runtime-start".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                runtime::ensure_runtime_processes();
+            })
+            .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
 
         let manager = thread_manager.ok()?.clone();
         let event_source: ITfSource = manager.cast()?;
@@ -201,11 +208,11 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
                     "engine client started for client {}",
                     client.client_id()
                 ));
-                let connected = client.wait_connected(Duration::from_secs(2));
-                tsf_debug(&format!(
-                    "engine initial connection {}",
-                    if connected { "ready" } else { "pending" }
-                ));
+                if let Some(waker) = self.action_waker() {
+                    client.set_connection_waker(move || {
+                        let _ = waker.wake();
+                    });
+                }
                 self.engine.borrow_mut().replace(client);
             }
             Err(error) => {

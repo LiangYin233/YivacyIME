@@ -4,6 +4,7 @@ import {
   applyCandidateIntent,
   candidateNavigationForLayout,
   candidateListBudget,
+  candidateLimitsContainAnchor,
   candidatePresentation,
   computePageStarts,
   initialCandidateNavigation,
@@ -23,6 +24,15 @@ const snapshot = {
   candidates: items,
 };
 const limits = { maxWindowWidth: 1_200, maxWindowHeight: 800 };
+
+test("cached limits follow the anchor display and notice a moved work area", () => {
+  const current = { ...limits, displayBounds: {left:0,top:0,right:1200,bottom:800} };
+  assert.equal(candidateLimitsContainAnchor(current,snapshot.anchor),true);
+  assert.equal(candidateLimitsContainAnchor(current,{left:1300,top:10,right:1301,bottom:30}),false);
+  assert.equal(candidateLimitsContainAnchor(current,{left:0,top:0,right:0,bottom:0}),false);
+  const moved = { ...current, displayBounds:{left:1200,top:0,right:2400,bottom:800} };
+  assert.equal(updateCandidateWindowLimits(current,moved),moved);
+});
 
 test("host selection maps to its measured page and stale ids clear the highlight", () => {
   const starts = [0, 3, 10, 20];
@@ -194,7 +204,6 @@ test("candidate window limits remain stable until a current display response arr
 
 test("identical candidate geometry is deduplicated while anchor or limits changes are retained", () => {
   const geometry = {
-    snapshot,
     width: 480,
     height: 92,
     anchor: { left: 100, top: 200, right: 120, bottom: 220 },
@@ -202,7 +211,6 @@ test("identical candidate geometry is deduplicated while anchor or limits change
   };
 
   assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry }), true);
-  assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry, snapshot: { ...snapshot } }), false);
   assert.equal(sameCandidateWindowGeometry(null, geometry), false);
   assert.equal(sameCandidateWindowGeometry(geometry, { ...geometry, width: 500 }), false);
   assert.equal(sameCandidateWindowGeometry(geometry, {

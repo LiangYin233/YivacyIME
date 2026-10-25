@@ -14,6 +14,7 @@ export type CandidateItem = {
  * window measures the rows and decides the page breaks and the highlight.
  */
 export type CandidateSnapshot = {
+  native_revision?: number;
   selected_id: number | null;
   visible: boolean;
   selectable: boolean;
@@ -23,6 +24,7 @@ export type CandidateSnapshot = {
 
 /** Maximum candidate window dimensions allowed by the anchor display's work area. */
 export type CandidateWindowLimits = {
+  displayBounds?: ScreenRect;
   maxWindowWidth: number;
   maxWindowHeight: number;
 };

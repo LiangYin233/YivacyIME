@@ -148,27 +148,30 @@ impl SharedState {
                 Rc::clone(&state.composition),
                 Rc::clone(&state.anchor),
                 Rc::clone(&state.cursor_utf16),
-                state.view.as_ref().map(|previous| {
-                    (
-                        previous.composing,
-                        previous.preedit_utf16.clone(),
-                        previous.cursor_utf16,
-                    )
+                state.view.as_ref().is_none_or(|previous| {
+                    previous.composing != view.composing
+                        || previous.preedit_utf16 != view.preedit_utf16
+                        || previous.cursor_utf16 != view.cursor_utf16
                 }),
             )
         };
-        let (context, composition, anchor, cursor, previous_input) = prepared;
-        let anchor = match edit_session::request_update(
-            &context,
-            self.thread_id.get(),
-            &view,
-            composition,
-            anchor,
-            cursor,
-            false,
-            self.self_weak.clone(),
-            key,
-        ) {
+        let (context, composition, anchor, cursor, input_changed) = prepared;
+        let needs_edit = input_changed || view.commit_utf16.is_some() || view.end_composition;
+        let anchor = match if needs_edit {
+            edit_session::request_update(
+                &context,
+                self.thread_id.get(),
+                &view,
+                composition,
+                anchor,
+                cursor,
+                false,
+                self.self_weak.clone(),
+                key,
+            )
+        } else {
+            Ok(*anchor.borrow())
+        } {
             Ok(anchor) => anchor,
             Err(error) => {
                 tsf_error("RequestEditSession", &error);
@@ -194,16 +197,8 @@ impl SharedState {
         };
         let composing = view.composing;
         let preedit_utf16_len = view.preedit_utf16.len();
-        let cursor_utf16 = view.cursor_utf16;
         let candidate_refresh_pending = composing && !view.candidates_selectable;
         let mut snapshot = candidate_snapshot(&view, anchor);
-        let input_changed = previous_input.as_ref().is_none_or(
-            |(was_composing, previous_preedit, previous_cursor)| {
-                *was_composing != composing
-                    || *previous_preedit != view.preedit_utf16
-                    || *previous_cursor != cursor_utf16
-            },
-        );
         self.store_view(key, view);
         let mut refresh = self.candidate_refresh.get();
         if candidate_refresh_pending {

@@ -304,6 +304,10 @@ pub struct UserDataExportRequest {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineRequest {
+    /// Sideband liveness check for an already greeted main client.
+    Probe {
+        client_id: String,
+    },
     Hello(HelloRequest),
     Attach(AttachRequest),
     Detach,
@@ -394,6 +398,8 @@ pub struct EditRequest {
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineResponse {
     Hello(HelloResponse),
+    /// First selectable candidate batch; the complete Update follows.
+    CandidatePreview(UpdateResponse),
     /// One page of candidates preceding the terminal response for a session
     /// view. The client reads pages while holding the request connection lock.
     CandidatePage(CandidatePageResponse),
@@ -514,7 +520,7 @@ pub struct SessionView {
     pub end_composition: bool,
     /// False while candidates describe an earlier composition state.
     pub candidates_selectable: bool,
-    /// Full ordered candidate result set; the window paginates it.
+    /// Ordered result set; CandidatePreview carries its first transfer batch.
     pub candidates: Vec<CandidateItem>,
 }
 
@@ -569,6 +575,13 @@ impl EngineRequest {
     /// Validates field bounds before the backend acts on a decoded request.
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         match self {
+            Self::Probe { client_id } => {
+                if validate_client_id(client_id) {
+                    Ok(())
+                } else {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                }
+            }
             Self::Hello(hello) => {
                 if !validate_client_id(&hello.client_id) {
                     return Err(ProtocolErrorCode::InvalidEngineMessage);
@@ -788,6 +801,16 @@ pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolEr
                 || page.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE =>
         {
             return Err(ProtocolErrorCode::InvalidEngineMessage);
+        }
+        EngineResponse::CandidatePreview(update) => {
+            update.view.validate()?;
+            if update.view.candidates.is_empty()
+                || update.view.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE
+                || !update.view.candidates_selectable
+                || update.view.commit_utf16.is_some()
+            {
+                return Err(ProtocolErrorCode::InvalidEngineMessage);
+            }
         }
         EngineResponse::Update(update) => update.view.validate()?,
         EngineResponse::KeyDecision(decision) => {

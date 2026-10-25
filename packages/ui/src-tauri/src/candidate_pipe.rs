@@ -47,6 +47,23 @@ pub enum RoutingError {
 }
 
 impl CandidateRouting {
+    pub fn append_candidates(
+        &mut self,
+        peer: &PeerSender,
+        candidates: &[yivacy_ipc::CandidateItem],
+    ) -> Option<u64> {
+        if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
+            || self.active_peer.as_ref().map(|peer| peer.connection) != Some(peer.connection)
+        {
+            return None;
+        }
+        self.snapshot
+            .as_mut()?
+            .candidates
+            .extend_from_slice(candidates);
+        self.revision += 1;
+        Some(self.revision)
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -371,7 +388,6 @@ fn serve_peer(
         old_stream.shutdown();
     }
 
-    let mut candidate_pages = Vec::new();
     while let Some(UiMessage::Candidate(
         message @ (CandidateMessage::Snapshot { .. }
         | CandidateMessage::CandidatePage { .. }
@@ -383,19 +399,6 @@ fn serve_peer(
         .flatten()
         .and_then(|frame| decode_ui_message(&frame).ok())
     {
-        let message = match message {
-            CandidateMessage::CandidatePage { candidates } => {
-                candidate_pages.extend(candidates);
-                continue;
-            }
-            CandidateMessage::Snapshot { mut snapshot } => {
-                candidate_pages.append(&mut snapshot.candidates);
-                snapshot.candidates = std::mem::take(&mut candidate_pages);
-                CandidateMessage::Snapshot { snapshot }
-            }
-            _ if !candidate_pages.is_empty() => break,
-            message => message,
-        };
         callback(CandidatePipeEvent::Message {
             peer: peer.clone(),
             message,

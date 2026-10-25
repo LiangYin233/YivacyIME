@@ -103,7 +103,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_pages_publish_one_complete_snapshot_and_route_its_last_row() {
+        fn candidate_pages_publish_the_first_batch_before_the_tail_and_route_its_last_row() {
             let name = pipe_name();
             let (event_tx, event_rx) = mpsc::channel();
             let _listener = start_listener(name.clone(), move |event| {
@@ -121,16 +121,19 @@ macro_rules! yivacy_tests {
             assert!(encode_ui_message(&UiMessage::Candidate(CandidateMessage::Snapshot {
                 snapshot: state.clone(),
             })).is_err());
-            for message in state.clone().into_messages() {
-                send_candidate(&mut host, message);
-            }
-            let (received_peer, CandidateMessage::Snapshot { snapshot: received }) = receive_message(&event_rx) else {
-                panic!("pages should publish only the completed snapshot");
-            };
-            assert_eq!(received, state);
+            let mut messages = state.clone().into_messages().into_iter();
+            send_candidate(&mut host, messages.next().unwrap());
+            let (received_peer, CandidateMessage::Snapshot { snapshot: received }) = receive_message(&event_rx) else { panic!("first batch"); };
+            assert_eq!(received.candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
             let mut routing = CandidateRouting::default();
             routing.connected(&peer);
             routing.apply_snapshot(&received_peer, received).unwrap();
+            for message in messages { send_candidate(&mut host, message); }
+            while routing.snapshot().unwrap().candidates.len() < state.candidates.len() {
+                let (peer, CandidateMessage::CandidatePage { candidates }) = receive_message(&event_rx) else { panic!("append batch"); };
+                assert!(routing.append_candidates(&peer, &candidates).is_some());
+            }
+            assert_eq!(routing.snapshot().unwrap(), &state);
             routing.send_candidate_message(CandidateMessage::Action {
                 action: CandidateAction::Select { candidate_id: 4_096 },
             }).unwrap();
@@ -152,6 +155,7 @@ macro_rules! yivacy_tests {
             send_candidate(&mut host, CandidateMessage::CandidatePage {
                 candidates: vec![snapshot(1, true).candidates.remove(0); yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE],
             });
+            assert!(matches!(receive_message(&event_rx).1, CandidateMessage::CandidatePage { .. }));
             host.shutdown();
             drop(host);
             assert!(matches!(event_rx.recv_timeout(Duration::from_secs(3)).unwrap(), CandidatePipeEvent::Disconnected { .. }));

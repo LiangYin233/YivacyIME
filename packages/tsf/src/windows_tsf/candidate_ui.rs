@@ -27,6 +27,7 @@ pub(super) struct CandidateUi {
 
 #[derive(Default)]
 struct CandidateModel {
+    measured: bool,
     snapshot: CandidateSnapshot,
     pages: Vec<u32>,
     page: usize,
@@ -35,6 +36,7 @@ struct CandidateModel {
 
 impl CandidateModel {
     fn update(&mut self, snapshot: CandidateSnapshot) {
+        self.measured = false;
         self.pages = (0..snapshot.candidates.len() as u32).step_by(7).collect();
         self.selection = snapshot
             .selected_id
@@ -89,6 +91,7 @@ impl CandidateModel {
             return Err(E_INVALIDARG.into());
         }
         self.pages = pages.to_vec();
+        self.measured = true;
         self.page = self.selection.map_or(0, |index| self.page_for(index));
         Ok(())
     }
@@ -309,6 +312,28 @@ impl ITfCandidateListUIElementBehavior_Impl for CandidateElement_Impl {
 }
 
 impl SharedState {
+    pub(super) fn candidate_pages_measured(&self) -> bool {
+        self.candidate_ui.model.borrow().measured
+    }
+
+    pub(super) fn append_candidate_ui(&self, candidates: Vec<yivacy_ipc::CandidateItem>) {
+        {
+            let mut model = self.candidate_ui.model.borrow_mut();
+            model.snapshot.candidates.extend_from_slice(&candidates);
+            model.measured = false;
+            if !self.custom_candidate_ui() {
+                model.pages = (0..model.count() as u32).step_by(7).collect();
+            }
+        }
+        if self.custom_candidate_ui() {
+            if let Some(transport) = self.transport.borrow().as_ref() {
+                transport.append_candidates(candidates);
+            }
+        } else {
+            self.update_host_viewport();
+        }
+        self.notify_candidate_ui(UPDATED);
+    }
     pub(super) fn end_candidate_ui(&self) {
         self.candidate_ui
             .lifetime_id

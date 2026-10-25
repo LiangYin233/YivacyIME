@@ -93,14 +93,6 @@ impl SharedState {
 
     /// Reconciles cached context state with the backend.
     pub(super) fn reconcile(&self) {
-        let expired = self
-            .active_context
-            .borrow()
-            .as_ref()
-            .is_some_and(|state| state.navigation.expired());
-        if expired {
-            self.degrade_all("navigation_expired", false);
-        }
         self.reconcile_input_mode();
         let engine = self.engine.borrow();
         let Some(client) = engine.as_ref() else {

@@ -163,6 +163,7 @@ impl core::ops::Deref for TextService {
 
 /// Everything one text service owns on its TSF thread.
 struct SharedState {
+    pending_confirmation: RefCell<Option<key_routing::DeferredConfirmation>>,
     candidate_ui: candidate_ui::CandidateUi,
     self_weak: Weak<SharedState>,
     client_id: String,
@@ -247,6 +248,7 @@ impl Drop for ContextState {
 impl SharedState {
     fn new(client_id: String) -> Rc<Self> {
         Rc::new_cyclic(|self_weak| Self {
+            pending_confirmation: RefCell::new(None),
             candidate_ui: candidate_ui::CandidateUi::default(),
             self_weak: self_weak.clone(),
             client_id,

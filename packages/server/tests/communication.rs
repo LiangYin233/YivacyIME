@@ -40,6 +40,16 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     let mut server = Server::start(&name, &path);
     let mut main = connect(&name);
     exchange(&mut main, EngineRequest::Attach(AttachRequest {}));
+    let mut probe = PipeStream::connect(&name, Duration::from_secs(2)).unwrap();
+    assert_eq!(
+        exchange(
+            &mut probe,
+            EngineRequest::Probe {
+                client_id: "communication-test".into()
+            }
+        ),
+        EngineResponse::Ack
+    );
     let edit_code = |main: &mut PipeStream, code: &str| {
         for ch in code.chars() {
             let response = exchange(

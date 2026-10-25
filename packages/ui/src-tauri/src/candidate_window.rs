@@ -192,6 +192,31 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
             });
         }
         CandidatePipeEvent::Message { peer, message } => match message {
+            CandidateMessage::CandidatePage { candidates } => {
+                let target = app.clone();
+                let current = state.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let revision = current
+                        .routing
+                        .lock()
+                        .ok()
+                        .and_then(|mut routing| routing.append_candidates(&peer, &candidates));
+                    if let Some(native_revision) = revision {
+                        #[derive(serde::Serialize, Clone)]
+                        struct Append {
+                            candidates: Vec<yivacy_ipc::CandidateItem>,
+                            native_revision: u64,
+                        }
+                        let _ = target.emit(
+                            "candidate-append",
+                            Append {
+                                candidates,
+                                native_revision,
+                            },
+                        );
+                    }
+                });
+            }
             CandidateMessage::Snapshot { snapshot } => {
                 let target = app.clone();
                 let current = state.clone();
@@ -259,9 +284,7 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     }
                 });
             }
-            CandidateMessage::Action { .. }
-            | CandidateMessage::Viewport { .. }
-            | CandidateMessage::CandidatePage { .. } => {}
+            CandidateMessage::Action { .. } | CandidateMessage::Viewport { .. } => {}
         },
         CandidatePipeEvent::Disconnected {
             connection,

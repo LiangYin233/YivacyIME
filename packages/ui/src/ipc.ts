@@ -175,6 +175,10 @@ export function subscribeCandidateAnchor(handler: (anchor: ScreenRect, revision:
   return subscribeEvent<{anchor: ScreenRect; native_revision: number}>("candidate-anchor", (payload) => handler(payload.anchor, payload.native_revision));
 }
 
+export function subscribeCandidateAppend(handler: (payload: {candidates: import("./types").CandidateItem[]; native_revision: number}) => void): () => void {
+  return subscribeEvent("candidate-append", handler);
+}
+
 /** Finish only the native hide transition that produced this event. */
 export function finishCandidateExit(generation: number) {
   if (hasTauri) void invoke("candidate_finish_exit", { generation })

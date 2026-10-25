@@ -83,6 +83,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     sendCandidate: action => selections.push(action),
     sendViewport: viewport => viewports.push(viewport),
     subscribeCandidate: fn => { handlers.snapshot = fn; return () => {}; },
+    subscribeCandidateAppend: fn => { handlers.append = fn; return () => {}; },
     subscribeCandidateAnchor: fn => { handlers.anchor = fn; return () => {}; },
     subscribeCandidateHide: fn => { handlers.hide = fn; return () => {}; },
     subscribeCandidateIntent: fn => { handlers.intent = fn; return () => {}; },
@@ -95,7 +96,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
       builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
       builder.onLoad({filter:/.*/,namespace:'candidate-test'},args=>({contents:args.path==='event'
         ? 'export const listen=globalThis.candidateTest.listen;'
-        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAnchor,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
+        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateAnchor,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
     }}],
   });
   // A temporary module in this package keeps external React imports shared with the renderer.
@@ -115,7 +116,14 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   const endExit = () => { const event = new window.Event('animationend',{bubbles:true}); event.animationName='candidate-frame-exit'; frame().querySelector('.candidate-surface').dispatchEvent(event); };
   try {
     await act(async()=>root.render(createElement(CandidateApp)));
-    await act(async()=>handlers.snapshot(snapshot('旧候选')));
+    await act(async()=>handlers.append({native_revision:2,candidates:[
+      {id:4,ordinal:4,text:'尾部一',annotation:null},{id:5,ordinal:5,text:'尾部二',annotation:null},
+    ]}));
+    await act(async()=>handlers.snapshot({...snapshot('旧候选'),native_revision:1}));
+    assert.equal(viewports.at(-1).page_count,3,'tail events arriving before the initial snapshot are retained');
+    await act(async()=>handlers.append({native_revision:2,candidates:[{id:6,ordinal:6,text:'已包含的尾批',annotation:null}]}));
+    assert.equal(viewports.at(-1).page_count,3,'a snapshot already includes older append events');
+    await act(async()=>handlers.snapshot({...snapshot('过期初始响应'),native_revision:1}));
     assert.match(frame().textContent,/旧候选/);
     assert.equal(frame().classList.contains('candidate-entering'),true);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
@@ -163,6 +171,9 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
     assert.equal(viewports.at(-1).navigation_id,1);
+    await act(async()=>handlers.append({native_revision:3,candidates:[{id:4,ordinal:4,text:'追加候选',annotation:null}]}));
+    assert.equal(viewports.at(-1).navigation_id,1);
+    assert.equal(viewports.at(-1).selected_id,2,'appending a tail keeps the chosen candidate');
     await act(async()=>handlers.snapshot({...snapshot('刷新候选'),selected_id:1}));
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(0px, 0px, 0)');

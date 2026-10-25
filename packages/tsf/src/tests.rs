@@ -32,10 +32,10 @@ macro_rules! yivacy_tests {
     (bridge) => {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
-            letter_from_virtual_key, literal_commit_view, virtual_key, CandidateRefresh,
-            CandidateNavigation, CandidateVisibility, TsfKeyEvent,
+            letter_from_virtual_key, literal_commit_view, CandidateRefresh,
+            CandidateNavigation, CandidateVisibility,
         };
-        use yivacy_ipc::engine::{KeyEventPhase, SessionView};
+        use yivacy_ipc::engine::SessionView;
         use yivacy_ipc::{CandidateItem, CandidateViewport, ScreenRect};
 
         fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
@@ -471,51 +471,24 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn poisoned_connection_is_recovered_before_the_next_greeting() {
-            let name = pipe_name();
-            let server_name = name.clone();
-            let server = thread::spawn(move || {
-                let mut first = accept(&server_name, true);
-                greet(&mut first);
-                drop(first);
-
-                let mut second = accept(&server_name, false);
-                greet(&mut second);
+        fn connection_lock_wakes_on_release_and_keeps_its_deadline() {
+            let mutex = Arc::new(super::ConnectionMutex::new(()));
+            let held = mutex.lock();
+            let waiting = Arc::clone(&mutex);
+            let (started_tx, started_rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let _guard = super::lock_until(&waiting, Instant::now() + Duration::from_secs(1)).unwrap();
             });
-
-            let shared = Arc::new(Shared {
-                pipe_name: name,
-                client_id: "poison-recovery-test".to_owned(),
-                connection: Mutex::new(None),
-                interrupt_connection: Mutex::new(None),
-                query_connection: Mutex::new(None),
-                connected: std::sync::atomic::AtomicBool::new(false),
-                generation: AtomicU64::new(0),
-                stop: std::sync::atomic::AtomicBool::new(false),
-                active_stream: Mutex::new(None),
-                connection_waker: Mutex::new(None),
-            });
-
-            super::greet(&shared);
-            assert!(shared.connected.load(Ordering::Acquire));
-            assert_eq!(shared.generation.load(Ordering::Acquire), 1);
-
-            let poison_shared = Arc::clone(&shared);
-            let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                let _guard = poison_shared.connection.lock().unwrap();
-                panic!("poison connection mutex for recovery test");
-            }));
-            assert!(panic.is_err());
-            assert!(shared.connection.is_poisoned());
-
-            super::probe(&shared);
-            assert!(!shared.connection.is_poisoned());
-            assert!(!shared.connected.load(Ordering::Acquire));
-
-            super::greet(&shared);
-            assert!(shared.connected.load(Ordering::Acquire));
-            assert_eq!(shared.generation.load(Ordering::Acquire), 2);
-            server.join().unwrap();
+            started_rx.recv().unwrap();
+            drop(held);
+            worker.join().unwrap();
+            let _held = mutex.lock();
+            let waiting = Arc::clone(&mutex);
+            thread::spawn(move || assert!(matches!(
+                super::lock_until(&waiting, Instant::now() + Duration::from_millis(20)),
+                Err(EngineClientError::Timeout)
+            ))).join().unwrap();
         }
 
         static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);
@@ -671,6 +644,100 @@ macro_rules! yivacy_tests {
             assert!(client.health().connected);
             assert_eq!(client.request(&EngineRequest::Status).unwrap(), status(0));
 
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn a_probe_reply_can_stay_pending_while_the_key_connection_responds() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (seen_tx, seen_rx) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut main = accept(&server_name, true);
+                greet(&mut main);
+                let mut side = accept(&server_name, false);
+                assert!(matches!(read_request(&mut side), EngineRequest::Probe { .. }));
+                seen_tx.send(()).unwrap();
+                assert_eq!(read_request(&mut main), EngineRequest::Status);
+                write_response(&mut main, &status(0));
+                write_response(&mut side, &EngineResponse::Ack);
+            });
+            let client = EngineClient::start_on_pipe("independent-probe", Duration::from_secs(1), name).unwrap();
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let shared = Arc::clone(&client.shared);
+            let probe = thread::spawn(move || super::probe(&shared));
+            seen_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(matches!(client.request(&EngineRequest::Status), Ok(EngineResponse::Status(_))));
+            probe.join().unwrap();
+            assert!(client.health().connected);
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn the_preview_is_delivered_before_the_server_sends_its_candidate_tail() {
+            use yivacy_ipc::engine::UpdateResponse;
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (preview_tx, preview_rx) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut main = accept(&server_name, true);
+                greet(&mut main);
+                let mut query = accept(&server_name, false);
+                assert!(matches!(read_request(&mut query), EngineRequest::QueryCandidates { .. }));
+                let candidates = (1..=128).map(|id| yivacy_ipc::CandidateItem {
+                    id, ordinal: id as u16, text: id.to_string(), annotation: None,
+                }).collect::<Vec<_>>();
+                let mut view = SessionView { composing: true, preedit_utf16: vec![110], cursor_utf16: 1,
+                    commit_utf16: None, end_composition: false, candidates_selectable: true,
+                    candidates: candidates[..64].to_vec(),
+                };
+                write_response(&mut query, &EngineResponse::CandidatePreview(UpdateResponse {view:view.clone()}));
+                preview_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                view.candidates = candidates[64..].to_vec();
+                write_response(&mut query, &EngineResponse::Update(UpdateResponse {view}));
+            });
+            let client = EngineClient::start_on_pipe("preview-test", Duration::from_secs(2), name).unwrap();
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let response = client.request_handle().query_candidates_with_preview(1, |view| {
+                assert_eq!(view.candidates.len(),64);
+                assert_eq!(view.candidates[0].id,1);
+                preview_tx.send(()).unwrap();
+            }).unwrap();
+            assert!(matches!(response,EngineResponse::Update(update) if update.view.candidates.len()==128));
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn cancellation_stops_a_preview_query_before_its_tail_arrives() {
+            use yivacy_ipc::engine::UpdateResponse;
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (seen_tx, seen_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut main = accept(&server_name, true);
+                greet(&mut main);
+                let mut query = accept(&server_name, false);
+                assert!(matches!(read_request(&mut query), EngineRequest::QueryCandidates { .. }));
+                write_response(&mut query, &EngineResponse::CandidatePreview(UpdateResponse {view:SessionView {
+                    composing:true,preedit_utf16:vec![110],cursor_utf16:1,commit_utf16:None,
+                    end_composition:false,candidates_selectable:true,
+                    candidates:vec![yivacy_ipc::CandidateItem {id:1,ordinal:1,text:"你".into(),annotation:None}],
+                }}));
+                release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            });
+            let client = EngineClient::start_on_pipe("cancel-preview", Duration::from_secs(5), name).unwrap();
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let handle = client.request_handle();
+            let query = thread::spawn(move || handle.query_candidates_with_preview(1, |_| {seen_tx.send(()).unwrap();}));
+            seen_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            client.cancel_query();
+            assert!(matches!(query.join().unwrap(), Err(EngineClientError::Io(_))));
+            assert!(client.health().connected);
+            release_tx.send(()).unwrap();
             drop(client);
             server.join().unwrap();
         }
@@ -898,7 +965,9 @@ macro_rules! yivacy_tests {
             let server = thread::spawn(move || {
                 let mut stream = accept(&server_name, true);
                 greet(&mut stream);
-                assert!(matches!(read_request(&mut stream), EngineRequest::Status));
+                let _main = stream;
+                let mut stream = accept(&server_name, false);
+                assert!(matches!(read_request(&mut stream), EngineRequest::Probe { .. }));
                 write_frame_timeout(&mut stream, b"{", Duration::from_secs(1)).unwrap();
             });
 
@@ -917,7 +986,9 @@ macro_rules! yivacy_tests {
             let server = thread::spawn(move || {
                 let mut stream = accept(&server_name, true);
                 greet(&mut stream);
-                assert!(matches!(read_request(&mut stream), EngineRequest::Status));
+                let _main = stream;
+                let mut stream = accept(&server_name, false);
+                assert!(matches!(read_request(&mut stream), EngineRequest::Probe { .. }));
                 write_response(&mut stream, &hello_required());
             });
 
@@ -972,7 +1043,9 @@ macro_rules! yivacy_tests {
             let server = thread::spawn(move || {
                 let mut stream = accept(&server_name, true);
                 greet(&mut stream);
-                assert!(matches!(read_request(&mut stream), EngineRequest::Status));
+                let _main = stream;
+                let mut stream = accept(&server_name, false);
+                assert!(matches!(read_request(&mut stream), EngineRequest::Probe { .. }));
                 probe_tx.send(()).unwrap();
                 let _ = release_rx.recv_timeout(Duration::from_secs(3));
             });
@@ -1196,6 +1269,22 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn a_background_viewport_waiter_does_not_stop_navigation_delivery() {
+            let name = pipe_name();
+            let listener = UiListener::start(name.clone());
+            let (transport, _) = CandidateTransport::start_at(&name).unwrap();
+            let mut ui = listener.accept();
+            let waiter = transport.viewport_waiter();
+            let waiting = thread::spawn(move || waiter.wait(2,Duration::from_secs(1)));
+            assert!(transport.send_intent(CandidateIntent::new(2,CandidateNav::Move {delta:1})));
+            assert!(matches!(ui.receive(),CandidateMessage::Intent { intent } if intent.navigation_id==2));
+            ui.send(CandidateMessage::Viewport { viewport:CandidateViewport {
+                page_starts:vec![0],navigation_id:2,page_index:0,page_count:1,visible_ids:vec![4],selected_id:Some(4),
+            }}).unwrap();
+            assert_eq!(waiting.join().unwrap().unwrap().selected_id,Some(4));
+        }
+
+        #[test]
         fn large_candidate_snapshots_are_sent_as_ordered_transfer_pages() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());
@@ -1209,22 +1298,14 @@ macro_rules! yivacy_tests {
                 annotation: None,
             }).collect();
             assert!(transport.send_snapshot(state.clone()));
-            let mut received = Vec::new();
-            loop {
-                match ui.receive() {
-                    CandidateMessage::CandidatePage { candidates } => {
-                        assert_eq!(candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
-                        received.extend(candidates);
-                    }
-                    CandidateMessage::Snapshot { mut snapshot } => {
-                        received.append(&mut snapshot.candidates);
-                        snapshot.candidates = received;
-                        assert_eq!(snapshot, state);
-                        break;
-                    }
-                    other => panic!("unexpected candidate transfer: {other:?}"),
-                }
+            let CandidateMessage::Snapshot { snapshot: first } = ui.receive() else { panic!("first batch"); };
+            assert_eq!(first.candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+            let mut received = first.candidates;
+            while received.len() < state.candidates.len() {
+                let CandidateMessage::CandidatePage { candidates } = ui.receive() else { panic!("append batch"); };
+                received.extend(candidates);
             }
+            assert_eq!(received, state.candidates);
         }
 
         #[test]

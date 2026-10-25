@@ -26,6 +26,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 type ActionWaker = Arc<dyn Fn() + Send + Sync>;
 
 enum OutboundMessage {
+    Append(Vec<yivacy_ipc::CandidateItem>),
     Snapshot(Arc<CandidateSnapshot>),
     Anchor(ScreenRect),
     Intent(CandidateIntent),
@@ -146,6 +147,45 @@ pub struct CandidateTransport {
     worker: Option<JoinHandle<()>>,
 }
 
+#[derive(Clone)]
+pub struct ViewportWaiter {
+    shared: Arc<Shared>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ViewportWaiter {
+    pub fn cancel(&self) {
+        let _queue = self.shared.viewports.lock().expect("viewport queue");
+        self.cancelled.store(true, Ordering::Release);
+        self.shared.viewport_changed.notify_all();
+    }
+    pub fn wait(&self, navigation_id: u32, timeout: Duration) -> Option<CandidateViewport> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut queue = self.shared.viewports.lock().ok()?;
+        loop {
+            if self.cancelled.load(Ordering::Acquire) {
+                return None;
+            }
+            if let Some(viewport) = queue
+                .pop_back()
+                .filter(|view| view.navigation_id == navigation_id)
+            {
+                return Some(viewport);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            queue = self
+                .shared
+                .viewport_changed
+                .wait_timeout(queue, remaining)
+                .ok()?
+                .0;
+        }
+    }
+}
+
 struct Shared {
     snapshot: Mutex<Option<Arc<CandidateSnapshot>>>,
     actions: Mutex<VecDeque<CandidateAction>>,
@@ -173,6 +213,23 @@ impl Shared {
 }
 
 impl CandidateTransport {
+    pub fn append_candidates(&self, candidates: Vec<yivacy_ipc::CandidateItem>) -> bool {
+        let Ok(mut latest) = self.shared.snapshot.lock() else {
+            return false;
+        };
+        let Some(snapshot) = latest.as_mut() else {
+            return false;
+        };
+        Arc::make_mut(snapshot)
+            .candidates
+            .extend_from_slice(&candidates);
+        let result = self
+            .shared
+            .outbound
+            .push(OutboundMessage::Append(candidates));
+        drop(latest);
+        self.finish_outbound_push(result)
+    }
     pub fn start() -> io::Result<Self> {
         Self::start_at(UI_PIPE_NAME).map(|(transport, _)| transport)
     }
@@ -298,14 +355,11 @@ impl CandidateTransport {
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
     }
-    pub fn wait_viewport(&self, timeout: Duration) -> Option<CandidateViewport> {
-        let queue = self.shared.viewports.lock().ok()?;
-        let (mut queue, _) = self
-            .shared
-            .viewport_changed
-            .wait_timeout_while(queue, timeout, |queue| queue.is_empty())
-            .ok()?;
-        queue.pop_back()
+    pub fn viewport_waiter(&self) -> ViewportWaiter {
+        ViewportWaiter {
+            shared: Arc::clone(&self.shared),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }
     }
 }
 
@@ -433,6 +487,12 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
 fn run_writer(mut stream: PipeStream, shared: Arc<Shared>, disconnected: Arc<AtomicBool>) {
     while let Some(message) = shared.outbound.pop(&shared.stop, &disconnected) {
         let messages = match message {
+            OutboundMessage::Append(candidates) => candidates
+                .chunks(yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE)
+                .map(|rows| CandidateMessage::CandidatePage {
+                    candidates: rows.to_vec(),
+                })
+                .collect(),
             OutboundMessage::Snapshot(snapshot) => (*snapshot).clone().into_messages(),
             OutboundMessage::Intent(intent) => vec![CandidateMessage::Intent { intent }],
             OutboundMessage::Anchor(anchor) => vec![CandidateMessage::Anchor { anchor }],

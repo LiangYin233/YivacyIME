@@ -463,21 +463,10 @@ fn serve_connection(
                     code: error_code::HELLO_REQUIRED,
                 })
         );
-        let payloads = match encode_response_frames(response) {
-            Ok(payloads) => payloads,
-            Err(error) => {
-                logger.log(
-                    LogSeverity::Warn,
-                    &format!(
-                        "connection {connection} response rejected ({})",
-                        error.as_u32()
-                    ),
-                );
-                break;
-            }
-        };
-        if let Err(error) = payloads.iter().try_for_each(|payload| {
-            write_frame_timeout(&mut stream, payload, Duration::from_secs(1))
+        if let Err(error) = encode_response_frames(response).try_for_each(|payload| {
+            let payload = payload.map_err(|error| format!("encode {}", error.as_u32()))?;
+            write_frame_timeout(&mut stream, &payload, Duration::from_secs(1))
+                .map_err(|error| error.to_string())
         }) {
             logger.log(
                 LogSeverity::Warn,
@@ -500,8 +489,7 @@ fn serve_connection(
 
 fn encode_response_frames(
     mut response: EngineResponse,
-) -> Result<Vec<Vec<u8>>, yivacy_ipc::ProtocolErrorCode> {
-    let mut frames = Vec::new();
+) -> impl Iterator<Item = Result<Vec<u8>, yivacy_ipc::ProtocolErrorCode>> {
     let candidates = match &mut response {
         EngineResponse::Update(update) => Some(&mut update.view.candidates),
         EngineResponse::KeyDecision(decision) => {
@@ -509,19 +497,47 @@ fn encode_response_frames(
         }
         _ => None,
     };
-    if let Some(candidates) = candidates {
-        let mut rows = std::mem::take(candidates).into_iter();
-        while rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
-            frames.push(encode_engine_response(&EngineResponse::CandidatePage(
+    let mut rows = candidates
+        .map(std::mem::take)
+        .unwrap_or_default()
+        .into_iter();
+    let mut preview = if let EngineResponse::Update(update) = &response {
+        (update.view.candidates_selectable
+            && update.view.commit_utf16.is_none()
+            && rows.len() > CANDIDATES_PER_TRANSFER_PAGE)
+            .then(|| {
+                let mut preview = update.clone();
+                preview.view.candidates = rows.as_slice()[..CANDIDATES_PER_TRANSFER_PAGE].to_vec();
+                EngineResponse::CandidatePreview(preview)
+            })
+    } else {
+        None
+    };
+    let mut response = Some(response);
+    std::iter::from_fn(move || {
+        if let Some(preview) = preview.take() {
+            for _ in rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE) {}
+            return Some(encode_engine_response(&preview));
+        }
+        if rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
+            return Some(encode_engine_response(&EngineResponse::CandidatePage(
                 CandidatePageResponse {
                     candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
                 },
-            ))?);
+            )));
         }
-        *candidates = rows.collect();
-    }
-    frames.push(encode_engine_response(&response)?);
-    Ok(frames)
+        let mut response = response.take()?;
+        match &mut response {
+            EngineResponse::Update(update) => update.view.candidates = rows.by_ref().collect(),
+            EngineResponse::KeyDecision(decision) => {
+                if let Some(view) = &mut decision.view {
+                    view.candidates = rows.by_ref().collect();
+                }
+            }
+            _ => {}
+        }
+        Some(encode_engine_response(&response))
+    })
 }
 
 type PendingTextReply = (

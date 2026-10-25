@@ -79,6 +79,10 @@ impl EngineHost {
         self.clients.contains_key(&connection)
     }
 
+    pub(super) fn has_client_id(&self, client_id: &str) -> bool {
+        self.clients.values().any(|client| client == client_id)
+    }
+
     /// Applies one validated request and produces exactly one response.
     #[cfg(test)]
     pub fn handle(&mut self, connection: ConnectionId, request: EngineRequest) -> EngineResponse {
@@ -109,7 +113,8 @@ impl EngineHost {
             EngineRequest::Shutdown => EngineResponse::Shutdown,
             // Configuration assembly is owned by Backend.
             EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
-            EngineRequest::InputInterrupt(_)
+            EngineRequest::Probe { .. }
+            | EngineRequest::InputInterrupt(_)
             | EngineRequest::QueryCandidates { .. }
             | EngineRequest::UserDictionaryPage(_)
             | EngineRequest::UserDictionaryDelete(_)

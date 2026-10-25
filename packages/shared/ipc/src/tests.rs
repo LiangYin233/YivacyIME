@@ -124,13 +124,13 @@ macro_rules! yivacy_tests {
                     crate::ui::UiMessage::Candidate(CandidateMessage::Snapshot {
                         mut snapshot,
                     }) => {
+                        assert_eq!(snapshot.candidates.len(), crate::CANDIDATES_PER_TRANSFER_PAGE);
                         received.append(&mut snapshot.candidates);
-                        snapshot.candidates = std::mem::take(&mut received);
-                        assert_eq!(snapshot, expected);
                     }
                     _ => panic!("unexpected candidate transfer message"),
                 }
             }
+            assert_eq!(received, expected.candidates);
             assert!(transferred_bytes > crate::MAX_REQUEST_BYTES);
 
             let viewport = CandidateViewport {

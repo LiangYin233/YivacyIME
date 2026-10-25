@@ -43,6 +43,7 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
             candidates,
         },
     }))
+    .collect::<Result<Vec<_>, _>>()
     .unwrap();
 
     assert!(frames.len() > 1);
@@ -53,7 +54,10 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
         .iter()
         .map(|frame| yivacy_ipc::engine::decode_engine_response(frame).unwrap())
         .collect::<Vec<_>>();
-    assert!(decoded[..decoded.len() - 1].iter().all(
+    assert!(
+        matches!(&decoded[0], EngineResponse::CandidatePreview(update) if update.view.candidates.len() == 64)
+    );
+    assert!(decoded[1..decoded.len() - 1].iter().all(
         |response| matches!(response, EngineResponse::CandidatePage(page)
             if page.candidates.len() == yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE)
     ));

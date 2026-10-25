@@ -489,6 +489,7 @@ macro_rules! yivacy_tests {
                 publish_refresh_completion(
                     &mailbox,
                     RefreshCompletion {
+                        finished: true,
                         key: 1,
                         refresh: RefreshTarget {
                             id: 1,
@@ -515,6 +516,7 @@ macro_rules! yivacy_tests {
                 publish_refresh_completion(
                     &mailbox,
                     RefreshCompletion {
+                        finished: true,
                         key: 1,
                         refresh: RefreshTarget {
                             id: 2,
@@ -542,6 +544,7 @@ macro_rules! yivacy_tests {
             scheduler.schedule();
             state.candidate_refresh.set(scheduler);
             state.refresh_mailbox.lock().unwrap().completion = Some(RefreshCompletion {
+                        finished: true,
                 key: 1,
                 refresh: RefreshTarget {
                     id: old,
@@ -560,6 +563,7 @@ macro_rules! yivacy_tests {
             publish_refresh_completion(
                 &state.refresh_mailbox,
                 RefreshCompletion {
+                        finished: true,
                     key: 1,
                     refresh: RefreshTarget {
                         id: old,

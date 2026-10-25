@@ -10,7 +10,6 @@
 //! and a TSF host restart.
 
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
 use yivacy_ipc::engine::{KeyEventPhase, KeyModifiers, SessionView};
 use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
 
@@ -66,7 +65,7 @@ impl CandidateRefresh {
 #[derive(Default)]
 pub(crate) struct CandidateNavigation {
     pub(crate) navigation_id: u32,
-    waiting_since: Option<Instant>,
+    waiting: bool,
 }
 
 impl CandidateNavigation {
@@ -79,29 +78,24 @@ impl CandidateNavigation {
 
     pub(crate) fn begin(&mut self, navigation_id: u32) {
         self.navigation_id = navigation_id;
-        self.waiting_since = Some(Instant::now());
+        self.waiting = true;
     }
 
     pub(crate) fn acknowledge(&mut self, navigation_id: u32) -> bool {
         if navigation_id != self.navigation_id {
             return false;
         }
-        self.waiting_since = None;
+        self.waiting = false;
         true
     }
 
     pub(crate) fn pending(&self) -> bool {
-        self.waiting_since.is_some()
-    }
-
-    pub(crate) fn expired(&self) -> bool {
-        self.waiting_since
-            .is_some_and(|since| since.elapsed() >= Duration::from_millis(500))
+        self.waiting
     }
 
     pub(crate) fn reset_view(&mut self) {
         self.navigation_id = 0;
-        self.waiting_since = None;
+        self.waiting = false;
     }
 }
 

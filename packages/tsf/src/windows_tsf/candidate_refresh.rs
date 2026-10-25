@@ -13,6 +13,7 @@ use std::thread;
 use yivacy_ipc::engine::EngineResponse;
 use yivacy_ipc::engine::SessionView;
 
+#[derive(Clone)]
 pub(super) struct RefreshTarget {
     pub(super) id: u64,
     pub(super) preedit_utf16: Vec<u16>,
@@ -23,6 +24,7 @@ pub(super) struct RefreshCompletion {
     pub(super) key: usize,
     pub(super) refresh: RefreshTarget,
     pub(super) result: Option<Result<EngineResponse, EngineClientError>>,
+    pub(super) finished: bool,
 }
 
 #[derive(Default)]
@@ -66,11 +68,15 @@ pub(super) fn refresh_result_is_current(
 
 impl SharedState {
     pub(super) fn clear_candidate_refresh(&self) {
+        self.pending_confirmation.borrow_mut().take();
         let mut refresh = self.candidate_refresh.get();
         refresh.cancel();
         self.candidate_refresh.set(refresh);
         if let Some(cancellation) = self.refresh_cancellation.borrow().as_ref() {
             cancellation.store(true, Ordering::Release);
+        }
+        if let Some(engine) = self.engine.borrow().as_ref() {
+            engine.cancel_query();
         }
     }
 
@@ -134,14 +140,30 @@ impl SharedState {
         let spawned = thread::Builder::new()
             .name("yivacy-candidate-refresh".to_owned())
             .spawn(move || {
-                let result = (!cancellation.load(Ordering::Acquire))
-                    .then(|| handle.query_candidates(refresh.id));
+                let result = (!cancellation.load(Ordering::Acquire)).then(|| {
+                    handle.query_candidates_with_preview(refresh.id, |view| {
+                        if !cancellation.load(Ordering::Acquire) {
+                            publish_refresh_completion(
+                                &mailbox,
+                                RefreshCompletion {
+                                    key,
+                                    refresh: refresh.clone(),
+                                    result: Some(Ok(EngineResponse::Update(
+                                        yivacy_ipc::engine::UpdateResponse { view },
+                                    ))),
+                                    finished: false,
+                                },
+                            );
+                        }
+                    })
+                });
                 publish_refresh_completion(
                     &mailbox,
                     RefreshCompletion {
                         key,
                         refresh,
                         result,
+                        finished: true,
                     },
                 );
             });
@@ -159,11 +181,15 @@ impl SharedState {
     pub(super) fn take_refresh_completion(&self) -> Option<RefreshCompletion> {
         let completion = self.refresh_mailbox.lock().ok()?.completion.take()?;
         let mut refresh_state = self.candidate_refresh.get();
-        if !refresh_state.complete(completion.refresh.id) {
+        if completion.finished {
+            if !refresh_state.complete(completion.refresh.id) {
+                return None;
+            }
+            self.candidate_refresh.set(refresh_state);
+            self.refresh_cancellation.borrow_mut().take();
+        } else if !refresh_state.matches(completion.refresh.id) {
             return None;
         }
-        self.candidate_refresh.set(refresh_state);
-        self.refresh_cancellation.borrow_mut().take();
         Some(completion)
     }
 
@@ -191,8 +217,10 @@ impl SharedState {
                 ));
             return;
         }
-        refresh_state.cancel();
-        self.candidate_refresh.set(refresh_state);
+        if completion.finished {
+            refresh_state.cancel();
+            self.candidate_refresh.set(refresh_state);
+        }
         match completion.result {
             Some(Ok(EngineResponse::Update(update))) if update.view.candidates_selectable => {
                 tsf_debug(&format!(
@@ -204,7 +232,32 @@ impl SharedState {
                         update.view.candidates.len(),
                         update.view.preedit_utf16.len()
                     ));
-                let _ = self.apply_view(completion.key, update.view);
+                let view = update.view;
+                let appended = {
+                    let mut active = self.active_context.borrow_mut();
+                    active
+                        .as_mut()
+                        .filter(|state| state.key == completion.key)
+                        .and_then(|state| {
+                            let previous = state.view.as_ref()?;
+                            let previous_len = previous.candidates.len();
+                            let extends = previous.candidates_selectable
+                                && previous_len > 0
+                                && view.candidates.starts_with(&previous.candidates);
+                            extends.then(|| {
+                                let suffix = view.candidates[previous_len..].to_vec();
+                                state.view = Some(view.clone());
+                                suffix
+                            })
+                        })
+                };
+                if let Some(appended) = appended {
+                    if !appended.is_empty() {
+                        self.append_candidate_ui(appended);
+                    }
+                } else {
+                    let _ = self.apply_view_with_query(completion.key, view, !completion.finished);
+                }
             }
             Some(Ok(EngineResponse::Update(update))) => {
                 tsf_debug(&format!(

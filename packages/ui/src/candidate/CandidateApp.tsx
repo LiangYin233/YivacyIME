@@ -13,6 +13,7 @@ import {
   subscribeCandidateHide,
   subscribeCandidateIntent,
   syncCandidateContentSize,
+  subscribeCandidateAppend,
 } from "../ipc";
 import {
   applyCandidateIntent,
@@ -155,6 +156,7 @@ export function CandidateApp() {
   const [animatedHighlightNavigationId, setAnimatedHighlightNavigationId] = useState<number | null>(null);
   const { pageIndex, selectedId, navigationId } = navigation;
   const pendingIntents = useRef<CandidateIntent[]>([]);
+  const pendingAppends = useRef<Array<{candidates: CandidateSnapshot["candidates"]; native_revision: number}>>([]);
   const [intentEpoch, setIntentEpoch] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -210,7 +212,16 @@ export function CandidateApp() {
         exitTimer.current = null;
       }
     };
-    const applySnapshot = (next: CandidateSnapshot) => {
+    const applySnapshot = (incoming: CandidateSnapshot) => {
+      // An initial invoke response can arrive after newer native events.
+      if (incoming.native_revision !== undefined && snapshotRef.current.native_revision !== undefined
+          && incoming.native_revision < snapshotRef.current.native_revision) return;
+      let next = incoming;
+      for (const append of pendingAppends.current.splice(0)) {
+        if (incoming.visible && append.native_revision > (next.native_revision ?? 0)) {
+          next = {...next, native_revision: append.native_revision, candidates: [...next.candidates, ...append.candidates]};
+        }
+      }
       latestLimitsRequest.current += 1;
       pendingIntents.current = [];
       setAnimatedHighlightNavigationId(null);
@@ -249,6 +260,17 @@ export function CandidateApp() {
     };
 
     const unsubscribeSnapshot = subscribeCandidate(applySnapshot);
+    const unsubscribeAppend = subscribeCandidateAppend(({candidates, native_revision}) => {
+      const current = snapshotRef.current;
+      if (native_revision <= (current.native_revision ?? 0)) return;
+      if (!current.visible) { pendingAppends.current.push({candidates, native_revision}); return; }
+      const next = {...current, native_revision, candidates: [...current.candidates, ...candidates]};
+      const geometry = geometrySync.current;
+      geometrySync.current = {...geometry, version: geometry.version + 1, pending: null, pendingPresentation: null};
+      preservedNavigationSnapshot.current = next;
+      snapshotRef.current = next;
+      setSnapshot(next);
+    });
     const unsubscribeAnchor = subscribeCandidateAnchor((anchor, revision) => {
       const current = snapshotRef.current;
       if (!current.visible || current.candidates.length === 0) return;
@@ -268,6 +290,7 @@ export function CandidateApp() {
     });
     return () => {
       unsubscribeSnapshot();
+      unsubscribeAppend();
       unsubscribeAnchor();
       unsubscribeHide();
       if (exitTimer.current !== null) window.clearTimeout(exitTimer.current);

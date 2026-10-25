@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+parking_lot = "0.12.5"
 yivacy-host.workspace = true
 serde.workspace = true
 yivacy-ipc.workspace = true

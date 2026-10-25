@@ -200,6 +200,13 @@ impl Backend {
     ) -> EngineResponse {
         // This is the sole production entry to the private host, so it gates
         // both host requests and the settings requests handled below.
+        if let EngineRequest::Probe { client_id } = &request {
+            return if self.host.has_client_id(client_id) {
+                EngineResponse::Ack
+            } else {
+                failure(error_code::HELLO_REQUIRED)
+            };
+        }
         if !matches!(request, EngineRequest::Hello(_)) && !self.host.has_client(connection) {
             return failure(error_code::HELLO_REQUIRED);
         }

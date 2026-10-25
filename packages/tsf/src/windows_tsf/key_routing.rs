@@ -27,6 +27,21 @@ use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
 use yivacy_ipc::engine::KeyStrokeView;
 
+pub(super) struct DeferredConfirmation {
+    key: usize,
+    event: TsfKeyEvent,
+    request: EngineRequest,
+    released: Option<TsfKeyEvent>,
+    waiter: crate::transport::ViewportWaiter,
+    result: std::sync::mpsc::Receiver<Option<yivacy_ipc::CandidateViewport>>,
+}
+
+impl Drop for DeferredConfirmation {
+    fn drop(&mut self) {
+        self.waiter.cancel();
+    }
+}
+
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
@@ -105,6 +120,22 @@ impl SharedState {
         key: usize,
         event: TsfKeyEvent,
     ) -> bool {
+        {
+            let mut pending = self.pending_confirmation.borrow_mut();
+            if let Some(pending) = pending.as_mut() {
+                if pending.key == key
+                    && event.phase == KeyEventPhase::Up
+                    && pending.event.phase == KeyEventPhase::Down
+                    && pending.event.virtual_key == event.virtual_key
+                    && pending.event.scan_code == event.scan_code
+                    && pending.event.extended == event.extended
+                {
+                    pending.released = Some(event);
+                    return true;
+                }
+            }
+        }
+        self.finish_deferred_confirmation(true);
         if !self.attach_context_for_key(context, key) {
             self.fail_key_event_to_host(key, event.phase, "attach_failed");
             return false;
@@ -159,7 +190,7 @@ impl SharedState {
         &self,
         key: usize,
         event: TsfKeyEvent,
-        mut request: EngineRequest,
+        request: EngineRequest,
     ) -> bool {
         let response = self
             .engine
@@ -173,43 +204,11 @@ impl SharedState {
                     Some(yivacy_ipc::engine::KeyEffect::AwaitViewport)
                 ) =>
             {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-                while self
-                    .active_context
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|state| state.navigation.pending())
-                {
-                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    if remaining.is_zero() {
-                        break;
-                    }
-                    let viewport = self
-                        .transport
-                        .borrow()
-                        .as_ref()
-                        .and_then(|transport| transport.wait_viewport(remaining));
-                    let Some(viewport) = viewport else {
-                        break;
-                    };
-                    self.apply_viewport(viewport);
-                }
-                let viewport = self.active_context.borrow().as_ref().and_then(|state| {
-                    state
-                        .navigation
-                        .current_viewport(state.viewport.as_ref())
-                        .cloned()
-                });
-                if let (Some(viewport), EngineRequest::RouteKeyEvent(route)) =
-                    (viewport, &mut request)
-                {
-                    route.context.viewport = Some(viewport);
-                    route.context.navigation_pending = false;
-                    self.route_key_event(key, event, request)
-                } else {
+                if !self.defer_confirmation(key, event, request) {
                     self.fail_key_event_to_host(key, event.phase, "candidate_viewport_unavailable");
-                    false
+                    return false;
                 }
+                true
             }
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 self.apply_key_decision(key, decision)
@@ -246,6 +245,94 @@ impl SharedState {
                 self.fail_key_event_to_host(key, event.phase, "engine_client_unavailable");
                 false
             }
+        }
+    }
+
+    fn defer_confirmation(&self, key: usize, event: TsfKeyEvent, request: EngineRequest) -> bool {
+        let Some(waiter) = self
+            .transport
+            .borrow()
+            .as_ref()
+            .map(|transport| transport.viewport_waiter())
+        else {
+            return false;
+        };
+        let Some(navigation_id) = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .map(|state| state.navigation.navigation_id)
+        else {
+            return false;
+        };
+        let (ready, result) = std::sync::mpsc::channel();
+        let cancellation = waiter.clone();
+        let waker = self.action_waker();
+        let lifetime = super::ObjectLifetime::new();
+        if std::thread::Builder::new()
+            .name("yivacy-navigation-confirm".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                let viewport = waiter.wait(navigation_id, std::time::Duration::from_millis(500));
+                let _ = ready.send(viewport);
+                if let Some(waker) = waker {
+                    let _ = waker.wake();
+                }
+            })
+            .is_err()
+        {
+            return false;
+        }
+        self.pending_confirmation
+            .replace(Some(DeferredConfirmation {
+                key,
+                event,
+                request,
+                released: None,
+                waiter: cancellation,
+                result,
+            }));
+        true
+    }
+
+    pub(super) fn finish_deferred_confirmation(&self, wait: bool) {
+        let Some(mut pending) = self.pending_confirmation.borrow_mut().take() else {
+            return;
+        };
+        let result = if wait {
+            pending
+                .result
+                .recv()
+                .map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
+        } else {
+            pending.result.try_recv()
+        };
+        let viewport = match result {
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.pending_confirmation.replace(Some(pending));
+                return;
+            }
+            result => result.ok().flatten(),
+        };
+        if let (Some(viewport), EngineRequest::RouteKeyEvent(route)) =
+            (viewport, &mut pending.request)
+        {
+            self.apply_viewport(viewport.clone());
+            route.context.viewport = Some(viewport);
+            route.context.navigation_pending = false;
+            self.route_key_event(pending.key, pending.event, pending.request.clone());
+            if let Some(event) = pending.released {
+                if let EngineRequest::RouteKeyEvent(route) = &mut pending.request {
+                    route.phase = event.phase;
+                }
+                self.route_key_event(pending.key, event, pending.request.clone());
+            }
+        } else {
+            self.fail_key_event_to_host(
+                pending.key,
+                pending.event.phase,
+                "candidate_viewport_unavailable",
+            );
         }
     }
 

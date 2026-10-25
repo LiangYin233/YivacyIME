@@ -138,6 +138,15 @@ impl SharedState {
 
     /// Applies one backend view to the host composition and the candidate window.
     pub(super) fn apply_view(&self, key: usize, view: SessionView) -> ViewApplyResult {
+        self.apply_view_with_query(key, view, false)
+    }
+
+    pub(super) fn apply_view_with_query(
+        &self,
+        key: usize,
+        view: SessionView,
+        query_pending: bool,
+    ) -> ViewApplyResult {
         let prepared = {
             let active = self.active_context.borrow();
             let Some(state) = active.as_ref().filter(|state| state.key == key) else {
@@ -205,13 +214,16 @@ impl SharedState {
             if input_changed || !refresh.pending() {
                 refresh.schedule();
             }
-        } else {
+        } else if !query_pending {
             refresh.cancel();
         }
         self.candidate_refresh.set(refresh);
-        if input_changed || !candidate_refresh_pending {
+        if !query_pending && (input_changed || !candidate_refresh_pending) {
             if let Some(cancellation) = self.refresh_cancellation.borrow().as_ref() {
                 cancellation.store(true, Ordering::Release);
+            }
+            if let Some(engine) = self.engine.borrow().as_ref() {
+                engine.cancel_query();
             }
         }
         let mut visibility = self.candidate_visibility.get();

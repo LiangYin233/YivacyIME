@@ -2,7 +2,7 @@
 //! reports.
 //!
 //! The window owns pagination and the highlight. The bridge publishes the full
-//! ordered candidate list plus the live composition and anchor; the window
+//! ordered candidate list in batches plus the live composition and anchor; the window
 //! measures each row, decides the page breaks, and reports back the viewport it
 //! shows (`page_index`, `page_starts`, `visible_ids`, `selected_id`). When the
 //! TSF host draws the list, the bridge supplies its viewport locally instead.
@@ -42,8 +42,8 @@ pub struct CandidateItem {
 
 /// Immutable candidate state for the current composition.
 ///
-/// `candidates` is the full ordered result set, not a page: the window decides
-/// how many of them share a row and which one is highlighted.
+/// `candidates` starts the ordered result set. Following `CandidatePage` frames
+/// append rows; the window owns display pagination and the highlight.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateSnapshot {
     /// Initial highlight requested by the TSF UIElement host.
@@ -64,11 +64,15 @@ pub struct CandidateSnapshot {
 }
 
 impl CandidateSnapshot {
-    /// Sends preceding candidate pages before the snapshot's final page and metadata.
+    /// Publishes the first batch immediately, then appends the remaining rows.
     pub fn into_messages(mut self) -> Vec<CandidateMessage> {
         let mut candidates = std::mem::take(&mut self.candidates).into_iter();
-        let mut messages = Vec::new();
-        while candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
+        self.candidates = candidates
+            .by_ref()
+            .take(CANDIDATES_PER_TRANSFER_PAGE)
+            .collect();
+        let mut messages = vec![CandidateMessage::Snapshot { snapshot: self }];
+        while candidates.len() > 0 {
             messages.push(CandidateMessage::CandidatePage {
                 candidates: candidates
                     .by_ref()
@@ -76,8 +80,6 @@ impl CandidateSnapshot {
                     .collect(),
             });
         }
-        self.candidates = candidates.collect();
-        messages.push(CandidateMessage::Snapshot { snapshot: self });
         messages
     }
 }
@@ -130,7 +132,7 @@ pub enum CandidateAction {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CandidateMessage {
-    /// Bridge -> window: one preceding page of the next snapshot's candidates.
+    /// Bridge -> window: append one batch to the current snapshot.
     CandidatePage { candidates: Vec<CandidateItem> },
     /// Bridge -> window: the current composition and full candidate list.
     Snapshot { snapshot: CandidateSnapshot },

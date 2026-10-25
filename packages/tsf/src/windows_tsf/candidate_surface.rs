@@ -74,7 +74,8 @@ impl SharedState {
                     .active_context
                     .borrow()
                     .as_ref()
-                    .is_some_and(|state| state.viewport.is_some());
+                    .is_some_and(|state| state.viewport.is_some())
+                    && self.candidate_pages_measured();
                 let projected =
                     measured.then(|| self.project_candidate_navigation(nav, navigation_id));
                 if let Some(state) = self
@@ -104,7 +105,14 @@ impl SharedState {
         let (actions, viewports) = {
             let transport = self.transport.borrow();
             match transport.as_ref() {
-                Some(transport) => (transport.drain_actions(), transport.drain_viewports()),
+                Some(transport) => (
+                    transport.drain_actions(),
+                    if self.pending_confirmation.borrow().is_some() {
+                        Vec::new()
+                    } else {
+                        transport.drain_viewports()
+                    },
+                ),
                 None => (Vec::new(), Vec::new()),
             }
         };
@@ -116,6 +124,7 @@ impl SharedState {
                 self.apply_viewport(viewport);
             }
         }
+        self.finish_deferred_confirmation(false);
     }
 
     /// Caches the viewport the window reported for the current view.

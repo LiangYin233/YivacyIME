@@ -39,6 +39,7 @@ impl SharedState {
 
     /// Cancels rather than committing pre-edit when the host disables input.
     pub(super) fn cancel_disabled_input(&self) {
+        self.pressed_keys.borrow_mut().clear();
         // Forget ownership before any COM/IPC call can dispatch a callback.
         let active = self.active_context.borrow_mut().take();
         self.clear_candidate_refresh();
@@ -116,6 +117,13 @@ impl SharedState {
             }
             self.degrade_all("engine_connection_changed", false);
             self.generation.set(health.generation);
+            if health.connected {
+                let virtual_keys = client.mapped_virtual_keys();
+                drop(engine);
+                if let Err(error) = self.sync_preserved_keys(&virtual_keys) {
+                    tsf_error("sync mapped preserved keys", &error);
+                }
+            }
         }
     }
 
@@ -139,6 +147,7 @@ impl SharedState {
     }
 
     pub(super) fn on_document_focus(&self, focus: Option<&ITfDocumentMgr>) {
+        self.pressed_keys.borrow_mut().clear();
         let context = focus.and_then(|document| unsafe { document.GetTop() }.ok());
         if context.is_some() && !self.allow_input_context(context.as_ref()) {
             return;
@@ -169,6 +178,7 @@ impl SharedState {
     }
 
     pub(super) fn on_service_focus_lost(&self) {
+        self.pressed_keys.borrow_mut().clear();
         self.degrade_all("service_focus_lost", true);
     }
 

@@ -3,14 +3,45 @@ macro_rules! yivacy_tests {
         use super::*;
 
         #[test]
-        fn preserved_ctrl_space_routes_the_configured_chord() {
-            let event = preserved_key_event(&GUID_CTRL_SPACE).unwrap();
-            assert_eq!(event.phase, KeyEventPhase::Down);
-            assert_eq!(event.virtual_key, 0x20);
-            assert_eq!(event.scan_code, 0x39);
-            assert_eq!(event.modifiers, KeyModifiers(KeyModifiers::CONTROL));
-            assert!(preserved_key_event(&GUID_YIVACY_PINYIN_PROFILE).is_none());
+        fn mapped_keys_preserve_both_edges_with_distinct_identities() {
+            let virtual_keys: Vec<_> = (1..=255).collect();
+            let keys = mapped_preserved_keys(&virtual_keys);
+            assert_eq!(keys.len(), virtual_keys.len() * 2);
+            for (index, key) in keys.iter().enumerate() {
+                assert_eq!(key.virtual_key, virtual_keys[index / 2]);
+                assert!(!keys[..index].iter().any(|prior| prior.guid() == key.guid()));
+                let flags = key.key().uModifiers;
+                assert_eq!(flags & TF_MOD_IGNORE_ALL_MODIFIER, TF_MOD_IGNORE_ALL_MODIFIER);
+                assert_eq!(flags & TF_MOD_ON_KEYUP != 0, key.phase == KeyEventPhase::Up);
+            }
+            assert!(mapped_preserved_keys(&[]).is_empty());
         }
+
+        #[test]
+        fn preserved_key_repeats_end_at_key_up_and_focus_loss() {
+            let state = SharedState::new("preserved-edges".to_owned());
+            for virtual_key in [0x20, 0x41, 0x7b] {
+                for (phase, repeat) in [
+                    (KeyEventPhase::Down, false),
+                    (KeyEventPhase::Down, true),
+                    (KeyEventPhase::Up, false),
+                    (KeyEventPhase::Down, false),
+                ] {
+                    let key = PreservedKey { virtual_key, phase };
+                    let (wparam, lparam) = state.preserved_key_message(key);
+                    let mut event = normalize_key(wparam, lparam);
+                    event.phase = phase;
+                    assert_eq!(event.repeat, repeat);
+                    assert_eq!(event.virtual_key, virtual_key);
+                    state.remember_key(event);
+                }
+                state.on_service_focus_lost();
+                let key = PreservedKey { virtual_key, phase: KeyEventPhase::Down };
+                let (wparam, lparam) = state.preserved_key_message(key);
+                assert!(!normalize_key(wparam, lparam).repeat);
+            }
+        }
+
     };
     (candidate_ui) => {
         use super::*;

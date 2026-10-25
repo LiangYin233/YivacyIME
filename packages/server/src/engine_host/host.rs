@@ -152,8 +152,16 @@ impl EngineHost {
         // a restart. A session never survives re-registration by its owner.
         self.disconnect(connection);
         self.clients.insert(connection, hello.client_id);
+        let mut mapped_virtual_keys: Vec<_> = self
+            .key_mappings
+            .iter()
+            .map(|mapping| mapping.key.virtual_key)
+            .collect();
+        mapped_virtual_keys.sort_unstable();
+        mapped_virtual_keys.dedup();
         EngineResponse::Hello(HelloResponse {
             started_ms: self.started_ms,
+            mapped_virtual_keys,
         })
     }
 

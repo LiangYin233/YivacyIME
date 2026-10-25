@@ -468,11 +468,11 @@ macro_rules! yivacy_tests {
             let server_name = name.clone();
             let server = thread::spawn(move || {
                 let mut first = accept(&server_name, true);
-                greet(&mut first);
+                greet_with_keys(&mut first, vec![0x20]);
                 drop(first);
 
                 let mut second = accept(&server_name, false);
-                greet(&mut second);
+                greet_with_keys(&mut second, vec![0x41, 0x7b]);
             });
 
             let shared = Arc::new(Shared {
@@ -482,6 +482,8 @@ macro_rules! yivacy_tests {
                 interrupt_connection: Mutex::new(None),
                 connected: std::sync::atomic::AtomicBool::new(false),
                 generation: AtomicU64::new(0),
+                mapped_virtual_keys: Mutex::new(Vec::new()),
+                connection_waker: Mutex::new(None),
                 stop: std::sync::atomic::AtomicBool::new(false),
                 active_stream: Mutex::new(None),
             });
@@ -489,6 +491,7 @@ macro_rules! yivacy_tests {
             super::greet(&shared);
             assert!(shared.connected.load(Ordering::Acquire));
             assert_eq!(shared.generation.load(Ordering::Acquire), 1);
+            assert_eq!(*shared.mapped_virtual_keys.lock().unwrap(), [0x20]);
 
             let poison_shared = Arc::clone(&shared);
             let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
@@ -505,6 +508,7 @@ macro_rules! yivacy_tests {
             super::greet(&shared);
             assert!(shared.connected.load(Ordering::Acquire));
             assert_eq!(shared.generation.load(Ordering::Acquire), 2);
+            assert_eq!(*shared.mapped_virtual_keys.lock().unwrap(), [0x41, 0x7b]);
             server.join().unwrap();
         }
 
@@ -535,11 +539,16 @@ macro_rules! yivacy_tests {
         }
 
         fn greet(stream: &mut PipeStream) {
+            greet_with_keys(stream, Vec::new());
+        }
+
+        fn greet_with_keys(stream: &mut PipeStream, mapped_virtual_keys: Vec<u16>) {
             assert!(matches!(read_request(stream), EngineRequest::Hello(_)));
             write_response(
                 stream,
                 &EngineResponse::Hello(HelloResponse {
                     started_ms: 1,
+                    mapped_virtual_keys,
                 }),
             );
         }

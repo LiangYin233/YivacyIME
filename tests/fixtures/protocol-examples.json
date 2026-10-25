@@ -37,7 +37,8 @@
       "message": {
         "kind": "hello",
         "payload": {
-          "started_ms": 1791799200000
+          "started_ms": 1791799200000,
+          "mapped_virtual_keys": [16, 32, 65, 123]
         }
       }
     },

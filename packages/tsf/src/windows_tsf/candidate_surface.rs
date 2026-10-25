@@ -146,6 +146,7 @@ impl SharedState {
             return;
         }
         let _busy = self.enter_callback();
+        self.reconcile();
         if !self.allow_input_context(self.focused_context().as_ref()) {
             let _ = self.take_refresh_completion();
             return;

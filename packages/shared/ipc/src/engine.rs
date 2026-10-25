@@ -467,6 +467,8 @@ pub struct KeyDecisionResponse {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct HelloResponse {
     pub started_ms: u64,
+    /// Virtual keys used by the active mappings, for host event registration.
+    pub mapped_virtual_keys: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

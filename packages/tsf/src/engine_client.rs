@@ -19,6 +19,7 @@ use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
 
 use crate::debug;
+use crate::notify::ThreadWaker;
 
 /// Retry interval while the backend process is not listening.
 pub const CONNECT_RETRY: Duration = Duration::from_millis(250);
@@ -91,6 +92,8 @@ struct Shared {
     /// Lets health checks return promptly even while a request or probe owns the pipe.
     connected: AtomicBool,
     generation: AtomicU64,
+    mapped_virtual_keys: Mutex<Vec<u16>>,
+    connection_waker: Mutex<Option<ThreadWaker>>,
     stop: AtomicBool,
     /// A clone of the active stream lets Drop cancel an in-flight monitor operation.
     active_stream: Mutex<Option<PipeStream>>,
@@ -129,6 +132,8 @@ impl EngineClient {
             interrupt_connection: Mutex::new(None),
             connected: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            mapped_virtual_keys: Mutex::new(Vec::new()),
+            connection_waker: Mutex::new(None),
             stop: AtomicBool::new(false),
             active_stream: Mutex::new(None),
         });
@@ -151,6 +156,17 @@ impl EngineClient {
         EngineHealth {
             connected: self.shared.connected.load(Ordering::Acquire),
             generation: self.shared.generation.load(Ordering::Acquire),
+        }
+    }
+
+    pub(crate) fn mapped_virtual_keys(&self) -> Vec<u16> {
+        self.shared.mapped_virtual_keys.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_connection_waker(&self, waker: ThreadWaker) {
+        self.shared.connection_waker.lock().unwrap().replace(waker);
+        if self.health().connected {
+            waker.wake();
         }
     }
 
@@ -609,7 +625,7 @@ fn greet(shared: &Shared) {
         decode_engine_response(&frame).map_err(|error| EngineClientError::Contract(error.as_u32()))
     });
     match greeting {
-        Ok(EngineResponse::Hello(_)) => {
+        Ok(EngineResponse::Hello(hello)) => {
             if shared.stop.load(Ordering::Acquire) {
                 connection.stream.shutdown();
                 set_active_stream(shared, None);
@@ -622,9 +638,14 @@ fn greet(shared: &Shared) {
                 return;
             }
             set_active_stream(shared, Some(connection.stream.clone()));
+            *shared.mapped_virtual_keys.lock().unwrap() = hello.mapped_virtual_keys;
             let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
             *slot = Some(connection);
             shared.connected.store(true, Ordering::Release);
+            drop(slot);
+            if let Some(waker) = *shared.connection_waker.lock().unwrap() {
+                waker.wake();
+            }
             debug::log(
                 "engine",
                 &format!("pipe connected (generation {generation})"),

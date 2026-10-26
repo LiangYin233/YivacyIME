@@ -1,4 +1,51 @@
 macro_rules! tests {
+    (config_file) => {
+        use super::*;
+        use crate::EngineParameters;
+
+        fn config_path(name: &str) -> std::path::PathBuf {
+            std::env::temp_dir().join(format!("yivacy-config-{name}-{}-{}", std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()))
+                .join("engine.json")
+        }
+
+        #[test]
+        fn defaults_are_created_only_for_missing_files() {
+            let path = config_path("defaults");
+            assert!(read::<EngineParameters>(&path).unwrap().is_none());
+            let defaults = read_or_create::<EngineParameters>(&path).unwrap();
+            assert_eq!(defaults, EngineParameters::default());
+            let original = std::fs::read(&path).unwrap();
+            let mut invalid = defaults;
+            invalid.decoder.beam_width = 0;
+            let error = write(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind, DataError::InvalidConfig);
+            assert_eq!(error.path, path);
+            assert!(error.message.contains("decoder.beam_width"));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            std::fs::write(&path, br#"{"decoder":{"beam_width":0}}"#).unwrap();
+            assert!(read_or_create::<EngineParameters>(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), br#"{"decoder":{"beam_width":0}}"#);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+
+        #[test]
+        fn parse_and_io_errors_keep_the_document_and_field() {
+            let path = config_path("errors");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, br#"{"decoder":{"beam_width":"wide"}}"#).unwrap();
+            let error = read::<EngineParameters>(&path).unwrap_err();
+            assert_eq!(error.kind, DataError::Parse);
+            assert!(error.to_string().contains(&path.display().to_string()));
+            assert!(error.message.contains("decoder.beam_width"));
+            std::fs::write(&path, b"{} trailing").unwrap();
+            assert_eq!(read::<EngineParameters>(&path).unwrap_err().kind, DataError::Parse);
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(read_or_create::<EngineParameters>(&path).unwrap_err().kind, DataError::Io);
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    };
     (log_timestamp) => {
         #[test]
         fn log_timestamp_has_millisecond_precision() {
@@ -23,7 +70,7 @@ macro_rules! tests {
             assert_eq!(custom.learning, defaults.learning);
             let invalid = br#"{"decoder":{"beam_width":0}}"#;
             std::fs::write(root.engine_parameters_path(), invalid).unwrap();
-            assert!(root.read_or_create_engine_parameters().unwrap_err().contains("decoder.beam_width"));
+            assert!(root.read_or_create_engine_parameters().unwrap_err().to_string().contains("decoder.beam_width"));
             assert_eq!(std::fs::read(root.engine_parameters_path()).unwrap(), invalid);
             let _ = std::fs::remove_dir_all(path);
         }
@@ -257,7 +304,7 @@ macro_rules! tests {
             )
             .unwrap();
 
-            assert_eq!(root.read_runtime_config(), Err(DataError::Parse));
+            assert_eq!(root.read_runtime_config().unwrap_err().kind, DataError::Parse);
             let _ = std::fs::remove_dir_all(path);
         }
 

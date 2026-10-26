@@ -23,7 +23,7 @@ pub struct SegmentEdge {
     pub key_id: Option<u32>,
     pub code: String,
     /// Canonical syllable path for edges matched through the pinyin graph.
-    /// `None` is reserved for legacy literal-code lookup edges.
+    /// `None` is reserved for literal-code lookup edges.
     pub reading: Option<Vec<String>>,
     pub kind: SegmentKind,
     pub penalty_q16: i32,
@@ -38,7 +38,7 @@ pub(super) fn lookup_edge_entries<'a>(
 ) -> EdgeEntryIter<'a> {
     match edge.key_id {
         Some(key_id) => EdgeEntryIter::Key(dictionary.lookup_key(key_id, limit)),
-        None => EdgeEntryIter::Legacy(
+        None => EdgeEntryIter::Literal(
             dictionary
                 .lookup_edge(&edge.code, edge.reading.as_deref(), usize::MAX)
                 .take(limit),
@@ -48,7 +48,7 @@ pub(super) fn lookup_edge_entries<'a>(
 
 pub(super) enum EdgeEntryIter<'a> {
     Key(DictionaryEntryIter<'a>),
-    Legacy(std::iter::Take<DictionaryEntryIter<'a>>),
+    Literal(std::iter::Take<DictionaryEntryIter<'a>>),
 }
 
 impl<'a> Iterator for EdgeEntryIter<'a> {
@@ -57,7 +57,7 @@ impl<'a> Iterator for EdgeEntryIter<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Key(entries) => entries.next(),
-            Self::Legacy(entries) => entries.next(),
+            Self::Literal(entries) => entries.next(),
         }
     }
 }

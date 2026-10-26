@@ -43,7 +43,14 @@ fn learned_word_index_groups_readings_and_sorts_each_bucket() {
         .expect("single-syllable group should exist");
     assert_eq!(ni.words[0].text, "妮");
     assert_eq!(ni.words[1].text, "你");
-    assert_eq!(index.unresolved_legacy().len(), 1);
+    assert_eq!(
+        index
+            .groups()
+            .iter()
+            .map(|group| group.words.len())
+            .sum::<usize>(),
+        3
+    );
     assert!(index.is_permanent_phrase("legacy", "旧词"));
 }
 

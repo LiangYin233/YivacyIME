@@ -5,7 +5,9 @@ use crate::settings::catalog::{discover_imported_dictionaries, discover_octagram
 use crate::settings::toggle_shortcut;
 use crate::settings::SettingsState;
 use crate::ui_preferences;
-use yivacy_host::{DataRoot, RuntimeConfig as StoredRuntimeConfig, RUNTIME_CONFIG_VERSION};
+use yivacy_host::{
+    DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig, RUNTIME_CONFIG_VERSION,
+};
 
 pub(crate) fn default_settings() -> SettingsState {
     settings_for_root(&default_data_root())
@@ -56,39 +58,31 @@ pub(crate) fn default_data_root() -> DataRoot {
 pub(crate) fn persist_runtime_settings_at(
     root: &DataRoot,
     state: &SettingsState,
-) -> Result<(), UiError> {
+    mut engine: EngineParameters,
+) -> Result<StoredRuntimeConfig, UiError> {
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let existing = match root
+    let existing = root
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
-    {
-        Some(existing) => existing,
-        None => root
-            .read_or_create_runtime_config()
-            .map_err(|_| UiError::new("runtime_config_write_failed"))?,
-    };
+        .unwrap_or_default();
     let generation = existing
         .generation
         .checked_add(1)
         .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
-    let enabled_octagram_models = state
-        .octagram_models
-        .iter()
-        .filter(|model| model.enabled)
-        .map(|model| model.id.clone())
-        .collect::<Vec<_>>();
-    if enabled_octagram_models.len() > 1 {
+    let mut enabled_octagram_models = state.octagram_models.iter().filter(|model| model.enabled);
+    let octagram_model_id = enabled_octagram_models.next().map(|model| model.id.clone());
+    if enabled_octagram_models.next().is_some() {
         return Err(UiError::new("multiple_octagram_models_enabled"));
     }
-    let mut engine = root
-        .read_or_create_engine_parameters()
-        .map_err(UiError::new)?;
+    let engine_changed = engine.learning_enabled != state.learning_enabled
+        || engine.max_correction_edits != state.max_correction_edits
+        || engine.user_context_weight_percent != state.user_context_weight_percent
+        || engine.boundary_penalty_units != state.boundary_penalty_units;
     engine.learning_enabled = state.learning_enabled;
     engine.max_correction_edits = state.max_correction_edits;
     engine.user_context_weight_percent = state.user_context_weight_percent;
     engine.boundary_penalty_units = state.boundary_penalty_units;
-    engine.validate().map_err(UiError::new)?;
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
@@ -99,15 +93,18 @@ pub(crate) fn persist_runtime_settings_at(
             .map(|dictionary| dictionary.id.clone())
             .collect(),
         default_dictionary_enabled: state.default_dictionary_enabled,
-        octagram_model_id: enabled_octagram_models.into_iter().next(),
+        octagram_model_id,
         log_level: state.log_level.clone(),
         key_mappings: existing.key_mappings,
     };
     stored
         .validate()
         .map_err(|_| UiError::new("runtime_config_write_failed"))?;
-    root.write_engine_parameters(&engine)
-        .map_err(UiError::new)?;
+    if engine_changed {
+        root.write_engine_parameters(&engine)
+            .map_err(UiError::new)?;
+    }
     root.write_runtime_config(&stored)
-        .map_err(|_| UiError::new("runtime_config_write_failed"))
+        .map_err(|_| UiError::new("runtime_config_write_failed"))?;
+    Ok(stored)
 }

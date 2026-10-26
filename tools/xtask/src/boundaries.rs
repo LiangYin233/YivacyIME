@@ -7,8 +7,10 @@ const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
 /// Shared host service dependency surface.
 const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
 const HOST_ALLOWED: &[&str] = &[
+    "garde",
     "serde",
     "serde_json",
+    "serde_path_to_error",
     "yivacy-ipc",
     "yivacy-rules",
     "windows",

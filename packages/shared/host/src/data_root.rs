@@ -1,9 +1,9 @@
 //! Product data layout and host-selected data directory.
 
 use crate::{
-    default_runtime_config,
+    config_file,
     files::{atomic_copy_if_absent, atomic_write_json},
-    DataError, RuntimeConfig,
+    ConfigError, DataError, RuntimeConfig,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -83,32 +83,17 @@ impl DataRoot {
         self.path.join("engine.json")
     }
 
-    pub fn read_engine_parameters(&self) -> Result<Option<crate::EngineParameters>, String> {
-        let path = self.engine_parameters_path();
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("{}: {error}", path.display())),
-        };
-        let parameters = crate::EngineParameters::from_json(&bytes)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Some(parameters))
+    pub fn read_engine_parameters(&self) -> Result<Option<crate::EngineParameters>, ConfigError> {
+        config_file::read(&self.engine_parameters_path())
     }
     pub fn write_engine_parameters(
         &self,
         parameters: &crate::EngineParameters,
-    ) -> Result<(), String> {
-        parameters.validate()?;
-        atomic_write_json(&self.engine_parameters_path(), parameters)
-            .map_err(|error| format!("engine.json: {error:?}"))
+    ) -> Result<(), ConfigError> {
+        config_file::write(&self.engine_parameters_path(), parameters)
     }
-    pub fn read_or_create_engine_parameters(&self) -> Result<crate::EngineParameters, String> {
-        if let Some(parameters) = self.read_engine_parameters()? {
-            return Ok(parameters);
-        }
-        let parameters = crate::EngineParameters::default();
-        self.write_engine_parameters(&parameters)?;
-        Ok(parameters)
+    pub fn read_or_create_engine_parameters(&self) -> Result<crate::EngineParameters, ConfigError> {
+        config_file::read_or_create(&self.engine_parameters_path())
     }
 
     pub fn user_db(&self) -> PathBuf {
@@ -130,31 +115,17 @@ impl DataRoot {
             .map(|path| path.join("metadata.json"))
     }
 
-    pub fn write_runtime_config(&self, config: &RuntimeConfig) -> Result<(), DataError> {
-        config.validate()?;
-        atomic_write_json(&self.desired_config_path(), config)
+    pub fn write_runtime_config(&self, config: &RuntimeConfig) -> Result<(), ConfigError> {
+        config_file::write(&self.desired_config_path(), config)
     }
 
-    pub fn read_runtime_config(&self) -> Result<Option<RuntimeConfig>, DataError> {
-        let path = self.desired_config_path();
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let bytes = std::fs::read(path).map_err(|_| DataError::Io)?;
-        let config: RuntimeConfig = serde_json::from_slice(&bytes).map_err(|_| DataError::Parse)?;
-        config.validate()?;
-        Ok(Some(config))
+    pub fn read_runtime_config(&self) -> Result<Option<RuntimeConfig>, ConfigError> {
+        config_file::read(&self.desired_config_path())
     }
 
-    /// Reads the runtime config, writing the default config to `config.json`
-    /// exactly once when the user data directory has no config yet.
-    pub fn read_or_create_runtime_config(&self) -> Result<RuntimeConfig, DataError> {
-        if let Some(config) = self.read_runtime_config()? {
-            return Ok(config);
-        }
-        let config = default_runtime_config()?;
-        self.write_runtime_config(&config)?;
-        Ok(config)
+    /// Reads the runtime config, creating validated defaults only when absent.
+    pub fn read_or_create_runtime_config(&self) -> Result<RuntimeConfig, ConfigError> {
+        config_file::read_or_create(&self.desired_config_path())
     }
 
     /// Stages an Octagram model and its discovery metadata under an `import-*`

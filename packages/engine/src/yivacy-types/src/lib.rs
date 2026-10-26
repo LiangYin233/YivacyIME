@@ -263,7 +263,6 @@ pub struct LearningToken {
 }
 
 /// A phrase learned by the user and its canonical pronunciation when known.
-/// Legacy rows may have an empty reading for dictionary-based resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LearnedWord {
     pub code: String,
@@ -293,7 +292,6 @@ impl LearnedWord {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct LearnedWordIndex {
     groups: Vec<LearnedWordGroup>,
-    unresolved_legacy: Vec<LearnedWord>,
     permanent_phrases: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -312,7 +310,6 @@ impl LearnedWordIndex {
     /// candidates, so keeping them would only pad the decoder's search budget.
     pub fn new(words: Vec<LearnedWord>) -> Self {
         let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
-        let mut unresolved_legacy = Vec::new();
         let mut permanent_phrases = BTreeMap::<String, BTreeSet<String>>::new();
         for word in words {
             if word.code.is_empty() || word.text.is_empty() {
@@ -324,9 +321,7 @@ impl LearnedWordIndex {
                     .or_default()
                     .insert(word.text.clone());
             }
-            if word.reading.is_empty() {
-                unresolved_legacy.push(word);
-            } else {
+            if !word.reading.is_empty() {
                 grouped.entry(word.reading.clone()).or_default().push(word);
             }
         }
@@ -337,10 +332,8 @@ impl LearnedWordIndex {
                 LearnedWordGroup { reading, words }
             })
             .collect();
-        unresolved_legacy.sort_by(LearnedWord::preference_order);
         Self {
             groups,
-            unresolved_legacy,
             permanent_phrases,
         }
     }
@@ -372,13 +365,8 @@ impl LearnedWordIndex {
         self.groups[start..end].iter()
     }
 
-    /// Rows from legacy storage that require dictionary-based reading lookup.
-    pub fn unresolved_legacy(&self) -> &[LearnedWord] {
-        &self.unresolved_legacy
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.groups.is_empty() && self.unresolved_legacy.is_empty()
+        self.groups.is_empty()
     }
 
     pub fn is_permanent_phrase(&self, code: &str, text: &str) -> bool {
@@ -471,12 +459,6 @@ pub trait ContextScoreSnapshot: Send + Sync {
 /// Thread-safe, non-blocking consumer for successful commit events.
 pub trait LearningSink: Send + Sync {
     fn record(&self, event: LearningEvent) -> bool;
-
-    /// Returns a non-blocking, deterministic ranking bonus for one candidate.
-    /// Implementations should return zero when the overlay is unavailable.
-    fn rank_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
-        0
-    }
 
     /// Builds an immutable snapshot for one candidate refresh. Implementations
     /// should avoid blocking; the beam only calls the returned in-memory scorer.

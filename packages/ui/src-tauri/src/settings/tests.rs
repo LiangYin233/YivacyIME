@@ -469,8 +469,11 @@ macro_rules! yivacy_tests {
             engine.learning.half_life_events = 9.0;
             engine.pinyin.abbreviations.clear();
             temporary.root.write_engine_parameters(&engine).unwrap();
+            let engine_file = serde_json::to_vec(&engine).unwrap();
+            std::fs::write(temporary.root.engine_parameters_path(), &engine_file).unwrap();
             settings.update_runtime(&temporary.root, |state| { state.log_level = "info".into(); Ok(()) }).unwrap();
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap(), engine);
+            assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), engine_file);
             let invalid = br#"{"learning":{"retry_initial_ms":0}}"#;
             std::fs::write(temporary.root.engine_parameters_path(), invalid).unwrap();
             assert!(settings.update_runtime(&temporary.root, |state| { state.learning_enabled = false; Ok(()) }).is_err());
@@ -861,7 +864,7 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();
             let before = settings.get().expect("settings should be readable");
-            persist_runtime_settings_at(&temporary.root, &before).expect("initial settings should persist");
+            persist_runtime_settings_at(&temporary.root, &before, temporary.root.read_or_create_engine_parameters().unwrap()).expect("initial settings should persist");
             let saved = std::fs::read(temporary.root.desired_config_path()).unwrap();
             let saved_engine = std::fs::read(temporary.root.engine_parameters_path()).unwrap();
 
@@ -897,7 +900,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn failed_runtime_settings_write_preserves_memory() {
+        fn blocked_runtime_config_path_preserves_memory() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();
             let before = settings.get().expect("settings should be readable");
@@ -910,7 +913,7 @@ macro_rules! yivacy_tests {
                     Ok(())
                 })
                 .expect_err("blocked config path should fail");
-            assert_eq!(error.code, "runtime_config_write_failed");
+            assert_eq!(error.code, "runtime_config_read_failed");
             assert_eq!(
                 serde_json::to_value(settings.get().unwrap()).unwrap(),
                 serde_json::to_value(before).unwrap(),

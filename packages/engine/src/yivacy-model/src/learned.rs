@@ -95,21 +95,6 @@ pub(super) struct PreparedBeamEntry<'a> {
 
 pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
 
-pub(super) fn learned_entry_reading(
-    dictionary: &MemoryDictionary,
-    learned: &yivacy_types::LearnedWord,
-) -> Option<Vec<String>> {
-    if !learned.reading.is_empty() {
-        return Some(learned.reading.clone());
-    }
-    let readings: BTreeSet<Vec<String>> = dictionary
-        .lookup(&learned.code, usize::MAX)
-        .filter(|entry| entry.text() == learned.text && entry.reading_is_authoritative())
-        .map(|entry| entry.syllables().map(str::to_owned).collect::<Vec<_>>())
-        .collect();
-    (readings.len() == 1).then(|| readings.into_iter().next().unwrap_or_default())
-}
-
 fn retain_learned_match<'a>(
     parameters: &yivacy_rules::EngineParameters,
     matched_learned_words: &mut Vec<(
@@ -199,7 +184,6 @@ pub(super) fn add_learned_edges(
             Vec<String>,
             Vec<yivacy_pinyin::PinyinGraphMatch>,
         )>::with_capacity(dictionary.parameters().decoder.max_learned_words_per_search);
-    let mut matched_readings = HashMap::<Vec<String>, Vec<yivacy_pinyin::PinyinGraphMatch>>::new();
     for first_syllable in &possible_first_syllables {
         for group in learned_index.groups_for_first_syllable(first_syllable) {
             if is_cancelled(cancellation) {
@@ -222,26 +206,6 @@ pub(super) fn add_learned_edges(
                     &matches,
                 );
             }
-        }
-    }
-    for learned in learned_index.unresolved_legacy() {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        let Some(reading) = learned_entry_reading(dictionary, learned) else {
-            continue;
-        };
-        let matches = matched_readings
-            .entry(reading.clone())
-            .or_insert_with(|| learned_matches(graph, correction_graph, &reading));
-        if !matches.is_empty() {
-            retain_learned_match(
-                dictionary.parameters(),
-                &mut matched_learned_words,
-                learned,
-                reading,
-                matches,
-            );
         }
     }
     for (learned, reading, matches) in matched_learned_words {

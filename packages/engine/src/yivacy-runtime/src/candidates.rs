@@ -14,8 +14,8 @@ use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
-    Candidate, CandidateSource, ErrorCode, LearningSink, LearningToken, Segment, YivacyError,
-    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Candidate, CandidateSource, ErrorCode, LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 
 type DictionaryContextRanks = BTreeMap<(bool, String), BTreeMap<String, (i32, Option<String>)>>;
@@ -33,11 +33,7 @@ pub(super) struct CandidateRankingContext<'a> {
     pub(super) dictionary: &'a MemoryDictionary,
     pub(super) analysis: &'a yivacy_model::SegmentationAnalysis,
     pub(super) direct_texts: &'a BTreeSet<String>,
-    canonical_code: &'a str,
-    raw_code: &'a str,
-    legacy_code: Option<&'a str>,
     user_context: Option<&'a dyn yivacy_types::ContextScoreSnapshot>,
-    legacy_learning_sink: Option<&'a dyn LearningSink>,
     pub(super) flattened_code_len: usize,
     pub(super) best_complete_score: Option<i32>,
 }
@@ -139,47 +135,19 @@ pub(super) fn candidate_has_learning_preference(
     token_path: Option<&[LearningToken]>,
     context: &CandidateRankingContext<'_>,
 ) -> bool {
-    if let Some(model) = context.user_context {
-        if model.phrase_bonus_q16(&candidate.code, &candidate.text) > 0
-            || model.word_preference_q16(&candidate.text) > 0
-            || model.is_permanent_phrase(&candidate.code, &candidate.text)
-        {
-            return true;
-        }
-        return token_path.is_some_and(|tokens| {
+    let Some(model) = context.user_context else {
+        return false;
+    };
+    model.phrase_bonus_q16(&candidate.code, &candidate.text) > 0
+        || model.word_preference_q16(&candidate.text) > 0
+        || model.is_permanent_phrase(&candidate.code, &candidate.text)
+        || token_path.is_some_and(|tokens| {
             tokens.iter().any(|token| {
                 model.word_preference_q16(&token.text) > 0
                     || model.phrase_bonus_q16(&token.code, &token.text) > 0
                     || model.is_permanent_phrase(&token.code, &token.text)
             })
-        });
-    }
-
-    let Some(sink) = context.legacy_learning_sink else {
-        return false;
-    };
-    let candidate_codes = [
-        Some(candidate.code.as_str()),
-        Some(context.raw_code),
-        Some(context.canonical_code),
-        context.legacy_code,
-    ];
-    if candidate_codes
-        .into_iter()
-        .flatten()
-        .any(|code| sink.rank_bonus_q16(code, &candidate.text) > 0)
-    {
-        return true;
-    }
-    token_path.is_some_and(|tokens| {
-        tokens.iter().any(|token| {
-            sink.rank_bonus_q16(&token.code, &token.text) > 0
-                || candidate_codes
-                    .into_iter()
-                    .flatten()
-                    .any(|code| sink.rank_bonus_q16(code, &token.text) > 0)
         })
-    })
 }
 
 impl Session {
@@ -254,7 +222,6 @@ impl Session {
             .as_deref()
             .filter(|snapshot| snapshot.has_ranking_data());
         let initial_context = selected_token_context(prior_selections);
-        let legacy_code = yivacy_pinyin::legacy_alias_code(&canonical_code);
         let multi_syllable_query = code.contains('\'') || has_multi_syllable_path(code);
         let input_code_len = code.chars().count();
         let flattened_code_len = code.chars().filter(|character| *character != '\'').count();
@@ -289,14 +256,6 @@ impl Session {
                 input_code_len,
                 cancellation,
             );
-            if user_context_snapshot.is_none() {
-                self.apply_legacy_learning_bonus(
-                    candidate,
-                    code,
-                    &canonical_code,
-                    legacy_code.as_deref(),
-                );
-            }
             if multi_syllable_query {
                 apply_multi_syllable_length_discount(candidate, self.dictionary.parameters());
             }
@@ -385,14 +344,7 @@ impl Session {
             dictionary: &self.dictionary,
             analysis,
             direct_texts: &direct_texts,
-            canonical_code: &canonical_code,
-            raw_code: code,
-            legacy_code: legacy_code.as_deref(),
             user_context: user_context_for_ranking,
-            legacy_learning_sink: user_context_snapshot
-                .is_none()
-                .then_some(self.learning_sink.as_deref())
-                .flatten(),
             flattened_code_len,
             best_complete_score,
         };
@@ -686,29 +638,5 @@ impl Session {
             next_candidate_id,
             candidate_paths,
         }))
-    }
-
-    // Older embedders can supply a scalar preference without a score snapshot.
-    // Snapshot-backed stores already contribute inside the decoder.
-    fn apply_legacy_learning_bonus(
-        &self,
-        candidate: &mut Candidate,
-        raw_code: &str,
-        canonical_code: &str,
-        legacy_code: Option<&str>,
-    ) {
-        let Some(sink) = &self.learning_sink else {
-            return;
-        };
-        let mut bonus = sink.rank_bonus_q16(&candidate.code, &candidate.text);
-        for alias in [Some(raw_code), Some(canonical_code), legacy_code]
-            .into_iter()
-            .flatten()
-        {
-            bonus = bonus.max(sink.rank_bonus_q16(alias, &candidate.text));
-        }
-        if bonus > 0 {
-            candidate.score_q16 = candidate.score_q16.saturating_add(bonus);
-        }
     }
 }

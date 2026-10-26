@@ -1,6 +1,6 @@
 use super::{
     canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path, is_pinyin_syllable,
-    is_single_vowel_syllable, legacy_alias_code, split_pinyin, split_pinyin_paths, PinyinGraph,
+    is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph,
 };
 
 fn legacy_matches_reading(
@@ -530,10 +530,6 @@ fn pinyin_aliases_are_canonicalized_without_crossing_apostrophes() {
     assert_eq!(canonicalize_code("jv'xv"), "ju'xu");
     assert_eq!(canonicalize_code("qunve"), "qunve");
     assert_eq!(canonicalize_code("lu'e"), "lu'e");
-    assert_eq!(legacy_alias_code("lve"), Some("lue".to_owned()));
-    assert_eq!(legacy_alias_code("nvehao"), Some("nuehao".to_owned()));
-    assert_eq!(legacy_alias_code("qunve"), Some("qvnue".to_owned()));
-    assert_eq!(legacy_alias_code("lu'e"), None);
     assert_eq!(split_pinyin("lve"), Some(vec!["lve".to_owned()]));
     assert_eq!(split_pinyin("nve"), Some(vec!["nve".to_owned()]));
 }

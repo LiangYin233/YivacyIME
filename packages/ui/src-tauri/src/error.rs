@@ -8,7 +8,9 @@ pub(crate) struct UiError {
 }
 
 impl UiError {
-    pub(crate) fn new(code: impl Into<String>) -> Self {
-        Self { code: code.into() }
+    pub(crate) fn new(code: impl std::fmt::Display) -> Self {
+        Self {
+            code: code.to_string(),
+        }
     }
 }

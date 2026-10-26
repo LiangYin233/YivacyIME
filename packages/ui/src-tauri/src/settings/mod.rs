@@ -143,10 +143,7 @@ impl SettingsStateStore {
         next.user_context_weight_percent = engine.user_context_weight_percent;
         next.boundary_penalty_units = engine.boundary_penalty_units;
         update(&mut next)?;
-        persist_runtime_settings_at(root, &next)?;
-        let config = root
-            .read_or_create_runtime_config()
-            .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        let config = persist_runtime_settings_at(root, &next, engine)?;
         refresh_key_mapping_projection(&mut next, &config)?;
         *current = next;
         Ok(current.clone())

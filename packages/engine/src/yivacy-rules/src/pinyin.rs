@@ -6,7 +6,7 @@ pub enum AbbreviationRule {
 
 pub struct UvAliasRule {
     pub initials: &'static str,
-    pub legacy_vowel: char,
+    pub typed_vowel: char,
     pub canonical_vowel: char,
     pub final_suffix: &'static str,
 }
@@ -69,13 +69,13 @@ pub const PINYIN_RULES: PinyinRuleSet = PinyinRuleSet {
     uv_aliases: &[
         UvAliasRule {
             initials: "ln",
-            legacy_vowel: 'u',
+            typed_vowel: 'u',
             canonical_vowel: 'v',
             final_suffix: "e",
         },
         UvAliasRule {
             initials: "jqxy",
-            legacy_vowel: 'v',
+            typed_vowel: 'v',
             canonical_vowel: 'u',
             final_suffix: "",
         },

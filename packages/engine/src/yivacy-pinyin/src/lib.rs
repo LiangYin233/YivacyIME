@@ -6,10 +6,7 @@ use std::sync::LazyLock;
 use yivacy_rules::AbbreviationConfig;
 pub use yivacy_rules::EngineParameters;
 
-use yivacy_rules::{
-    pinyin::{AbbreviationRule, UvAliasRule},
-    ENGINE_RULES,
-};
+use yivacy_rules::{pinyin::AbbreviationRule, ENGINE_RULES};
 
 pub use yivacy_rules::decoder::SPELLING_ABBREVIATION_PENALTY_Q16;
 
@@ -768,11 +765,11 @@ pub fn split_pinyin_paths(code: &str) -> Vec<Vec<String>> {
     std::mem::take(&mut paths_by_offset[code.len()])
 }
 
-/// Normalizes supported legacy spellings to the dictionary's canonical codes.
+/// Normalizes supported input spellings to the dictionary's canonical codes.
 /// The supported u/v aliases are normalized within each syllable, without
 /// crossing explicit apostrophe boundaries.
 pub fn canonicalize_code(code: &str) -> String {
-    rewrite_pinyin_aliases(code, false).0
+    rewrite_pinyin_aliases(code)
 }
 
 /// Removes whitespace and apostrophe boundaries and lowercases ASCII letters.
@@ -803,38 +800,28 @@ pub fn infer_reading(text: &str, code: &str) -> Option<Vec<String>> {
         .or_else(|| paths.into_iter().next())
 }
 
-/// Returns the alternate u/v spelling for a code that uses a supported alias.
-pub fn legacy_alias_code(code: &str) -> Option<String> {
-    let (legacy, changed) = rewrite_pinyin_aliases(code, true);
-    changed.then_some(legacy)
-}
-
-fn rewrite_pinyin_aliases(code: &str, to_alias: bool) -> (String, bool) {
+fn rewrite_pinyin_aliases(code: &str) -> String {
     let chars: Vec<char> = code.chars().collect();
     let mut rewritten = String::with_capacity(code.len());
-    let mut changed = false;
     let mut index = 0;
     while index < chars.len() {
         let initial = chars[index];
         let next = chars.get(index + 1).copied();
 
         let matching_rule = ENGINE_RULES.pinyin.uv_aliases.iter().find(|rule| {
-            let (source_vowel, _) = alias_vowels(rule, to_alias);
             let suffix_length = rule.final_suffix.chars().count();
             let suffix_end = index + 2 + suffix_length;
             rule.initials.contains(initial)
-                && next == Some(source_vowel)
+                && next == Some(rule.typed_vowel)
                 && chars
                     .get(index + 2..suffix_end)
                     .is_some_and(|suffix| suffix.iter().copied().eq(rule.final_suffix.chars()))
         });
-        if let (Some(current), Some(rule)) = (next, matching_rule) {
-            let (_, replacement) = alias_vowels(rule, to_alias);
+        if let Some(rule) = matching_rule {
             rewritten.push(initial);
-            rewritten.push(replacement);
+            rewritten.push(rule.canonical_vowel);
             let suffix_length = rule.final_suffix.chars().count();
             rewritten.extend(chars[index + 2..index + 2 + suffix_length].iter());
-            changed |= current != replacement;
             index += 2 + suffix_length;
             continue;
         }
@@ -842,15 +829,7 @@ fn rewrite_pinyin_aliases(code: &str, to_alias: bool) -> (String, bool) {
         rewritten.push(initial);
         index += 1;
     }
-    (rewritten, changed)
-}
-
-fn alias_vowels(rule: &UvAliasRule, to_alias: bool) -> (char, char) {
-    if to_alias {
-        (rule.canonical_vowel, rule.legacy_vowel)
-    } else {
-        (rule.legacy_vowel, rule.canonical_vowel)
-    }
+    rewritten
 }
 
 /// Returns whether a valid full syllable has exactly one written vowel final.

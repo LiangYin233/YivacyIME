@@ -4,6 +4,7 @@
 //! Algorithm crates receive explicit paths and do not depend on this crate.
 
 mod config;
+pub mod config_file;
 mod data_root;
 pub mod debug_log;
 pub mod files;
@@ -13,6 +14,7 @@ pub mod log_timestamp;
 pub use config::{
     default_runtime_config, RuntimeConfig, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION,
 };
+pub use config_file::ConfigError;
 pub use data_root::{default_data_dir, DataRoot};
 pub use files::atomic_write_json;
 pub use yivacy_rules::{EngineParameters, ServerParameters};

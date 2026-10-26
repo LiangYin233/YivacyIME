@@ -4,7 +4,7 @@ use super::context::{PublishedContextSnapshot, UserContextSnapshot};
 use super::data::{
     UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
 };
-use super::overlay::{preference_q16_with_parameters, UserOverlay};
+use super::overlay::UserOverlay;
 use super::storage::{load_overlay, parse_user_export};
 use super::writer::{enqueue_learning_event, writer_loop, WriterMessage};
 use std::path::Path;
@@ -38,7 +38,6 @@ pub struct LearningStore {
 pub struct LearningSinkAdapter {
     store: Mutex<LearningStore>,
     sender: SyncSender<WriterMessage>,
-    pub(super) overlay: Arc<RwLock<UserOverlay>>,
     context_snapshot: PublishedContextSnapshot,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
@@ -47,14 +46,12 @@ pub struct LearningSinkAdapter {
 impl LearningSinkAdapter {
     pub fn new(store: LearningStore) -> Arc<Self> {
         let sender = store.sender.clone();
-        let overlay = Arc::clone(&store.overlay);
         let context_snapshot = Arc::clone(&store.context_snapshot);
         let stats = Arc::clone(&store.stats);
         let available = Arc::clone(&store.available);
         Arc::new(Self {
             store: Mutex::new(store),
             sender,
-            overlay,
             context_snapshot,
             stats,
             available,
@@ -127,13 +124,6 @@ impl LearningSinkAdapter {
 impl LearningSink for LearningSinkAdapter {
     fn record(&self, event: LearningEvent) -> bool {
         enqueue_learning_event(&self.sender, &self.stats, event)
-    }
-
-    fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
-        let Ok(overlay) = self.overlay.try_read() else {
-            return 0;
-        };
-        preference_q16_with_parameters(&overlay.parameters, overlay.ranked_frequency(code, text))
     }
 
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {

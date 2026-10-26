@@ -398,19 +398,30 @@ impl<S: ContextScoreSnapshot + 'static> LearningSink for SnapshotSink<S> {
     }
 }
 
-/// Serves a fixed rank bonus for the listed texts, optionally restricted to one code.
-struct RankBonusSink {
+/// Serves an immutable phrase-preference snapshot.
+#[derive(Clone)]
+struct PreferenceSink {
     code: Option<&'static str>,
     texts: &'static [&'static str],
     bonus_q16: i32,
 }
 
-impl LearningSink for RankBonusSink {
+impl LearningSink for PreferenceSink {
     fn record(&self, _event: LearningEvent) -> bool {
         true
     }
 
-    fn rank_bonus_q16(&self, code: &str, text: &str) -> i32 {
+    fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
+        Some(Arc::new(self.clone()))
+    }
+}
+
+impl ContextScoreSnapshot for PreferenceSink {
+    fn score_q16(&self, _previous_word: &str, _next_word: &str) -> i32 {
+        0
+    }
+
+    fn phrase_bonus_q16(&self, code: &str, text: &str) -> i32 {
         let matches_text = self.texts.contains(&text);
         if matches_text && self.code.is_none_or(|expected| expected == code) {
             self.bonus_q16
@@ -1461,7 +1472,7 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
         let base_score = base_score.expect("all rows are scored before the recall limit");
         let engine = Engine::with_dictionary(dictionary)
             .with_max_correction_edits(0)
-            .with_learning_sink(Arc::new(RankBonusSink {
+            .with_learning_sink(Arc::new(PreferenceSink {
                 code: None,
                 texts: &["弑", "偏好词"],
                 bonus_q16: 81_920,
@@ -1514,7 +1525,7 @@ fn personalized_completions_survive_word_and_code_recall_limits() {
         ));
         let engine = Engine::with_dictionary(MemoryDictionary::new(entries))
             .with_max_correction_edits(0)
-            .with_learning_sink(Arc::new(RankBonusSink {
+            .with_learning_sink(Arc::new(PreferenceSink {
                 code: None,
                 texts: &["偏好词"],
                 bonus_q16: 81_920,
@@ -2466,8 +2477,8 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
         DictionaryEntry::from_syllables("的", ["de"], 100),
         DictionaryEntry::from_syllables("第二", ["di", "er"], 1),
     ]);
-    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(RankBonusSink {
-        code: Some("de"),
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::new(PreferenceSink {
+        code: Some("dier"),
         texts: &["第二"],
         bonus_q16: 1_000_000,
     }));
@@ -2588,30 +2599,6 @@ fn erased_spellings_no_longer_take_exact_lookup_from_initials() {
             );
         }
     }
-}
-
-#[test]
-fn canonical_spellings_keep_learning_from_legacy_aliases() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
-        "略",
-        ["lve"],
-        100,
-    )]))
-    .with_learning_sink(Arc::new(RankBonusSink {
-        code: Some("lue"),
-        texts: &["略"],
-        bonus_q16: 4_096,
-    }));
-    let mut session = engine.new_session().expect("session should create");
-    type_code(&mut session, "lve");
-
-    let candidate = session
-        .snapshot()
-        .candidates
-        .iter()
-        .find(|candidate| candidate.text == "略")
-        .expect("the canonical spelling should find the dictionary entry");
-    assert!(!has_annotation(candidate.annotation.as_deref(), "user"));
 }
 
 #[test]
@@ -3007,7 +2994,6 @@ impl ContextScoreSnapshot for EmptyRankingSnapshot {
 #[derive(Default)]
 struct EmptyRankingSink {
     snapshot: Arc<EmptyRankingSnapshot>,
-    rank_bonus_calls: AtomicUsize,
     events: Mutex<Vec<LearningEvent>>,
 }
 
@@ -3018,11 +3004,6 @@ impl LearningSink for EmptyRankingSink {
             .expect("sink lock should work")
             .push(event);
         true
-    }
-
-    fn rank_bonus_q16(&self, _code: &str, _text: &str) -> i32 {
-        self.rank_bonus_calls.fetch_add(1, Ordering::Relaxed);
-        100_000
     }
 
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
@@ -3082,7 +3063,6 @@ fn empty_user_snapshot_skips_scoring_without_changing_selected_context_or_learni
         .commit_candidate(final_id(&optimized))
         .expect("final word should commit");
     assert_eq!(sink.snapshot.calls.load(Ordering::Relaxed), 0);
-    assert_eq!(sink.rank_bonus_calls.load(Ordering::Relaxed), 0);
     assert_eq!(
         sink.events.lock().expect("sink lock should work")[0].token_path,
         vec![
@@ -3175,7 +3155,7 @@ fn corrected_sentences_follow_the_user_context_weight() {
 
 #[test]
 fn learning_bonus_reorders_equal_code_candidates() {
-    let sink = Arc::new(RankBonusSink {
+    let sink = Arc::new(PreferenceSink {
         code: None,
         texts: &["书"],
         bonus_q16: 4_096,
@@ -3764,7 +3744,6 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     type_code(&mut ranked_with_empty_snapshot, "ab");
     assert_eq!(ranked_with_empty_snapshot.snapshot(), ranked.snapshot());
     assert_eq!(empty_sink.snapshot.calls.load(Ordering::Relaxed), 0);
-    assert_eq!(empty_sink.rank_bonus_calls.load(Ordering::Relaxed), 0);
 }
 
 #[derive(Default)]

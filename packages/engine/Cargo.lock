@@ -15,6 +15,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cc"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -29,6 +38,20 @@ name = "cfg-if"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
+
+[[package]]
+name = "compact_str"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dfdd1c2274d9aa354115b09dc9a901d6c5576818cdf70d14cae2bdb47df00ab"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "rustversion",
+ "ryu",
+ "static_assertions",
+]
 
 [[package]]
 name = "crc32fast"
@@ -62,6 +85,28 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "garde"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d7f479d28d1daedf23970890723b8774d120aa627abcb33c1d7c93d0965e6c3"
+dependencies = [
+ "compact_str",
+ "garde_derive",
+ "smallvec",
+]
+
+[[package]]
+name = "garde_derive"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b0252cacdca8e6f30a900e6d436fbf294e23f674b9288ca4a5bd35976bef87c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
 
 [[package]]
 name = "hashbrown"
@@ -200,6 +245,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ryu"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
 name = "serde"
 version = "1.0.228"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -276,6 +327,12 @@ dependencies = [
  "rsqlite-vfs",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "syn"
@@ -488,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "crc32fast",
  "yivacy-pinyin",
@@ -498,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -510,10 +567,12 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
+ "garde",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "windows",
  "yivacy-ipc",
  "yivacy-rules",
@@ -521,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -529,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -540,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pack"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -549,15 +608,16 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rules"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
+ "garde",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -565,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-runtime"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -576,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "yivacy-engine",
@@ -588,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -596,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -607,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "windows",
 ]

@@ -33,5 +33,35 @@ macro_rules! rules_tests {
             parameters.pinyin.abbreviations = vec![AbbreviationConfig::InitialPrefixes { prefixes: vec!["invalid".into()] }];
             assert!(parameters.validate().unwrap_err().contains("pinyin.abbreviations"));
         }
+
+        #[test]
+        fn validation_reports_nested_and_cross_field_errors_together() {
+            let mut parameters = EngineParameters::default();
+            parameters.decoder.beam_width = 0;
+            parameters.max_correction_edits = parameters.pinyin.correction_edit_limit + 1;
+            parameters.learning.retry_max_ms = parameters.learning.retry_initial_ms - 1;
+            parameters.learning.event_publication_batch = parameters.learning.max_pending_events + 1;
+            parameters.octagram.rear_penalty = f64::INFINITY;
+            let error = parameters.validate().unwrap_err();
+            for field in ["decoder.beam_width", "max_correction_edits", "learning.retry_max_ms",
+                "learning.event_publication_batch", "octagram.rear_penalty"] {
+                assert!(error.contains(field), "missing {field}: {error}");
+            }
+        }
+
+        #[test]
+        fn validation_preserves_zero_values_and_rejects_nonfinite_weights() {
+            let mut parameters = EngineParameters::default();
+            parameters.max_correction_edits = 0;
+            parameters.decoder.max_correction_candidates = 0;
+            parameters.ranking.q16_score_unit = 0;
+            parameters.cache.max_beam_ranks = 0;
+            parameters.learning.sqlite_busy_timeout_ms = 0;
+            parameters.validate().unwrap();
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                parameters.learning.default_selection_weight = value;
+                assert!(parameters.validate().unwrap_err().contains("learning.default_selection_weight"));
+            }
+        }
     };
 }

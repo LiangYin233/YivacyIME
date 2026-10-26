@@ -4,21 +4,33 @@ use crate::{
     pinyin::{AbbreviationRule, PINYIN_RULES},
     runtime::RUNTIME_RULES,
 };
+use garde::Validate;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineParameters {
+    #[garde(skip)]
     pub learning_enabled: bool,
+    #[garde(range(max = self.pinyin.correction_edit_limit))]
     pub max_correction_edits: u8,
+    #[garde(range(max = self.ranking.max_user_context_weight_percent))]
     pub user_context_weight_percent: u8,
+    #[garde(range(max = self.ranking.max_boundary_penalty_units))]
     pub boundary_penalty_units: u8,
+    #[garde(dive)]
     pub pinyin: PinyinParameters,
+    #[garde(dive)]
     pub decoder: DecoderParameters,
+    #[garde(dive)]
     pub ranking: RankingParameters,
+    #[garde(dive)]
     pub octagram: OctagramParameters,
+    #[garde(dive)]
     pub learning: LearningParameters,
+    #[garde(skip)]
     pub cache: CacheParameters,
+    #[garde(dive)]
     pub server: ServerParameters,
 }
 impl Default for EngineParameters {
@@ -39,11 +51,14 @@ impl Default for EngineParameters {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AbbreviationConfig {
     FirstLetter,
-    InitialPrefixes { prefixes: Vec<String> },
+    InitialPrefixes {
+        #[garde(inner(custom(validate_prefix)))]
+        prefixes: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,16 +83,24 @@ pub struct MissingVowelConfig {
     pub canonical_finals: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct PinyinParameters {
+    #[garde(range(min = 1, max = 256))]
     pub max_code_length: usize,
+    #[garde(skip)]
     pub correction_edit_limit: u8,
+    #[garde(dive)]
     pub abbreviations: Vec<AbbreviationConfig>,
+    #[garde(custom(validate_keyboard_rows))]
     pub keyboard_rows: Vec<String>,
+    #[garde(custom(validate_letters))]
     pub deduplicate_letters: String,
+    #[garde(inner(custom(validate_final_derivation)))]
     pub final_spelling_derivations: Vec<FinalDerivationConfig>,
+    #[garde(inner(custom(validate_initial_derivation)))]
     pub initial_spelling_derivations: Vec<InitialDerivationConfig>,
+    #[garde(inner(custom(validate_missing_vowel)))]
     pub missing_vowel_derivations: Vec<MissingVowelConfig>,
 }
 impl Default for PinyinParameters {
@@ -137,24 +160,40 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_owned()).collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecoderParameters {
+    #[garde(range(min = 1))]
     pub max_segment_edges: usize,
+    #[garde(range(min = 1))]
     pub max_edge_entries: usize,
+    #[garde(range(min = 1))]
     pub max_prefix_entries: usize,
+    #[garde(range(min = 1))]
     pub max_prefix_codes: usize,
+    #[garde(range(min = 1))]
     pub max_word_candidates: usize,
+    #[garde(skip)]
     pub max_correction_candidates: usize,
+    #[garde(range(min = 1))]
     pub max_abbreviation_codes: usize,
+    #[garde(range(min = 1))]
     pub max_spelling_states: usize,
+    #[garde(range(min = 1))]
     pub max_pinyin_graph_states_per_start: usize,
+    #[garde(range(min = 1))]
     pub max_pinyin_code_matches: usize,
+    #[garde(range(min = 1))]
     pub max_learned_words_per_search: usize,
+    #[garde(range(min = 1))]
     pub paths_per_context: usize,
+    #[garde(range(min = 1))]
     pub beam_width: usize,
+    #[garde(range(min = 1))]
     pub prune_batch_multiplier: usize,
+    #[garde(range(min = 1))]
     pub prune_batch_minimum: usize,
+    #[garde(range(min = 1))]
     pub learned_matches_per_start: usize,
 }
 impl Default for DecoderParameters {
@@ -180,25 +219,42 @@ impl Default for DecoderParameters {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct RankingParameters {
+    #[garde(range(min = 0))]
     pub correction_edit_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub spelling_abbreviation_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub spelling_omission_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub partial_prefix_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub prefix_completion_penalty_per_letter_q16: i32,
+    #[garde(range(min = 0))]
     pub complete_code_extension_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub segment_boundary_q16_per_unit: i32,
+    #[garde(range(min = 0))]
     pub length_bonus_per_character_q16: i32,
+    #[garde(skip)]
     pub length_bonus_character_limit: usize,
+    #[garde(range(min = 0))]
     pub q16_score_unit: i32,
+    #[garde(custom(finite_positive))]
     pub zero_weight_mass_ratio: f64,
+    #[garde(skip)]
     pub unknown_context_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub multi_syllable_length_discount_q16: i32,
+    #[garde(range(min = 0))]
     pub incomplete_code_penalty_q16: i32,
+    #[garde(range(min = 0))]
     pub raw_segment_penalty_q16: i32,
+    #[garde(range(max = 100))]
     pub max_user_context_weight_percent: u8,
+    #[garde(skip)]
     pub max_boundary_penalty_units: u8,
 }
 impl Default for RankingParameters {
@@ -226,14 +282,20 @@ impl Default for RankingParameters {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct OctagramParameters {
+    #[garde(custom(finite_nonnegative))]
     pub q16_per_score_point: f64,
+    #[garde(custom(finite))]
     pub collocation_penalty: f64,
+    #[garde(custom(finite))]
     pub non_collocation_penalty: f64,
+    #[garde(custom(finite))]
     pub weak_collocation_penalty: f64,
+    #[garde(custom(finite))]
     pub rear_penalty: f64,
+    #[garde(range(min = 1))]
     pub collocation_min_length: usize,
 }
 impl Default for OctagramParameters {
@@ -249,22 +311,36 @@ impl Default for OctagramParameters {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct LearningParameters {
+    #[garde(range(min = 1))]
     pub count_limit: i64,
+    #[garde(range(min = 1, max = i64::MAX as usize))]
     pub max_context_entries: usize,
+    #[garde(custom(finite_positive))]
     pub half_life_events: f64,
+    #[garde(custom(finite_nonnegative))]
     pub context_q16_per_log2_point: f64,
+    #[garde(custom(finite_nonnegative))]
     pub default_selection_weight: f64,
+    #[garde(custom(finite_nonnegative))]
     pub changed_default_selection_weight: f64,
+    #[garde(range(min = 0))]
     pub permanent_preference_q16: i32,
+    #[garde(custom(finite_positive))]
     pub context_smoothing: f64,
+    #[garde(range(min = 1))]
     pub max_pending_events: usize,
+    #[garde(range(min = 1, max = self.max_pending_events))]
     pub event_publication_batch: usize,
+    #[garde(range(max = i32::MAX as u64))]
     pub sqlite_busy_timeout_ms: u64,
+    #[garde(range(min = 1))]
     pub retry_initial_ms: u64,
+    #[garde(range(min = self.retry_initial_ms.max(1)))]
     pub retry_max_ms: u64,
+    #[garde(range(min = 1))]
     pub retry_multiplier: u32,
 }
 impl Default for LearningParameters {
@@ -307,13 +383,18 @@ impl Default for CacheParameters {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerParameters {
+    #[garde(range(min = 1))]
     pub host_reply_timeout_ms: u64,
+    #[garde(range(min = 1))]
     pub accept_retry_ms: u64,
+    #[garde(range(min = 1))]
     pub frame_timeout_ms: u64,
+    #[garde(range(min = 1))]
     pub write_timeout_ms: u64,
+    #[garde(range(min = 1))]
     pub shutdown_ack_timeout_ms: u64,
 }
 impl Default for ServerParameters {
@@ -338,353 +419,112 @@ impl EngineParameters {
         Ok(parameters)
     }
     pub fn validate(&self) -> Result<(), String> {
-        let require = |valid: bool, field: &str, reason: &str| {
-            if valid {
-                Ok(())
-            } else {
-                Err(format!("{field}: {reason}"))
-            }
-        };
-        require(
-            self.max_correction_edits <= self.pinyin.correction_edit_limit,
-            "max_correction_edits",
-            "exceeds pinyin.correction_edit_limit",
-        )?;
-        require(
-            (1..=256).contains(&self.pinyin.max_code_length),
-            "pinyin.max_code_length",
-            "must be in 1..=256 UTF-16 units",
-        )?;
-        require(
-            self.ranking.max_user_context_weight_percent <= 100,
-            "ranking.max_user_context_weight_percent",
-            "must be at most 100",
-        )?;
-        require(
-            self.user_context_weight_percent <= self.ranking.max_user_context_weight_percent,
-            "user_context_weight_percent",
-            "must not exceed ranking.max_user_context_weight_percent (at most 100)",
-        )?;
-        require(
-            self.boundary_penalty_units <= self.ranking.max_boundary_penalty_units,
-            "boundary_penalty_units",
-            "exceeds ranking.max_boundary_penalty_units",
-        )?;
-        let ascii = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase());
-        for rule in &self.pinyin.abbreviations {
-            if let AbbreviationConfig::InitialPrefixes { prefixes } = rule {
-                require(
-                    prefixes.iter().all(|s| {
-                        ascii(s)
-                            && PINYIN_RULES
-                                .syllables
-                                .iter()
-                                .any(|syllable| syllable.starts_with(s) && syllable.len() > s.len())
-                    }),
-                    "pinyin.abbreviations.prefixes",
-                    "must be prefixes of canonical syllables",
-                )?;
-            }
-        }
-        require(
-            self.pinyin
-                .deduplicate_letters
-                .bytes()
-                .all(|b| b.is_ascii_lowercase()),
-            "pinyin.deduplicate_letters",
-            "must contain lowercase ASCII letters",
-        )?;
-        let mut keys = std::collections::HashSet::new();
-        for row in &self.pinyin.keyboard_rows {
-            require(
-                ascii(row) && row.bytes().all(|b| keys.insert(b)),
-                "pinyin.keyboard_rows",
-                "must contain unique lowercase ASCII letters",
-            )?;
-        }
-        for r in &self.pinyin.final_spelling_derivations {
-            require(
-                !r.initials.is_empty()
-                    && ascii(&r.canonical_suffix)
-                    && r.initials.iter().all(|s| ascii(s))
-                    && r.initials.iter().any(|s| {
-                        PINYIN_RULES
-                            .syllables
-                            .contains(&format!("{}{}", s, r.canonical_suffix).as_str())
-                    })
-                    && !r.misspellings.is_empty()
-                    && r.misspellings.iter().all(|s| ascii(s)),
-                "pinyin.final_spelling_derivations",
-                "invalid spelling or canonical syllable",
-            )?;
-        }
-        for r in &self.pinyin.initial_spelling_derivations {
-            require(
-                ascii(&r.typed_initial)
-                    && ascii(&r.canonical_initial)
-                    && !r.finals.is_empty()
-                    && r.finals.iter().all(|s| ascii(s))
-                    && r.finals.iter().any(|s| {
-                        PINYIN_RULES
-                            .syllables
-                            .contains(&format!("{}{}", r.canonical_initial, s).as_str())
-                    }),
-                "pinyin.initial_spelling_derivations",
-                "invalid spelling or canonical syllable",
-            )?;
-        }
-        for r in &self.pinyin.missing_vowel_derivations {
-            require(
-                ascii(&r.initials)
-                    && ascii(&r.misspelled_final)
-                    && !r.canonical_finals.is_empty()
-                    && r.canonical_finals.iter().all(|s| {
-                        ascii(s)
-                            && PINYIN_RULES
-                                .syllables
-                                .iter()
-                                .any(|syllable| syllable.ends_with(s))
-                    }),
-                "pinyin.missing_vowel_derivations",
-                "invalid spelling or canonical final",
-            )?;
-        }
-        for (valid, field) in [
-            (
-                self.decoder.max_segment_edges > 0,
-                "decoder.max_segment_edges",
-            ),
-            (
-                self.decoder.max_edge_entries > 0,
-                "decoder.max_edge_entries",
-            ),
-            (
-                self.decoder.max_prefix_entries > 0,
-                "decoder.max_prefix_entries",
-            ),
-            (
-                self.decoder.max_prefix_codes > 0,
-                "decoder.max_prefix_codes",
-            ),
-            (
-                self.decoder.max_word_candidates > 0,
-                "decoder.max_word_candidates",
-            ),
-            (
-                self.decoder.max_abbreviation_codes > 0,
-                "decoder.max_abbreviation_codes",
-            ),
-            (
-                self.decoder.max_spelling_states > 0,
-                "decoder.max_spelling_states",
-            ),
-            (
-                self.decoder.max_pinyin_graph_states_per_start > 0,
-                "decoder.max_pinyin_graph_states_per_start",
-            ),
-            (
-                self.decoder.max_pinyin_code_matches > 0,
-                "decoder.max_pinyin_code_matches",
-            ),
-            (
-                self.decoder.max_learned_words_per_search > 0,
-                "decoder.max_learned_words_per_search",
-            ),
-            (
-                self.decoder.paths_per_context > 0,
-                "decoder.paths_per_context",
-            ),
-            (self.decoder.beam_width > 0, "decoder.beam_width"),
-            (
-                self.decoder.learned_matches_per_start > 0,
-                "decoder.learned_matches_per_start",
-            ),
-            (
-                self.octagram.collocation_min_length > 0,
-                "octagram.collocation_min_length",
-            ),
-            (self.learning.count_limit > 0, "learning.count_limit"),
-            (
-                self.learning.max_context_entries > 0,
-                "learning.max_context_entries",
-            ),
-            (
-                self.learning.max_pending_events > 0,
-                "learning.max_pending_events",
-            ),
-            (
-                self.learning.event_publication_batch > 0,
-                "learning.event_publication_batch",
-            ),
-            (
-                self.learning.retry_initial_ms > 0,
-                "learning.retry_initial_ms",
-            ),
-            (self.learning.retry_max_ms > 0, "learning.retry_max_ms"),
-            (
-                self.learning.retry_multiplier > 0,
-                "learning.retry_multiplier",
-            ),
-            (
-                self.server.host_reply_timeout_ms > 0,
-                "server.host_reply_timeout_ms",
-            ),
-            (self.server.accept_retry_ms > 0, "server.accept_retry_ms"),
-            (self.server.frame_timeout_ms > 0, "server.frame_timeout_ms"),
-            (self.server.write_timeout_ms > 0, "server.write_timeout_ms"),
-            (
-                self.server.shutdown_ack_timeout_ms > 0,
-                "server.shutdown_ack_timeout_ms",
-            ),
-            (
-                self.decoder.prune_batch_multiplier > 0,
-                "decoder.prune_batch_multiplier",
-            ),
-            (
-                self.decoder.prune_batch_minimum > 0,
-                "decoder.prune_batch_minimum",
-            ),
-        ] {
-            require(valid, field, "must be positive")?;
-        }
-
-        for (value, field) in [
-            (
-                self.ranking.correction_edit_penalty_q16,
-                "ranking.correction_edit_penalty_q16",
-            ),
-            (
-                self.ranking.spelling_abbreviation_penalty_q16,
-                "ranking.spelling_abbreviation_penalty_q16",
-            ),
-            (
-                self.ranking.spelling_omission_penalty_q16,
-                "ranking.spelling_omission_penalty_q16",
-            ),
-            (
-                self.ranking.partial_prefix_penalty_q16,
-                "ranking.partial_prefix_penalty_q16",
-            ),
-            (
-                self.ranking.prefix_completion_penalty_per_letter_q16,
-                "ranking.prefix_completion_penalty_per_letter_q16",
-            ),
-            (
-                self.ranking.complete_code_extension_penalty_q16,
-                "ranking.complete_code_extension_penalty_q16",
-            ),
-            (
-                self.ranking.segment_boundary_q16_per_unit,
-                "ranking.segment_boundary_q16_per_unit",
-            ),
-            (
-                self.ranking.length_bonus_per_character_q16,
-                "ranking.length_bonus_per_character_q16",
-            ),
-            (self.ranking.q16_score_unit, "ranking.q16_score_unit"),
-            (
-                self.ranking.multi_syllable_length_discount_q16,
-                "ranking.multi_syllable_length_discount_q16",
-            ),
-            (
-                self.ranking.incomplete_code_penalty_q16,
-                "ranking.incomplete_code_penalty_q16",
-            ),
-            (
-                self.ranking.raw_segment_penalty_q16,
-                "ranking.raw_segment_penalty_q16",
-            ),
-            (
-                self.learning.permanent_preference_q16,
-                "learning.permanent_preference_q16",
-            ),
-        ] {
-            require(value >= 0, field, "must be nonnegative")?;
-        }
-
-        for (value, field) in [
-            (
-                self.ranking.zero_weight_mass_ratio,
-                "ranking.zero_weight_mass_ratio",
-            ),
-            (self.learning.half_life_events, "learning.half_life_events"),
-            (
-                self.learning.context_smoothing,
-                "learning.context_smoothing",
-            ),
-        ] {
-            require(
-                value.is_finite() && value > 0.0,
-                field,
-                "must be finite and positive",
-            )?;
-        }
-
-        for (value, field) in [
-            (
-                self.octagram.q16_per_score_point,
-                "octagram.q16_per_score_point",
-            ),
-            (
-                self.learning.context_q16_per_log2_point,
-                "learning.context_q16_per_log2_point",
-            ),
-            (
-                self.learning.default_selection_weight,
-                "learning.default_selection_weight",
-            ),
-            (
-                self.learning.changed_default_selection_weight,
-                "learning.changed_default_selection_weight",
-            ),
-        ] {
-            require(
-                value.is_finite() && value >= 0.0,
-                field,
-                "must be finite and nonnegative",
-            )?;
-        }
-        for (value, field) in [
-            (
-                self.octagram.collocation_penalty,
-                "octagram.collocation_penalty",
-            ),
-            (
-                self.octagram.non_collocation_penalty,
-                "octagram.non_collocation_penalty",
-            ),
-            (
-                self.octagram.weak_collocation_penalty,
-                "octagram.weak_collocation_penalty",
-            ),
-            (self.octagram.rear_penalty, "octagram.rear_penalty"),
-        ] {
-            require(value.is_finite(), field, "must be finite")?;
-        }
-
-        require(
-            self.learning.sqlite_busy_timeout_ms <= i32::MAX as u64,
-            "learning.sqlite_busy_timeout_ms",
-            "must be in 0..=2147483647 milliseconds (SQLite signed 32-bit limit)",
-        )?;
-        require(
-            self.learning.max_context_entries <= i64::MAX as usize,
-            "learning.max_context_entries",
-            "must fit SQLite's signed 64-bit row count",
-        )?;
-        require(
-            self.learning.retry_initial_ms <= self.learning.retry_max_ms,
-            "learning.retry_max_ms",
-            "must be at least retry_initial_ms",
-        )?;
-        require(
-            self.learning.event_publication_batch <= self.learning.max_pending_events,
-            "learning.event_publication_batch",
-            "must not exceed max_pending_events",
-        )?;
-
-        Ok(())
+        Validate::validate(self).map_err(|report| report.to_string())
     }
+}
+
+fn require(valid: bool, reason: &str) -> garde::Result {
+    if valid {
+        Ok(())
+    } else {
+        Err(garde::Error::new(reason))
+    }
+}
+
+fn ascii_word(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_lowercase())
+}
+
+fn validate_prefix(value: &str, _: &()) -> garde::Result {
+    require(
+        ascii_word(value)
+            && PINYIN_RULES
+                .syllables
+                .iter()
+                .any(|syllable| syllable.starts_with(value) && syllable.len() > value.len()),
+        "must be a prefix of a canonical syllable",
+    )
+}
+
+fn validate_letters(value: &str, _: &()) -> garde::Result {
+    require(
+        value.bytes().all(|b| b.is_ascii_lowercase()),
+        "must contain lowercase ASCII letters",
+    )
+}
+
+fn validate_keyboard_rows(rows: &[String], _: &()) -> garde::Result {
+    let mut keys = std::collections::HashSet::new();
+    require(
+        rows.iter()
+            .all(|row| ascii_word(row) && row.bytes().all(|b| keys.insert(b))),
+        "must contain unique lowercase ASCII letters",
+    )
+}
+
+fn validate_final_derivation(rule: &FinalDerivationConfig, _: &()) -> garde::Result {
+    require(
+        !rule.initials.is_empty()
+            && ascii_word(&rule.canonical_suffix)
+            && rule.initials.iter().all(|s| ascii_word(s))
+            && rule.initials.iter().any(|s| {
+                PINYIN_RULES
+                    .syllables
+                    .contains(&format!("{}{}", s, rule.canonical_suffix).as_str())
+            })
+            && !rule.misspellings.is_empty()
+            && rule.misspellings.iter().all(|s| ascii_word(s)),
+        "invalid spelling or canonical syllable",
+    )
+}
+
+fn validate_initial_derivation(rule: &InitialDerivationConfig, _: &()) -> garde::Result {
+    require(
+        ascii_word(&rule.typed_initial)
+            && ascii_word(&rule.canonical_initial)
+            && !rule.finals.is_empty()
+            && rule.finals.iter().all(|s| ascii_word(s))
+            && rule.finals.iter().any(|s| {
+                PINYIN_RULES
+                    .syllables
+                    .contains(&format!("{}{}", rule.canonical_initial, s).as_str())
+            }),
+        "invalid spelling or canonical syllable",
+    )
+}
+
+fn validate_missing_vowel(rule: &MissingVowelConfig, _: &()) -> garde::Result {
+    require(
+        ascii_word(&rule.initials)
+            && ascii_word(&rule.misspelled_final)
+            && !rule.canonical_finals.is_empty()
+            && rule.canonical_finals.iter().all(|s| {
+                ascii_word(s)
+                    && PINYIN_RULES
+                        .syllables
+                        .iter()
+                        .any(|syllable| syllable.ends_with(s))
+            }),
+        "invalid spelling or canonical final",
+    )
+}
+
+fn finite(value: &f64, _: &()) -> garde::Result {
+    require(value.is_finite(), "must be finite")
+}
+
+fn finite_positive(value: &f64, _: &()) -> garde::Result {
+    require(
+        value.is_finite() && *value > 0.0,
+        "must be finite and positive",
+    )
+}
+
+fn finite_nonnegative(value: &f64, _: &()) -> garde::Result {
+    require(
+        value.is_finite() && *value >= 0.0,
+        "must be finite and nonnegative",
+    )
 }
 
 #[cfg(test)]

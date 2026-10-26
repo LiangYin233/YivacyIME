@@ -16,7 +16,6 @@ fn collect_learned_words(snapshot: &dyn ContextScoreSnapshot) -> Vec<&LearnedWor
         .groups()
         .iter()
         .flat_map(|group| &group.words)
-        .chain(index.unresolved_legacy())
         .collect()
 }
 
@@ -706,7 +705,13 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
         0
     );
     assert_eq!(
-        collect_learned_words(&store.overlay().context_snapshot()).len(),
+        store
+            .overlay()
+            .context_snapshot()
+            .phrase_preference
+            .values()
+            .map(|bucket| bucket.len())
+            .sum::<usize>(),
         2
     );
 
@@ -716,7 +721,13 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
         .expect("permanent layer should clear");
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
     assert_eq!(
-        collect_learned_words(&store.overlay().context_snapshot()).len(),
+        store
+            .overlay()
+            .context_snapshot()
+            .phrase_preference
+            .values()
+            .map(|bucket| bucket.len())
+            .sum::<usize>(),
         2
     );
 
@@ -733,7 +744,13 @@ fn dictionary_pages_deletion_and_clear_keep_the_overlay_in_sync() {
         1
     );
     assert_eq!(
-        collect_learned_words(&store.overlay().context_snapshot()).len(),
+        store
+            .overlay()
+            .context_snapshot()
+            .phrase_preference
+            .values()
+            .map(|bucket| bucket.len())
+            .sum::<usize>(),
         1
     );
     store
@@ -973,7 +990,9 @@ fn precomputed_missing_context_scores_match_the_original_formula_exactly() {
 #[test]
 fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
     let path = path("context-cache");
-    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let store = LearningStore::open(&path).expect("store should open");
+    let overlay = Arc::clone(&store.overlay);
+    let adapter = LearningSinkAdapter::new(store);
     let first = adapter
         .context_score_snapshot()
         .expect("empty context snapshot should be available");
@@ -984,10 +1003,7 @@ fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
         .context_score_snapshot()
         .expect("cached context snapshot should be available");
     assert!(Arc::ptr_eq(&first, &repeated));
-    let _overlay_write_guard = adapter
-        .overlay
-        .write()
-        .expect("test should hold the overlay lock");
+    let _overlay_write_guard = overlay.write().expect("test should hold the overlay lock");
     let while_overlay_locked = adapter
         .context_score_snapshot()
         .expect("reader should clone the published Arc without reading the overlay");
@@ -1092,7 +1108,7 @@ fn current_schema_keeps_learning_data_across_reopen() {
         .context_score_snapshot()
         .expect("reopened store should publish its loaded snapshot before returning");
     assert!(startup_snapshot.phrase_bonus_q16("shu", "数") > 0);
-    assert_eq!(collect_learned_words(startup_snapshot.as_ref()).len(), 1);
+    assert!(startup_snapshot.learned_word_index().is_empty());
     drop(reopened);
     remove_database(&database_path);
 }
@@ -1212,9 +1228,8 @@ fn current_effective_counts_reselection_persists_across_restart() {
     assert_eq!(store.overlay().frequency("shu", "数"), 2);
     assert!((store.overlay().ranked_frequency("shu", "数") - 1.0).abs() < 1e-9);
     let snapshot = store.overlay().context_snapshot();
-    let learned_words = collect_learned_words(&snapshot);
-    assert_eq!(learned_words.len(), 1);
-    assert!(learned_words[0].permanent);
+    assert!(snapshot.learned_word_index().is_empty());
+    assert!(snapshot.is_permanent_phrase("shu", "数"));
     assert!((snapshot.unigram["甲"] - 1.0).abs() < 1e-9);
     assert!((snapshot.bigram["甲"]["乙"] - 1.0).abs() < 1e-9);
     let decay = 2.0_f64.powf(-1.0 / crate::overlay::LEARNING_HALF_LIFE_EVENTS as f64);

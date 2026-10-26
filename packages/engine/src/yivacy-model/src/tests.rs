@@ -222,7 +222,6 @@ macro_rules! yivacy_tests {
                     .groups()
                     .iter()
                     .flat_map(|group| &group.words)
-                    .chain(self.0.unresolved_legacy())
                     .find(|word| word.code == code && word.text == text)
                     .map_or(0, |word| word.preference_q16)
             }
@@ -498,7 +497,6 @@ macro_rules! yivacy_tests {
             const LIMIT: usize = super::MAX_LEARNED_WORDS_PER_SEARCH;
 
             fn result_rows(
-                dictionary: &MemoryDictionary,
                 code: &str,
                 words: &[yivacy_types::LearnedWord],
             ) -> Vec<(String, String, Vec<String>, usize, usize, bool, i32, u8)> {
@@ -509,12 +507,10 @@ macro_rules! yivacy_tests {
                     Vec<yivacy_pinyin::PinyinGraphMatch>,
                 )>::new();
                 for word in words {
-                    if word.code.is_empty() || word.text.is_empty() {
+                    if word.code.is_empty() || word.text.is_empty() || word.reading.is_empty() {
                         continue;
                     }
-                    let Some(reading) = crate::learned::learned_entry_reading(dictionary, word) else {
-                        continue;
-                    };
+                    let reading = word.reading.clone();
                     let matches = graph.matches_reading_covering_starts(
                         &reading,
                         0,
@@ -663,7 +659,7 @@ macro_rules! yivacy_tests {
             ] {
                 assert_eq!(
                     indexed_rows(&dictionary, code, &words),
-                    result_rows(&dictionary, code, &words),
+                    result_rows(code, &words),
                     "indexed learned recall must match the full scan for {code}"
                 );
             }

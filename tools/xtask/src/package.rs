@@ -99,22 +99,6 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let output_dir = root.join(ARTIFACTS_DIR);
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| format!("could not create {ARTIFACTS_DIR}/: {error}"))?;
-    for stale_name in [
-        "logo.ico",
-        "yivacy-zh.ico",
-        "yivacy-en.ico",
-        "assets/models/wanxiang-lts-zh-hans.gram",
-    ] {
-        let stale_path = output_dir.join(stale_name);
-        if stale_path.is_file() {
-            std::fs::remove_file(&stale_path).map_err(|error| {
-                format!(
-                    "could not remove stale packaged asset {}: {error}",
-                    stale_path.display()
-                )
-            })?;
-        }
-    }
     let mut entries = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
         let source = root.join(&artifact.source);

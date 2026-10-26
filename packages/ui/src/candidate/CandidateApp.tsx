@@ -333,7 +333,7 @@ export function CandidateApp() {
       return;
     }
     if (!limitsReady) return;
-    const preserveNavigation = preservedNavigationSnapshot.current === snapshot;
+    const preserveNavigation = preservedNavigationSnapshot.current === snapshot || pageLayout?.snapshot === snapshot;
     if (preserveNavigation) preservedNavigationSnapshot.current = null;
     const widths = measureRowWidths(measureRef.current);
     measurementRows.forEach(([key], index) => rowWidths.current.set(key, widths[index]));
@@ -343,11 +343,12 @@ export function CandidateApp() {
     const starts = computePageStarts(
       snapshot.candidates.map((item) => rowWidths.current.get(candidateRowKey(item))!),
       candidateListBudget(windowLimits.maxWindowWidth),
+      appearance.candidates_per_page,
     );
     setPageLayout({ snapshot, limits: windowLimits, starts });
     const nextNavigation = candidateNavigationForLayout(snapshot, starts, navigation, preserveNavigation);
     setNavigation(nextNavigation);
-  }, [snapshot, windowLimits, limitsReady]);
+  }, [snapshot, windowLimits, limitsReady, appearance.candidates_per_page]);
 
   // Resize from the current page so both dimensions track changed content.
   useLayoutEffect(() => {

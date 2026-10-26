@@ -794,14 +794,7 @@ fn consumed_key_down_pairs_its_key_up_disposition() {
 
 #[test]
 fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
-    let keys = [
-        (0x38, '8'),
-        (0x39, '9'),
-        (0x30, '0'),
-        (0x68, '8'),
-        (0x69, '9'),
-        (0x60, '0'),
-    ];
+    let keys = [(0x30, '0'), (0x68, '8'), (0x69, '9'), (0x60, '0')];
     for pending in [false, true] {
         for stale in [false, true] {
             let mut session = routed_session(test_default_key_mappings());
@@ -899,35 +892,46 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
 }
 
 #[test]
-fn seventh_candidate_selects_the_current_page() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new(
-        "一二三四五六七八九十"
-            .chars()
-            .map(|ch| DictionaryEntry::from_syllables(ch.to_string(), ["shi"], 100)),
-    ));
-    let mut session =
-        EngineSession::new(engine.new_session().unwrap(), test_default_key_mappings());
-    session.handle(Action::InsertText("shi".into())).unwrap();
-    let page = session
-        .snapshot()
-        .candidates
-        .iter()
-        .take(7)
-        .collect::<Vec<_>>();
-    assert_eq!(page.len(), 7);
-    let expected = page[6].text.clone();
-    let context = KeyRoutingContext {
-        viewport: Some(KeyCandidateViewport {
-            visible_ids: page.iter().map(|candidate| candidate.id).collect(),
-            selected_id: None,
-        }),
-        ..routing_context()
-    };
-    let decision = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x37, Some('7'), 0), &context)
-        .unwrap();
-    assert_eq!(decision.disposition, KeyDisposition::Consume);
-    assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, expected);
+fn selection_digits_use_the_current_nine_candidate_page() {
+    for ordinal in 1u8..=9 {
+        let engine = Engine::with_dictionary(MemoryDictionary::new(
+            "一二三四五六七八九十"
+                .chars()
+                .map(|ch| DictionaryEntry::from_syllables(ch.to_string(), ["shi"], 100)),
+        ));
+        let mut session =
+            EngineSession::new(engine.new_session().unwrap(), test_default_key_mappings());
+        session.handle(Action::InsertText("shi".into())).unwrap();
+        let page = session
+            .snapshot()
+            .candidates
+            .iter()
+            .skip(1)
+            .take(9)
+            .collect::<Vec<_>>();
+        assert_eq!(page.len(), 9);
+        let expected = page[usize::from(ordinal - 1)].text.clone();
+        let context = KeyRoutingContext {
+            viewport: Some(KeyCandidateViewport {
+                visible_ids: page.iter().map(|candidate| candidate.id).collect(),
+                selected_id: None,
+            }),
+            ..routing_context()
+        };
+        let decision = session
+            .route_key_event(
+                key_event(
+                    KeyEventPhase::Down,
+                    0x30 + u16::from(ordinal),
+                    char::from_digit(u32::from(ordinal), 10),
+                    0,
+                ),
+                &context,
+            )
+            .unwrap();
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+        assert_eq!(decision.snapshot.unwrap().committed.unwrap().text, expected);
+    }
 }
 
 #[test]
@@ -1064,7 +1068,7 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);
     }
-    for ordinal in 1..=7 {
+    for ordinal in 1..=9 {
         let mut mapping = key_mapping(
             0x30 + u16::from(ordinal),
             ConfigKeyMappingTrigger::Down,
@@ -1073,7 +1077,7 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);
     }
-    for virtual_key in [0x30, 0x38, 0x39, 0x60, 0x68, 0x69] {
+    for virtual_key in [0x30, 0x60, 0x68, 0x69] {
         let mut mapping = key_mapping(
             virtual_key,
             ConfigKeyMappingTrigger::Down,
@@ -1668,7 +1672,7 @@ fn configured_input_limit_and_candidate_budget_are_not_capped_by_old_defaults() 
         )
     }));
     let mut parameters = super::EngineParameters::default();
-    parameters.max_correction_edits = 0;
+    parameters.pinyin.max_correction_edits = 0;
     parameters.pinyin.max_code_length = 128;
     parameters.decoder.max_word_candidates = 40;
     let engine = Engine::from_parameters(dictionary.clone(), parameters).unwrap();

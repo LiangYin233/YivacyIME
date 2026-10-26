@@ -461,10 +461,10 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();
             let mut engine = yivacy_host::EngineParameters::default();
-            engine.learning_enabled = false;
-            engine.max_correction_edits = 2;
-            engine.user_context_weight_percent = 43;
-            engine.boundary_penalty_units = 45;
+            engine.learning.enabled = false;
+            engine.pinyin.max_correction_edits = 2;
+            engine.ranking.user_context_weight_percent = 43;
+            engine.ranking.boundary_penalty_units = 45;
             engine.decoder.beam_width = 17;
             engine.learning.half_life_events = 9.0;
             engine.pinyin.abbreviations.clear();
@@ -494,10 +494,10 @@ macro_rules! yivacy_tests {
         fn restart_config_validation_uses_the_persisted_runtime_values() {
             let mut config = yivacy_host::EngineParameters::default();
             config.validate().unwrap();
-            config.user_context_weight_percent = 51;
+            config.ranking.user_context_weight_percent = 51;
             assert!(config.validate().unwrap_err().contains("user_context_weight_percent"));
-            config.user_context_weight_percent = 20;
-            config.max_correction_edits = 3;
+            config.ranking.user_context_weight_percent = 20;
+            config.pinyin.max_correction_edits = 3;
             assert!(config.validate().unwrap_err().contains("max_correction_edits"));
         }
 
@@ -580,11 +580,11 @@ macro_rules! yivacy_tests {
                 .expect("runtime settings should be readable")
                 .expect("runtime settings should exist");
             assert_eq!(stored.generation, 1);
-            assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning_enabled);
+            assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning.enabled);
             assert!(!stored.default_dictionary_enabled);
-            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().max_correction_edits, 2);
-            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().user_context_weight_percent, 37);
-            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().boundary_penalty_units, 44);
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.max_correction_edits, 2);
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.user_context_weight_percent, 37);
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.boundary_penalty_units, 44);
             assert_eq!(stored.log_level, "debug");
             assert_eq!(stored.dictionary_ids, ["import-sample"]);
         }
@@ -608,7 +608,7 @@ macro_rules! yivacy_tests {
             std::fs::write(temporary.root.tmp_dir().join("work.tmp"), b"temporary").unwrap();
             std::fs::write(temporary.root.user_db(), b"old database").unwrap();
             let mut config = StoredRuntimeConfig::default();
-            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.learning_enabled = false; temporary.root.write_engine_parameters(&engine).unwrap(); }
+            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.learning.enabled = false; temporary.root.write_engine_parameters(&engine).unwrap(); }
             config.log_level = "debug".to_owned();
             config.dictionary_ids = vec!["import-old".to_owned()];
             config.octagram_model_id = Some("import-old".to_owned());
@@ -715,9 +715,9 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let mut stored = StoredRuntimeConfig::default();
             stored.generation = 7;
-            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.learning_enabled = false; temporary.root.write_engine_parameters(&engine).unwrap(); }
-            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.user_context_weight_percent = 43; temporary.root.write_engine_parameters(&engine).unwrap(); }
-            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.boundary_penalty_units = 45; temporary.root.write_engine_parameters(&engine).unwrap(); }
+            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.learning.enabled = false; temporary.root.write_engine_parameters(&engine).unwrap(); }
+            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.ranking.user_context_weight_percent = 43; temporary.root.write_engine_parameters(&engine).unwrap(); }
+            { let mut engine = temporary.root.read_or_create_engine_parameters().unwrap(); engine.ranking.boundary_penalty_units = 45; temporary.root.write_engine_parameters(&engine).unwrap(); }
             stored.log_level = "info".to_owned();
             stored.dictionary_ids = vec!["custom".to_owned()];
             stored.key_mappings = serde_json::from_value(serde_json::json!([
@@ -760,9 +760,9 @@ macro_rules! yivacy_tests {
             let defaults = default_runtime_config().unwrap();
 
             assert_eq!(reread.generation, 8);
-            assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning_enabled);
-            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().user_context_weight_percent, 43);
-            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().boundary_penalty_units, 45);
+            assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning.enabled);
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.user_context_weight_percent, 43);
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.boundary_penalty_units, 45);
             assert_eq!(reread.log_level, "info");
             assert_eq!(reread.dictionary_ids, ["custom"]);
             assert_eq!(reread.key_mappings, defaults.key_mappings);
@@ -781,6 +781,7 @@ macro_rules! yivacy_tests {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings();
             let appearance = CandidateUiConfig {
+                candidates_per_page: 9,
                 theme: "ocean".into(),
                 enter_ms: 0,
                 exit_ms: 1200,
@@ -800,7 +801,7 @@ macro_rules! yivacy_tests {
                 .unwrap();
 
             let _saved = temporary.root.read_runtime_config().unwrap().unwrap();
-            assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning_enabled);
+            assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning.enabled);
             assert_eq!(
                 std::fs::read(temporary.root.ui_preferences_path()).unwrap(),
                 ui_file,
@@ -838,6 +839,7 @@ macro_rules! yivacy_tests {
             .is_err());
 
             let valid = prefs(CandidateUiConfig {
+                candidates_per_page: 5,
                 theme: "plum".into(),
                 enter_ms: 90,
                 exit_ms: 400,

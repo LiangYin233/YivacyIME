@@ -324,8 +324,8 @@ impl Backend {
             .checked_add(1)
             .ok_or_else(|| failure(error_code::RESOURCE_LIMIT))?;
         let mut parameters = (*self.options.parameters).clone();
-        parameters.learning_enabled = config.learning_enabled;
-        parameters.max_correction_edits = config.max_correction_edits;
+        parameters.learning.enabled = config.learning_enabled;
+        parameters.pinyin.max_correction_edits = config.max_correction_edits;
         let options = BackendOptions {
             pack: None,
             default_pack: self.options.default_pack.clone(),
@@ -381,7 +381,7 @@ impl Backend {
     pub fn status(&self) -> EngineStatus {
         let mut status = self.host.status();
         status.config_generation = self.config_generation;
-        if self.options.parameters.learning_enabled {
+        if self.options.parameters.learning.enabled {
             if let Some(learning) = &self.learning {
                 status.learning_available = learning.is_available();
                 if let Ok(stats) = learning.stats() {
@@ -432,7 +432,7 @@ fn build_engine(
     if let Some(model) = octagram_model {
         engine = engine.with_octagram_model(Arc::new(model));
     }
-    if options.parameters.learning_enabled {
+    if options.parameters.learning.enabled {
         if let Some(sink) = learning {
             engine = engine.with_learning_sink(Arc::clone(sink));
         }
@@ -628,7 +628,7 @@ impl ConfigTask {
                 BackendError::Octagram(code) => failure(code),
                 _ => failure(error_code::INTERNAL),
             })?;
-        let learning = if self.learning.is_none() && options.parameters.learning_enabled {
+        let learning = if self.learning.is_none() && options.parameters.learning.enabled {
             open_learning(&self.root, &options.parameters)
         } else {
             self.learning
@@ -649,8 +649,8 @@ impl ConfigTask {
             .read_engine_parameters()
             .map_err(|_| failure(error_code::INTERNAL))?
             .unwrap_or_else(|| (*options.parameters).clone());
-        parameters.learning_enabled = options.parameters.learning_enabled;
-        parameters.max_correction_edits = options.parameters.max_correction_edits;
+        parameters.learning.enabled = options.parameters.learning.enabled;
+        parameters.pinyin.max_correction_edits = options.parameters.pinyin.max_correction_edits;
         self.root
             .write_engine_parameters(&parameters)
             .map_err(|_| failure(error_code::INTERNAL))?;

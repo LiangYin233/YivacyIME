@@ -98,6 +98,7 @@ export type EngineRuntimeStatus = {
 };
 
 export type CandidateUiConfig = {
+  candidates_per_page: number;
   theme: CandidateThemeId;
   enter_ms: number;
   exit_ms: number;

@@ -10,14 +10,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineParameters {
-    #[garde(skip)]
-    pub learning_enabled: bool,
-    #[garde(range(max = self.pinyin.correction_edit_limit))]
-    pub max_correction_edits: u8,
-    #[garde(range(max = self.ranking.max_user_context_weight_percent))]
-    pub user_context_weight_percent: u8,
-    #[garde(range(max = self.ranking.max_boundary_penalty_units))]
-    pub boundary_penalty_units: u8,
     #[garde(dive)]
     pub pinyin: PinyinParameters,
     #[garde(dive)]
@@ -36,10 +28,6 @@ pub struct EngineParameters {
 impl Default for EngineParameters {
     fn default() -> Self {
         Self {
-            learning_enabled: true,
-            max_correction_edits: PINYIN_RULES.default_correction_edits,
-            user_context_weight_percent: DECODER_RULES.default_user_context_weight_percent,
-            boundary_penalty_units: DECODER_RULES.default_segment_boundary_penalty_units,
             pinyin: PinyinParameters::default(),
             decoder: DecoderParameters::default(),
             ranking: RankingParameters::default(),
@@ -86,6 +74,8 @@ pub struct MissingVowelConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct PinyinParameters {
+    #[garde(range(max = self.correction_edit_limit))]
+    pub max_correction_edits: u8,
     #[garde(range(min = 1, max = 256))]
     pub max_code_length: usize,
     #[garde(skip)]
@@ -106,6 +96,7 @@ pub struct PinyinParameters {
 impl Default for PinyinParameters {
     fn default() -> Self {
         Self {
+            max_correction_edits: PINYIN_RULES.default_correction_edits,
             max_code_length: PINYIN_RULES.max_code_length,
             correction_edit_limit: PINYIN_RULES.max_correction_edits,
             abbreviations: PINYIN_RULES
@@ -222,6 +213,10 @@ impl Default for DecoderParameters {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct RankingParameters {
+    #[garde(range(max = self.max_user_context_weight_percent))]
+    pub user_context_weight_percent: u8,
+    #[garde(range(max = self.max_boundary_penalty_units))]
+    pub boundary_penalty_units: u8,
     #[garde(range(min = 0))]
     pub correction_edit_penalty_q16: i32,
     #[garde(range(min = 0))]
@@ -260,6 +255,8 @@ pub struct RankingParameters {
 impl Default for RankingParameters {
     fn default() -> Self {
         Self {
+            user_context_weight_percent: DECODER_RULES.default_user_context_weight_percent,
+            boundary_penalty_units: DECODER_RULES.default_segment_boundary_penalty_units,
             correction_edit_penalty_q16: DECODER_RULES.correction_edit_penalty_q16,
             spelling_abbreviation_penalty_q16: DECODER_RULES.spelling_abbreviation_penalty_q16,
             spelling_omission_penalty_q16: DECODER_RULES.spelling_omission_penalty_q16,
@@ -314,6 +311,8 @@ impl Default for OctagramParameters {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct LearningParameters {
+    #[garde(skip)]
+    pub enabled: bool,
     #[garde(range(min = 1))]
     pub count_limit: i64,
     #[garde(range(min = 1, max = i64::MAX as usize))]
@@ -346,6 +345,7 @@ pub struct LearningParameters {
 impl Default for LearningParameters {
     fn default() -> Self {
         Self {
+            enabled: true,
             count_limit: 1_000_000,
             max_context_entries: 65_536,
             half_life_events: 1440.0,

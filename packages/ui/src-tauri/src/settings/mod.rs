@@ -88,7 +88,9 @@ pub(crate) fn validate_runtime_config(config: &StoredRuntimeConfig) -> Result<()
 }
 
 pub(crate) fn default_user_context_weight_percent() -> u8 {
-    yivacy_host::EngineParameters::default().user_context_weight_percent
+    yivacy_host::EngineParameters::default()
+        .ranking
+        .user_context_weight_percent
 }
 
 const fn default_true() -> bool {
@@ -96,7 +98,9 @@ const fn default_true() -> bool {
 }
 
 fn default_boundary_penalty_units() -> u8 {
-    yivacy_host::EngineParameters::default().boundary_penalty_units
+    yivacy_host::EngineParameters::default()
+        .ranking
+        .boundary_penalty_units
 }
 
 #[derive(Clone, Default)]
@@ -138,10 +142,10 @@ impl SettingsStateStore {
         let engine = root
             .read_or_create_engine_parameters()
             .map_err(UiError::new)?;
-        next.learning_enabled = engine.learning_enabled;
-        next.max_correction_edits = engine.max_correction_edits;
-        next.user_context_weight_percent = engine.user_context_weight_percent;
-        next.boundary_penalty_units = engine.boundary_penalty_units;
+        next.learning_enabled = engine.learning.enabled;
+        next.max_correction_edits = engine.pinyin.max_correction_edits;
+        next.user_context_weight_percent = engine.ranking.user_context_weight_percent;
+        next.boundary_penalty_units = engine.ranking.boundary_penalty_units;
         update(&mut next)?;
         let config = persist_runtime_settings_at(root, &next, engine)?;
         refresh_key_mapping_projection(&mut next, &config)?;

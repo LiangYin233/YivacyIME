@@ -119,12 +119,10 @@ impl Engine {
         dictionary: MemoryDictionary,
         config: EngineConfig,
     ) -> Result<Self, YivacyError> {
-        let parameters = EngineParameters {
-            max_correction_edits: config.max_correction_edits,
-            user_context_weight_percent: config.user_context_weight_percent,
-            boundary_penalty_units: config.boundary_penalty_units,
-            ..EngineParameters::default()
-        };
+        let mut parameters = EngineParameters::default();
+        parameters.pinyin.max_correction_edits = config.max_correction_edits;
+        parameters.ranking.user_context_weight_percent = config.user_context_weight_percent;
+        parameters.ranking.boundary_penalty_units = config.boundary_penalty_units;
         Self::from_parameters(dictionary, parameters)
     }
 
@@ -135,9 +133,9 @@ impl Engine {
         parameters
             .validate()
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-        let max_correction_edits = parameters.max_correction_edits;
-        let user_context_weight_percent = parameters.user_context_weight_percent;
-        let boundary_penalty_units = parameters.boundary_penalty_units;
+        let max_correction_edits = parameters.pinyin.max_correction_edits;
+        let user_context_weight_percent = parameters.ranking.user_context_weight_percent;
+        let boundary_penalty_units = parameters.ranking.boundary_penalty_units;
         Ok(Self {
             dictionary: Arc::new(dictionary.with_parameters(Arc::new(parameters))),
             octagram_model: None,

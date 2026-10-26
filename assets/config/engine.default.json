@@ -1,9 +1,6 @@
 {
-  "learning_enabled": true,
-  "max_correction_edits": 1,
-  "user_context_weight_percent": 20,
-  "boundary_penalty_units": 32,
   "pinyin": {
+    "max_correction_edits": 1,
     "max_code_length": 64,
     "correction_edit_limit": 2,
     "abbreviations": [
@@ -556,6 +553,8 @@
     "learned_matches_per_start": 1
   },
   "ranking": {
+    "boundary_penalty_units": 32,
+    "user_context_weight_percent": 20,
     "correction_edit_penalty_q16": 34087,
     "spelling_abbreviation_penalty_q16": 2048,
     "spelling_omission_penalty_q16": 4096,
@@ -583,6 +582,7 @@
     "collocation_min_length": 3
   },
   "learning": {
+    "enabled": true,
     "count_limit": 1000000,
     "max_context_entries": 65536,
     "half_life_events": 1440.0,

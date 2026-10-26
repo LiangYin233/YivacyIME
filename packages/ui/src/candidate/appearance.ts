@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 import type { CandidateUiConfig } from "../types";
 
 export const DEFAULT_CANDIDATE_UI: CandidateUiConfig = {
-  theme: "green", enter_ms: 280, exit_ms: 280, highlight_ms: 140,
+  candidates_per_page: 7, theme: "green", enter_ms: 280, exit_ms: 280, highlight_ms: 140,
 };
 
 export function candidateAppearanceStyle(config: CandidateUiConfig): CSSProperties {

@@ -283,7 +283,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
             mappings.push(mapping);
         }
     }
-    for ordinal in 1..=7 {
+    for ordinal in 1..=9 {
         let mut mapping = default_key_mapping(
             0x30 + u16::from(ordinal),
             0,
@@ -294,7 +294,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);
     }
-    for virtual_key in [0x30, 0x38, 0x39, 0x60, 0x68, 0x69] {
+    for virtual_key in [0x30, 0x60, 0x68, 0x69] {
         let mut mapping = default_key_mapping(virtual_key, 0, chinese, Down, Consume);
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);

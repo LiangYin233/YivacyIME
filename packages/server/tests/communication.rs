@@ -26,11 +26,9 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
     let mut config = yivacy_host::default_runtime_config().unwrap();
-    root.write_engine_parameters(&yivacy_host::EngineParameters {
-        learning_enabled: false,
-        ..Default::default()
-    })
-    .unwrap();
+    let mut parameters = yivacy_host::EngineParameters::default();
+    parameters.learning.enabled = false;
+    root.write_engine_parameters(&parameters).unwrap();
     config.dictionary_ids = vec!["flow".into()];
     let pack_path = root.dictionary_pack("flow").unwrap();
     std::fs::create_dir_all(pack_path.parent().unwrap()).unwrap();
@@ -461,6 +459,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         root.read_engine_parameters()
             .unwrap()
             .unwrap()
+            .pinyin
             .max_correction_edits,
         2
     );

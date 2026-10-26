@@ -1,6 +1,6 @@
 //! Settings owned by the UI process.
 //!
-//! Candidate presentation — palette and animation timing — has no effect on
+//! Candidate presentation — pagination, palette and animation timing — has no effect on
 //! decoding, so it does not live in `config.json`: the engine never reads it,
 //! and a palette id must not be able to make the engine reject a config. It is
 //! stored in `ui.json` beside the engine config and read only from here.
@@ -23,6 +23,8 @@ const MAX_HIGHLIGHT_MS: u16 = 1000;
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateUiConfig {
+    #[garde(range(min = 1, max = 9))]
+    pub candidates_per_page: u8,
     #[garde(custom(valid_theme))]
     pub theme: String,
     #[garde(range(max = MAX_ANIMATION_MS))]
@@ -36,6 +38,7 @@ pub struct CandidateUiConfig {
 impl Default for CandidateUiConfig {
     fn default() -> Self {
         Self {
+            candidates_per_page: 7,
             theme: "green".into(),
             enter_ms: 280,
             exit_ms: 280,

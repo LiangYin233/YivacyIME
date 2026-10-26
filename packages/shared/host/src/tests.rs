@@ -271,7 +271,8 @@ macro_rules! tests {
 
         #[test]
         fn runtime_config_leaves_engine_limits_for_engine_validation() {
-            let config = crate::EngineParameters { max_correction_edits: 3, ..Default::default() };
+            let mut config = crate::EngineParameters::default();
+            config.pinyin.max_correction_edits = 3;
             assert!(config.validate().unwrap_err().contains("max_correction_edits"));
         }
 
@@ -313,9 +314,16 @@ macro_rules! tests {
             let defaults = RuntimeConfig::default();
             assert_eq!(default_runtime_config().unwrap(), defaults);
             assert_eq!(defaults.protocol_version, 1);
-            assert_eq!(crate::EngineParameters::default().user_context_weight_percent, 20);
-            assert_eq!(crate::EngineParameters::default().boundary_penalty_units, 32);
+            assert_eq!(crate::EngineParameters::default().ranking.user_context_weight_percent, 20);
+            assert_eq!(crate::EngineParameters::default().ranking.boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
+            for ordinal in 1..=9 {
+                assert!(defaults.key_mappings.iter().any(|mapping| {
+                    mapping.key.virtual_key == 0x30 + u16::from(ordinal)
+                        && mapping.key.when_composing == Some(true)
+                        && mapping.output == KeyOutput::SelectCandidateAt { ordinal }
+                }));
+            }
 
             let debug_logging = RuntimeConfig {
                 log_level: "debug".to_owned(),

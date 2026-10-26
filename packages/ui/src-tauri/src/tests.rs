@@ -823,6 +823,17 @@ macro_rules! yivacy_tests {
         use crate::ui_preferences::{self, CandidateUiConfig};
 
         #[test]
+        fn candidate_page_size_accepts_selection_digits() {
+            assert_eq!(CandidateUiConfig::default().candidates_per_page, 7);
+            for candidates_per_page in [1, 9] {
+                assert!(CandidateUiConfig { candidates_per_page, ..Default::default() }.is_valid());
+            }
+            for candidates_per_page in [0, 10] {
+                assert!(!CandidateUiConfig { candidates_per_page, ..Default::default() }.is_valid());
+            }
+        }
+
+        #[test]
         fn every_declared_candidate_theme_id_is_accepted() {
             // Tripwire for the three lists that move together: this constant,
             // `packages/ui/src/themes.ts`, and `packages/ui/src/styles/_candidate.scss`.

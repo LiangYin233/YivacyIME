@@ -174,6 +174,17 @@ test("wide candidates still break pages before the seven-row limit", () => {
   assert.deepEqual(computePageStarts([40, 40, 40, 40], 83), [0, 2, 4]);
 });
 
+test("configured page sizes preserve width limits and reach the final candidate", () => {
+  for (const size of [1, 5, 7, 9]) {
+    const starts = computePageStarts(Array(20).fill(20), 10_000, size);
+    const pages = starts.slice(0, -1).map((_, index) => pageRange(starts, index));
+    assert.ok(pages.every(([start, end]) => end - start <= size));
+    assert.equal(pages.at(-1)[1], 20);
+    assert.equal(starts[1], size);
+    assert.deepEqual(computePageStarts([40, 40, 40, 40], 83, size), size === 1 ? [0, 1, 2, 3, 4] : [0, 2, 4]);
+  }
+});
+
 test("a candidate wider than the budget gets a page of its own", () => {
   assert.deepEqual(computePageStarts([120, 20, 20], 100), [0, 1, 3]);
 });

@@ -13,6 +13,23 @@ macro_rules! rules_tests {
             assert_eq!(defaults, serde_json::from_str(&full).unwrap());
         }
         #[test]
+        fn grouped_runtime_parameters_load_and_serialize_in_their_sections() {
+            let parameters = EngineParameters::from_json(br#"{
+                "learning":{"enabled":false},
+                "pinyin":{"max_correction_edits":2},
+                "ranking":{"user_context_weight_percent":37,"boundary_penalty_units":44}
+            }"#).unwrap();
+            assert!(!parameters.learning.enabled);
+            assert_eq!(parameters.pinyin.max_correction_edits, 2);
+            assert_eq!(parameters.ranking.user_context_weight_percent, 37);
+            assert_eq!(parameters.ranking.boundary_penalty_units, 44);
+            let serialized = serde_json::to_value(&parameters).unwrap();
+            assert_eq!(serialized["learning"]["enabled"], false);
+            assert_eq!(serialized["pinyin"]["max_correction_edits"], 2);
+            assert_eq!(serialized["ranking"]["user_context_weight_percent"], 37);
+            assert_eq!(serialized["ranking"]["boundary_penalty_units"], 44);
+        }
+        #[test]
         fn sqlite_timeout_obeys_the_signed_millisecond_limit() {
             let mut parameters = EngineParameters::default();
             for milliseconds in [0, i32::MAX as u64] {
@@ -38,12 +55,12 @@ macro_rules! rules_tests {
         fn validation_reports_nested_and_cross_field_errors_together() {
             let mut parameters = EngineParameters::default();
             parameters.decoder.beam_width = 0;
-            parameters.max_correction_edits = parameters.pinyin.correction_edit_limit + 1;
+            parameters.pinyin.max_correction_edits = parameters.pinyin.correction_edit_limit + 1;
             parameters.learning.retry_max_ms = parameters.learning.retry_initial_ms - 1;
             parameters.learning.event_publication_batch = parameters.learning.max_pending_events + 1;
             parameters.octagram.rear_penalty = f64::INFINITY;
             let error = parameters.validate().unwrap_err();
-            for field in ["decoder.beam_width", "max_correction_edits", "learning.retry_max_ms",
+            for field in ["decoder.beam_width", "pinyin.max_correction_edits", "learning.retry_max_ms",
                 "learning.event_publication_batch", "octagram.rear_penalty"] {
                 assert!(error.contains(field), "missing {field}: {error}");
             }
@@ -52,7 +69,7 @@ macro_rules! rules_tests {
         #[test]
         fn validation_preserves_zero_values_and_rejects_nonfinite_weights() {
             let mut parameters = EngineParameters::default();
-            parameters.max_correction_edits = 0;
+            parameters.pinyin.max_correction_edits = 0;
             parameters.decoder.max_correction_candidates = 0;
             parameters.ranking.q16_score_unit = 0;
             parameters.cache.max_beam_ranks = 0;

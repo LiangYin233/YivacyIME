@@ -76,7 +76,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   globalThis.candidateTest = {
     hasTauri: true,
     listen: async (name, handler) => { handlers[name] = handler; return () => {}; },
-    invokeSettings: async () => ({theme:'green', enter_ms:280, exit_ms:280, highlight_ms:140}),
+    invokeSettings: async () => ({candidates_per_page:7, theme:'green', enter_ms:280, exit_ms:280, highlight_ms:140}),
     getCandidateWindowLimits: async () => { limitsCalls++; return {maxWindowWidth,maxWindowHeight:800,displayBounds:{left:0,top:0,right:1000,bottom:800}}; },
     syncCandidateContentSize: () => { sizingCalls++; return delaySizing ? new Promise(resolve => pending.push(resolve)) : Promise.resolve(true); },
     finishCandidateExit: generation => exits.push(generation),
@@ -216,6 +216,17 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(measuredRows,beforeDisplayChange.measuredRows+1);
     assert.ok(viewports.length>beforeDisplayChange.viewports,'a display change applies the resized presentation');
     assert.match(frame().textContent,/重复候选/);
+    maxWindowWidth = 1_000;
+    await act(async()=>handlers['candidate-display-changed']());
+    await act(async()=>handlers.snapshot({...snapshot('分页配置'),selected_id:9,candidates:Array.from({length:10},(_,index)=>({id:index+1,ordinal:index+1,text:`候选${index+1}`,annotation:null}))}));
+    assert.deepEqual(viewports.at(-1).visible_ids,[8,9,10]);
+    await act(async()=>handlers['candidate-ui-changed']({payload:{candidates_per_page:9,theme:'green',enter_ms:280,exit_ms:280,highlight_ms:140}}));
+    assert.deepEqual(viewports.at(-1).visible_ids,[1,2,3,4,5,6,7,8,9]);
+    assert.equal(viewports.at(-1).selected_id,9,'changing page size keeps the highlighted candidate');
+    assert.equal(frame().querySelectorAll('li').length,9);
+    await act(async()=>handlers['candidate-ui-changed']({payload:{candidates_per_page:1,theme:'green',enter_ms:280,exit_ms:280,highlight_ms:140}}));
+    assert.deepEqual(viewports.at(-1).visible_ids,[9]);
+    assert.equal(viewports.at(-1).page_count,10);
   } finally {
     await act(async()=>root.unmount());
     await unlink(modulePath);

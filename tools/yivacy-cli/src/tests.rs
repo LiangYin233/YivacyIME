@@ -104,7 +104,9 @@ macro_rules! tests {
         let mut existing = yivacy_host::RuntimeConfig::default();
         existing.generation = 12;
         existing.dictionary_ids = vec!["my-dictionary".to_owned()];
-        root.write_engine_parameters(&yivacy_host::EngineParameters { learning_enabled: false, ..Default::default() }).unwrap();
+        let mut parameters = yivacy_host::EngineParameters::default();
+        parameters.learning.enabled = false;
+        root.write_engine_parameters(&parameters).unwrap();
         existing.log_level = "info".to_owned();
         root.write_runtime_config(&existing).unwrap();
 
@@ -135,7 +137,7 @@ macro_rules! tests {
         assert_eq!(enabled.generation, 13);
         assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-3"));
         assert_eq!(enabled.dictionary_ids, existing.dictionary_ids);
-        assert!(!root.read_engine_parameters().unwrap().unwrap().learning_enabled);
+        assert!(!root.read_engine_parameters().unwrap().unwrap().learning.enabled);
         assert_eq!(enabled.log_level, existing.log_level);
         let _ = std::fs::remove_dir_all(path);
     }

@@ -181,9 +181,6 @@ const TOOLBAR_GAP = 7;
 const INDICATOR_RESERVE = 48;
 /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
 const ROW_GAP = 2;
-/** Candidate rows are numbered with the 1–7 selection keys. */
-const MAX_CANDIDATES_PER_PAGE = 7;
-
 /** Widest candidate list that fits the supplied native window width. */
 export function candidateListBudget(maxWindowWidth: number): number {
   const surfaceWidth = Math.max(0, maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
@@ -204,7 +201,7 @@ const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
  * `starts.length - 1`. A page always holds at least one row. Returns `[]` for an
  * empty list.
  */
-export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET): number[] {
+export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET, candidatesPerPage = 7): number[] {
   if (rowWidths.length === 0) return [];
   const starts = [0];
   let width = 0;
@@ -213,7 +210,7 @@ export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET): nu
     const rowWidth = rowWidths[index];
     const withGap = width === 0 ? rowWidth : width + ROW_GAP + rowWidth;
     if (
-      index - pageStart >= MAX_CANDIDATES_PER_PAGE
+      index - pageStart >= candidatesPerPage
       || (width > 0 && withGap > budget)
     ) {
       starts.push(index);

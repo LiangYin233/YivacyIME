@@ -36,11 +36,11 @@ pub(crate) fn settings_from_runtime_config(
         toggle_input_shortcuts: selection.presets,
         custom_toggle_keys: selection.custom,
         candidate_ui: ui_preferences::load(root).candidate_ui,
-        learning_enabled: engine.learning_enabled,
+        learning_enabled: engine.learning.enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
-        max_correction_edits: engine.max_correction_edits,
-        user_context_weight_percent: engine.user_context_weight_percent,
-        boundary_penalty_units: engine.boundary_penalty_units,
+        max_correction_edits: engine.pinyin.max_correction_edits,
+        user_context_weight_percent: engine.ranking.user_context_weight_percent,
+        boundary_penalty_units: engine.ranking.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
         dictionaries,
@@ -75,14 +75,14 @@ pub(crate) fn persist_runtime_settings_at(
     if enabled_octagram_models.next().is_some() {
         return Err(UiError::new("multiple_octagram_models_enabled"));
     }
-    let engine_changed = engine.learning_enabled != state.learning_enabled
-        || engine.max_correction_edits != state.max_correction_edits
-        || engine.user_context_weight_percent != state.user_context_weight_percent
-        || engine.boundary_penalty_units != state.boundary_penalty_units;
-    engine.learning_enabled = state.learning_enabled;
-    engine.max_correction_edits = state.max_correction_edits;
-    engine.user_context_weight_percent = state.user_context_weight_percent;
-    engine.boundary_penalty_units = state.boundary_penalty_units;
+    let engine_changed = engine.learning.enabled != state.learning_enabled
+        || engine.pinyin.max_correction_edits != state.max_correction_edits
+        || engine.ranking.user_context_weight_percent != state.user_context_weight_percent
+        || engine.ranking.boundary_penalty_units != state.boundary_penalty_units;
+    engine.learning.enabled = state.learning_enabled;
+    engine.pinyin.max_correction_edits = state.max_correction_edits;
+    engine.ranking.user_context_weight_percent = state.user_context_weight_percent;
+    engine.ranking.boundary_penalty_units = state.boundary_penalty_units;
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,

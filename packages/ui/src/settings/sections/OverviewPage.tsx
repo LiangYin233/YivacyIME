@@ -7,7 +7,7 @@ import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
 import { DecodingSettings } from "./DecodingSettings";
-import type { ToggleShortcutKeyId } from "../../types";
+import type { AbbreviationPresetId, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
 
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
   { id: "left_shift", label: "左 Shift" },
@@ -15,23 +15,47 @@ const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
   { id: "ctrl_space", label: "Ctrl + 空格" },
 ];
 
+const PAGING_SHORTCUTS: { id: PagingShortcutId; label: string }[] = [
+  { id: "page_up_down", label: "Page Up / Page Down" },
+  { id: "minus_equals", label: "- / =" },
+];
+
 export function OverviewPage() {
   const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
-  const [savingShortcuts, setSavingShortcuts] = useState(false);
+  const [savingInputPreference, setSavingInputPreference] = useState(false);
+
+  const saveInputPreference = async (...args: Parameters<typeof update>) => {
+    setSavingInputPreference(true);
+    try {
+      await update(...args);
+    } finally {
+      setSavingInputPreference(false);
+    }
+  };
+
+  const setPagingShortcut = async (id: PagingShortcutId, enabled: boolean) => {
+    await saveInputPreference("settings_set_paging_shortcut", { id, enabled }, (draft) => {
+      draft.paging_shortcuts = PAGING_SHORTCUTS
+        .filter((shortcut) => shortcut.id === id ? enabled : draft.paging_shortcuts.includes(shortcut.id))
+        .map((shortcut) => shortcut.id);
+    }, "翻页快捷键已保存，重启引擎后生效");
+  };
+
+  const setAbbreviation = async (id: AbbreviationPresetId, enabled: boolean) => {
+    await saveInputPreference("settings_set_abbreviation", { id, enabled }, (draft) => {
+      if (id === "first_letter") draft.first_letter_abbreviation = enabled;
+      else draft.retroflex_abbreviation = enabled;
+    }, "简拼设置已保存，重启引擎后生效");
+  };
 
   const setToggleShortcut = async (id: ToggleShortcutKeyId, enabled: boolean) => {
     const keys = TOGGLE_SHORTCUTS
       .filter((shortcut) => (shortcut.id === id ? enabled : settings.toggle_input_shortcuts.includes(shortcut.id)))
       .map((shortcut) => shortcut.id);
-    setSavingShortcuts(true);
-    try {
-      await update("settings_set_toggle_shortcuts", { keys }, (draft) => {
-        draft.toggle_input_shortcuts = keys;
-      }, "切换快捷键已保存，重启引擎后生效");
-    } finally {
-      setSavingShortcuts(false);
-    }
+    await saveInputPreference("settings_set_toggle_shortcuts", { keys }, (draft) => {
+      draft.toggle_input_shortcuts = keys;
+    }, "切换快捷键已保存，重启引擎后生效");
   };
 
   return (
@@ -40,7 +64,6 @@ export function OverviewPage() {
         <section className="panel settings-card">
           <div className="panel-heading">
             <div><h2>快捷键</h2></div>
-            <span className="panel-meta">全局</span>
           </div>
           <div className="setting-list">
             <div className="setting-line shortcut-setting">
@@ -52,7 +75,7 @@ export function OverviewPage() {
                       id={`toggle-shortcut-${shortcut.id}`}
                       ariaLabel={`${shortcut.label}切换中英文`}
                       checked={settings.toggle_input_shortcuts.includes(shortcut.id)}
-                      disabled={savingShortcuts}
+                      disabled={savingInputPreference}
                       onChange={(enabled) => void setToggleShortcut(shortcut.id, enabled)}
                     />
                     <label htmlFor={`toggle-shortcut-${shortcut.id}`}>{shortcut.label}</label>
@@ -66,6 +89,17 @@ export function OverviewPage() {
                 <div className="shortcut-custom-keys">{settings.custom_toggle_keys.join("、")}</div>
               </div>
             ) : null}
+            <div className="setting-line shortcut-setting">
+              <span><strong>候选翻页</strong><small>中文输入时使用，重启引擎后生效</small></span>
+              <div className="shortcut-toggle-group">
+                {PAGING_SHORTCUTS.map((shortcut) => <span className="shortcut-toggle" key={shortcut.id}>
+                  <Toggle id={`paging-shortcut-${shortcut.id}`} ariaLabel={`${shortcut.label}翻页`}
+                    checked={settings.paging_shortcuts.includes(shortcut.id)} disabled={savingInputPreference}
+                    onChange={(enabled) => void setPagingShortcut(shortcut.id, enabled)} />
+                  <label htmlFor={`paging-shortcut-${shortcut.id}`}>{shortcut.label}</label>
+                </span>)}
+              </div>
+            </div>
           </div>
         </section>
         <section className="panel settings-card">
@@ -76,7 +110,7 @@ export function OverviewPage() {
               <Toggle id="learning-toggle" ariaLabel="个性化学习" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
             </div>
             <label className="setting-line correction-setting" htmlFor="max-correction-edits">
-              <span><strong>拼音错拼纠正</strong><small>选择允许的同行邻键替换次数；重启引擎后生效</small></span>
+              <span><strong>拼音错拼纠正</strong><small>允许的纠错次数，包括邻键、错拼和漏字；重启引擎后生效</small></span>
               <div className="correction-control">
                 <div className="correction-slider-row">
                   <input
@@ -88,7 +122,7 @@ export function OverviewPage() {
                     step={1}
                     value={settings.max_correction_edits}
                     aria-label="拼音错拼纠正次数"
-                    aria-valuetext={settings.max_correction_edits === 0 ? "关闭" : `最多替换 ${settings.max_correction_edits} 处`}
+                    aria-valuetext={settings.max_correction_edits === 0 ? "关闭" : `最多纠正 ${settings.max_correction_edits} 处`}
                     onChange={(event) => {
                       const maxCorrectionEdits = event.currentTarget.valueAsNumber;
                       void update("settings_set_max_correction_edits", { maxCorrectionEdits }, (draft) => {
@@ -103,6 +137,16 @@ export function OverviewPage() {
                 <div className="correction-scale" aria-hidden="true"><span>关闭</span><span>1 处</span><span>2 处</span></div>
               </div>
             </label>
+            <div className="setting-line">
+              <span><strong>首字母简拼</strong><small>例如 nh → 你好；重启引擎后生效</small></span>
+              <Toggle id="first-letter-abbreviation" ariaLabel="首字母简拼" checked={settings.first_letter_abbreviation}
+                disabled={savingInputPreference} onChange={(enabled) => void setAbbreviation("first_letter", enabled)} />
+            </div>
+            <div className="setting-line">
+              <span><strong>zh / ch / sh 简拼</strong><small>使用双字母声母简拼；末尾拼音补全始终保留</small></span>
+              <Toggle id="retroflex-abbreviation" ariaLabel="zh / ch / sh 简拼" checked={settings.retroflex_abbreviation}
+                disabled={savingInputPreference} onChange={(enabled) => void setAbbreviation("retroflex", enabled)} />
+            </div>
           </div>
         </section>
         <DecodingSettings />

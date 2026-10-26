@@ -1,19 +1,25 @@
 //! Settings state shared by desktop commands and resource managers.
 
 use crate::error::UiError;
+use crate::settings::abbreviations::AbbreviationPreset;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
+use crate::settings::paging_shortcut::PagingShortcut;
 use crate::settings::persistence::{default_settings, persist_runtime_settings_at};
 use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
-use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredRuntimeConfig};
+use yivacy_host::{
+    default_runtime_config, DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig,
+};
 
+pub(crate) mod abbreviations;
 pub(crate) mod catalog;
 pub(crate) mod commands;
 pub(crate) mod dictionaries;
 pub(crate) mod lifecycle;
 pub(crate) mod octagram;
+pub(crate) mod paging_shortcut;
 pub(crate) mod persistence;
 pub(crate) mod toggle_shortcut;
 
@@ -62,6 +68,8 @@ pub(crate) struct SettingsState {
     #[serde(default = "default_true")]
     default_dictionary_enabled: bool,
     max_correction_edits: u8,
+    first_letter_abbreviation: bool,
+    retroflex_abbreviation: bool,
     #[serde(default = "default_user_context_weight_percent")]
     user_context_weight_percent: u8,
     #[serde(default = "default_boundary_penalty_units")]
@@ -79,6 +87,7 @@ pub(crate) struct SettingsState {
     /// Display labels of expert-edited toggle mappings from config.json.
     #[serde(default)]
     custom_toggle_keys: Vec<String>,
+    paging_shortcuts: Vec<PagingShortcut>,
 }
 
 pub(crate) fn validate_runtime_config(config: &StoredRuntimeConfig) -> Result<(), UiError> {
@@ -142,10 +151,7 @@ impl SettingsStateStore {
         let engine = root
             .read_or_create_engine_parameters()
             .map_err(UiError::new)?;
-        next.learning_enabled = engine.learning.enabled;
-        next.max_correction_edits = engine.pinyin.max_correction_edits;
-        next.user_context_weight_percent = engine.ranking.user_context_weight_percent;
-        next.boundary_penalty_units = engine.ranking.boundary_penalty_units;
+        refresh_engine_projection(&mut next, &engine);
         update(&mut next)?;
         let config = persist_runtime_settings_at(root, &next, engine)?;
         refresh_key_mapping_projection(&mut next, &config)?;
@@ -206,13 +212,47 @@ impl SettingsStateStore {
         &self,
         root: &DataRoot,
     ) -> Result<SettingsState, UiError> {
+        let _operation = ENGINE_LIFECYCLE_LOCK
+            .lock()
+            .map_err(|_| UiError::new("state_lock"))?;
         let config = root
             .read_or_create_runtime_config()
             .map_err(|_| UiError::new("runtime_config_read_failed"))?;
+        let engine = root
+            .read_or_create_engine_parameters()
+            .map_err(UiError::new)?;
         let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
         let current = state.get_or_insert_with(default_settings);
         refresh_key_mapping_projection(current, &config)?;
+        refresh_engine_projection(current, &engine);
         Ok(current.clone())
+    }
+
+    pub(crate) fn set_paging_shortcut(
+        &self,
+        root: &DataRoot,
+        id: PagingShortcut,
+        enabled: bool,
+    ) -> Result<SettingsState, UiError> {
+        self.rewrite_key_mappings(root, move |config| {
+            paging_shortcut::apply(&mut config.key_mappings, id, enabled);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn set_abbreviation(
+        &self,
+        root: &DataRoot,
+        id: AbbreviationPreset,
+        enabled: bool,
+    ) -> Result<SettingsState, UiError> {
+        self.update_runtime(root, |state| {
+            match id {
+                AbbreviationPreset::FirstLetter => state.first_letter_abbreviation = enabled,
+                AbbreviationPreset::Retroflex => state.retroflex_abbreviation = enabled,
+            }
+            Ok(())
+        })
     }
 
     /// Under the lifecycle lock, prepares the runtime config's key mappings
@@ -245,6 +285,17 @@ impl SettingsStateStore {
     }
 }
 
+fn refresh_engine_projection(state: &mut SettingsState, engine: &EngineParameters) {
+    state.learning_enabled = engine.learning.enabled;
+    state.max_correction_edits = engine.pinyin.max_correction_edits;
+    (
+        state.first_letter_abbreviation,
+        state.retroflex_abbreviation,
+    ) = abbreviations::selection(&engine.pinyin.abbreviations);
+    state.user_context_weight_percent = engine.ranking.user_context_weight_percent;
+    state.boundary_penalty_units = engine.ranking.boundary_penalty_units;
+}
+
 /// Projects the effective key mappings of a runtime config onto the
 /// settings state: toggle shortcut presets, custom toggle labels, and the
 /// serialized mapping list shown by the read-only view.
@@ -255,6 +306,7 @@ fn refresh_key_mapping_projection(
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     state.toggle_input_shortcuts = selection.presets;
     state.custom_toggle_keys = selection.custom;
+    state.paging_shortcuts = paging_shortcut::selection(&config.key_mappings);
     state.key_mapping_json = serde_json::to_string_pretty(&config.key_mappings)
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     Ok(())
@@ -266,4 +318,5 @@ mod tests {
     yivacy_tests!(fixtures);
     yivacy_tests!(system_settings);
     yivacy_tests!(toggle_shortcut);
+    yivacy_tests!(input_preferences);
 }

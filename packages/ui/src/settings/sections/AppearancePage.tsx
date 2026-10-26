@@ -27,7 +27,7 @@ export function AppearancePage() {
   };
   return <div className="page-stack">
     <section className="panel">
-      <div className="panel-heading"><div><h2>配色与动画</h2></div>
+      <div className="panel-heading"><div><h2>候选显示与外观</h2></div>
         <button className="text-button" disabled={saving} onClick={() => setDraft({ ...DEFAULT_CANDIDATE_UI })}>恢复默认值</button>
       </div>
       <fieldset className="appearance-fields" disabled={saving}>
@@ -56,6 +56,13 @@ export function AppearancePage() {
           </div>
         </div>
         <div className="setting-list">
+          <label className="setting-line" htmlFor="candidates-per-page">
+            <span><strong>每页候选上限</strong><small>窗口宽度不足时提前分页；保存后即时生效</small></span>
+            <select id="candidates-per-page" value={draft.candidates_per_page}
+              onChange={(event) => setDraft({ ...draft, candidates_per_page: Number(event.currentTarget.value) })}>
+              {Array.from({ length: 9 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count} 个</option>)}
+            </select>
+          </label>
           {durations.map(({ key, label, max }) => <label className="setting-line" key={key}>
             <span><strong>{label}</strong><small>0–{max} 毫秒</small></span>
             <span className="appearance-duration"><input type="number" min={0} max={max} step={1} value={draft[key]}
@@ -74,9 +81,9 @@ export function AppearancePage() {
       <div className="appearance-preview" style={candidateAppearanceStyle(draft)} data-candidate-theme={draft.theme}>
         <div className="candidate-frame candidate-entering" key={previewKey}>
           <section className="candidate-surface" aria-label="候选框外观预览"><div className="candidate-toolbar">
-            <ol className="candidate-list">{["你好", "您好", "你"].map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>
+            <ol className="candidate-list">{["你好", "您好", "你"].slice(0, draft.candidates_per_page).map((text, index) => <li className={`candidate-row${index === 0 ? " selected" : ""}`} key={text}>
               <span className="ordinal">{index + 1}.</span><span className="text">{text}</span>
-            </li>)}</ol><span className="page-indicator">1 / 2</span>
+            </li>)}</ol><span className="page-indicator">1 / {Math.ceil(3 / draft.candidates_per_page)}</span>
           </div></section>
         </div>
       </div>

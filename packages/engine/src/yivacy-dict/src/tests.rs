@@ -67,6 +67,68 @@ fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
 }
 
 #[test]
+fn configured_abbreviations_control_both_index_and_graph_matches() {
+    use yivacy_rules::{AbbreviationConfig, EngineParameters};
+    for first_letter in [false, true] {
+        for retroflex in [false, true] {
+            let mut parameters = EngineParameters::default();
+            parameters.pinyin.abbreviations.clear();
+            if first_letter {
+                parameters
+                    .pinyin
+                    .abbreviations
+                    .push(AbbreviationConfig::FirstLetter);
+            }
+            if retroflex {
+                parameters
+                    .pinyin
+                    .abbreviations
+                    .push(AbbreviationConfig::InitialPrefixes {
+                        prefixes: ["zh", "ch", "sh"].map(str::to_owned).to_vec(),
+                    });
+            }
+            let dictionary = MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 10),
+                DictionaryEntry::from_syllables("招商", ["zhao", "shang"], 10),
+            ])
+            .with_parameters(Arc::new(parameters));
+            for (input, expected, enabled) in [
+                ("nihao", "nihao", true),
+                ("nh", "nihao", first_letter),
+                ("zhsh", "zhaoshang", retroflex),
+            ] {
+                assert_eq!(
+                    if input == expected {
+                        !dictionary.lookup(input, 64).is_empty()
+                    } else {
+                        dictionary
+                            .codes_matching_spelling(input, 4096, 64)
+                            .iter()
+                            .any(|matched| matched.code == expected)
+                    },
+                    enabled,
+                    "index: {input}, first={first_letter}, retroflex={retroflex}",
+                );
+                let graph = PinyinGraph::new_incremental_with_rules(
+                    input,
+                    0,
+                    None,
+                    dictionary.spelling_rules(),
+                );
+                assert_eq!(
+                    dictionary
+                        .codes_matching_pinyin_graph(&graph, 0, 512, 64)
+                        .iter()
+                        .any(|matched| matched.code == expected && matched.end == input.len()),
+                    enabled,
+                    "graph: {input}, first={first_letter}, retroflex={retroflex}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn spelling_index_reports_fixed_abbreviation_costs_matching_graph_paths() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("今天吃什么", ["jin", "tian", "chi", "shen", "me"], 10),

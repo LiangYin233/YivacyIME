@@ -106,12 +106,16 @@ export type CandidateUiConfig = {
 };
 
 export type ToggleShortcutKeyId = "left_shift" | "right_shift" | "ctrl_space";
+export type PagingShortcutId = "page_up_down" | "minus_equals";
+export type AbbreviationPresetId = "first_letter" | "retroflex";
 
 export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   learning_enabled: boolean;
   default_dictionary_enabled: boolean;
   max_correction_edits: number;
+  first_letter_abbreviation: boolean;
+  retroflex_abbreviation: boolean;
   user_context_weight_percent: number;
   boundary_penalty_units: number;
   data_dir: string;
@@ -125,6 +129,7 @@ export type SettingsState = {
   toggle_input_shortcuts: ToggleShortcutKeyId[];
   /** Display labels of expert-edited toggle mappings from config.json. */
   custom_toggle_keys: string[];
+  paging_shortcuts: PagingShortcutId[];
 };
 
 export type SettingsSection = "overview" | "appearance" | "dictionaries" | "octagram" | "user" | "system";

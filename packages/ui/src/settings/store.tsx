@@ -27,6 +27,8 @@ const defaultSettings: SettingsState = {
   learning_enabled: true,
   default_dictionary_enabled: true,
   max_correction_edits: 1,
+  first_letter_abbreviation: true,
+  retroflex_abbreviation: true,
   user_context_weight_percent: 20,
   boundary_penalty_units: 32,
   data_dir: previewDataDirectory,
@@ -37,6 +39,7 @@ const defaultSettings: SettingsState = {
   key_mapping_json: hasTauri ? "[]" : PREVIEW_KEY_MAPPING_JSON,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
   custom_toggle_keys: [],
+  paging_shortcuts: ["page_up_down"],
 };
 
 function cloneDefault(): SettingsState {

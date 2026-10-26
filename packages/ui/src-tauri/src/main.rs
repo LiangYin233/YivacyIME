@@ -46,6 +46,8 @@ fn main() {
             settings::commands::settings_restart_engine,
             settings::commands::settings_reset_key_mappings,
             settings::commands::settings_set_toggle_shortcuts,
+            settings::commands::settings_set_paging_shortcut,
+            settings::commands::settings_set_abbreviation,
             candidate_window::candidate_finish_exit,
             settings::commands::candidate_get_ui_config,
             settings::commands::settings_set_candidate_ui,

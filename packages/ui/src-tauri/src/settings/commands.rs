@@ -5,7 +5,9 @@ use crate::engine_client::{
     exchange_user_dictionary_request, query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
+use crate::settings::abbreviations::AbbreviationPreset;
 use crate::settings::lifecycle::{reset_application_data, restart_engine};
+use crate::settings::paging_shortcut::PagingShortcut;
 use crate::settings::persistence::default_data_root;
 use crate::settings::{SettingsState, SettingsStateStore};
 use crate::ui_preferences::CandidateUiConfig;
@@ -94,6 +96,28 @@ pub(crate) async fn settings_set_toggle_shortcuts(
     tauri::async_runtime::spawn_blocking(move || settings.set_toggle_shortcuts(&root, keys))
         .await
         .map_err(|_| UiError::new("toggle_shortcut_set_task_failed"))?
+}
+
+#[tauri::command]
+pub(crate) async fn settings_set_paging_shortcut(
+    settings: State<'_, SettingsStateStore>,
+    id: PagingShortcut,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    let root = default_data_root();
+    tauri::async_runtime::spawn_blocking(move || settings.set_paging_shortcut(&root, id, enabled))
+        .await
+        .map_err(|_| UiError::new("paging_shortcut_set_task_failed"))?
+}
+
+#[tauri::command]
+pub(crate) fn settings_set_abbreviation(
+    settings: State<'_, SettingsStateStore>,
+    id: AbbreviationPreset,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    settings.set_abbreviation(&default_data_root(), id, enabled)
 }
 
 #[tauri::command]

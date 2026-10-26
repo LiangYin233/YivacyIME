@@ -2,8 +2,8 @@
 
 use crate::error::UiError;
 use crate::settings::catalog::{discover_imported_dictionaries, discover_octagram_models};
-use crate::settings::toggle_shortcut;
 use crate::settings::SettingsState;
+use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut};
 use crate::ui_preferences;
 use yivacy_host::{
     DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig, RUNTIME_CONFIG_VERSION,
@@ -32,6 +32,8 @@ pub(crate) fn settings_from_runtime_config(
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     let key_mapping_json =
         serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
+    let (first_letter_abbreviation, retroflex_abbreviation) =
+        abbreviations::selection(&engine.pinyin.abbreviations);
     SettingsState {
         toggle_input_shortcuts: selection.presets,
         custom_toggle_keys: selection.custom,
@@ -39,6 +41,8 @@ pub(crate) fn settings_from_runtime_config(
         learning_enabled: engine.learning.enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: engine.pinyin.max_correction_edits,
+        first_letter_abbreviation,
+        retroflex_abbreviation,
         user_context_weight_percent: engine.ranking.user_context_weight_percent,
         boundary_penalty_units: engine.ranking.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
@@ -47,6 +51,7 @@ pub(crate) fn settings_from_runtime_config(
         octagram_models,
         user_dictionary_counts: None,
         key_mapping_json,
+        paging_shortcuts: paging_shortcut::selection(&config.key_mappings),
     }
 }
 
@@ -75,7 +80,13 @@ pub(crate) fn persist_runtime_settings_at(
     if enabled_octagram_models.next().is_some() {
         return Err(UiError::new("multiple_octagram_models_enabled"));
     }
-    let engine_changed = engine.learning.enabled != state.learning_enabled
+    let abbreviations_changed = abbreviations::apply(
+        &mut engine.pinyin.abbreviations,
+        state.first_letter_abbreviation,
+        state.retroflex_abbreviation,
+    );
+    let engine_changed = abbreviations_changed
+        || engine.learning.enabled != state.learning_enabled
         || engine.pinyin.max_correction_edits != state.max_correction_edits
         || engine.ranking.user_context_weight_percent != state.user_context_weight_percent
         || engine.ranking.boundary_penalty_units != state.boundary_penalty_units;

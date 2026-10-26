@@ -17,7 +17,7 @@ pub use config::{
 pub use config_file::ConfigError;
 pub use data_root::{default_data_dir, DataRoot};
 pub use files::atomic_write_json;
-pub use yivacy_rules::{EngineParameters, ServerParameters};
+pub use yivacy_rules::{AbbreviationConfig, EngineParameters, ServerParameters};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DataError {

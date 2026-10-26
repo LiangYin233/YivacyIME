@@ -4,7 +4,7 @@ import { build } from 'esbuild';
 import { Window } from 'happy-dom';
 import { writeFile, unlink } from 'node:fs/promises';
 
-test('toggle shortcut switches serialize saves and surface custom keys', async () => {
+test('input preference switches serialize saves, preserve failed values, and surface custom keys', async () => {
   const window = new Window();
   const previous = new Map();
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
@@ -17,6 +17,8 @@ test('toggle shortcut switches serialize saves and surface custom keys', async (
     settings: {
       learning_enabled: true,
       max_correction_edits: 1,
+      first_letter_abbreviation: true,
+      retroflex_abbreviation: true,
       user_context_weight_percent: 20,
       boundary_penalty_units: 32,
       dictionaries: [],
@@ -24,6 +26,7 @@ test('toggle shortcut switches serialize saves and surface custom keys', async (
       user_dictionary_counts: { frequency_count: 1, permanent_count: 2 },
       toggle_input_shortcuts: ['left_shift', 'right_shift'],
       custom_toggle_keys: [],
+      paging_shortcuts: ['page_up_down'],
     },
     engineStatus: null,
     update: (command, args) => new Promise(resolve => pending.push({ command, args, resolve })),
@@ -97,6 +100,36 @@ test('toggle shortcut switches serialize saves and surface custom keys', async (
     assert.deepEqual(pending[0].args, { keys: ['ctrl_space'] });
     // A failed save leaves the persisted selection available for another attempt.
     await act(async () => pending.shift().resolve());
+    assert.equal(document.getElementById('paging-shortcut-page_up_down').checked, true);
+    await act(async () => document.getElementById('paging-shortcut-minus_equals').click());
+    assert.equal(pending[0].command, 'settings_set_paging_shortcut');
+    assert.deepEqual(pending[0].args, { id: 'minus_equals', enabled: true });
+    assert.equal(toggle('left_shift').disabled, true);
+    await act(async () => document.getElementById('paging-shortcut-page_up_down').click());
+    assert.equal(pending.length, 1);
+    await act(async () => {
+      globalThis.overviewTest.settings = {
+        ...globalThis.overviewTest.settings, paging_shortcuts: ['page_up_down', 'minus_equals'],
+      };
+      pending.shift().resolve();
+      render();
+    });
+    assert.equal(document.getElementById('paging-shortcut-minus_equals').checked, true);
+    await act(async () => document.getElementById('first-letter-abbreviation').click());
+    assert.equal(pending[0].command, 'settings_set_abbreviation');
+    assert.deepEqual(pending[0].args, { id: 'first_letter', enabled: false });
+    assert.equal(document.getElementById('retroflex-abbreviation').disabled, true);
+    await act(async () => pending.shift().resolve());
+    assert.equal(document.getElementById('first-letter-abbreviation').checked, true);
+    await act(async () => document.getElementById('retroflex-abbreviation').click());
+    assert.deepEqual(pending[0].args, { id: 'retroflex', enabled: false });
+    await act(async () => {
+      globalThis.overviewTest.settings = { ...globalThis.overviewTest.settings, retroflex_abbreviation: false };
+      pending.shift().resolve();
+      render();
+    });
+    assert.equal(document.getElementById('retroflex-abbreviation').checked, false);
+    assert.equal(document.getElementById('first-letter-abbreviation').disabled, false);
     assert.equal(toggle('right_shift').checked, true);
     assert.equal(toggle('right_shift').disabled, false);
     await act(async () => toggle('right_shift').click());

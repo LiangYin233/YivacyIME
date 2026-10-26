@@ -40,6 +40,8 @@ macro_rules! yivacy_tests {
                 learning_enabled: true,
                 default_dictionary_enabled: true,
                 max_correction_edits: 1,
+                first_letter_abbreviation: true,
+                retroflex_abbreviation: true,
                 user_context_weight_percent: 20,
                 boundary_penalty_units: 32,
                 data_dir: "test-data".to_owned(),
@@ -50,6 +52,7 @@ macro_rules! yivacy_tests {
                 key_mapping_json: "[]".to_owned(),
                 toggle_input_shortcuts: Vec::new(),
                 custom_toggle_keys: Vec::new(),
+                paging_shortcuts: Vec::new(),
             }))))
         }
     };
@@ -535,6 +538,8 @@ macro_rules! yivacy_tests {
                 learning_enabled: true,
                 default_dictionary_enabled: true,
                 max_correction_edits: 1,
+                first_letter_abbreviation: true,
+                retroflex_abbreviation: true,
                 user_context_weight_percent: 20,
                 boundary_penalty_units: 32,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
@@ -553,6 +558,7 @@ macro_rules! yivacy_tests {
                 key_mapping_json: "[]".to_owned(),
                 toggle_input_shortcuts: Vec::new(),
                 custom_toggle_keys: Vec::new(),
+                paging_shortcuts: Vec::new(),
             };
 
             let settings = SettingsStateStore(Arc::new(Mutex::new(Some(state))));
@@ -741,6 +747,8 @@ macro_rules! yivacy_tests {
                 learning_enabled: false,
                 default_dictionary_enabled: true,
                 max_correction_edits: 2,
+                first_letter_abbreviation: true,
+                retroflex_abbreviation: true,
                 user_context_weight_percent: 43,
                 boundary_penalty_units: 45,
                 data_dir: temporary.path.to_string_lossy().into_owned(),
@@ -751,6 +759,7 @@ macro_rules! yivacy_tests {
                 key_mapping_json: "custom".to_owned(),
                 toggle_input_shortcuts: Vec::new(),
                 custom_toggle_keys: Vec::new(),
+                paging_shortcuts: Vec::new(),
             }))));
 
             let updated = settings
@@ -921,6 +930,153 @@ macro_rules! yivacy_tests {
                 serde_json::to_value(before).unwrap(),
             );
             assert!(temporary.root.desired_config_path().is_dir());
+        }
+    };
+    (input_preferences) => {
+        use crate::settings::paging_shortcut::PagingShortcut::{MinusEquals, PageUpDown};
+        use crate::settings::abbreviations::AbbreviationPreset;
+
+        #[test]
+        fn paging_presets_round_trip_and_preserve_other_mappings() {
+            let temporary = TemporaryDataRoot::new();
+            let mut original = yivacy_host::RuntimeConfig::default();
+            let mut custom = original.key_mappings[0].clone();
+            custom.key.virtual_key = 123;
+            original.key_mappings.push(custom.clone());
+            temporary.root.write_runtime_config(&original).unwrap();
+            let settings = dictionary_settings();
+
+            let updated = settings
+                .set_paging_shortcut(&temporary.root, MinusEquals, true)
+                .unwrap();
+            assert_eq!(updated.paging_shortcuts, [PageUpDown, MinusEquals]);
+            let enabled = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(enabled.key_mappings.len(), original.key_mappings.len());
+            assert!(enabled.key_mappings.contains(&custom));
+            assert!(!temporary.root.engine_parameters_path().exists());
+
+            settings.set_paging_shortcut(&temporary.root, MinusEquals, false).unwrap();
+            let restored = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(restored.key_mappings.len(), original.key_mappings.len());
+            assert!(original.key_mappings.iter().all(|mapping| restored.key_mappings.contains(mapping)));
+            assert_eq!(restored.generation, 2);
+
+            let disabled = settings.set_paging_shortcut(&temporary.root, PageUpDown, false).unwrap();
+            assert!(disabled.paging_shortcuts.is_empty());
+            settings.set_paging_shortcut(&temporary.root, PageUpDown, true).unwrap();
+            let restored = temporary.root.read_runtime_config().unwrap().unwrap();
+            assert_eq!(restored.key_mappings.len(), original.key_mappings.len());
+            assert!(original.key_mappings.iter().all(|mapping| restored.key_mappings.contains(mapping)));
+        }
+
+        #[test]
+        fn paging_conflicts_leave_disk_and_state_unchanged() {
+            let temporary = TemporaryDataRoot::new();
+            let mut config = yivacy_host::RuntimeConfig::default();
+            let custom = config.key_mappings.iter_mut().find(|mapping| {
+                mapping.key.virtual_key == 189 && mapping.key.modifiers.0 == 0
+            }).unwrap();
+            custom.output = yivacy_ipc::engine::KeyOutput::InsertCode { text: "a".into() };
+            temporary.root.write_runtime_config(&config).unwrap();
+            let settings = dictionary_settings();
+            let before_state = serde_json::to_value(settings.get().unwrap()).unwrap();
+            let before_disk = std::fs::read(temporary.root.desired_config_path()).unwrap();
+            assert_eq!(settings.set_paging_shortcut(&temporary.root, MinusEquals, true).unwrap_err().code, "runtime_config_write_failed");
+            assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), before_disk);
+            assert_eq!(serde_json::to_value(settings.get().unwrap()).unwrap(), before_state);
+        }
+
+        #[test]
+        fn abbreviation_controls_persist_and_preserve_custom_prefixes() {
+            use yivacy_host::AbbreviationConfig::{FirstLetter, InitialPrefixes};
+            let temporary = TemporaryDataRoot::new();
+            let mut engine = yivacy_host::EngineParameters::default();
+            engine.pinyin.abbreviations = vec![FirstLetter, InitialPrefixes {
+                prefixes: ["z", "zh", "ch", "sh", "n"].map(str::to_owned).to_vec(),
+            }];
+            engine.decoder.beam_width = 19;
+            temporary.root.write_engine_parameters(&engine).unwrap();
+            let settings = dictionary_settings();
+            let updated = settings.update_runtime(&temporary.root, |state| {
+                state.first_letter_abbreviation = false;
+                state.retroflex_abbreviation = false;
+                Ok(())
+            }).unwrap();
+            assert!(!updated.first_letter_abbreviation);
+            assert!(!updated.retroflex_abbreviation);
+            let disabled = temporary.root.read_engine_parameters().unwrap().unwrap();
+            assert_eq!(disabled.pinyin.abbreviations, vec![InitialPrefixes { prefixes: vec!["z".into(), "n".into()] }]);
+            assert_eq!(disabled.decoder.beam_width, 19);
+            settings.update_runtime(&temporary.root, |state| {
+                state.first_letter_abbreviation = true;
+                state.retroflex_abbreviation = true;
+                Ok(())
+            }).unwrap();
+            let config = temporary.root.read_runtime_config().unwrap().unwrap();
+            let reloaded = super::persistence::settings_from_runtime_config(&temporary.root, &config);
+            assert!(reloaded.first_letter_abbreviation);
+            assert!(reloaded.retroflex_abbreviation);
+            let enabled = temporary.root.read_engine_parameters().unwrap().unwrap();
+            assert!(enabled.pinyin.abbreviations.contains(&InitialPrefixes { prefixes: vec!["z".into(), "n".into()] }));
+            assert_eq!(enabled.decoder.beam_width, 19);
+        }
+
+        #[test]
+        fn unrelated_saves_preserve_partially_customized_abbreviations() {
+            let temporary = TemporaryDataRoot::new();
+            let mut engine = yivacy_host::EngineParameters::default();
+            engine.pinyin.abbreviations = vec![yivacy_host::AbbreviationConfig::InitialPrefixes { prefixes: vec!["zh".into()] }];
+            temporary.root.write_engine_parameters(&engine).unwrap();
+            dictionary_settings().update_runtime(&temporary.root, |state| {
+                state.log_level = "info".into();
+                Ok(())
+            }).unwrap();
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap(), engine);
+        }
+
+        #[test]
+        fn abbreviation_save_keeps_the_other_preset_changed_on_disk() {
+            use yivacy_host::AbbreviationConfig::{FirstLetter, InitialPrefixes};
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            // The settings window still shows both presets enabled.
+            let mut engine = yivacy_host::EngineParameters::default();
+            engine.pinyin.abbreviations = vec![FirstLetter];
+            temporary.root.write_engine_parameters(&engine).unwrap();
+            let saved = settings.set_abbreviation(&temporary.root, AbbreviationPreset::FirstLetter, false).unwrap();
+            assert!(!saved.first_letter_abbreviation);
+            assert!(!saved.retroflex_abbreviation);
+            assert!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.abbreviations.is_empty());
+
+            engine.pinyin.abbreviations = vec![InitialPrefixes { prefixes: vec!["zh".into(), "ch".into(), "sh".into()] }];
+            temporary.root.write_engine_parameters(&engine).unwrap();
+            settings.set_abbreviation(&temporary.root, AbbreviationPreset::FirstLetter, true).unwrap();
+            assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.abbreviations.len(), 2);
+        }
+
+        #[test]
+        fn refresh_reloads_engine_preferences_without_writing_files() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings();
+            temporary.root.write_runtime_config(&yivacy_host::RuntimeConfig::default()).unwrap();
+            let mut engine = yivacy_host::EngineParameters::default();
+            engine.pinyin.abbreviations.clear();
+            engine.pinyin.max_correction_edits = 2;
+            engine.learning.enabled = false;
+            engine.ranking.user_context_weight_percent = 35;
+            engine.ranking.boundary_penalty_units = 17;
+            temporary.root.write_engine_parameters(&engine).unwrap();
+            let before_engine = std::fs::read(temporary.root.engine_parameters_path()).unwrap();
+            let before_config = std::fs::read(temporary.root.desired_config_path()).unwrap();
+            let refreshed = settings.get_with_key_mapping_json(&temporary.root).unwrap();
+            assert!(!refreshed.first_letter_abbreviation);
+            assert!(!refreshed.retroflex_abbreviation);
+            assert_eq!(refreshed.max_correction_edits, 2);
+            assert!(!refreshed.learning_enabled);
+            assert_eq!(refreshed.user_context_weight_percent, 35);
+            assert_eq!(refreshed.boundary_penalty_units, 17);
+            assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), before_engine);
+            assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), before_config);
         }
     };
     (toggle_shortcut) => {

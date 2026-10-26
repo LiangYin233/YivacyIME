@@ -34,6 +34,8 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         yivacy_engine::DictionaryEntry::from_syllables("书", ["shu"], 100),
         yivacy_engine::DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
         yivacy_engine::DictionaryEntry::from_syllables("你", ["ni"], 100),
+        yivacy_engine::DictionaryEntry::from_syllables("你".repeat(253), ["ma"], 100),
+        yivacy_engine::DictionaryEntry::from_syllables("好".repeat(771), ["hao"], 100),
     ]);
     std::fs::write(pack_path, yivacy_pack::encode(&dictionary)).unwrap();
     root.write_runtime_config(&config).unwrap();
@@ -198,6 +200,81 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
             "{code}"
         );
     }
+
+    let prefix = "你".repeat(253);
+    let suffix = "好".repeat(771);
+    edit_code(&mut main, "mahao");
+    let EngineResponse::Update(ready) = exchange(
+        &mut main,
+        EngineRequest::RefreshCandidates { refresh_id: 3 },
+    ) else {
+        panic!("long partial candidates");
+    };
+    let prefix_id = ready
+        .view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == prefix)
+        .unwrap()
+        .id;
+    let EngineRequest::RouteKeyEvent(mut comma) = request(188, Some(','), KeyEventPhase::Down)
+    else {
+        unreachable!();
+    };
+    comma.context.viewport = Some(yivacy_ipc::CandidateViewport {
+        page_starts: vec![0],
+        navigation_id: 0,
+        page_index: 0,
+        page_count: 1,
+        visible_ids: vec![prefix_id],
+        selected_id: Some(prefix_id),
+    });
+    let EngineResponse::KeyDecision(partial) =
+        exchange(&mut main, EngineRequest::RouteKeyEvent(comma))
+    else {
+        panic!("oversized mapped suffix should retain the partial decision");
+    };
+    assert_eq!(
+        partial.disposition,
+        yivacy_ipc::engine::KeyDisposition::Consume
+    );
+    let partial_view = partial.view.unwrap();
+    assert_eq!(
+        partial_view.preedit_utf16,
+        format!("{prefix}hao").encode_utf16().collect::<Vec<_>>()
+    );
+    assert_eq!(partial_view.commit_utf16, None);
+    assert!(!partial_view.candidates_selectable);
+
+    let EngineResponse::KeyDecision(released) =
+        exchange(&mut main, request(188, Some(','), KeyEventPhase::Up))
+    else {
+        panic!("comma key-up");
+    };
+    assert_eq!(
+        released.disposition,
+        yivacy_ipc::engine::KeyDisposition::Consume
+    );
+    assert!(released.view.is_none());
+
+    let EngineResponse::Update(refreshed) = exchange(
+        &mut main,
+        EngineRequest::RefreshCandidates { refresh_id: 4 },
+    ) else {
+        panic!("refresh after rejected mapped suffix");
+    };
+    assert!(refreshed.view.candidates_selectable);
+    let EngineResponse::KeyDecision(committed) =
+        exchange(&mut main, request(32, Some(' '), KeyEventPhase::Down))
+    else {
+        panic!("ordinary commit after rejected mapped suffix");
+    };
+    assert_eq!(
+        committed.view.unwrap().commit_utf16,
+        Some(format!("{prefix}{suffix}").encode_utf16().collect())
+    );
+    assert_eq!(format!("{prefix}{suffix}").encode_utf16().count(), 1024);
+
     assert_eq!(
         exchange(&mut main, EngineRequest::Shutdown),
         EngineResponse::Shutdown

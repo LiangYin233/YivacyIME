@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 
+/// Maximum UTF-16 length of one pre-edit string.
+pub const MAX_PREEDIT_UTF16: usize = 256;
+/// Maximum UTF-16 length of one committed or dictionary candidate string.
+pub const MAX_COMMIT_UTF16: usize = 1024;
+
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[repr(u32)]

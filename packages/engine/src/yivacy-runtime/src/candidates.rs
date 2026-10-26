@@ -15,6 +15,7 @@ use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Candidate, CandidateSource, ErrorCode, LearningSink, LearningToken, Segment, YivacyError,
+    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 type DictionaryContextRanks = BTreeMap<(bool, String), BTreeMap<String, (i32, Option<String>)>>;
@@ -552,6 +553,25 @@ impl Session {
             let mut all_candidates = exact_candidates;
             all_candidates.extend(supplemental_candidates);
             all_candidates.extend(partial_candidates);
+            let selected_utf16: usize = prior_selections
+                .iter()
+                .map(|selection| selection.text.encode_utf16().count())
+                .sum();
+            all_candidates.retain(|candidate| {
+                let text_utf16 = selected_utf16 + candidate.text.encode_utf16().count();
+                let consumed = usize::from(candidate.consumed_code_len);
+                if consumed == input_code_len {
+                    text_utf16 <= MAX_COMMIT_UTF16
+                } else {
+                    text_utf16
+                        + code
+                            .chars()
+                            .skip(consumed)
+                            .map(char::len_utf16)
+                            .sum::<usize>()
+                        <= MAX_PREEDIT_UTF16
+                }
+            });
             let (ranked_corrections, regular_candidates): (Vec<_>, Vec<_>) =
                 all_candidates.into_iter().partition(|candidate| {
                     has_annotation(

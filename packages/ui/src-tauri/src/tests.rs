@@ -121,7 +121,7 @@ macro_rules! yivacy_tests {
             assert!(encode_ui_message(&UiMessage::Candidate(CandidateMessage::Snapshot {
                 snapshot: state.clone(),
             })).is_err());
-            let mut messages = state.clone().into_messages().into_iter();
+            let mut messages = state.clone().into_messages().unwrap().into_iter();
             send_candidate(&mut host, messages.next().unwrap());
             let (received_peer, CandidateMessage::Snapshot { snapshot: received }) = receive_message(&event_rx) else { panic!("first batch"); };
             assert_eq!(received.candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);

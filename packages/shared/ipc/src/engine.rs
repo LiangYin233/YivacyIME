@@ -775,6 +775,7 @@ pub fn encode_engine_request(request: &EngineRequest) -> Result<Vec<u8>, Protoco
 
 /// Encodes one JSON payload without its length prefix.
 pub fn encode_engine_response(response: &EngineResponse) -> Result<Vec<u8>, ProtocolErrorCode> {
+    response.validate()?;
     let bytes =
         serde_json::to_vec(response).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
     check_frame_size(&bytes)?;
@@ -795,41 +796,49 @@ pub fn decode_engine_response(bytes: &[u8]) -> Result<EngineResponse, ProtocolEr
     check_frame_size(bytes)?;
     let response: EngineResponse =
         serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidEngineMessage)?;
-    match &response {
-        EngineResponse::CandidatePage(page)
-            if page.candidates.is_empty()
-                || page.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE =>
-        {
-            return Err(ProtocolErrorCode::InvalidEngineMessage);
-        }
-        EngineResponse::CandidatePreview(update) => {
-            update.view.validate()?;
-            if update.view.candidates.is_empty()
-                || update.view.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE
-                || !update.view.candidates_selectable
-                || update.view.commit_utf16.is_some()
+    response.validate()?;
+    Ok(response)
+}
+
+impl EngineResponse {
+    /// Validates one response before it is sent or consumed.
+    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        match self {
+            EngineResponse::CandidatePage(page)
+                if page.candidates.is_empty()
+                    || page.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE =>
             {
                 return Err(ProtocolErrorCode::InvalidEngineMessage);
             }
-        }
-        EngineResponse::Update(update) => update.view.validate()?,
-        EngineResponse::KeyDecision(decision) => {
-            if let Some(view) = &decision.view {
-                view.validate()?;
+            EngineResponse::CandidatePreview(update) => {
+                update.view.validate()?;
+                if update.view.candidates.is_empty()
+                    || update.view.candidates.len() > crate::CANDIDATES_PER_TRANSFER_PAGE
+                    || !update.view.candidates_selectable
+                    || update.view.commit_utf16.is_some()
+                {
+                    return Err(ProtocolErrorCode::InvalidEngineMessage);
+                }
             }
-            if matches!(
-                decision.effect,
-                Some(KeyEffect::Navigate {
-                    nav: crate::CandidateNav::Move { delta: 0 }
-                        | crate::CandidateNav::Page { delta: 0 }
-                })
-            ) {
-                return Err(ProtocolErrorCode::InvalidEngineMessage);
+            EngineResponse::Update(update) => update.view.validate()?,
+            EngineResponse::KeyDecision(decision) => {
+                if let Some(view) = &decision.view {
+                    view.validate()?;
+                }
+                if matches!(
+                    decision.effect,
+                    Some(KeyEffect::Navigate {
+                        nav: crate::CandidateNav::Move { delta: 0 }
+                            | crate::CandidateNav::Page { delta: 0 }
+                    })
+                ) {
+                    return Err(ProtocolErrorCode::InvalidEngineMessage);
+                }
             }
+            _ => {}
         }
-        _ => {}
+        Ok(())
     }
-    Ok(response)
 }
 
 #[cfg(test)]

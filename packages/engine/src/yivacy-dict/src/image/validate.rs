@@ -68,7 +68,10 @@ impl ImageLayout {
         for row in 0..self.candidate_count {
             let start = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row) as usize;
             let end = self.u32_at(bytes, section::ROW_TEXT_OFFSETS, row + 1) as usize;
-            if start == end || std::str::from_utf8(&text_pool[start..end]).is_err() {
+            let Ok(text) = std::str::from_utf8(&text_pool[start..end]) else {
+                return Err(corrupt());
+            };
+            if start == end || text.encode_utf16().count() > yivacy_types::MAX_COMMIT_UTF16 {
                 return Err(corrupt());
             }
             let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);

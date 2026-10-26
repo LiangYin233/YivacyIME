@@ -2,7 +2,7 @@
 
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_pinyin::{flatten_code, infer_reading, is_pinyin_syllable, strip_code_separators};
-use yivacy_types::{ErrorCode, YivacyError};
+use yivacy_types::{ErrorCode, YivacyError, MAX_COMMIT_UTF16};
 
 /// Decodes the JSONL dictionary row format without constructing lookup indexes.
 ///
@@ -17,6 +17,9 @@ pub fn decode_jsonl_entries(contents: &str) -> Result<Vec<DictionaryEntry>, Yiva
             .get("text")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(|| YivacyError::new(ErrorCode::Parse))?;
+        if text.encode_utf16().count() > MAX_COMMIT_UTF16 {
+            return Err(YivacyError::new(ErrorCode::Parse));
+        }
         let code = value
             .get("code")
             .and_then(serde_json::Value::as_str)

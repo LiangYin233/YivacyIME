@@ -17,6 +17,7 @@ use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
     LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 pub(super) fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
@@ -115,7 +116,12 @@ impl Session {
 
     /// Applies one action to the current session state.
     pub fn handle(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
-        self.handle_with_candidate(action, true)
+        self.handle_with_candidate(action, true, "")
+    }
+
+    /// Commits the composition and mapped text in one bounded state transition.
+    pub fn commit_with_suffix(&mut self, suffix: &str) -> Result<HandleResult, YivacyError> {
+        self.handle_with_candidate(Action::Commit, true, suffix)
     }
 
     /// Applies a composition edit while retaining the previous candidate list.
@@ -128,7 +134,7 @@ impl Session {
         ) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        self.handle_with_candidate(action, false)
+        self.handle_with_candidate(action, false, "")
     }
 
     /// Recomputes the candidate list for the current input.
@@ -254,6 +260,7 @@ impl Session {
         &mut self,
         action: Action,
         refresh_candidates: bool,
+        commit_suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
@@ -420,6 +427,17 @@ impl Session {
         }
 
         let code = draft_input.as_string();
+        if selected_text.encode_utf16().count() + code.encode_utf16().count() > MAX_PREEDIT_UTF16 {
+            return Err(YivacyError::new(ErrorCode::ResourceLimit));
+        }
+        if let Some(commit) = committed.as_mut() {
+            if commit.text.encode_utf16().count() + commit_suffix.encode_utf16().count()
+                > MAX_COMMIT_UTF16
+            {
+                return Err(YivacyError::new(ErrorCode::ResourceLimit));
+            }
+            commit.text.push_str(commit_suffix);
+        }
         let composing = !code.is_empty() || !selected_text.is_empty();
         let mut analysis_update = None;
         let (segments, candidates, candidates_current, candidate_paths) = if !composing {
@@ -516,6 +534,8 @@ impl Session {
                 commit,
                 learning_token_path,
             );
+            // Mapped punctuation belongs to the host commit, not the learned phrase.
+            event.text.truncate(event.text.len() - commit_suffix.len());
             event.selection_signals = learning_selection_signals;
             event.permanent = permanent_learning && !committed_is_correction;
             let _ = sink.record(event);

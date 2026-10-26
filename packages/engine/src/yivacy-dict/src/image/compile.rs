@@ -5,7 +5,7 @@ use super::*;
 pub(crate) fn compile_image(
     entries: impl IntoIterator<Item = DictionaryEntry>,
 ) -> Result<Vec<u8>, YivacyError> {
-    let (readings, literals) = canonicalize(entries);
+    let (readings, literals) = canonicalize(entries)?;
     let reading_count = readings.len();
     let key_count = reading_count + literals.len();
     if key_count > U24_MAX {
@@ -177,10 +177,13 @@ pub(crate) fn compile_image(
 
 fn canonicalize(
     entries: impl IntoIterator<Item = DictionaryEntry>,
-) -> (Vec<CompiledKey>, Vec<CompiledKey>) {
+) -> Result<(Vec<CompiledKey>, Vec<CompiledKey>), YivacyError> {
     let mut readings = BTreeMap::<Vec<String>, BTreeMap<String, i32>>::new();
     let mut literals = BTreeMap::<String, BTreeMap<String, i32>>::new();
     for mut entry in entries {
+        if entry.text.encode_utf16().count() > yivacy_types::MAX_COMMIT_UTF16 {
+            return Err(YivacyError::new(ErrorCode::Parse));
+        }
         if entry.text.is_empty() {
             continue;
         }
@@ -256,7 +259,7 @@ fn canonicalize(
         })
         .collect();
     literal_keys.sort_by(|left, right| left.code.cmp(&right.code));
-    (reading_keys, literal_keys)
+    Ok((reading_keys, literal_keys))
 }
 
 fn sort_rows(rows: &mut [(String, i32)]) {

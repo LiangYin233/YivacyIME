@@ -181,6 +181,67 @@ fn jsonl_fixtures_round_trip_with_strict_row_diagnostics() {
 }
 
 #[test]
+fn jsonl_text_length_uses_utf16_commit_units() {
+    let row = |text: &str| {
+        format!(
+            "{{\"text\":{},\"code\":\"ci\",\"weight\":1}}",
+            serde_json::to_string(text).unwrap()
+        )
+    };
+    for length in [1023, 1024] {
+        assert!(decode_jsonl_entries(&row(&"a".repeat(length))).is_ok());
+    }
+    for text in [
+        "a".repeat(1025),
+        "a".repeat(1100),
+        "a".repeat(70_000),
+        "😀".repeat(513),
+    ] {
+        assert_eq!(
+            decode_jsonl_entries(&row(&text))
+                .err()
+                .map(|error| error.code()),
+            Some(yivacy_types::ErrorCode::Parse)
+        );
+    }
+    assert!(decode_jsonl_entries(&row(&"😀".repeat(512))).is_ok());
+}
+
+#[test]
+fn rime_text_length_uses_utf16_units_and_reports_oversized_rows() {
+    let path = temporary_path("text-length", "yaml");
+    let rows = [
+        "a".repeat(1023),
+        "a".repeat(1024),
+        "a".repeat(1025),
+        "a".repeat(1100),
+        "a".repeat(70_000),
+        "😀".repeat(512),
+        "😀".repeat(513),
+    ]
+    .into_iter()
+    .map(|text| format!("{text} ci 1"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let contents = format!("---\nname: fixture\ncolumns: [text, code, weight]\n...\n{rows}\n");
+    std::fs::write(&path, contents).expect("length fixture should write");
+
+    let report = import_rime_path(&path).expect("oversized rows should produce diagnostics");
+    assert_eq!(report.dictionary.lookup("ci", usize::MAX).count(), 3);
+    assert_eq!(report.manifest.entry_count, 3);
+    assert_eq!(report.manifest.error_count, 4);
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.message == "text_is_empty_or_too_long")
+            .count(),
+        4
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn authoritative_readings_round_trip_without_collapsing_flat_code_collisions() {
     let dictionary = MemoryDictionary::new([
         yivacy_dict::DictionaryEntry::from_syllables("先", ["xian"], 10),

@@ -1,3 +1,15 @@
+#[allow(unused_macros)]
+macro_rules! not_implemented_range_methods {
+    ($($name:ident($($argument:ident: $type:ty),*) -> $result:ty;)*) => {
+        $(
+            #[allow(unused_variables)]
+            fn $name(&self, $($argument: $type),*) -> windows::core::Result<$result> {
+                Err(windows::Win32::Foundation::E_NOTIMPL.into())
+            }
+        )*
+    };
+}
+
 macro_rules! yivacy_tests {
     (display_attributes) => {
         use super::*;
@@ -45,6 +57,102 @@ macro_rules! yivacy_tests {
             drop(owner);
             assert_eq!(DllCanUnloadNow(), S_FALSE);
             drop(direct_info);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+        }
+
+        #[test]
+        fn display_attribute_enumerator_obeys_hresult_and_cursor_contract() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            assert_eq!(DllCanUnloadNow(), S_OK);
+
+            let owner = provider();
+            let enumerator = unsafe { owner.EnumDisplayAttributeInfo() }.unwrap();
+            drop(owner);
+            let vtable = Interface::vtable(&enumerator);
+            let this = Interface::as_raw(&enumerator);
+
+            let empty = unsafe {
+                (vtable.Next)(this, 0, std::ptr::null_mut(), std::ptr::null_mut())
+            };
+            assert_eq!(empty, S_OK);
+
+            let mut clone_raw = std::ptr::null_mut();
+            assert_eq!(unsafe { (vtable.Clone)(this, &mut clone_raw) }, S_OK);
+            let clone = unsafe { IEnumTfDisplayAttributeInfo::from_raw(clone_raw) };
+            let clone_vtable = Interface::vtable(&clone);
+            let clone_this = Interface::as_raw(&clone);
+
+            let mut values = [std::ptr::null_mut(); 2];
+            let mut fetched = u32::MAX;
+            let partial = unsafe { (vtable.Next)(this, 2, values.as_mut_ptr(), &mut fetched) };
+            assert_eq!(partial, S_FALSE);
+            assert_eq!(fetched, 1);
+            assert!(!values[0].is_null());
+            assert!(values[1].is_null());
+            let info = unsafe { ITfDisplayAttributeInfo::from_raw(values[0]) };
+            assert_eq!(unsafe { info.GetGUID() }.unwrap(), GUID_YIVACY_COMPOSITION_ATTRIBUTE);
+            drop(info);
+
+            let mut clone_value = [std::ptr::null_mut(); 1];
+            fetched = u32::MAX;
+            assert_eq!(
+                unsafe {
+                    (clone_vtable.Next)(clone_this, 1, clone_value.as_mut_ptr(), &mut fetched)
+                },
+                S_OK
+            );
+            assert_eq!(fetched, 1);
+            let clone_info = unsafe { ITfDisplayAttributeInfo::from_raw(clone_value[0]) };
+            drop(clone_info);
+
+            fetched = u32::MAX;
+            let exhausted = unsafe {
+                (clone_vtable.Next)(clone_this, 1, clone_value.as_mut_ptr(), &mut fetched)
+            };
+            assert_eq!(exhausted, S_FALSE);
+            assert_eq!(fetched, 0);
+
+            assert_eq!(unsafe { (vtable.Reset)(this) }, S_OK);
+            let mut one = [std::ptr::null_mut(); 1];
+            fetched = 0;
+            assert_eq!(
+                unsafe { (vtable.Next)(this, 1, one.as_mut_ptr(), &mut fetched) },
+                S_OK
+            );
+            assert_eq!(fetched, 1);
+            drop(unsafe { ITfDisplayAttributeInfo::from_raw(one[0]) });
+
+            assert_eq!(unsafe { (vtable.Skip)(this, 0) }, S_OK);
+            assert_eq!(unsafe { (vtable.Skip)(this, 1) }, S_FALSE);
+            assert_eq!(unsafe { (vtable.Reset)(this) }, S_OK);
+            assert_eq!(unsafe { (vtable.Skip)(this, 1) }, S_OK);
+            assert_eq!(unsafe { (vtable.Skip)(this, 2) }, S_FALSE);
+            assert_eq!(unsafe { (vtable.Reset)(this) }, S_OK);
+            assert_eq!(unsafe { (vtable.Skip)(this, 2) }, S_FALSE);
+            fetched = u32::MAX;
+            assert_eq!(
+                unsafe { (vtable.Next)(this, 1, one.as_mut_ptr(), &mut fetched) },
+                S_FALSE
+            );
+            assert_eq!(fetched, 0);
+            assert_eq!(unsafe { (vtable.Reset)(this) }, S_OK);
+
+            fetched = u32::MAX;
+            assert_eq!(
+                unsafe {
+                    (vtable.Next)(this, 1, std::ptr::null_mut(), &mut fetched)
+                },
+                E_POINTER
+            );
+            assert_eq!(fetched, 0);
+            assert_eq!(
+                unsafe { (vtable.Next)(this, 1, one.as_mut_ptr(), std::ptr::null_mut()) },
+                S_OK
+            );
+            drop(unsafe { ITfDisplayAttributeInfo::from_raw(one[0]) });
+
+            drop(clone);
+            drop(enumerator);
             assert_eq!(DllCanUnloadNow(), S_OK);
         }
     };
@@ -464,7 +572,67 @@ macro_rules! yivacy_tests {
         }
     };
     (edit_session) => {
-        use super::preedit_cursor_offset;
+        use super::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use windows::Win32::UI::TextServices::ITfRange_Impl;
+
+        #[implement(ITfRange)]
+        struct CountedRange {
+            destroyed: Arc<AtomicBool>,
+        }
+
+        impl Drop for CountedRange {
+            fn drop(&mut self) {
+                self.destroyed.store(true, Ordering::SeqCst);
+            }
+        }
+
+        impl ITfRange_Impl for CountedRange_Impl {
+            not_implemented_range_methods! {
+                GetText(ec: u32, flags: u32, text: windows::core::PWSTR, max: u32, fetched: *mut u32) -> ();
+                SetText(ec: u32, flags: u32, text: &windows::core::PCWSTR, count: i32) -> ();
+                GetFormattedText(ec: u32) -> windows::Win32::System::Com::IDataObject;
+                GetEmbedded(ec: u32, service: *const GUID, iid: *const GUID) -> IUnknown;
+                InsertEmbedded(ec: u32, flags: u32, data: Ref<windows::Win32::System::Com::IDataObject>) -> ();
+                ShiftStart(ec: u32, requested: i32, shifted: *mut i32, halt: *const windows::Win32::UI::TextServices::TF_HALTCOND) -> ();
+                ShiftEnd(ec: u32, requested: i32, shifted: *mut i32, halt: *const windows::Win32::UI::TextServices::TF_HALTCOND) -> ();
+                ShiftStartToRange(ec: u32, range: Ref<ITfRange>, anchor: windows::Win32::UI::TextServices::TfAnchor) -> ();
+                ShiftEndToRange(ec: u32, range: Ref<ITfRange>, anchor: windows::Win32::UI::TextServices::TfAnchor) -> ();
+                ShiftStartRegion(ec: u32, direction: windows::Win32::UI::TextServices::TfShiftDir) -> windows::core::BOOL;
+                ShiftEndRegion(ec: u32, direction: windows::Win32::UI::TextServices::TfShiftDir) -> windows::core::BOOL;
+                IsEmpty(ec: u32) -> windows::core::BOOL;
+                Collapse(ec: u32, anchor: windows::Win32::UI::TextServices::TfAnchor) -> ();
+                IsEqualStart(ec: u32, range: Ref<ITfRange>, anchor: windows::Win32::UI::TextServices::TfAnchor) -> windows::core::BOOL;
+                IsEqualEnd(ec: u32, range: Ref<ITfRange>, anchor: windows::Win32::UI::TextServices::TfAnchor) -> windows::core::BOOL;
+                CompareStart(ec: u32, range: Ref<ITfRange>, anchor: windows::Win32::UI::TextServices::TfAnchor) -> i32;
+                CompareEnd(ec: u32, range: Ref<ITfRange>, anchor: windows::Win32::UI::TextServices::TfAnchor) -> i32;
+                AdjustForInsert(ec: u32, count: u32) -> windows::core::BOOL;
+                GetGravity(start: *mut windows::Win32::UI::TextServices::TfGravity, end: *mut windows::Win32::UI::TextServices::TfGravity) -> ();
+                SetGravity(ec: u32, start: windows::Win32::UI::TextServices::TfGravity, end: windows::Win32::UI::TextServices::TfGravity) -> ();
+                Clone() -> ITfRange;
+                GetContext() -> ITfContext;
+            }
+        }
+
+        fn counted_range() -> (ITfRange, Arc<AtomicBool>) {
+            let destroyed = Arc::new(AtomicBool::new(false));
+            let range: ITfRange = CountedRange {
+                destroyed: Arc::clone(&destroyed),
+            }
+            .into();
+            (range, destroyed)
+        }
+
+        fn range_reference_count(range: &ITfRange) -> u32 {
+            let vtable = windows::core::Interface::vtable(range);
+            let pointer = windows::core::Interface::as_raw(range);
+            unsafe {
+                let with_temporary_reference = (vtable.base__.AddRef)(pointer);
+                (vtable.base__.Release)(pointer);
+                with_temporary_reference - 1
+            }
+        }
 
         #[test]
         fn preedit_cursor_offset_uses_utf16_units_and_clamps_to_text() {
@@ -476,6 +644,52 @@ macro_rules! yivacy_tests {
             assert_eq!(preedit_cursor_offset(4, &text), 4);
             assert_eq!(preedit_cursor_offset(5, &text), 4);
         }
+
+        #[test]
+        fn set_selection_releases_its_range_on_success_and_error() {
+            let (range, destroyed) = counted_range();
+            let expected = windows::core::Interface::as_raw(&range);
+            let borrowed = range.clone();
+            assert_eq!(range_reference_count(&range), 2);
+
+            let result = set_selection_range(borrowed, |selection| {
+                assert_eq!(
+                    windows::core::Interface::as_raw(selection.range.as_ref().unwrap()),
+                    expected
+                );
+                assert_eq!(range_reference_count(selection.range.as_ref().unwrap()), 2);
+                Ok(())
+            });
+
+            assert!(result.is_ok());
+            assert_eq!(range_reference_count(&range), 1);
+            drop(range);
+            assert!(destroyed.load(Ordering::SeqCst));
+
+            let (range, destroyed) = counted_range();
+            let expected = windows::core::Interface::as_raw(&range);
+            let borrowed = range.clone();
+            assert_eq!(range_reference_count(&range), 2);
+
+            let result = set_selection_range(borrowed, |selection| {
+                assert_eq!(
+                    windows::core::Interface::as_raw(selection.range.as_ref().unwrap()),
+                    expected
+                );
+                assert_eq!(range_reference_count(selection.range.as_ref().unwrap()), 2);
+                Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_FAIL,
+                ))
+            });
+
+            assert_eq!(
+                result.unwrap_err().code(),
+                windows::Win32::Foundation::E_FAIL
+            );
+            assert_eq!(range_reference_count(&range), 1);
+            drop(range);
+            assert!(destroyed.load(Ordering::SeqCst));
+        }
     };
     (windows_tsf) => {
         use super::candidate_refresh::{
@@ -484,9 +698,85 @@ macro_rules! yivacy_tests {
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;
         use super::*;
+        use crate::TsfKeyEvent;
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::{S_FALSE, S_OK};
+        use windows::Win32::UI::TextServices::ITfSource_Impl;
         use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
+
+        #[implement(ITfSource)]
+        struct ResourceLimitRouteTestSource {
+            unadvised: Rc<Cell<u32>>,
+            _lifetime: ObjectLifetime,
+        }
+
+        impl ITfSource_Impl for ResourceLimitRouteTestSource_Impl {
+            fn AdviseSink(
+                &self,
+                _iid: *const GUID,
+                _sink: Ref<IUnknown>,
+            ) -> windows::core::Result<u32> {
+                Ok(1)
+            }
+
+            fn UnadviseSink(&self, _cookie: u32) -> windows::core::Result<()> {
+                self.unadvised.set(self.unadvised.get() + 1);
+                Ok(())
+            }
+        }
+
+        struct ComApartment;
+
+        impl Drop for ComApartment {
+            fn drop(&mut self) {
+                unsafe { windows::Win32::System::Com::CoUninitialize() };
+            }
+        }
+
+        struct ActiveThreadManager(ITfThreadMgr);
+
+        impl Drop for ActiveThreadManager {
+            fn drop(&mut self) {
+                let _ = unsafe { self.0.Deactivate() };
+            }
+        }
+
+        fn create_tsf_context() -> windows::core::Result<(ComApartment, ActiveThreadManager, ITfContext)> {
+            unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+                .ok()?;
+            }
+            let apartment = ComApartment;
+            let manager: ITfThreadMgr = unsafe {
+                CoCreateInstance(
+                    &windows::Win32::UI::TextServices::CLSID_TF_ThreadMgr,
+                    None,
+                    CLSCTX_INPROC_SERVER,
+                )?
+            };
+            let client_id = unsafe { manager.Activate()? };
+            let manager = ActiveThreadManager(manager);
+            let document = unsafe { manager.0.CreateDocumentMgr()? };
+            let mut context = None;
+            let mut edit_cookie = 0;
+            unsafe {
+                document.CreateContext(
+                    client_id,
+                    0,
+                    None::<&IUnknown>,
+                    &mut context,
+                    &mut edit_cookie,
+                )?;
+            }
+            Ok((
+                apartment,
+                manager,
+                context.expect("CreateContext should return an ITfContext"),
+            ))
+        }
 
         fn pump_until(done: impl Fn() -> bool) {
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -663,6 +953,154 @@ macro_rules! yivacy_tests {
             assert!(should_skip_edit_without_composition(true, false));
             assert!(!should_skip_edit_without_composition(true, true));
             assert!(!should_skip_edit_without_composition(false, false));
+        }
+
+        #[test]
+        fn resource_limit_key_routing_preserves_the_live_composition() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            assert_eq!(DllCanUnloadNow(), S_OK);
+
+            fn read_request(stream: &mut PipeStream) -> EngineRequest {
+                let frame = read_frame_timeout(stream, Duration::from_secs(3))
+                    .unwrap()
+                    .expect("engine request should arrive");
+                yivacy_ipc::engine::decode_engine_request(&frame).unwrap()
+            }
+
+            fn write_response(stream: &mut PipeStream, response: &EngineResponse) {
+                let frame = yivacy_ipc::engine::encode_engine_response(response).unwrap();
+                write_frame_timeout(stream, &frame, Duration::from_secs(3)).unwrap();
+            }
+
+            let server = std::thread::spawn(|| {
+                let mut stream = PipeStream::server(ENGINE_PIPE_NAME, true).unwrap();
+                assert!(matches!(read_request(&mut stream), EngineRequest::Hello(_)));
+                write_response(
+                    &mut stream,
+                    &EngineResponse::Hello(yivacy_ipc::engine::HelloResponse { started_ms: 1 }),
+                );
+
+                let EngineRequest::RouteKeyEvent(down) = read_request(&mut stream) else {
+                    panic!("expected key-down route request");
+                };
+                assert_eq!(down.phase, KeyEventPhase::Down);
+                write_response(
+                    &mut stream,
+                    &EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                        code: yivacy_ipc::engine::error_code::RESOURCE_LIMIT,
+                    }),
+                );
+
+                let EngineRequest::RouteKeyEvent(up) = read_request(&mut stream) else {
+                    panic!("expected key-up route request");
+                };
+                assert_eq!(up.phase, KeyEventPhase::Up);
+                write_response(
+                    &mut stream,
+                    &EngineResponse::KeyDecision(yivacy_ipc::engine::KeyDecisionResponse {
+                        disposition: yivacy_ipc::engine::KeyDisposition::Consume,
+                        effect: None,
+                        view: None,
+                    }),
+                );
+            });
+
+            let (apartment, thread_manager, context) = create_tsf_context()
+                .expect("TSF should create a document manager context");
+            let state = SharedState::new("resource-limit-key-route".to_owned());
+            let client = EngineClient::start("resource-limit-key-route").unwrap();
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            *state.engine.borrow_mut() = Some(client);
+
+            let key = 0xfeedusize;
+            let preedit_utf16: Vec<u16> = "ni".encode_utf16().collect();
+            let unadvised = Rc::new(Cell::new(0));
+            let layout_source: ITfSource = ResourceLimitRouteTestSource {
+                unadvised: Rc::clone(&unadvised),
+                _lifetime: ObjectLifetime::new(),
+            }
+            .into();
+            state.active_context.borrow_mut().replace(ContextState {
+                key,
+                _context: context,
+                document_manager: None,
+                attached: true,
+                view: Some(SessionView {
+                    composing: true,
+                    preedit_utf16: preedit_utf16.clone(),
+                    cursor_utf16: 2,
+                    commit_utf16: None,
+                    end_composition: false,
+                    candidates_selectable: false,
+                    candidates: Vec::new(),
+                }),
+                viewport: None,
+                navigation: CandidateNavigation::default(),
+                composition: Rc::new(RefCell::new(CompositionSlot::default())),
+                anchor: Rc::new(RefCell::new(RECT::default())),
+                cursor_utf16: Rc::new(Cell::new(2)),
+                layout_source,
+                layout_sink_cookie: 1,
+            });
+            let mut visibility = CandidateVisibility::default();
+            visibility.on_view_update(true);
+            state.candidate_visibility.set(visibility);
+
+            let make_event = |phase| TsfKeyEvent {
+                phase,
+                virtual_key: 0xbc,
+                unicode: Some(','),
+                ..TsfKeyEvent::default()
+            };
+            let make_request = |phase| {
+                EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
+                    stroke: yivacy_ipc::engine::KeyStrokeView {
+                        virtual_key: 0xbc,
+                        scan_code: 0,
+                        extended: false,
+                        repeat: false,
+                        caps_lock: false,
+                        unicode: Some(','),
+                        modifiers: yivacy_ipc::engine::KeyModifiers(0),
+                    },
+                    phase,
+                    context: yivacy_ipc::engine::KeyContext {
+                        input_mode: yivacy_ipc::engine::InputMode::Chinese,
+                        viewport: None,
+                        navigation_pending: false,
+                    },
+                })
+            };
+
+            assert!(state.route_key_event(
+                key,
+                make_event(KeyEventPhase::Down),
+                make_request(KeyEventPhase::Down),
+            ));
+            assert!(state.route_key_event(
+                key,
+                make_event(KeyEventPhase::Up),
+                make_request(KeyEventPhase::Up),
+            ));
+
+            {
+                let active = state.active_context.borrow();
+                let active = active.as_ref().unwrap();
+                assert!(active.attached);
+                assert_eq!(active.view.as_ref().unwrap().preedit_utf16, preedit_utf16);
+                assert!(active.composing());
+                assert!(state.candidate_visibility.get().is_visible());
+                assert_eq!(unadvised.get(), 0);
+            }
+
+            state.engine.borrow_mut().take();
+            state.active_context.borrow_mut().take();
+            assert_eq!(unadvised.get(), 1);
+            drop(state);
+            server.join().unwrap();
+            assert_eq!(DllCanUnloadNow(), S_OK);
+            drop(thread_manager);
+            drop(apartment);
         }
 
         #[test]

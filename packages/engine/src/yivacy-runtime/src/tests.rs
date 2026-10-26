@@ -14,6 +14,125 @@ use yivacy_types::{
 };
 
 #[test]
+fn full_candidates_respect_the_accumulated_commit_budget() {
+    for suffix_len in [770, 771, 772] {
+        let prefix = "x".repeat(253);
+        let suffix = "y".repeat(suffix_len);
+        let engine = Engine::with_dictionary(MemoryDictionary::new([
+            DictionaryEntry::from_literal_code(&prefix, "ni", 100),
+            DictionaryEntry::from_literal_code(&suffix, "hao", 100),
+        ]));
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "nihao");
+        let id = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2)
+            .unwrap()
+            .id;
+        session.commit_candidate(id).unwrap();
+        assert_eq!(session.snapshot().preedit.encode_utf16().count(), 256);
+        let candidate = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == suffix);
+        if suffix_len <= 771 {
+            let id = candidate.unwrap().id;
+            let result = session.commit_candidate(id).unwrap();
+            assert_eq!(result.committed.unwrap().text, format!("{prefix}{suffix}"));
+        } else {
+            assert!(candidate.is_none());
+            assert!(
+                session
+                    .handle(Action::Commit)
+                    .unwrap()
+                    .committed
+                    .unwrap()
+                    .text
+                    .encode_utf16()
+                    .count()
+                    <= 1024
+            );
+        }
+    }
+}
+
+#[test]
+fn partial_selection_checks_utf16_and_later_edits_preserve_the_bound() {
+    for (prefix, fits) in [
+        ("x".repeat(252), true),
+        ("x".repeat(253), true),
+        ("x".repeat(254), false),
+        ("x".repeat(256), false),
+        (format!("{}x", "😀".repeat(126)), true),
+        ("😀".repeat(127), false),
+    ] {
+        let engine =
+            Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_literal_code(
+                &prefix, "ni", 100,
+            )]));
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "nihao");
+        let candidate = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2);
+        assert_eq!(candidate.is_some(), fits);
+        let Some(id) = candidate.map(|candidate| candidate.id) else {
+            continue;
+        };
+        session.commit_candidate(id).unwrap();
+        if prefix.encode_utf16().count() == 253 {
+            let before = session.snapshot().clone();
+            let revision = session.revision;
+            let next_id = session.next_candidate_id;
+            assert_eq!(
+                session
+                    .edit(Action::Key(KeyStroke::text('a')))
+                    .unwrap_err()
+                    .code(),
+                ErrorCode::ResourceLimit
+            );
+            assert_eq!(*session.snapshot(), before);
+            assert_eq!(session.revision, revision);
+            assert_eq!(session.next_candidate_id, next_id);
+            session.edit(Action::Backspace).unwrap();
+            session.edit(Action::Key(KeyStroke::text('o'))).unwrap();
+            assert_eq!(session.snapshot().preedit.encode_utf16().count(), 256);
+        }
+        session.handle(Action::MoveCursor { delta: -3 }).unwrap();
+        session.handle(Action::Backspace).unwrap();
+        assert_eq!(session.snapshot().preedit, "nihao");
+    }
+}
+
+#[test]
+fn oversized_direct_commit_leaves_the_composition_and_ids_unchanged() {
+    let mut session = Engine::new().new_session().unwrap();
+    type_code(&mut session, "ni");
+    let before = session.snapshot().clone();
+    let revision = session.revision;
+    let next_id = session.next_candidate_id;
+    assert_eq!(
+        session
+            .handle(Action::CommitText("x".repeat(1025)))
+            .unwrap_err()
+            .code(),
+        ErrorCode::ResourceLimit
+    );
+    assert_eq!(*session.snapshot(), before);
+    assert_eq!(session.revision, revision);
+    assert_eq!(session.next_candidate_id, next_id);
+    for text in ["x".repeat(1023), "😀".repeat(512)] {
+        let result = session.handle(Action::CommitText(text.clone())).unwrap();
+        assert_eq!(result.committed.unwrap().text, text);
+    }
+}
+
+#[test]
 fn background_query_matches_foreground_and_rejects_changed_input_or_session() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
@@ -81,6 +200,69 @@ fn a_replaced_query_cannot_publish_or_consume_candidate_ids() {
         .join()
         .unwrap();
     assert!(session.apply_candidate_query(result).unwrap().is_some());
+}
+
+#[test]
+fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
+    let prefix = "x".repeat(253);
+    let suffix = "y".repeat(771);
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_literal_code(&prefix, "ni", 100),
+        DictionaryEntry::from_literal_code(&suffix, "hao", 90),
+    ]));
+    let mut session = engine.new_session().unwrap();
+    type_code(&mut session, "nihao");
+    let partial_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2)
+        .unwrap()
+        .id;
+    session.select_candidate_deferred(partial_id).unwrap();
+
+    let before_snapshot = session.snapshot().clone();
+    let before_candidate_paths = session.candidate_paths.clone();
+    let before_next_id = session.next_candidate_id;
+    let before_revision = session.revision;
+    let query = session
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+
+    assert_eq!(
+        session
+            .apply_candidate_query_with_suffix(result, "，")
+            .unwrap_err()
+            .code(),
+        ErrorCode::ResourceLimit
+    );
+    assert_eq!(*session.snapshot(), before_snapshot);
+    assert!(!session.candidates_current());
+    assert_eq!(session.candidate_paths, before_candidate_paths);
+    assert_eq!(session.next_candidate_id, before_next_id);
+    assert_eq!(session.revision, before_revision);
+    assert!(!session.candidate_query_pending());
+
+    session.refresh_candidates().unwrap();
+    assert!(session.candidates_current());
+    let candidate_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == suffix && candidate.consumed_code_len == 3)
+        .unwrap();
+    let candidate_id = candidate_id.id;
+    assert_eq!(candidate_id, before_next_id);
+    let committed = session
+        .commit_candidate(candidate_id)
+        .unwrap()
+        .committed
+        .unwrap();
+    assert_eq!(committed.text, format!("{prefix}{suffix}"));
+    assert_eq!(committed.text.encode_utf16().count(), 1024);
 }
 
 #[test]

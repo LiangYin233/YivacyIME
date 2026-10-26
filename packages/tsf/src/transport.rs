@@ -487,15 +487,18 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
 fn run_writer(mut stream: PipeStream, shared: Arc<Shared>, disconnected: Arc<AtomicBool>) {
     while let Some(message) = shared.outbound.pop(&shared.stop, &disconnected) {
         let messages = match message {
-            OutboundMessage::Append(candidates) => candidates
-                .chunks(yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE)
-                .map(|rows| CandidateMessage::CandidatePage {
-                    candidates: rows.to_vec(),
-                })
-                .collect(),
+            OutboundMessage::Append(candidates) => {
+                CandidateSnapshot::candidate_pages(candidates.into_iter())
+            }
             OutboundMessage::Snapshot(snapshot) => (*snapshot).clone().into_messages(),
-            OutboundMessage::Intent(intent) => vec![CandidateMessage::Intent { intent }],
-            OutboundMessage::Anchor(anchor) => vec![CandidateMessage::Anchor { anchor }],
+            OutboundMessage::Intent(intent) => Ok(vec![CandidateMessage::Intent { intent }]),
+            OutboundMessage::Anchor(anchor) => Ok(vec![CandidateMessage::Anchor { anchor }]),
+        };
+        let Ok(messages) = messages else {
+            stream.shutdown();
+            disconnected.store(true, Ordering::Release);
+            shared.outbound.wake();
+            return;
         };
         for message in messages {
             let encoded = encode_ui_message(&UiMessage::Candidate(message));

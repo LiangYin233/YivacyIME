@@ -4,7 +4,7 @@ use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
     Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
-    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession,
+    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession, ErrorCode,
     KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
     KeyRoutingContext, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
     LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke, UserDictionaryLayer,
@@ -492,6 +492,198 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
     ] {
         let _ = std::fs::remove_file(file);
     }
+}
+
+#[test]
+fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
+    for (word_length, expected_commit_length) in [(1023, 1024), (1024, 1025)] {
+        let word = "你".repeat(word_length);
+        let learning = Arc::new(SignalRecordingSink::default());
+        let engine =
+            Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+                word.clone(),
+                ["ni"],
+                100,
+            )]))
+            .with_learning_sink(learning.clone());
+        let mut session = EngineSession::new(
+            engine.new_session().unwrap(),
+            vec![key_mapping(
+                0xbc,
+                ConfigKeyMappingTrigger::Down,
+                ConfigKeyOutput::CommitTextAfterComposition {
+                    text: "，".to_owned(),
+                },
+            )],
+        );
+        session.handle(Action::InsertText("ni".to_owned())).unwrap();
+        let selected_id = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == word)
+            .expect("the complete word should be selectable")
+            .id;
+        let context = KeyRoutingContext {
+            viewport: Some(KeyCandidateViewport {
+                visible_ids: vec![selected_id],
+                selected_id: Some(selected_id),
+            }),
+            ..routing_context()
+        };
+        let before = session.snapshot().clone();
+
+        let result =
+            session.route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context);
+        if word_length == 1023 {
+            let committed = result.unwrap().snapshot.unwrap().committed.unwrap();
+            assert_eq!(committed.text, format!("{word}，"));
+            assert_eq!(
+                committed.text.encode_utf16().count(),
+                expected_commit_length
+            );
+            let events = learning.0.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].code, "ni");
+            assert_eq!(events[0].text, word);
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::ResourceLimit);
+            assert_eq!(session.snapshot(), &before);
+            let released = session
+                .route_key_event(key_event(KeyEventPhase::Up, 0xbc, Some(','), 0), &context)
+                .unwrap();
+            assert_eq!(released.disposition, KeyDisposition::Consume);
+            assert!(released.snapshot.is_none());
+            assert_eq!(session.snapshot(), &before);
+            assert!(learning.0.lock().unwrap().is_empty());
+        }
+    }
+}
+
+fn deferred_mapped_commit(
+    suffix_length: usize,
+) -> (EngineSession, Arc<SignalRecordingSink>, String, String) {
+    let prefix = "你".repeat(253);
+    let suffix = "好".repeat(suffix_length);
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables(prefix.clone(), ["ni"], 100),
+        DictionaryEntry::from_syllables(suffix.clone(), ["hao"], 90),
+    ]);
+    let learning = Arc::new(SignalRecordingSink::default());
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(learning.clone());
+    let mut session = EngineSession::new(
+        engine.new_session().unwrap(),
+        vec![key_mapping(
+            0xbc,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::CommitTextAfterComposition {
+                text: "，".to_owned(),
+            },
+        )],
+    );
+    session
+        .handle(Action::InsertText("nihao".to_owned()))
+        .unwrap();
+    let partial = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == prefix && candidate.consumed_code_len == 2)
+        .expect("the first word should be selectable");
+    let context = KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: vec![partial.id],
+            selected_id: Some(partial.id),
+        }),
+        ..routing_context()
+    };
+    let decision = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .unwrap();
+    assert!(!decision.candidates_current);
+    assert_eq!(
+        decision.snapshot.unwrap().preedit.encode_utf16().count(),
+        256
+    );
+    assert!(session.pending_text());
+    (session, learning, prefix, suffix)
+}
+
+#[test]
+fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
+    for (suffix_length, expected_commit_length) in [(770, 1024), (771, 1025)] {
+        let (mut session, learning, prefix, suffix) = deferred_mapped_commit(suffix_length);
+        let query = session
+            .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
+            .unwrap();
+        let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+            .join()
+            .unwrap();
+        let before_completion = session.snapshot().clone();
+
+        let result = session.complete_candidate_query(result);
+        if suffix_length == 770 {
+            let committed = result.unwrap().unwrap().committed.unwrap();
+            assert_eq!(committed.text, format!("{prefix}{suffix}，"));
+            assert_eq!(
+                committed.text.encode_utf16().count(),
+                expected_commit_length
+            );
+            let events = learning.0.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].code, "nihao");
+            assert_eq!(events[0].text, format!("{prefix}{suffix}"));
+            assert_eq!(events[0].text.encode_utf16().count(), 1023);
+            assert!(!session.pending_text());
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), ErrorCode::ResourceLimit);
+            assert_eq!(session.snapshot(), &before_completion);
+            assert!(!session.candidates_current());
+            assert!(session.snapshot().committed.is_none());
+            assert!(!session.pending_text());
+            assert!(!session.candidate_query_pending());
+
+            let before_key_up = session.snapshot().clone();
+            let released = session
+                .route_key_event(
+                    key_event(KeyEventPhase::Up, 0xbc, Some(','), 0),
+                    &routing_context(),
+                )
+                .unwrap();
+            assert_eq!(released.disposition, KeyDisposition::Consume);
+            assert!(released.snapshot.is_none());
+            assert_eq!(session.snapshot(), &before_key_up);
+
+            session.refresh_candidates().unwrap();
+            assert!(session.candidates_current());
+            let committed = session.handle(Action::Commit).unwrap().committed.unwrap();
+            assert_eq!(committed.text, format!("{prefix}{suffix}"));
+            assert_eq!(committed.text.encode_utf16().count(), 1024);
+            let events = learning.0.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].code, "nihao");
+            assert_eq!(events[0].text, format!("{prefix}{suffix}"));
+        }
+    }
+}
+
+#[test]
+fn stale_candidate_query_does_not_consume_pending_mapped_text() {
+    let (mut session, _, _, _) = deferred_mapped_commit(770);
+    let query = session
+        .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    session.handle(Action::Backspace).unwrap();
+    let before_completion = session.snapshot().clone();
+
+    assert!(session.complete_candidate_query(result).unwrap().is_none());
+    assert!(session.pending_text());
+    assert_eq!(session.snapshot(), &before_completion);
 }
 
 #[test]

@@ -91,18 +91,13 @@ impl Session {
         result: CandidateQueryResult,
     ) -> Result<Option<HandleResult>, YivacyError> {
         self.ensure_owner_thread()?;
-        let draft = result.draft;
-        if result.cancellation.load(Ordering::Acquire)
-            || draft.instance != self.instance
-            || draft.revision != self.revision
-        {
+        let Some(draft) = self.accept_candidate_query(result) else {
             return Ok(None);
-        }
+        };
         self.next_candidate_id = draft.next_candidate_id;
         self.candidate_paths = draft.candidate_paths;
         self.analysis_cache = draft.analysis_cache;
         self.candidates_current = true;
-        self.refresh_cancellation = None;
         #[cfg(feature = "benchmark-timings")]
         {
             self.last_candidate_timings = draft.last_candidate_timings;
@@ -112,5 +107,37 @@ impl Session {
             snapshot: self.snapshot.clone(),
             committed: None,
         }))
+    }
+
+    pub fn apply_candidate_query_with_suffix(
+        &mut self,
+        result: CandidateQueryResult,
+        suffix: &str,
+    ) -> Result<Option<HandleResult>, YivacyError> {
+        self.ensure_owner_thread()?;
+        let Some(mut draft) = self.accept_candidate_query(result) else {
+            return Ok(None);
+        };
+
+        let applied = draft.commit_with_suffix(suffix)?;
+        *self = draft;
+        Ok(Some(applied))
+    }
+
+    fn accept_candidate_query(&mut self, result: CandidateQueryResult) -> Option<Session> {
+        let CandidateQueryResult {
+            mut draft,
+            cancellation,
+        } = result;
+        if cancellation.load(Ordering::Acquire)
+            || draft.instance != self.instance
+            || draft.revision != self.revision
+        {
+            return None;
+        }
+        // A finished query must permit a retry even if its pending commit fails.
+        self.refresh_cancellation = None;
+        draft.owner_thread = self.owner_thread;
+        Some(draft)
     }
 }

@@ -67,25 +67,36 @@ impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
         values: *mut Option<ITfDisplayAttributeInfo>,
         fetched: *mut u32,
     ) -> windows::core::Result<()> {
-        if values.is_null() || fetched.is_null() {
-            return Err(E_POINTER.into());
+        if !fetched.is_null() {
+            // SAFETY: a non-null fetched pointer is the caller's output slot.
+            unsafe { fetched.write(0) };
         }
-        // SAFETY: COM supplies an output array with at least `count` entries.
-        unsafe { *fetched = 0 };
-        if count == 0 || self.yielded.replace(true) {
+        if count == 0 {
             return Ok(());
         }
-        // SAFETY: the output array and fetched pointer were validated above.
-        unsafe {
-            *values = Some(
-                CompositionAttributeInfo {
-                    _lifetime: ObjectLifetime::new(),
-                }
-                .into(),
-            );
-            *fetched = 1;
+        if values.is_null() {
+            return Err(E_POINTER.into());
         }
-        Ok(())
+        if self.yielded.get() {
+            return Err(windows::core::Error::from_hresult(S_FALSE));
+        }
+
+        let value: ITfDisplayAttributeInfo = CompositionAttributeInfo {
+            _lifetime: ObjectLifetime::new(),
+        }
+        .into();
+        // SAFETY: COM supplies an output array with at least `count` entries.
+        // `write` initializes the output slot without reading its prior bytes.
+        unsafe { values.write(Some(value)) };
+        self.yielded.set(true);
+        if !fetched.is_null() {
+            // SAFETY: a non-null fetched pointer is the caller's output slot.
+            unsafe { fetched.write(1) };
+        }
+        if count == 1 {
+            return Ok(());
+        }
+        Err(windows::core::Error::from_hresult(S_FALSE))
     }
 
     fn Reset(&self) -> windows::core::Result<()> {
@@ -94,10 +105,17 @@ impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
     }
 
     fn Skip(&self, count: u32) -> windows::core::Result<()> {
-        if count > 0 {
-            self.yielded.set(true);
+        if count == 0 {
+            return Ok(());
         }
-        Ok(())
+        if self.yielded.replace(true) {
+            return Err(windows::core::Error::from_hresult(S_FALSE));
+        }
+        if count == 1 {
+            Ok(())
+        } else {
+            Err(windows::core::Error::from_hresult(S_FALSE))
+        }
     }
 }
 

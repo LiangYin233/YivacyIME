@@ -1303,9 +1303,54 @@ macro_rules! yivacy_tests {
             let mut received = first.candidates;
             while received.len() < state.candidates.len() {
                 let CandidateMessage::CandidatePage { candidates } = ui.receive() else { panic!("append batch"); };
+                assert!(!candidates.is_empty());
+                assert!(candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
                 received.extend(candidates);
             }
             assert_eq!(received, state.candidates);
+        }
+
+        #[test]
+        fn long_candidates_are_split_by_ui_frame_bytes_for_snapshots_and_appends() {
+            let name = pipe_name();
+            let listener = UiListener::start(name.clone());
+            let (transport, _) = CandidateTransport::start_at(&name).unwrap();
+            let mut ui = listener.accept();
+            let mut state = snapshot();
+            state.candidates = (1..=80).map(|id| yivacy_ipc::CandidateItem {
+                id,
+                ordinal: id as u16,
+                text: "字".repeat(1_024),
+                annotation: None,
+            }).collect();
+            assert!(transport.send_snapshot(state.clone()));
+            let CandidateMessage::Snapshot { snapshot: first } = ui.receive() else { panic!("first batch"); };
+            assert!(!first.candidates.is_empty());
+            assert!(first.candidates.len() < yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+            let mut received = first.candidates;
+            while received.len() < state.candidates.len() {
+                let CandidateMessage::CandidatePage { candidates } = ui.receive() else { panic!("snapshot append batch"); };
+                assert!(!candidates.is_empty());
+                assert!(candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+                received.extend(candidates);
+            }
+            assert_eq!(received, state.candidates);
+
+            let appended = (81..=160).map(|id| yivacy_ipc::CandidateItem {
+                id,
+                ordinal: id as u16,
+                text: "字".repeat(1_024),
+                annotation: None,
+            }).collect::<Vec<_>>();
+            assert!(transport.append_candidates(appended.clone()));
+            let mut received_appended = Vec::new();
+            while received_appended.len() < appended.len() {
+                let CandidateMessage::CandidatePage { candidates } = ui.receive() else { panic!("candidate append page"); };
+                assert!(!candidates.is_empty());
+                assert!(candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+                received_appended.extend(candidates);
+            }
+            assert_eq!(received_appended, appended);
         }
 
         #[test]

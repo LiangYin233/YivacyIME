@@ -21,6 +21,20 @@ fn duplicate_entries_merge_by_max_and_sort_deterministically() {
 }
 
 #[test]
+fn dictionary_compilation_rejects_text_over_the_utf16_commit_limit() {
+    assert_eq!(
+        MemoryDictionary::try_new([DictionaryEntry::from_literal_code(
+            "a".repeat(yivacy_types::MAX_COMMIT_UTF16 + 1),
+            "ci",
+            1,
+        )])
+        .err()
+        .map(|error| error.code()),
+        Some(ErrorCode::Parse)
+    );
+}
+
+#[test]
 fn spelling_index_matches_arbitrary_mixes_and_both_retroflex_initial_forms() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("今天吃什么", ["jin", "tian", "chi", "shen", "me"], 10),
@@ -608,6 +622,50 @@ fn image_rejects_duplicate_canonical_rows_even_with_valid_section_crc() {
     refresh_payload_crc(&mut corrupted);
 
     assert_corrupt_image(corrupted);
+}
+
+#[test]
+fn image_validation_rejects_overlong_text_when_import_is_bypassed() {
+    use super::image::section;
+
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_literal_code(
+        "a".repeat(yivacy_types::MAX_COMMIT_UTF16),
+        "ci",
+        1,
+    )]);
+    let original = dictionary.to_image_bytes();
+    let (text_start, text_length) = section_range(original, section::TEXT_POOL);
+    let replacement = format!("{}😀", "a".repeat(yivacy_types::MAX_COMMIT_UTF16 - 1));
+    assert_eq!(
+        replacement.encode_utf16().count(),
+        yivacy_types::MAX_COMMIT_UTF16 + 1
+    );
+    assert_eq!(replacement.len(), text_length + 3);
+
+    let text_end = text_start + text_length;
+    let mut invalid = Vec::with_capacity(original.len() + 8);
+    invalid.extend_from_slice(&original[..text_start]);
+    invalid.extend_from_slice(replacement.as_bytes());
+    invalid.extend_from_slice(&[0; 5]);
+    invalid.extend_from_slice(&original[text_end..]);
+
+    const DIRECTORY_START: usize = 64;
+    const DIRECTORY_ENTRY_SIZE: usize = 16;
+    let text_entry = DIRECTORY_START + section::TEXT_POOL * DIRECTORY_ENTRY_SIZE;
+    write_u32(&mut invalid, text_entry + 8, (text_length + 3) as u32);
+    write_u32(&mut invalid, text_entry + 12, (text_length + 3) as u32);
+    for index in section::TEXT_POOL + 1..14 {
+        let entry = DIRECTORY_START + index * DIRECTORY_ENTRY_SIZE;
+        let offset = read_u32(&invalid, entry + 4) as usize;
+        write_u32(&mut invalid, entry + 4, (offset + 8) as u32);
+    }
+    let (row_offsets, _) = section_range(&invalid, section::ROW_TEXT_OFFSETS);
+    write_u32(&mut invalid, row_offsets + 4, replacement.len() as u32);
+    let image_length = read_u32(&invalid, 56) as usize;
+    write_u32(&mut invalid, 56, (image_length + 8) as u32);
+    refresh_payload_crc(&mut invalid);
+
+    assert_corrupt_image(invalid);
 }
 
 #[test]

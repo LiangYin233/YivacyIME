@@ -346,16 +346,12 @@ fn apply_update(
         tsf_result("Range.Collapse(commit)", unsafe {
             range.Collapse(ec, TF_ANCHOR_END)
         })?;
-        let selection = TF_SELECTION {
-            range: std::mem::ManuallyDrop::new(Some(range)),
-            style: TF_SELECTIONSTYLE {
-                ase: TF_AE_NONE,
-                fInterimChar: false.into(),
-            },
-        };
-        tsf_result("Context.SetSelection(commit)", unsafe {
-            context.SetSelection(ec, &[selection])
-        })?;
+        tsf_result(
+            "Context.SetSelection(commit)",
+            set_selection_range(range, |selection| unsafe {
+                context.SetSelection(ec, std::slice::from_ref(selection))
+            }),
+        )?;
     } else if update.end_composition {
         unsafe {
             range.SetText(ec, 0, &[])?;
@@ -378,16 +374,12 @@ fn apply_update(
             caret_range.ShiftEnd(ec, cursor_offset, &mut shifted, std::ptr::null())?;
             caret_range.Collapse(ec, TF_ANCHOR_END)
         })?;
-        let selection = TF_SELECTION {
-            range: std::mem::ManuallyDrop::new(Some(caret_range)),
-            style: TF_SELECTIONSTYLE {
-                ase: TF_AE_NONE,
-                fInterimChar: false.into(),
-            },
-        };
-        tsf_result("Context.SetSelection", unsafe {
-            context.SetSelection(ec, &[selection])
-        })?;
+        tsf_result(
+            "Context.SetSelection",
+            set_selection_range(caret_range, |selection| unsafe {
+                context.SetSelection(ec, std::slice::from_ref(selection))
+            }),
+        )?;
     }
     if !update.end_composition && update.commit_utf16.is_none() {
         if let Ok(view) = unsafe { context.GetActiveView() } {
@@ -402,6 +394,24 @@ fn apply_update(
         }
     }
     Ok(())
+}
+
+fn set_selection_range(
+    range: ITfRange,
+    set_selection: impl FnOnce(&TF_SELECTION) -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    let mut selection = TF_SELECTION {
+        range: std::mem::ManuallyDrop::new(Some(range)),
+        style: TF_SELECTIONSTYLE {
+            ase: TF_AE_NONE,
+            fInterimChar: false.into(),
+        },
+    };
+    let result = set_selection(&selection);
+    // SetSelection borrows the selection, so release the range reference that
+    // this TF_SELECTION owns before returning either its success or error.
+    drop(unsafe { std::mem::ManuallyDrop::take(&mut selection.range) });
+    result
 }
 
 fn composition_caret_range(

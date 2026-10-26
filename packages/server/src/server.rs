@@ -503,54 +503,114 @@ fn serve_connection(
 fn encode_response_frames(
     mut response: EngineResponse,
 ) -> impl Iterator<Item = Result<Vec<u8>, yivacy_ipc::ProtocolErrorCode>> {
-    let candidates = match &mut response {
-        EngineResponse::Update(update) => Some(&mut update.view.candidates),
-        EngineResponse::KeyDecision(decision) => {
-            decision.view.as_mut().map(|view| &mut view.candidates)
+    let mut rows = Vec::new().into_iter();
+    let mut preview = None;
+    let page = EngineResponse::CandidatePage(CandidatePageResponse {
+        candidates: Vec::new(),
+    });
+    let mut error = (|| {
+        response.validate()?;
+        rows = match &mut response {
+            EngineResponse::Update(update) => Some(&mut update.view.candidates),
+            EngineResponse::KeyDecision(decision) => {
+                decision.view.as_mut().map(|view| &mut view.candidates)
+            }
+            _ => None,
         }
-        _ => None,
-    };
-    let mut rows = candidates
         .map(std::mem::take)
         .unwrap_or_default()
         .into_iter();
-    let mut preview = if let EngineResponse::Update(update) = &response {
-        (update.view.candidates_selectable
-            && update.view.commit_utf16.is_none()
-            && rows.len() > CANDIDATES_PER_TRANSFER_PAGE)
-            .then(|| {
-                let mut preview = update.clone();
-                preview.view.candidates = rows.as_slice()[..CANDIDATES_PER_TRANSFER_PAGE].to_vec();
-                EngineResponse::CandidatePreview(preview)
-            })
-    } else {
-        None
-    };
-    let mut response = Some(response);
-    std::iter::from_fn(move || {
-        if let Some(preview) = preview.take() {
-            for _ in rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE) {}
-            return Some(encode_engine_response(&preview));
+        let terminal_capacity = candidate_frame_capacity(&response, rows.as_slice())?;
+        for row in rows.as_slice() {
+            if candidate_frame_capacity(&page, std::slice::from_ref(row))? == 0 {
+                return Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge);
+            }
         }
-        if rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
-            return Some(encode_engine_response(&EngineResponse::CandidatePage(
-                CandidatePageResponse {
-                    candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
-                },
-            )));
-        }
-        let mut response = response.take()?;
-        match &mut response {
-            EngineResponse::Update(update) => update.view.candidates = rows.by_ref().collect(),
-            EngineResponse::KeyDecision(decision) => {
-                if let Some(view) = &mut decision.view {
-                    view.candidates = rows.by_ref().collect();
+        if let EngineResponse::Update(update) = &response {
+            if update.view.candidates_selectable
+                && update.view.commit_utf16.is_none()
+                && rows.len() > terminal_capacity
+            {
+                let frame = EngineResponse::CandidatePreview(update.clone());
+                let count = candidate_frame_capacity(&frame, rows.as_slice())?;
+                if count > 0 {
+                    preview = Some((frame, count));
                 }
             }
-            _ => {}
         }
-        Some(encode_engine_response(&response))
+        Ok::<_, yivacy_ipc::ProtocolErrorCode>(())
+    })()
+    .err();
+    let mut response = Some(response);
+    std::iter::from_fn(move || {
+        if let Some(error) = error.take() {
+            response = None;
+            return Some(Err(error));
+        }
+        response.as_ref()?;
+        let result = (|| {
+            if let Some((mut frame, count)) = preview.take() {
+                set_response_candidates(&mut frame, rows.by_ref().take(count).collect());
+                return encode_engine_response(&frame);
+            }
+            let count = candidate_frame_capacity(response.as_ref().unwrap(), rows.as_slice())?;
+            if count == rows.len() {
+                let mut frame = response.take().unwrap();
+                set_response_candidates(&mut frame, rows.by_ref().collect());
+                return encode_engine_response(&frame);
+            }
+            let count = candidate_frame_capacity(&page, rows.as_slice())?;
+            encode_engine_response(&EngineResponse::CandidatePage(CandidatePageResponse {
+                candidates: rows.by_ref().take(count).collect(),
+            }))
+        })();
+        if result.is_err() {
+            response = None;
+        }
+        Some(result)
     })
+}
+
+fn set_response_candidates(
+    response: &mut EngineResponse,
+    candidates: Vec<yivacy_ipc::CandidateItem>,
+) {
+    match response {
+        EngineResponse::Update(update) | EngineResponse::CandidatePreview(update) => {
+            update.view.candidates = candidates
+        }
+        EngineResponse::KeyDecision(decision) => {
+            if let Some(view) = &mut decision.view {
+                view.candidates = candidates;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn candidate_frame_capacity(
+    empty_response: &EngineResponse,
+    candidates: &[yivacy_ipc::CandidateItem],
+) -> Result<usize, yivacy_ipc::ProtocolErrorCode> {
+    let empty_frame = serde_json::to_vec(empty_response)
+        .map_err(|_| yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage)?;
+    if empty_frame.len() > yivacy_ipc::MAX_REQUEST_BYTES {
+        return Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge);
+    }
+    let mut frame_bytes = empty_frame.len();
+    let mut count = 0;
+    for candidate in candidates.iter().take(CANDIDATES_PER_TRANSFER_PAGE) {
+        let candidate_bytes = serde_json::to_vec(candidate)
+            .map_err(|_| yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage)?
+            .len();
+        let added_bytes = candidate_bytes + usize::from(count != 0);
+        if frame_bytes.saturating_add(added_bytes) > yivacy_ipc::MAX_REQUEST_BYTES {
+            break;
+        }
+        frame_bytes += added_bytes;
+        count += 1;
+    }
+    Ok(count)
 }
 
 type PendingTextReply = (
@@ -697,6 +757,12 @@ fn run_backend(
                     let completed = match &response {
                         EngineResponse::Update(update) => {
                             decision.view = Some(update.view.clone());
+                            EngineResponse::KeyDecision(decision)
+                        }
+                        EngineResponse::Error(error)
+                            if error.code == error_code::RESOURCE_LIMIT =>
+                        {
+                            // The partial selection was accepted before the suffix failed.
                             EngineResponse::KeyDecision(decision)
                         }
                         response => response.clone(),

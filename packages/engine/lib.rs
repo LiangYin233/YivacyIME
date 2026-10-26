@@ -21,6 +21,7 @@ pub use yivacy_types::{
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyStroke, LearningEvent, LearningSelectionSignal,
     LearningSink, LearningToken, Modifiers, Segment, Snapshot, SnapshotStatus, YivacyError,
+    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 pub use yivacy_user::{LearningSinkAdapter, LearningStore, UserOverlay};
 pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};

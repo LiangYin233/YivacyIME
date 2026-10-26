@@ -6,8 +6,8 @@ use yivacy_engine::{
     ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
 };
 use yivacy_ipc::engine::{
-    EngineResponse, InputInterruptRequest, InputMode, KeyEventPhase, KeyModifiers, KeyStrokeView,
-    SessionView, UpdateResponse,
+    EngineResponse, InputInterruptRequest, InputMode, KeyDecisionResponse, KeyDisposition,
+    KeyEventPhase, KeyModifiers, KeyStrokeView, SessionView, UpdateResponse,
 };
 use yivacy_ipc::CandidateItem;
 
@@ -68,6 +68,198 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
         update.view.candidates.len(),
         5_422 % yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
     );
+}
+
+#[test]
+fn engine_response_frames_page_by_serialized_bytes_and_reassemble_in_order() {
+    let candidates = (1..=100)
+        .map(|id| CandidateItem {
+            id,
+            ordinal: id as u16,
+            text: "词".repeat(1_024),
+            annotation: Some("annotation".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let view = SessionView {
+        composing: true,
+        preedit_utf16: vec![115, 104, 117],
+        cursor_utf16: 3,
+        commit_utf16: None,
+        end_composition: false,
+        candidates_selectable: true,
+        candidates: candidates.clone(),
+    };
+
+    fn assert_reassembled(
+        response: EngineResponse,
+        candidates: &[CandidateItem],
+        expects_preview: bool,
+    ) {
+        let expected = response.clone();
+        let frames = encode_response_frames(response)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+
+        assert!(frames.len() >= 4);
+        assert!(frames
+            .iter()
+            .all(|frame| frame.len() <= yivacy_ipc::MAX_REQUEST_BYTES));
+
+        let mut received = Vec::new();
+        let mut saw_preview = false;
+        let mut terminal = None;
+        for (index, frame) in frames.iter().enumerate() {
+            match yivacy_ipc::engine::decode_engine_response(frame).unwrap() {
+                EngineResponse::CandidatePreview(update) => {
+                    assert!(expects_preview);
+                    assert_eq!(index, 0);
+                    assert!(!saw_preview);
+                    saw_preview = true;
+                    assert!(!update.view.candidates.is_empty());
+                    assert!(
+                        update.view.candidates.len() < yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
+                    );
+                    received.extend(update.view.candidates);
+                }
+                EngineResponse::CandidatePage(page) => {
+                    assert!(!page.candidates.is_empty());
+                    assert!(page.candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+                    received.extend(page.candidates);
+                }
+                EngineResponse::Update(mut update) => {
+                    assert_eq!(index + 1, frames.len());
+                    assert!(
+                        update.view.candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
+                    );
+                    received.extend(std::mem::take(&mut update.view.candidates));
+                    update.view.candidates = received.clone();
+                    terminal = Some(EngineResponse::Update(update));
+                }
+                EngineResponse::KeyDecision(mut decision) => {
+                    assert!(!expects_preview);
+                    assert_eq!(index + 1, frames.len());
+                    let view = decision.view.as_mut().expect("terminal decision view");
+                    assert!(view.candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+                    received.extend(std::mem::take(&mut view.candidates));
+                    view.candidates = received.clone();
+                    terminal = Some(EngineResponse::KeyDecision(decision));
+                }
+                other => panic!("unexpected candidate frame: {other:?}"),
+            }
+        }
+        assert_eq!(saw_preview, expects_preview);
+        assert_eq!(received, candidates);
+        assert_eq!(terminal.unwrap(), expected);
+    }
+
+    assert_reassembled(
+        EngineResponse::Update(UpdateResponse { view: view.clone() }),
+        &candidates,
+        true,
+    );
+    assert_reassembled(
+        EngineResponse::KeyDecision(KeyDecisionResponse {
+            disposition: KeyDisposition::Consume,
+            effect: None,
+            view: Some(view),
+        }),
+        &candidates,
+        false,
+    );
+}
+
+#[test]
+fn an_engine_candidate_that_cannot_fit_any_frame_fails_before_emitting_pages() {
+    let response = EngineResponse::Update(UpdateResponse {
+        view: SessionView {
+            composing: true,
+            preedit_utf16: vec![115, 104, 117],
+            cursor_utf16: 3,
+            commit_utf16: None,
+            end_composition: false,
+            candidates_selectable: true,
+            candidates: vec![
+                CandidateItem {
+                    id: 1,
+                    ordinal: 1,
+                    text: "词".to_owned(),
+                    annotation: None,
+                },
+                CandidateItem {
+                    id: 2,
+                    ordinal: 2,
+                    text: "词".to_owned(),
+                    annotation: Some("annotation".repeat(yivacy_ipc::MAX_REQUEST_BYTES)),
+                },
+            ],
+        },
+    });
+    let frames = encode_response_frames(response).collect::<Vec<_>>();
+    assert_eq!(
+        frames,
+        vec![Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge)]
+    );
+}
+
+#[test]
+fn candidates_that_only_fit_a_page_precede_an_empty_update() {
+    let empty_page = EngineResponse::CandidatePage(yivacy_ipc::engine::CandidatePageResponse {
+        candidates: Vec::new(),
+    });
+    let empty_update = EngineResponse::Update(UpdateResponse {
+        view: SessionView {
+            composing: true,
+            preedit_utf16: vec![115, 104, 117],
+            cursor_utf16: 3,
+            commit_utf16: None,
+            end_composition: false,
+            candidates_selectable: true,
+            candidates: Vec::new(),
+        },
+    });
+    let row_shell = CandidateItem {
+        id: 1,
+        ordinal: 1,
+        text: String::new(),
+        annotation: None,
+    };
+    let row_overhead = serde_json::to_vec(&row_shell).unwrap().len();
+    let page_base = serde_json::to_vec(&empty_page).unwrap().len();
+    let update_base = serde_json::to_vec(&empty_update).unwrap().len();
+    assert!(update_base > page_base);
+    let text = "x".repeat(yivacy_ipc::MAX_REQUEST_BYTES - page_base - row_overhead);
+    let candidate = CandidateItem { text, ..row_shell };
+
+    let page = EngineResponse::CandidatePage(yivacy_ipc::engine::CandidatePageResponse {
+        candidates: vec![candidate.clone()],
+    });
+    let mut full_update = empty_update.clone();
+    if let EngineResponse::Update(update) = &mut full_update {
+        update.view.candidates.push(candidate.clone());
+    }
+    assert_eq!(
+        yivacy_ipc::engine::encode_engine_response(&page)
+            .unwrap()
+            .len(),
+        yivacy_ipc::MAX_REQUEST_BYTES
+    );
+    assert_eq!(
+        yivacy_ipc::engine::encode_engine_response(&full_update),
+        Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge)
+    );
+
+    let frames = encode_response_frames(full_update)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(frames.len(), 2);
+    assert!(matches!(
+        yivacy_ipc::engine::decode_engine_response(&frames[0]).unwrap(),
+        EngineResponse::CandidatePage(page) if page.candidates == vec![candidate]
+    ));
+    assert!(matches!(
+        yivacy_ipc::engine::decode_engine_response(&frames[1]).unwrap(),
+        EngineResponse::Update(update) if update.view.candidates.is_empty()
+    ));
 }
 
 fn temporary_log_path() -> std::path::PathBuf {

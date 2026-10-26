@@ -8,7 +8,8 @@ use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningSelectionSignal, LearningToken, SnapshotStatus, YivacyError,
+    LearningSelectionSignal, LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 
 /// Resolves authoritative readings once per homophone bucket during a refresh.
@@ -177,7 +178,7 @@ impl Session {
     /// Selects a candidate only when it is in the current selectable list.
     /// Partial selections stay in the composition; full-span selections commit.
     pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, true)
+        self.commit_candidate_with_refresh(candidate_id, true, "")
     }
 
     /// Applies selection immediately and leaves suffix candidates for the query worker.
@@ -185,13 +186,23 @@ impl Session {
         &mut self,
         candidate_id: u32,
     ) -> Result<HandleResult, YivacyError> {
-        self.commit_candidate_with_refresh(candidate_id, false)
+        self.select_candidate_deferred_with_suffix(candidate_id, "")
+    }
+
+    /// Adds mapped text only when this selection commits the complete input.
+    pub fn select_candidate_deferred_with_suffix(
+        &mut self,
+        candidate_id: u32,
+        suffix: &str,
+    ) -> Result<HandleResult, YivacyError> {
+        self.commit_candidate_with_refresh(candidate_id, false, suffix)
     }
 
     fn commit_candidate_with_refresh(
         &mut self,
         candidate_id: u32,
         refresh: bool,
+        commit_suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
         if !self.candidates_current {
@@ -232,6 +243,18 @@ impl Session {
         let consumed_code = draft_input
             .consume_prefix(consumed_len)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let selected_utf16 = self.selected_text.encode_utf16().count();
+        let candidate_utf16 = candidate.text.encode_utf16().count();
+        let limit_exceeded = if draft_input.is_empty() {
+            selected_utf16 + candidate_utf16 + commit_suffix.encode_utf16().count()
+                > MAX_COMMIT_UTF16
+        } else {
+            selected_utf16 + candidate_utf16 + draft_input.as_string().encode_utf16().count()
+                > MAX_PREEDIT_UTF16
+        };
+        if limit_exceeded {
+            return Err(YivacyError::new(ErrorCode::ResourceLimit));
+        }
         let original_code = format!("{}{}", self.selected_code, self.input.as_string());
         let mut learning_token_path: Vec<_> = self
             .selection_history
@@ -258,7 +281,7 @@ impl Session {
             commit,
         ) = if consumed_len == remaining_len {
             let commit = CommitResult {
-                text: format!("{}{}", self.selected_text, candidate.text),
+                text: format!("{}{}{}", self.selected_text, candidate.text, commit_suffix),
                 source: candidate.source,
                 candidate_id: candidate.id,
             };
@@ -357,6 +380,7 @@ impl Session {
                         commit,
                         learning_token_path,
                     );
+                    event.text.truncate(event.text.len() - commit_suffix.len());
                     event.selection_signals = learning_selection_signals;
                     event.permanent = permanent_learning;
                     let _ = sink.record(event);

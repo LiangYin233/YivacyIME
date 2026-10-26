@@ -162,10 +162,19 @@ impl EngineSession {
         event: KeyInputEvent,
         context: &KeyRoutingContext,
     ) -> Result<KeyRoutingDecision, YivacyError> {
-        match event.phase {
+        let result = match event.phase {
             KeyEventPhase::Down => self.route_key_down(event.stroke, context),
             KeyEventPhase::Up => self.route_key_up(event.stroke, context),
+        };
+        if event.phase == KeyEventPhase::Down
+            && result
+                .as_ref()
+                .is_err_and(|error| error.code() == ErrorCode::ResourceLimit)
+        {
+            self.key_dispositions
+                .insert(KeyIdentity::from(event.stroke), KeyDisposition::Consume);
         }
+        result
     }
 
     /// Clears incomplete physical-key pairs while preserving the composition.
@@ -239,18 +248,21 @@ impl EngineSession {
         &mut self,
         result: yivacy_runtime::CandidateQueryResult,
     ) -> Result<Option<HandleResult>, YivacyError> {
-        let Some(applied) = self.session.apply_candidate_query(result)? else {
-            return Ok(None);
+        let Some(text) = self.pending_text.as_deref() else {
+            return self.session.apply_candidate_query(result);
         };
-        let Some(text) = self.pending_text.take() else {
-            return Ok(Some(applied));
-        };
-        let mut result = self.session.handle(Action::Commit)?;
-        if let Some(commit) = result.snapshot.committed.as_mut() {
-            commit.text.push_str(&text);
+        match self.session.apply_candidate_query_with_suffix(result, text) {
+            Ok(Some(applied)) => {
+                self.pending_text = None;
+                Ok(Some(applied))
+            }
+            Ok(None) => Ok(None),
+            Err(error) if error.code() == ErrorCode::ResourceLimit => {
+                self.pending_text = None;
+                Err(error)
+            }
+            Err(error) => Err(error),
         }
-        result.committed = result.snapshot.committed.clone();
-        Ok(Some(result))
     }
 
     fn route_key_down(
@@ -358,7 +370,7 @@ impl EngineSession {
                     Ok(self.pass_through())
                 }
             }
-            ConfigKeyOutput::Commit => self.commit_active(context),
+            ConfigKeyOutput::Commit => self.commit_active_with_suffix(context, ""),
             ConfigKeyOutput::SelectCandidate => self.select_current_candidate(context),
             ConfigKeyOutput::SelectCandidateAt { ordinal } => {
                 self.select_candidate_at(context, usize::from(ordinal), stroke)
@@ -391,17 +403,10 @@ impl EngineSession {
             return self.apply_action(Action::CommitText(format!("{raw_preedit}{text}")));
         }
 
-        let mut decision = self.commit_active(context)?;
+        let decision = self.commit_active_with_suffix(context, &text)?;
         if self.is_composing() {
             self.pending_text = Some(text);
             return Ok(decision);
-        }
-        if let Some(committed) = decision
-            .snapshot
-            .as_mut()
-            .and_then(|snapshot| snapshot.committed.as_mut())
-        {
-            committed.text.push_str(&text);
         }
         Ok(decision)
     }
@@ -421,9 +426,10 @@ impl EngineSession {
         }
     }
 
-    fn commit_active(
+    fn commit_active_with_suffix(
         &mut self,
         context: &KeyRoutingContext,
+        suffix: &str,
     ) -> Result<KeyRoutingDecision, YivacyError> {
         if !self.is_composing() {
             return Ok(self.pass_through());
@@ -435,9 +441,13 @@ impl EngineSession {
             return Ok(self.decision(KeyDisposition::Consume, None, None));
         }
         if let Some(id) = self.selected_candidate(context) {
-            return self.commit_candidate(id);
+            let result = self
+                .session
+                .select_candidate_deferred_with_suffix(id, suffix)?;
+            return Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result));
         }
-        self.apply_action(Action::Commit)
+        let result = self.session.commit_with_suffix(suffix)?;
+        Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
     }
 
     fn select_current_candidate(

@@ -65,23 +65,65 @@ pub struct CandidateSnapshot {
 
 impl CandidateSnapshot {
     /// Publishes the first batch immediately, then appends the remaining rows.
-    pub fn into_messages(mut self) -> Vec<CandidateMessage> {
+    pub fn into_messages(mut self) -> Result<Vec<CandidateMessage>, ProtocolErrorCode> {
         let mut candidates = std::mem::take(&mut self.candidates).into_iter();
-        self.candidates = candidates
-            .by_ref()
-            .take(CANDIDATES_PER_TRANSFER_PAGE)
-            .collect();
+        let empty_snapshot = CandidateMessage::Snapshot {
+            snapshot: self.clone(),
+        };
+        self.candidates = take_candidate_batch(&mut candidates, &empty_snapshot)?;
         let mut messages = vec![CandidateMessage::Snapshot { snapshot: self }];
+        messages.extend(Self::candidate_pages(candidates)?);
+        Ok(messages)
+    }
+
+    /// Splits appended candidates into frames that fit the UI channel.
+    pub fn candidate_pages(
+        mut candidates: std::vec::IntoIter<CandidateItem>,
+    ) -> Result<Vec<CandidateMessage>, ProtocolErrorCode> {
+        let mut messages = Vec::new();
         while candidates.len() > 0 {
+            let empty_page = CandidateMessage::CandidatePage {
+                candidates: Vec::new(),
+            };
             messages.push(CandidateMessage::CandidatePage {
-                candidates: candidates
-                    .by_ref()
-                    .take(CANDIDATES_PER_TRANSFER_PAGE)
-                    .collect(),
+                candidates: take_candidate_batch(&mut candidates, &empty_page)?,
             });
         }
-        messages
+        Ok(messages)
     }
+}
+
+fn take_candidate_batch(
+    candidates: &mut std::vec::IntoIter<CandidateItem>,
+    empty_message: &CandidateMessage,
+) -> Result<Vec<CandidateItem>, ProtocolErrorCode> {
+    let envelope = serde_json::to_vec(&crate::ui::UiMessage::Candidate(empty_message.clone()))
+        .map_err(|_| ProtocolErrorCode::InvalidJson)?;
+    if envelope.len() > crate::MAX_REQUEST_BYTES {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    let allow_empty = matches!(empty_message, CandidateMessage::Snapshot { .. });
+    let mut frame_bytes = envelope.len();
+    let mut count = 0usize;
+    for candidate in candidates
+        .as_slice()
+        .iter()
+        .take(CANDIDATES_PER_TRANSFER_PAGE)
+    {
+        let item_bytes = serde_json::to_vec(candidate)
+            .map_err(|_| ProtocolErrorCode::InvalidJson)?
+            .len();
+        let added_bytes = item_bytes + usize::from(count != 0);
+        if frame_bytes.saturating_add(added_bytes) > crate::MAX_REQUEST_BYTES {
+            break;
+        }
+        frame_bytes += added_bytes;
+        count += 1;
+    }
+    if count == 0 && candidates.len() > 0 && !allow_empty {
+        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
+    }
+    Ok(candidates.by_ref().take(count).collect())
 }
 
 /// One navigation intent the bridge forwards to the window.

@@ -12,7 +12,7 @@ use yivacy_engine::{
     built_in_entries, Action, Candidate, CandidateSource, ConfigInputMode, ConfigKeyMapping,
     ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DictionaryEntry, Engine, ErrorCode,
     KeyStroke, LearningEvent, LearningStore, LearningToken, MemoryDictionary, Modifiers, Snapshot,
-    SnapshotStatus,
+    SnapshotStatus, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredConfig};
 use yivacy_ipc::engine::{
@@ -943,6 +943,69 @@ fn candidate_id_commit_targets_a_candidate_in_the_list() {
 }
 
 #[test]
+fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
+    assert_eq!(MAX_PREEDIT_UTF16, yivacy_ipc::engine::MAX_PREEDIT_UTF16);
+    assert_eq!(MAX_COMMIT_UTF16, yivacy_ipc::engine::MAX_COMMIT_UTF16);
+
+    let root = temp_root("backend-max-commit");
+    let pack_path = root.join("dictionary.yvp");
+    let text = "a".repeat(MAX_COMMIT_UTF16);
+    write_pack_with_entries(
+        &pack_path,
+        [DictionaryEntry::from_syllables(text.clone(), ["ni"], 100)],
+    );
+    let mapping = ConfigKeyMapping {
+        key: ConfigKeyPattern {
+            when_composing: Some(true),
+            virtual_key: 0x7c,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: yivacy_engine::ConfigKeyModifiers(0),
+            input_mode: Some(ConfigInputMode::Chinese),
+        },
+        trigger: ConfigKeyMappingTrigger::Down,
+        output: ConfigKeyOutput::CommitTextAfterComposition {
+            text: "😀".repeat(256),
+        },
+    };
+    let mut backend = Backend::open(BackendOptions {
+        default_pack: Some(pack_path),
+        key_mappings: vec![mapping],
+        learning_enabled: false,
+        ..BackendOptions::new(root.clone())
+    })
+    .expect("the maximum-sized candidate pack should load");
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    for character in ['n', 'i'] {
+        let _ = update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
+    }
+    let candidates = update(backend.handle(1, refresh())).candidates;
+    let candidate_id = candidates
+        .iter()
+        .find(|candidate| candidate.text == text)
+        .expect("the full-span maximum-sized candidate should be available")
+        .id;
+
+    assert_eq!(
+        code_of(backend.handle(1, routed_key(0x7c, None, KeyModifiers(0), None),)),
+        error_code::RESOURCE_LIMIT
+    );
+
+    let response = backend.handle(1, input(EngineAction::CommitCandidateId { candidate_id }));
+    let payload = yivacy_ipc::engine::encode_engine_response(&response)
+        .expect("the maximum-sized commit should satisfy the wire contract");
+    let decoded = yivacy_ipc::engine::decode_engine_response(&payload)
+        .expect("the maximum-sized commit should round-trip through IPC");
+    let view = update(decoded);
+    assert_eq!(view.commit_utf16.as_ref().unwrap().len(), MAX_COMMIT_UTF16);
+    assert!(view.validate().is_ok());
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
@@ -1001,6 +1064,73 @@ fn partial_candidate_id_keeps_the_composition_open_until_the_suffix_is_selected(
         completed.commit_utf16,
         Some("我们你".encode_utf16().collect())
     );
+}
+
+#[test]
+fn backend_partial_selection_respects_preedit_budget_and_recovers_after_overflow() {
+    let root = temp_root("backend-partial-preedit-limit");
+    let pack_path = root.join("dictionary.yvp");
+    write_pack_with_entries(
+        &pack_path,
+        [
+            DictionaryEntry::from_syllables("x".repeat(256), ["ni"], 1_000),
+            DictionaryEntry::from_syllables("y".repeat(253), ["ni"], 900),
+            DictionaryEntry::from_syllables("好", ["hao"], 100),
+        ],
+    );
+    let mut backend = Backend::open(BackendOptions {
+        default_pack: Some(pack_path),
+        learning_enabled: false,
+        ..BackendOptions::new(root.clone())
+    })
+    .expect("the preedit boundary fixture should load");
+    backend.handle(1, hello());
+    backend.handle(1, attach());
+    let mut view = None;
+    for character in "nihao".chars() {
+        view = Some(update(backend.handle(
+            1,
+            input(EngineAction::Key(KeyStrokeView::text(character))),
+        )));
+    }
+    let mut view = view.unwrap();
+    assert!(!view
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "x".repeat(256)));
+    let candidate_id = view
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "y".repeat(253))
+        .expect("a partial choice that reaches the exact preedit limit should remain available")
+        .id;
+
+    let partial_response =
+        backend.handle(1, input(EngineAction::CommitCandidateId { candidate_id }));
+    let partial_bytes = yivacy_ipc::engine::encode_engine_response(&partial_response)
+        .expect("a preedit at the limit should satisfy the wire contract");
+    view = update(yivacy_ipc::engine::decode_engine_response(&partial_bytes).unwrap());
+    assert_eq!(view.preedit_utf16.len(), MAX_PREEDIT_UTF16);
+    assert_eq!(
+        String::from_utf16(&view.preedit_utf16).unwrap(),
+        format!("{}hao", "y".repeat(253))
+    );
+
+    assert_eq!(
+        code_of(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('a'))),)),
+        error_code::RESOURCE_LIMIT
+    );
+    let response = backend.handle(1, input(EngineAction::Backspace));
+    view = update(response.clone());
+    assert_eq!(view.preedit_utf16.len(), MAX_PREEDIT_UTF16 - 1);
+    assert_eq!(
+        String::from_utf16(&view.preedit_utf16).unwrap(),
+        format!("{}ha", "y".repeat(253))
+    );
+    assert!(yivacy_ipc::engine::encode_engine_response(&response).is_ok());
+
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

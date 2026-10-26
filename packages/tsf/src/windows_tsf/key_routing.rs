@@ -213,6 +213,11 @@ impl SharedState {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 self.apply_key_decision(key, decision)
             }
+            Some(Ok(EngineResponse::Error(error)))
+                if error.code == yivacy_ipc::engine::error_code::RESOURCE_LIMIT =>
+            {
+                event.phase == KeyEventPhase::Down
+            }
             Some(Ok(EngineResponse::Error(error))) => {
                 tsf_debug(&format!(
                     "key routing rejected context={key:#x} phase={:?} virtual_key={} code={}",

@@ -112,7 +112,7 @@ macro_rules! yivacy_tests {
             let expected = state.clone();
             let mut received = Vec::new();
             let mut transferred_bytes = 0;
-            for message in state.into_messages() {
+            for message in state.into_messages().unwrap() {
                 let message = crate::ui::UiMessage::Candidate(message);
                 let encoded = crate::ui::encode_ui_message(&message).unwrap();
                 assert!(encoded.len() <= crate::MAX_REQUEST_BYTES);
@@ -142,6 +142,103 @@ macro_rules! yivacy_tests {
                 selected_id: Some(4_096),
             };
             assert_eq!(viewport.validate(), Ok(()));
+        }
+
+        #[test]
+        fn candidate_transfer_pages_fit_the_ui_frame_with_escaped_text() {
+            let mut state = snapshot();
+            state.candidates = (1..=80)
+                .map(|id| CandidateItem {
+                    id,
+                    ordinal: id as u16,
+                    text: "\u{7}".repeat(1_024),
+                    annotation: None,
+                })
+                .collect();
+            let expected = state.candidates.clone();
+
+            let messages = state.into_messages().unwrap();
+            assert!(messages.len() > 2);
+            let mut received = Vec::new();
+            for message in messages {
+                let bytes = crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(message)).unwrap();
+                assert!(bytes.len() <= crate::MAX_REQUEST_BYTES);
+                match crate::ui::decode_ui_message(&bytes).unwrap() {
+                    crate::ui::UiMessage::Candidate(CandidateMessage::Snapshot { snapshot }) => {
+                        assert!(snapshot.candidates.len() <= CANDIDATES_PER_TRANSFER_PAGE);
+                        received.extend(snapshot.candidates);
+                    }
+                    crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                        candidates,
+                    }) => {
+                        assert!(candidates.len() <= CANDIDATES_PER_TRANSFER_PAGE);
+                        received.extend(candidates);
+                    }
+                    _ => panic!("unexpected candidate transfer message"),
+                }
+            }
+            assert_eq!(received, expected);
+
+            let pages = CandidateSnapshot::candidate_pages(expected.clone().into_iter()).unwrap();
+            let mut appended = Vec::new();
+            for message in pages {
+                let bytes = crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(message)).unwrap();
+                assert!(bytes.len() <= crate::MAX_REQUEST_BYTES);
+                let crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                    candidates,
+                }) = crate::ui::decode_ui_message(&bytes).unwrap()
+                else {
+                    panic!("expected candidate page");
+                };
+                appended.extend(candidates);
+            }
+            assert_eq!(appended, expected);
+        }
+
+        #[test]
+        fn candidate_transfer_rejects_one_item_that_cannot_fit_a_frame() {
+            let mut state = snapshot();
+            state.candidates = vec![CandidateItem {
+                id: 1,
+                ordinal: 1,
+                text: "\u{7}".repeat(crate::MAX_REQUEST_BYTES),
+                annotation: None,
+            }];
+            assert_eq!(
+                state.into_messages(),
+                Err(ProtocolErrorCode::CandidatePayloadTooLarge)
+            );
+        }
+
+        #[test]
+        fn page_only_candidates_obey_the_exact_ui_frame_limit() {
+            let row = CandidateItem {
+                id: 7,
+                ordinal: 7,
+                text: String::new(),
+                annotation: None,
+            };
+            let page = crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
+                candidates: vec![row.clone()],
+            });
+            let overhead = serde_json::to_vec(&page).unwrap().len();
+            let candidate = CandidateItem {
+                text: "x".repeat(crate::MAX_REQUEST_BYTES - overhead),
+                ..row
+            };
+            let mut state = snapshot();
+            state.candidates = vec![candidate.clone()];
+            let messages = state.clone().into_messages().unwrap();
+            assert_eq!(messages.len(), 2);
+            assert!(matches!(&messages[0], CandidateMessage::Snapshot { snapshot }
+                if snapshot.candidates.is_empty()));
+            assert!(matches!(&messages[1], CandidateMessage::CandidatePage { candidates }
+                if candidates == &[candidate]));
+            let page = crate::ui::UiMessage::Candidate(messages[1].clone());
+            assert_eq!(crate::ui::encode_ui_message(&page).unwrap().len(), crate::MAX_REQUEST_BYTES);
+
+            state.candidates[0].text.push('x');
+            assert_eq!(state.into_messages(), Err(ProtocolErrorCode::CandidatePayloadTooLarge));
         }
 
         #[test]
@@ -757,6 +854,60 @@ macro_rules! yivacy_tests {
             assert!(KeyModifiers(KeyModifiers::SUPER | KeyModifiers::SHIFT).has_host_shortcut());
             assert!(!KeyModifiers(KeyModifiers::SHIFT).has_host_shortcut());
             assert!(!KeyModifiers(0x10).is_valid());
+        }
+
+        #[test]
+        fn response_encoders_and_decoders_agree_on_text_bounds() {
+            for length in [255, 256, 257] {
+                let mut view = view();
+                view.preedit_utf16 = vec![b'x' as u16; length];
+                view.cursor_utf16 = length as u32;
+                let response = EngineResponse::Update(UpdateResponse { view });
+                let raw = serde_json::to_vec(&response).unwrap();
+                if length <= MAX_PREEDIT_UTF16 {
+                    assert_eq!(decode_engine_response(&encode_engine_response(&response).unwrap()).unwrap(), response);
+                } else {
+                    assert_eq!(encode_engine_response(&response), Err(ProtocolErrorCode::InvalidEngineMessage));
+                    assert_eq!(decode_engine_response(&raw), Err(ProtocolErrorCode::InvalidEngineMessage));
+                }
+            }
+            for length in [1023, 1024, 1025] {
+                let mut view = view();
+                view.commit_utf16 = Some(vec![b'x' as u16; length]);
+                let response = EngineResponse::Update(UpdateResponse { view });
+                let raw = serde_json::to_vec(&response).unwrap();
+                if length <= MAX_COMMIT_UTF16 {
+                    assert_eq!(decode_engine_response(&encode_engine_response(&response).unwrap()).unwrap(), response);
+                } else {
+                    assert_eq!(encode_engine_response(&response), Err(ProtocolErrorCode::InvalidEngineMessage));
+                    assert_eq!(decode_engine_response(&raw), Err(ProtocolErrorCode::InvalidEngineMessage));
+                }
+            }
+        }
+
+        #[test]
+        fn engine_frame_limit_counts_the_complete_json_payload() {
+            let response = |length| EngineResponse::CandidatePage(CandidatePageResponse {
+                candidates: vec![CandidateItem {
+                    id: 1,
+                    ordinal: 1,
+                    text: "x".repeat(length),
+                    annotation: None,
+                }],
+            });
+            let overhead = serde_json::to_vec(&response(0)).unwrap().len();
+            for length in [MAX_ENGINE_FRAME_BYTES - 1, MAX_ENGINE_FRAME_BYTES, MAX_ENGINE_FRAME_BYTES + 1] {
+                let response = response(length - overhead);
+                let raw = serde_json::to_vec(&response).unwrap();
+                assert_eq!(raw.len(), length);
+                if length <= MAX_ENGINE_FRAME_BYTES {
+                    assert_eq!(encode_engine_response(&response).unwrap(), raw);
+                    assert_eq!(decode_engine_response(&raw).unwrap(), response);
+                } else {
+                    assert_eq!(encode_engine_response(&response), Err(ProtocolErrorCode::RequestTooLarge));
+                    assert_eq!(decode_engine_response(&raw), Err(ProtocolErrorCode::RequestTooLarge));
+                }
+            }
         }
 
         #[test]

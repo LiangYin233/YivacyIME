@@ -9,6 +9,25 @@ macro_rules! tests {
         }
     };
     (host) => {
+        #[test]
+        fn engine_file_defaults_partial_values_and_invalid_content() {
+            let path = std::env::temp_dir().join(format!("yivacy-engine-document-{}", std::process::id()));
+            let root = crate::DataRoot::from_path(&path).unwrap();
+            let _ = std::fs::remove_dir_all(&path);
+            assert_eq!(root.read_engine_parameters().unwrap(), None);
+            let defaults = root.read_or_create_engine_parameters().unwrap();
+            assert_eq!(defaults, root.read_engine_parameters().unwrap().unwrap());
+            std::fs::write(root.engine_parameters_path(), br#"{"decoder":{"beam_width":19}}"#).unwrap();
+            let custom = root.read_engine_parameters().unwrap().unwrap();
+            assert_eq!(custom.decoder.beam_width, 19);
+            assert_eq!(custom.learning, defaults.learning);
+            let invalid = br#"{"decoder":{"beam_width":0}}"#;
+            std::fs::write(root.engine_parameters_path(), invalid).unwrap();
+            assert!(root.read_or_create_engine_parameters().unwrap_err().contains("decoder.beam_width"));
+            assert_eq!(std::fs::read(root.engine_parameters_path()).unwrap(), invalid);
+            let _ = std::fs::remove_dir_all(path);
+        }
+
         use super::*;
         use crate::key_mappings::default_key_mapping;
         use yivacy_ipc::engine::{
@@ -205,11 +224,8 @@ macro_rules! tests {
 
         #[test]
         fn runtime_config_leaves_engine_limits_for_engine_validation() {
-            let config = RuntimeConfig {
-                max_correction_edits: 3,
-                ..RuntimeConfig::default()
-            };
-            assert_eq!(config.validate(), Ok(()));
+            let config = crate::EngineParameters { max_correction_edits: 3, ..Default::default() };
+            assert!(config.validate().unwrap_err().contains("max_correction_edits"));
         }
 
         #[test]
@@ -250,8 +266,8 @@ macro_rules! tests {
             let defaults = RuntimeConfig::default();
             assert_eq!(default_runtime_config().unwrap(), defaults);
             assert_eq!(defaults.protocol_version, 1);
-            assert_eq!(defaults.user_context_weight_percent, 20);
-            assert_eq!(defaults.boundary_penalty_units, 32);
+            assert_eq!(crate::EngineParameters::default().user_context_weight_percent, 20);
+            assert_eq!(crate::EngineParameters::default().boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
 
             let debug_logging = RuntimeConfig {

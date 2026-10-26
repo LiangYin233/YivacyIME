@@ -79,6 +79,38 @@ impl DataRoot {
         self.path.join("ui.json")
     }
 
+    pub fn engine_parameters_path(&self) -> PathBuf {
+        self.path.join("engine.json")
+    }
+
+    pub fn read_engine_parameters(&self) -> Result<Option<crate::EngineParameters>, String> {
+        let path = self.engine_parameters_path();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let parameters = crate::EngineParameters::from_json(&bytes)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Some(parameters))
+    }
+    pub fn write_engine_parameters(
+        &self,
+        parameters: &crate::EngineParameters,
+    ) -> Result<(), String> {
+        parameters.validate()?;
+        atomic_write_json(&self.engine_parameters_path(), parameters)
+            .map_err(|error| format!("engine.json: {error:?}"))
+    }
+    pub fn read_or_create_engine_parameters(&self) -> Result<crate::EngineParameters, String> {
+        if let Some(parameters) = self.read_engine_parameters()? {
+            return Ok(parameters);
+        }
+        let parameters = crate::EngineParameters::default();
+        self.write_engine_parameters(&parameters)?;
+        Ok(parameters)
+    }
+
     pub fn user_db(&self) -> PathBuf {
         self.path.join("user.db")
     }

@@ -24,6 +24,7 @@ pub(crate) fn settings_from_runtime_config(
     root: &DataRoot,
     config: &StoredRuntimeConfig,
 ) -> SettingsState {
+    let engine = root.read_or_create_engine_parameters().unwrap_or_default();
     let dictionaries = discover_imported_dictionaries(root, &config.dictionary_ids);
     let octagram_models = discover_octagram_models(root, config.octagram_model_id.as_deref());
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
@@ -33,11 +34,11 @@ pub(crate) fn settings_from_runtime_config(
         toggle_input_shortcuts: selection.presets,
         custom_toggle_keys: selection.custom,
         candidate_ui: ui_preferences::load(root).candidate_ui,
-        learning_enabled: config.learning_enabled,
+        learning_enabled: engine.learning_enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
-        max_correction_edits: config.max_correction_edits,
-        user_context_weight_percent: config.user_context_weight_percent,
-        boundary_penalty_units: config.boundary_penalty_units,
+        max_correction_edits: engine.max_correction_edits,
+        user_context_weight_percent: engine.user_context_weight_percent,
+        boundary_penalty_units: engine.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
         dictionaries,
@@ -80,6 +81,14 @@ pub(crate) fn persist_runtime_settings_at(
     if enabled_octagram_models.len() > 1 {
         return Err(UiError::new("multiple_octagram_models_enabled"));
     }
+    let mut engine = root
+        .read_or_create_engine_parameters()
+        .map_err(UiError::new)?;
+    engine.learning_enabled = state.learning_enabled;
+    engine.max_correction_edits = state.max_correction_edits;
+    engine.user_context_weight_percent = state.user_context_weight_percent;
+    engine.boundary_penalty_units = state.boundary_penalty_units;
+    engine.validate().map_err(UiError::new)?;
     let stored = StoredRuntimeConfig {
         protocol_version: RUNTIME_CONFIG_VERSION,
         generation,
@@ -91,13 +100,14 @@ pub(crate) fn persist_runtime_settings_at(
             .collect(),
         default_dictionary_enabled: state.default_dictionary_enabled,
         octagram_model_id: enabled_octagram_models.into_iter().next(),
-        learning_enabled: state.learning_enabled,
-        max_correction_edits: state.max_correction_edits,
-        user_context_weight_percent: state.user_context_weight_percent,
-        boundary_penalty_units: state.boundary_penalty_units,
         log_level: state.log_level.clone(),
         key_mappings: existing.key_mappings,
     };
+    stored
+        .validate()
+        .map_err(|_| UiError::new("runtime_config_write_failed"))?;
+    root.write_engine_parameters(&engine)
+        .map_err(UiError::new)?;
     root.write_runtime_config(&stored)
         .map_err(|_| UiError::new("runtime_config_write_failed"))
 }

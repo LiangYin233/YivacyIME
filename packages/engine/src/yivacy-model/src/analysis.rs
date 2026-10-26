@@ -7,11 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use yivacy_dict::{DictionaryEntryIter, DictionaryEntryView, MemoryDictionary};
 use yivacy_pinyin::PinyinGraph;
-use yivacy_rules::decoder::{
-    CORRECTION_EDIT_PENALTY_Q16, MAX_EDGE_ENTRIES, MAX_PINYIN_CODE_MATCHES,
-    MAX_PINYIN_GRAPH_STATES_PER_START, MAX_SEGMENT_EDGES, SEGMENT_BOUNDARY_Q16_PER_UNIT,
-    UNKNOWN_CONTEXT_PENALTY_Q16,
-};
+
 use yivacy_types::{Candidate, LearningToken, Segment, SegmentKind, YivacyError};
 
 pub(super) fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
@@ -70,7 +66,7 @@ impl<'a> Iterator for EdgeEntryIter<'a> {
 ///
 /// The analysis owns the exact segmentation edges and corrected pinyin edges so
 /// all candidate paths in one refresh see the same deterministic spelling graph.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SegmentationAnalysis {
     pub(super) edges: Vec<SegmentEdge>,
     segmentation_scores_q16: Vec<i32>,
@@ -135,8 +131,14 @@ impl SegmentationAnalysis {
         if is_cancelled(cancellation) {
             return None;
         }
-        let graph =
-            PinyinGraph::new_incremental(code, 0, previous.map(|analysis| &analysis.pinyin_graph));
+        let previous =
+            previous.filter(|old| std::ptr::eq(old.parameters(), dictionary.parameters()));
+        let graph = PinyinGraph::new_incremental_with_rules(
+            code,
+            0,
+            previous.map(|analysis| &analysis.pinyin_graph),
+            dictionary.spelling_rules(),
+        );
         let (edges, pinyin_match_cache) = segment_edges_inner_with_graph(
             dictionary,
             code,
@@ -148,10 +150,11 @@ impl SegmentationAnalysis {
             if max_correction_edits == 0 {
                 (None, Vec::new(), None)
             } else {
-                let correction_graph = PinyinGraph::new_incremental(
+                let correction_graph = PinyinGraph::new_incremental_with_rules(
                     code,
                     max_correction_edits,
                     previous.and_then(|analysis| analysis.correction_graph.as_ref()),
+                    dictionary.spelling_rules(),
                 );
                 let (mut correction_edges, correction_match_cache) = pinyin_code_edges_with_graph(
                     dictionary,
@@ -177,6 +180,10 @@ impl SegmentationAnalysis {
             pinyin_match_cache,
             correction_match_cache,
         })
+    }
+
+    pub fn parameters(&self) -> &yivacy_rules::EngineParameters {
+        self.pinyin_graph.parameters()
     }
 
     /// Original query analyzed by this object.
@@ -267,8 +274,8 @@ impl SegmentationAnalysis {
         for matched in self.pinyin_graph.matches_reading(
             reading,
             0,
-            MAX_PINYIN_GRAPH_STATES_PER_START,
-            MAX_PINYIN_CODE_MATCHES,
+            self.parameters().decoder.max_pinyin_graph_states_per_start,
+            self.parameters().decoder.max_pinyin_code_matches,
         ) {
             if matched.start != 0
                 || matched.end != self.pinyin_graph.input_len()
@@ -346,7 +353,7 @@ fn segment_edges_inner_with_graph(
                     code: suffix,
                     reading: None,
                     kind: SegmentKind::Partial,
-                    penalty_q16: 1 << 12,
+                    penalty_q16: dictionary.parameters().ranking.partial_prefix_penalty_q16,
                     correction_edits: 0,
                     correction_syllables: 0,
                 });
@@ -361,7 +368,7 @@ fn segment_edges_inner_with_graph(
             code: chars[start].to_string(),
             reading: None,
             kind: SegmentKind::Raw,
-            penalty_q16: 1 << 16,
+            penalty_q16: dictionary.parameters().ranking.raw_segment_penalty_q16,
             correction_edits: 0,
             correction_syllables: 0,
         });
@@ -390,7 +397,11 @@ fn segment_edges_inner_with_graph(
             ranked_edges.push(edge);
         }
     }
-    let non_raw_limit = MAX_SEGMENT_EDGES.saturating_sub(raw_edges.len());
+    let non_raw_limit = dictionary
+        .parameters()
+        .decoder
+        .max_segment_edges
+        .saturating_sub(raw_edges.len());
     if ranked_edges.len() > non_raw_limit && !full_spelling_coverage {
         ranked_edges = prune_mixed_segment_edges(
             dictionary,
@@ -447,7 +458,7 @@ fn segment_edges_inner_with_graph(
     }
     ranked_edges.extend(raw_edges);
     ranked_edges.sort_by(edge_order);
-    ranked_edges.truncate(MAX_SEGMENT_EDGES);
+    ranked_edges.truncate(dictionary.parameters().decoder.max_segment_edges);
     Some((ranked_edges, pinyin_match_cache))
 }
 
@@ -574,8 +585,11 @@ fn pinyin_code_edges_with_graph(
     let (matches, cache) = dictionary.codes_matching_pinyin_graph_incremental(
         graph,
         max_correction_edits,
-        MAX_PINYIN_GRAPH_STATES_PER_START,
-        MAX_PINYIN_CODE_MATCHES,
+        dictionary
+            .parameters()
+            .decoder
+            .max_pinyin_graph_states_per_start,
+        dictionary.parameters().decoder.max_pinyin_code_matches,
         previous_match_cache,
         cancellation,
     )?;
@@ -597,7 +611,7 @@ fn pinyin_code_edges_with_graph(
                     SegmentKind::Exact
                 },
                 penalty_q16: i32::from(matched.correction_syllables)
-                    .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)
+                    .saturating_mul(dictionary.parameters().ranking.correction_edit_penalty_q16)
                     .saturating_add(matched.match_penalty),
                 correction_edits: matched.correction_edits,
                 correction_syllables: matched.correction_syllables,
@@ -615,12 +629,9 @@ pub fn best_segments_with_analysis_settings(
     cancellation: Option<&AtomicBool>,
 ) -> Result<Option<Vec<Segment>>, YivacyError> {
     let penalty = i32::from(
-        boundary_penalty_units.min(
-            yivacy_rules::ENGINE_RULES
-                .decoder
-                .max_segment_boundary_penalty_units,
-        ),
-    ) * SEGMENT_BOUNDARY_Q16_PER_UNIT;
+        boundary_penalty_units.min(analysis.parameters().ranking.max_boundary_penalty_units),
+    )
+    .saturating_mul(analysis.parameters().ranking.segment_boundary_q16_per_unit);
     best_segments_from_edges(
         analysis.code(),
         &analysis.edges,
@@ -640,10 +651,14 @@ fn score_segmentation_edges(
         if is_cancelled(cancellation) {
             return None;
         }
-        let score = lookup_edge_entries(dictionary, edge, MAX_EDGE_ENTRIES)
-            .map(|entry| entry_score_q16(dictionary, entry.weight(), entry.text()))
-            .max()
-            .unwrap_or(UNKNOWN_CONTEXT_PENALTY_Q16);
+        let score = lookup_edge_entries(
+            dictionary,
+            edge,
+            dictionary.parameters().decoder.max_edge_entries,
+        )
+        .map(|entry| entry_score_q16(dictionary, entry.weight(), entry.text()))
+        .max()
+        .unwrap_or(dictionary.parameters().ranking.unknown_context_penalty_q16);
         scores.push(score);
     }
     Some(scores)

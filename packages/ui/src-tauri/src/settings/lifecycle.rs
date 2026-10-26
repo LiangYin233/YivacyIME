@@ -131,6 +131,8 @@ pub(crate) fn restart_engine(settings: &SettingsStateStore) -> Result<EngineStat
         .read_or_create_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     validate_runtime_config(&config)?;
+    root.read_or_create_engine_parameters()
+        .map_err(UiError::new)?;
     let available_dictionaries = discover_imported_dictionaries(&root, &[]);
     if config.dictionary_ids.iter().any(|id| {
         !available_dictionaries
@@ -186,6 +188,8 @@ pub(crate) fn reset_application_data_root(
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
     root.write_runtime_config(&defaults)
         .map_err(|_| UiError::new("runtime_config_reset_failed"))?;
+    root.write_engine_parameters(&yivacy_host::EngineParameters::default())
+        .map_err(UiError::new)?;
     let preferences = UiPreferences::default();
     ui_preferences::write(root, &preferences)
         .map_err(|_| UiError::new("ui_preferences_reset_failed"))?;

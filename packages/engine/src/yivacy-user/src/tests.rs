@@ -1281,3 +1281,59 @@ fn overlay_context_snapshot_preserves_captured_ranking_state() {
     assert!(snapshot.has_ranking_data());
     assert_eq!(snapshot.score_context_q16(&history, "乙"), score);
 }
+
+#[test]
+fn custom_learning_policy_agrees_in_memory_after_reopen_and_import() {
+    let path = path("configured-learning");
+    let parameters = yivacy_rules::LearningParameters {
+        count_limit: 3,
+        half_life_events: 2.0,
+        default_selection_weight: 0.25,
+        max_pending_events: 8,
+        event_publication_batch: 2,
+        ..Default::default()
+    };
+    let store = LearningStore::open_with_parameters(&path, parameters.clone()).unwrap();
+    for _ in 0..6 {
+        assert!(store.record(event()));
+        store.flush().unwrap();
+    }
+    let overlay = store.overlay();
+    assert_eq!(overlay.frequency("shu", "数"), 3);
+    let effective = overlay.ranked_frequency("shu", "数");
+    let exported = store.export_json().unwrap();
+    drop(store);
+    let reopened = LearningStore::open_with_parameters(&path, parameters.clone()).unwrap();
+    assert_eq!(reopened.overlay().frequency("shu", "数"), 3);
+    assert_eq!(reopened.overlay().ranked_frequency("shu", "数"), effective);
+    reopened.clear().unwrap();
+    reopened.import_json(&exported).unwrap();
+    assert_eq!(reopened.overlay().ranked_frequency("shu", "数"), effective);
+    drop(reopened);
+    remove_database(&path);
+}
+
+#[test]
+fn reducing_count_limit_applies_to_loaded_snapshot_and_exports() {
+    let database = path("lower-count-limit");
+    let store = LearningStore::open(&database).unwrap();
+    for _ in 0..5 {
+        assert!(store.record(event()));
+        store.flush().unwrap();
+    }
+    drop(store);
+    let parameters = yivacy_rules::LearningParameters {
+        count_limit: 1,
+        ..Default::default()
+    };
+    let store = LearningStore::open_with_parameters(&database, parameters).unwrap();
+    assert_eq!(store.overlay().frequency("shu", "数"), 1);
+    assert_eq!(store.overlay().ranked_frequency("shu", "数"), 1.0);
+    let export = store.export_json().unwrap();
+    store.import_json(&export).unwrap();
+    assert!(store.record(event()));
+    store.flush().unwrap();
+    assert_eq!(store.overlay().ranked_frequency("shu", "数"), 1.0);
+    drop(store);
+    remove_database(&database);
+}

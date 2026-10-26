@@ -27,8 +27,6 @@ use yivacy_winpipe::{
     read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
 };
 
-const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
-
 #[derive(Default)]
 pub(super) struct RefreshControl {
     active: Mutex<std::collections::HashMap<String, (u64, Arc<AtomicBool>)>>,
@@ -149,6 +147,7 @@ pub struct ServerOptions {
     pub pipe_name: String,
     pub log_path: Option<PathBuf>,
     pub log_level: String,
+    pub parameters: yivacy_host::ServerParameters,
 }
 
 #[derive(Debug)]
@@ -279,10 +278,12 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     let host_logger = logger.clone();
     let host_refresh_control = Arc::clone(&refresh_control);
     let completion_tx = host_tx.clone();
+    let host_parameters = options.parameters.clone();
     thread::Builder::new()
         .name("yivacy-server-host".to_owned())
         .spawn(move || {
             let clean = run_backend(
+                host_parameters,
                 backend,
                 host_rx,
                 host_logger,
@@ -298,7 +299,13 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     thread::Builder::new()
         .name("yivacy-server-pipe".to_owned())
         .spawn(move || {
-            accept_connections(&pipe_name, accept_tx, accept_logger, accept_refresh_control)
+            accept_connections(
+                options.parameters,
+                &pipe_name,
+                accept_tx,
+                accept_logger,
+                accept_refresh_control,
+            )
         })?;
 
     match done_rx.recv() {
@@ -308,6 +315,7 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
 }
 
 fn accept_connections(
+    parameters: yivacy_host::ServerParameters,
     pipe_name: &str,
     tx: Sender<HostMessage>,
     logger: Logger,
@@ -323,7 +331,7 @@ fn accept_connections(
                     LogSeverity::Error,
                     &format!("engine pipe accept failed ({error})"),
                 );
-                thread::sleep(Duration::from_millis(100));
+                thread::sleep(Duration::from_millis(parameters.accept_retry_ms));
                 continue;
             }
         };
@@ -333,29 +341,31 @@ fn accept_connections(
         let connection_tx = tx.clone();
         let connection_logger = logger.clone();
         let connection_refresh_control = Arc::clone(&refresh_control);
+        let connection_parameters = parameters.clone();
         let _ = thread::Builder::new()
             .name("yivacy-server-pipe-client".to_owned())
             .spawn(move || {
                 serve_connection(
+                    connection_parameters,
                     stream,
                     connection,
                     connection_tx,
                     connection_logger,
                     connection_refresh_control,
-                    Duration::from_secs(30),
                 )
             });
     }
 }
 
 fn serve_connection(
+    parameters: yivacy_host::ServerParameters,
     mut stream: PipeStream,
     connection: ConnectionId,
     tx: Sender<HostMessage>,
     logger: Logger,
     refresh_control: Arc<RefreshControl>,
-    frame_timeout: Duration,
 ) {
+    let frame_timeout = Duration::from_millis(parameters.frame_timeout_ms);
     let mut client_id: Option<String> = None;
     let mut first_frame = true;
     loop {
@@ -407,7 +417,11 @@ fn serve_connection(
                     break;
                 }
             };
-            if let Err(error) = write_frame_timeout(&mut stream, &payload, Duration::from_secs(1)) {
+            if let Err(error) = write_frame_timeout(
+                &mut stream,
+                &payload,
+                Duration::from_millis(parameters.write_timeout_ms),
+            ) {
                 logger.log(
                     LogSeverity::Warn,
                     &format!("connection {connection} interrupt response write failed ({error})"),
@@ -453,16 +467,17 @@ fn serve_connection(
         {
             break;
         }
-        let response = match reply_rx.recv_timeout(HOST_REPLY_TIMEOUT) {
-            Ok(response) => response,
-            Err(_) => {
-                logger.log(
-                    LogSeverity::Warn,
-                    &format!("connection {connection} timed out"),
-                );
-                break;
-            }
-        };
+        let response =
+            match reply_rx.recv_timeout(Duration::from_millis(parameters.host_reply_timeout_ms)) {
+                Ok(response) => response,
+                Err(_) => {
+                    logger.log(
+                        LogSeverity::Warn,
+                        &format!("connection {connection} timed out"),
+                    );
+                    break;
+                }
+            };
         if let Some(greeted_client) = greeted_client {
             client_id = Some(greeted_client);
         }
@@ -478,8 +493,12 @@ fn serve_connection(
         );
         if let Err(error) = encode_response_frames(response).try_for_each(|payload| {
             let payload = payload.map_err(|error| format!("encode {}", error.as_u32()))?;
-            write_frame_timeout(&mut stream, &payload, Duration::from_secs(1))
-                .map_err(|error| error.to_string())
+            write_frame_timeout(
+                &mut stream,
+                &payload,
+                Duration::from_millis(parameters.write_timeout_ms),
+            )
+            .map_err(|error| error.to_string())
         }) {
             logger.log(
                 LogSeverity::Warn,
@@ -674,6 +693,7 @@ fn defer_pending_text(
 }
 
 fn run_backend(
+    parameters: yivacy_host::ServerParameters,
     mut backend: Backend,
     rx: Receiver<HostMessage>,
     logger: Logger,
@@ -933,7 +953,9 @@ fn run_backend(
                     );
                     let _ = reply.send(response);
                     if let Some(written) = shutdown_written {
-                        let _ = written.recv_timeout(Duration::from_secs(2));
+                        let _ = written.recv_timeout(Duration::from_millis(
+                            parameters.shutdown_ack_timeout_ms,
+                        ));
                     }
                     return true;
                 }

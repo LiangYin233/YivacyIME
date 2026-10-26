@@ -6,7 +6,13 @@ use std::process::Command;
 const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
 /// Shared host service dependency surface.
 const HOST_MANIFEST: &str = "packages/shared/host/Cargo.toml";
-const HOST_ALLOWED: &[&str] = &["serde", "serde_json", "yivacy-ipc", "windows"];
+const HOST_ALLOWED: &[&str] = &[
+    "serde",
+    "serde_json",
+    "yivacy-ipc",
+    "yivacy-rules",
+    "windows",
+];
 
 /// Host component source roots whose modules stay inside their owning crates.
 const HOST_COMPONENTS: &[&str] = &[

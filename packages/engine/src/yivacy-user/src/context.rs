@@ -1,12 +1,13 @@
 //! Immutable user-context snapshots published to the decoder.
 
-use super::overlay::{OutgoingContext, CONTEXT_Q16_PER_LOG2_POINT};
+use super::overlay::OutgoingContext;
 use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use yivacy_types::{ContextScoreSnapshot, LearnedWordIndex};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct UserContextSnapshot {
+    pub(super) parameters: Arc<yivacy_rules::LearningParameters>,
     pub(super) unigram: BTreeMap<String, f64>,
     pub(super) bigram: BTreeMap<String, BTreeMap<String, f64>>,
     pub(super) outgoing: BTreeMap<String, OutgoingContext>,
@@ -58,6 +59,7 @@ impl ContextScoreSnapshot for UserContextSnapshot {
         match (transition, unigram) {
             (None, None) => outgoing.missing_transition_and_unigram_score_q16,
             (transition, unigram) => context_score_q16_from_counts(
+                &self.parameters,
                 transition.unwrap_or(0.0),
                 outgoing.count,
                 unigram.unwrap_or(0.0),
@@ -85,15 +87,19 @@ impl ContextScoreSnapshot for UserContextSnapshot {
 }
 
 pub(super) fn context_score_q16_from_counts(
+    parameters: &yivacy_rules::LearningParameters,
     transition: f64,
     outgoing: f64,
     unigram: f64,
     vocabulary: f64,
     total_unigrams: f64,
 ) -> i32 {
-    let conditional_probability = (transition + 1.0) / (outgoing + vocabulary);
-    let unigram_probability = (unigram + 1.0) / (total_unigrams + vocabulary);
-    let score = (conditional_probability / unigram_probability).log2() * CONTEXT_Q16_PER_LOG2_POINT;
+    let conditional_probability = (transition + parameters.context_smoothing)
+        / (outgoing + parameters.context_smoothing * vocabulary);
+    let unigram_probability = (unigram + parameters.context_smoothing)
+        / (total_unigrams + parameters.context_smoothing * vocabulary);
+    let score = (conditional_probability / unigram_probability).log2()
+        * parameters.context_q16_per_log2_point;
     if !score.is_finite() {
         return 0;
     }

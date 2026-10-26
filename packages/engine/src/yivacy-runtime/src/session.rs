@@ -421,7 +421,7 @@ impl Session {
         if draft_input
             .len()
             .saturating_add(selected_code.chars().count())
-            > yivacy_pinyin::MAX_CODE_LENGTH
+            > self.dictionary.parameters().pinyin.max_code_length
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }

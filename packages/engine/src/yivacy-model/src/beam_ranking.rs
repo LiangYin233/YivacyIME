@@ -41,8 +41,7 @@ pub(super) struct CachedBucketRank<'a> {
     maximum_relative_total: i64,
 }
 
-const MAX_CACHED_BEAM_RANKS: usize = 1_024;
-
+#[cfg(test)]
 pub(super) const MAX_CACHED_USER_BUCKET_ROWS: usize = 65_536;
 
 #[derive(Hash, Eq, PartialEq)]
@@ -84,11 +83,10 @@ impl BeamRankCache<'_> {
         };
         let history = scoring.history_snapshot(path)?;
         let (tokens, _, history_window) = history.cache_key(model);
-        let weight_percent = settings.search.user_context_weight_percent.min(
-            yivacy_rules::ENGINE_RULES
-                .decoder
-                .max_user_context_weight_percent,
-        );
+        let weight_percent = settings
+            .search
+            .user_context_weight_percent
+            .min(settings.parameters.ranking.max_user_context_weight_percent);
         let key = UserBucketCacheKey {
             dictionary_bucket_identity: Arc::as_ptr(&edge.dictionary_entries) as *const () as usize,
             learned_bucket_identity: (!edge.learned_bucket.is_empty()).then_some(Arc::as_ptr(
@@ -105,7 +103,13 @@ impl BeamRankCache<'_> {
             return Some(Some(Arc::clone(scores)));
         }
         let row_count = edge.dictionary_entries.len() + edge.learned_bucket.len();
-        if row_count > MAX_CACHED_USER_BUCKET_ROWS.saturating_sub(self.user_bucket_rows) {
+        if row_count
+            > settings
+                .parameters
+                .cache
+                .max_user_bucket_rows
+                .saturating_sub(self.user_bucket_rows)
+        {
             return Some(None);
         }
         let mut scores = Vec::with_capacity(row_count);
@@ -325,10 +329,17 @@ pub(super) fn retain_relative_scored_entry<'a>(
     });
 }
 
+#[cfg(test)]
 pub(super) fn rank_relative_scored_entries(entries: &mut Vec<RelativeScoredBeamEntry<'_>>) {
-    if entries.len() > MAX_EDGE_ENTRIES {
-        entries.select_nth_unstable_by(MAX_EDGE_ENTRIES - 1, relative_scored_entry_order);
-        entries.truncate(MAX_EDGE_ENTRIES);
+    rank_relative_scored_entries_with_limit(entries, MAX_EDGE_ENTRIES);
+}
+fn rank_relative_scored_entries_with_limit(
+    entries: &mut Vec<RelativeScoredBeamEntry<'_>>,
+    limit: usize,
+) {
+    if entries.len() > limit {
+        entries.select_nth_unstable_by(limit - 1, relative_scored_entry_order);
+        entries.truncate(limit);
     }
     entries.sort_unstable_by(relative_scored_entry_order);
 }
@@ -497,9 +508,12 @@ where
     );
     if relative_rank_is_exact(path.score_q16, minimum_prefix, maximum_prefix) {
         text_groups.select_relative(all_parts, relative_entries);
-        rank_relative_scored_entries(relative_entries);
+        rank_relative_scored_entries_with_limit(
+            relative_entries,
+            settings.parameters.decoder.max_edge_entries,
+        );
         if let Some(key) = key {
-            if rank_cache.buckets.len() < MAX_CACHED_BEAM_RANKS {
+            if rank_cache.buckets.len() < settings.parameters.cache.max_beam_ranks {
                 rank_cache.buckets.insert(
                     key,
                     CachedBucketRank {
@@ -526,7 +540,10 @@ where
     } else {
         status.saturation_fallback = true;
         text_groups.select_scored(all_parts, path, ranked_entries);
-        rank_scored_entries(ranked_entries);
+        rank_scored_entries_with_limit(
+            ranked_entries,
+            settings.parameters.decoder.max_edge_entries,
+        );
     }
     Some(status)
 }
@@ -566,10 +583,14 @@ pub(super) fn retain_scored_entry<'a>(
     });
 }
 
+#[cfg(test)]
 pub(super) fn rank_scored_entries(entries: &mut Vec<ScoredBeamEntry<'_>>) {
-    if entries.len() > MAX_EDGE_ENTRIES {
-        entries.select_nth_unstable_by(MAX_EDGE_ENTRIES - 1, scored_entry_order);
-        entries.truncate(MAX_EDGE_ENTRIES);
+    rank_scored_entries_with_limit(entries, MAX_EDGE_ENTRIES);
+}
+fn rank_scored_entries_with_limit(entries: &mut Vec<ScoredBeamEntry<'_>>, limit: usize) {
+    if entries.len() > limit {
+        entries.select_nth_unstable_by(limit - 1, scored_entry_order);
+        entries.truncate(limit);
     }
     entries.sort_unstable_by(scored_entry_order);
 }

@@ -60,6 +60,23 @@ fn main() -> ExitCode {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments
         .first()
+        .is_some_and(|argument| argument == "--validate-engine-config")
+    {
+        return validate_engine_config_arguments(&arguments[1..]);
+    }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--print-default-engine-config")
+    {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&yivacy_host::EngineParameters::default())
+                .expect("default parameters serialize")
+        );
+        return ExitCode::SUCCESS;
+    }
+    if arguments
+        .first()
         .is_some_and(|argument| argument == "--validate-octagram")
     {
         return validate_octagram_arguments(&arguments[1..]);
@@ -72,6 +89,23 @@ fn main() -> ExitCode {
         }
     };
     run(options)
+}
+
+fn validate_engine_config_arguments(paths: &[String]) -> ExitCode {
+    if paths.len() != 1 {
+        eprintln!("usage: yivacy-server --validate-engine-config <engine.json>");
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let result = std::fs::read(&paths[0])
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| yivacy_host::EngineParameters::from_json(&bytes));
+    match result {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{}: {error}", paths[0]);
+            ExitCode::from(EXIT_USAGE)
+        }
+    }
 }
 
 fn validate_octagram_arguments(paths: &[String]) -> ExitCode {
@@ -190,6 +224,7 @@ fn run(options: Options) -> ExitCode {
         pipe_name: options.pipe_name,
         log_path: options.log,
         log_level: "warn".to_owned(),
+        parameters: yivacy_host::EngineParameters::default().server,
     };
     let data_dir = options
         .data_dir
@@ -219,10 +254,6 @@ fn run(options: Options) -> ExitCode {
                 backend_options.default_dictionary_enabled = config.default_dictionary_enabled;
                 backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.config_generation = config.generation;
-                backend_options.learning_enabled = config.learning_enabled;
-                backend_options.max_correction_edits = config.max_correction_edits;
-                backend_options.user_context_weight_percent = config.user_context_weight_percent;
-                backend_options.boundary_penalty_units = config.boundary_penalty_units;
                 backend_options.key_mappings = config
                     .key_mappings
                     .iter()
@@ -232,6 +263,16 @@ fn run(options: Options) -> ExitCode {
             Err(error) => return runtime_settings_error(error),
         }
     }
+    let root = match DataRoot::from_path(&data_dir) {
+        Ok(root) => root,
+        Err(error) => return runtime_settings_error(error),
+    };
+    let parameters = match root.read_or_create_engine_parameters() {
+        Ok(parameters) => parameters,
+        Err(error) => return runtime_settings_error(error),
+    };
+    server_options.parameters = parameters.server.clone();
+    backend_options.parameters = parameters.into();
     let backend = match Backend::open(backend_options) {
         Ok(backend) => backend,
         Err(BackendError::DataRoot) => {

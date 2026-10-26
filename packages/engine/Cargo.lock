@@ -243,6 +243,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -477,16 +488,17 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "yivacy-pinyin",
+ "yivacy-rules",
  "yivacy-types",
 ]
 
 [[package]]
 name = "yivacy-engine"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -498,17 +510,18 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "0.2.10"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "windows",
  "yivacy-ipc",
+ "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-ipc"
-version = "0.2.10"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -516,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -527,7 +540,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pack"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -536,18 +549,23 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rules"
-version = "0.1.15"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+]
 
 [[package]]
 name = "yivacy-runtime"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -558,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "yivacy-engine",
@@ -570,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -578,17 +596,18 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.1.15"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "yivacy-rules",
  "yivacy-types",
 ]
 
 [[package]]
 name = "yivacy-winpipe"
-version = "0.2.10"
+version = "1.0.0"
 dependencies = [
  "windows",
 ]

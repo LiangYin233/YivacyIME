@@ -25,13 +25,7 @@ const MAX_CONTEXT_CHARS: usize = if MAX_ENCODED_UNICODE < COLLOCATION_MAX_LENGTH
 } else {
     COLLOCATION_MAX_LENGTH - 1
 };
-const COLLOCATION_MIN_LENGTH: usize = 3;
-const COLLOCATION_PENALTY: f64 = -12.0;
-const NON_COLLOCATION_PENALTY: f64 = -12.0;
-const WEAK_COLLOCATION_PENALTY: f64 = -24.0;
-const REAR_PENALTY: f64 = -18.0;
 const STORED_VALUE_SCALE: f64 = 10_000.0;
-const MAX_CACHED_CORRECTION_SCORES: usize = 8_192;
 
 /// A canonical, allocation-free representation of up to three Unicode scalars.
 ///
@@ -270,7 +264,8 @@ impl OctagramScoreCache {
             return *context;
         }
 
-        let context_capacity_reached = self.contexts.len() >= MAX_CACHED_CORRECTION_SCORES;
+        let context_capacity_reached =
+            self.contexts.len() >= model.parameters.cache.max_correction_scores;
         let context = model.prepare_context_suffix(context_suffix);
         if !context_capacity_reached {
             self.contexts.insert(context_key, context);
@@ -287,7 +282,7 @@ impl OctagramScoreCache {
         word: &PreparedOctagramWord,
         is_rear: bool,
     ) -> f64 {
-        let score_key = (self.scores.len() < MAX_CACHED_CORRECTION_SCORES)
+        let score_key = (self.scores.len() < model.parameters.cache.max_correction_scores)
             .then(|| OctagramScoreKey::new(model, context.context_suffix, word, is_rear));
         if let Some(key) = score_key {
             if let Some(score) = self.scores.get(&key) {
@@ -312,7 +307,7 @@ impl OctagramScoreCache {
     ) -> f64 {
         let context_suffix = CompactUnicodeKey::suffix_parts(previous_word, last_word);
         let context_key = PreparedContextKey::new(model, context_suffix);
-        let score_key = (self.scores.len() < MAX_CACHED_CORRECTION_SCORES)
+        let score_key = (self.scores.len() < model.parameters.cache.max_correction_scores)
             .then(|| OctagramScoreKey::new(model, context_suffix, word, is_rear));
         if let Some(key) = score_key {
             if let Some(score) = self.scores.get(&key) {
@@ -323,7 +318,8 @@ impl OctagramScoreCache {
         let score = if let Some(context) = self.contexts.get(&context_key) {
             model.score_prepared_word(context, word, is_rear)
         } else {
-            let context_capacity_reached = self.contexts.len() >= MAX_CACHED_CORRECTION_SCORES;
+            let context_capacity_reached =
+                self.contexts.len() >= model.parameters.cache.max_correction_scores;
             let context = model.prepare_context_suffix(context_suffix);
             let score = model.score_prepared_word(&context, word, is_rear);
             if !context_capacity_reached {
@@ -342,8 +338,10 @@ impl OctagramScoreCache {
 ///
 /// The mapping remains alive for the lifetime of this value. Every Darts unit
 /// access is range checked so malformed offsets cannot escape the mapped array.
+#[derive(Clone)]
 pub struct OctagramModel {
-    mapping: Mmap,
+    parameters: std::sync::Arc<yivacy_rules::EngineParameters>,
+    mapping: std::sync::Arc<Mmap>,
     array_offset: usize,
     array_units: usize,
 }
@@ -365,10 +363,19 @@ impl OctagramModel {
             .map_err(|_| YivacyError::new(ErrorCode::Io))?;
         let (array_offset, array_units) = parse_metadata(&mapping)?;
         Ok(Self {
-            mapping,
+            parameters: std::sync::Arc::new(yivacy_rules::EngineParameters::default()),
+            mapping: std::sync::Arc::new(mapping),
             array_offset,
             array_units,
         })
+    }
+
+    pub fn with_parameters(
+        mut self,
+        parameters: std::sync::Arc<yivacy_rules::EngineParameters>,
+    ) -> Self {
+        self.parameters = parameters;
+        self
     }
 
     /// Returns the Octagram collocation score for a context and candidate word.
@@ -453,10 +460,10 @@ impl OctagramModel {
         is_rear: bool,
     ) -> f64 {
         if context.context_suffix.is_empty() {
-            return NON_COLLOCATION_PENALTY;
+            return self.parameters.octagram.non_collocation_penalty;
         }
         let word_query = word.encoded_prefix.as_slice();
-        let mut result = NON_COLLOCATION_PENALTY;
+        let mut result = self.parameters.octagram.non_collocation_penalty;
         for suffix in context
             .suffixes
             .iter()
@@ -477,12 +484,12 @@ impl OctagramModel {
                     let matches_whole_query =
                         suffix.is_full_context && matched_bytes == word_query.len();
                     let penalty = if suffix.suffix_length.saturating_add(matched_length)
-                        >= COLLOCATION_MIN_LENGTH
+                        >= self.parameters.octagram.collocation_min_length
                         || matches_whole_query
                     {
-                        COLLOCATION_PENALTY
+                        self.parameters.octagram.collocation_penalty
                     } else {
-                        WEAK_COLLOCATION_PENALTY
+                        self.parameters.octagram.weak_collocation_penalty
                     };
                     result = result.max(value as f64 / STORED_VALUE_SCALE + penalty);
                 },
@@ -496,7 +503,8 @@ impl OctagramModel {
                 self.rear_value(word_query)
             };
             if let Some(value) = rear_value {
-                result = result.max(value as f64 / STORED_VALUE_SCALE + REAR_PENALTY);
+                result = result
+                    .max(value as f64 / STORED_VALUE_SCALE + self.parameters.octagram.rear_penalty);
             }
         }
         result

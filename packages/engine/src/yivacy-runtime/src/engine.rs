@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
+pub use yivacy_rules::EngineParameters;
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{ErrorCode, LearningSink, Snapshot, SnapshotStatus, YivacyError};
 
@@ -118,27 +119,50 @@ impl Engine {
         dictionary: MemoryDictionary,
         config: EngineConfig,
     ) -> Result<Self, YivacyError> {
-        config.validate()?;
-        Ok(Self {
-            dictionary: Arc::new(dictionary),
-            octagram_model: None,
-            learning_sink: None,
+        let parameters = EngineParameters {
             max_correction_edits: config.max_correction_edits,
             user_context_weight_percent: config.user_context_weight_percent,
             boundary_penalty_units: config.boundary_penalty_units,
+            ..EngineParameters::default()
+        };
+        Self::from_parameters(dictionary, parameters)
+    }
+
+    pub fn from_parameters(
+        dictionary: MemoryDictionary,
+        parameters: EngineParameters,
+    ) -> Result<Self, YivacyError> {
+        parameters
+            .validate()
+            .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
+        let max_correction_edits = parameters.max_correction_edits;
+        let user_context_weight_percent = parameters.user_context_weight_percent;
+        let boundary_penalty_units = parameters.boundary_penalty_units;
+        Ok(Self {
+            dictionary: Arc::new(dictionary.with_parameters(Arc::new(parameters))),
+            octagram_model: None,
+            learning_sink: None,
+            max_correction_edits,
+            user_context_weight_percent,
+            boundary_penalty_units,
         })
     }
 
     /// Sets the maximum number of adjacent-key substitutions per input.
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
         self.max_correction_edits =
-            max_correction_edits.min(ENGINE_RULES.pinyin.max_correction_edits);
+            max_correction_edits.min(self.dictionary.parameters().pinyin.correction_edit_limit);
         self
     }
 
     /// Attaches an immutable Octagram model used to rerank multi-word paths.
     pub fn with_octagram_model(mut self, model: Arc<yivacy_model::OctagramModel>) -> Self {
-        self.octagram_model = Some(model);
+        self.octagram_model = Some(Arc::new(
+            model
+                .as_ref()
+                .clone()
+                .with_parameters(self.dictionary.parameter_snapshot()),
+        ));
         self
     }
 
@@ -165,7 +189,7 @@ impl Engine {
             user_context_weight_percent: self.user_context_weight_percent,
             boundary_penalty_units: self.boundary_penalty_units,
             owner_thread: thread::current().id(),
-            input: InputBuffer::new(),
+            input: InputBuffer::with_limit(self.dictionary.parameters().pinyin.max_code_length),
             selected_text: String::new(),
             selected_code: String::new(),
             selection_history: Vec::new(),

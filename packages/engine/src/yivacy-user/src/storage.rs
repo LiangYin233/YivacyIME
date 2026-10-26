@@ -7,7 +7,6 @@ use super::data::{
 use super::overlay::{
     authoritative_reading, event_observation_weight, learning_phrase_code, learning_tokens,
     updated_effective_count, ContextCount, OverlayEntry, PermanentOverlayEntry, UserOverlay,
-    DEFAULT_COUNT_LIMIT, MAX_CONTEXT_ENTRIES,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::path::Path;
@@ -18,7 +17,10 @@ pub(super) fn parse_user_export(bytes: &[u8]) -> Result<UserDataExport, YivacyEr
     serde_json::from_slice(bytes).map_err(|_| YivacyError::new(ErrorCode::Parse))
 }
 
-pub(super) fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
+pub(super) fn open_connection(
+    parameters: &yivacy_rules::LearningParameters,
+    path: &Path,
+) -> Result<Connection, YivacyError> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -27,7 +29,7 @@ pub(super) fn open_connection(path: &Path) -> Result<Connection, YivacyError> {
     }
     let connection = Connection::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     connection
-        .busy_timeout(Duration::from_millis(100))
+        .busy_timeout(Duration::from_millis(parameters.sqlite_busy_timeout_ms))
         .map_err(|_| YivacyError::new(ErrorCode::Io))?;
     create_user_tables(&connection)?;
     connection
@@ -68,14 +70,20 @@ fn create_user_tables(connection: &Connection) -> Result<(), YivacyError> {
         .map_err(|_| YivacyError::new(ErrorCode::Io))
 }
 
-pub(super) fn load_overlay(path: &Path) -> Result<UserOverlay, YivacyError> {
-    let connection = open_connection(path)?;
-    Ok(overlay_from_export(&UserDataExport {
-        event_sequence: read_event_sequence(&connection)?,
-        entries: read_entries(&connection)?,
-        context_unigrams: read_context_unigrams(&connection)?,
-        context_bigrams: read_context_bigrams(&connection)?,
-    }))
+pub(super) fn load_overlay(
+    path: &Path,
+    parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
+) -> Result<UserOverlay, YivacyError> {
+    let connection = open_connection(&parameters, path)?;
+    Ok(overlay_from_export(
+        &UserDataExport {
+            event_sequence: read_event_sequence(&connection)?,
+            entries: read_entries(&connection)?,
+            context_unigrams: read_context_unigrams(&connection)?,
+            context_bigrams: read_context_bigrams(&connection)?,
+        },
+        parameters,
+    ))
 }
 
 fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyError> {
@@ -167,8 +175,12 @@ fn read_event_sequence(connection: &Connection) -> Result<i64, YivacyError> {
         .map_err(|_| YivacyError::new(ErrorCode::Io))
 }
 
-pub(super) fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
+pub(super) fn overlay_from_export(
+    export: &UserDataExport,
+    parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
+) -> UserOverlay {
     let mut overlay = UserOverlay {
+        parameters: parameters.clone(),
         event_sequence: export.event_sequence,
         ..UserOverlay::default()
     };
@@ -178,8 +190,10 @@ pub(super) fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
                 overlay.counts.insert(
                     (entry.code.clone(), entry.text.clone()),
                     OverlayEntry {
-                        frequency: entry.frequency.unwrap().clamp(0, DEFAULT_COUNT_LIMIT),
-                        effective_frequency: entry.effective_frequency,
+                        frequency: entry.frequency.unwrap().clamp(0, parameters.count_limit),
+                        effective_frequency: entry
+                            .effective_frequency
+                            .min(parameters.count_limit as f64),
                         last_sequence: entry.last_sequence.unwrap(),
                         source: entry.source.unwrap(),
                         reading: entry.reading.clone(),
@@ -196,22 +210,30 @@ pub(super) fn overlay_from_export(export: &UserDataExport) -> UserOverlay {
             }
         }
     }
-    for entry in export.context_unigrams.iter().take(MAX_CONTEXT_ENTRIES) {
+    for entry in export
+        .context_unigrams
+        .iter()
+        .take(parameters.max_context_entries)
+    {
         overlay.context_unigrams.insert(
             entry.word.clone(),
             ContextCount {
-                frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                effective_frequency: entry.effective_frequency,
+                frequency: entry.frequency.clamp(0, parameters.count_limit),
+                effective_frequency: entry.effective_frequency.min(parameters.count_limit as f64),
                 last_sequence: entry.last_sequence,
             },
         );
     }
-    for entry in export.context_bigrams.iter().take(MAX_CONTEXT_ENTRIES) {
+    for entry in export
+        .context_bigrams
+        .iter()
+        .take(parameters.max_context_entries)
+    {
         overlay.context_bigrams.insert(
             (entry.previous_word.clone(), entry.next_word.clone()),
             ContextCount {
-                frequency: entry.frequency.clamp(0, DEFAULT_COUNT_LIMIT),
-                effective_frequency: entry.effective_frequency,
+                frequency: entry.frequency.clamp(0, parameters.count_limit),
+                effective_frequency: entry.effective_frequency.min(parameters.count_limit as f64),
                 last_sequence: entry.last_sequence,
             },
         );
@@ -418,6 +440,7 @@ fn source_value(source: CandidateSource) -> i64 {
 }
 
 pub(super) fn write_event(
+    parameters: &yivacy_rules::LearningParameters,
     connection: &mut Connection,
     event: &LearningEvent,
     event_sequence: i64,
@@ -437,13 +460,14 @@ pub(super) fn write_event(
         )
         .optional()
         .map_err(map_io)?;
-    let observation_weight = event_observation_weight(event);
+    let observation_weight = event_observation_weight(parameters, event);
     let (frequency, effective_frequency) = previous.map_or(
-        (1, observation_weight),
+        (1, observation_weight.min(parameters.count_limit as f64)),
         |(frequency, effective, last_sequence)| {
             (
-                frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
+                frequency.saturating_add(1).min(parameters.count_limit),
                 updated_effective_count(
+                    parameters,
                     effective,
                     last_sequence,
                     event_sequence,
@@ -483,6 +507,7 @@ pub(super) fn write_event(
     }
     for token in &tokens {
         write_context_unigram(
+            parameters,
             &transaction,
             &token.text,
             event_sequence,
@@ -491,6 +516,7 @@ pub(super) fn write_event(
     }
     for pair in tokens.windows(2) {
         write_context_bigram(
+            parameters,
             &transaction,
             &pair[0].text,
             &pair[1].text,
@@ -508,6 +534,7 @@ pub(super) fn write_event(
 }
 
 fn write_context_unigram(
+    parameters: &yivacy_rules::LearningParameters,
     transaction: &Transaction<'_>,
     word: &str,
     event_sequence: i64,
@@ -523,8 +550,14 @@ fn write_context_unigram(
         .map_err(map_io)?;
     let (frequency, effective) = match previous {
         Some((frequency, effective, last)) => (
-            frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
-            updated_effective_count(effective, last, event_sequence, observation_weight),
+            frequency.saturating_add(1).min(parameters.count_limit),
+            updated_effective_count(
+                parameters,
+                effective,
+                last,
+                event_sequence,
+                observation_weight,
+            ),
         ),
         None => {
             let count: i64 = transaction
@@ -532,10 +565,10 @@ fn write_context_unigram(
                     row.get(0)
                 })
                 .map_err(map_io)?;
-            if count >= MAX_CONTEXT_ENTRIES as i64 {
+            if count >= parameters.max_context_entries as i64 {
                 return Ok(());
             }
-            (1, observation_weight)
+            (1, observation_weight.min(parameters.count_limit as f64))
         }
     };
     transaction
@@ -551,6 +584,7 @@ fn write_context_unigram(
 }
 
 fn write_context_bigram(
+    parameters: &yivacy_rules::LearningParameters,
     transaction: &Transaction<'_>,
     previous_word: &str,
     next_word: &str,
@@ -567,8 +601,14 @@ fn write_context_bigram(
         .map_err(map_io)?;
     let (frequency, effective) = match previous {
         Some((frequency, effective, last)) => (
-            frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT),
-            updated_effective_count(effective, last, event_sequence, observation_weight),
+            frequency.saturating_add(1).min(parameters.count_limit),
+            updated_effective_count(
+                parameters,
+                effective,
+                last,
+                event_sequence,
+                observation_weight,
+            ),
         ),
         None => {
             let count: i64 = transaction
@@ -576,10 +616,10 @@ fn write_context_bigram(
                     row.get(0)
                 })
                 .map_err(map_io)?;
-            if count >= MAX_CONTEXT_ENTRIES as i64 {
+            if count >= parameters.max_context_entries as i64 {
                 return Ok(());
             }
-            (1, observation_weight)
+            (1, observation_weight.min(parameters.count_limit as f64))
         }
     };
     transaction

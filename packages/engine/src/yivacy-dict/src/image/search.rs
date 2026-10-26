@@ -109,7 +109,7 @@ impl MemoryDictionary {
                     let next_omitted = omitted_letters
                         .saturating_add(syllable_bytes.len().saturating_sub(consumed));
                     let next_penalty = match_penalty.saturating_add(if is_abbreviation {
-                        SPELLING_ABBREVIATION_PENALTY_Q16
+                        self.parameters().ranking.spelling_abbreviation_penalty_q16
                     } else {
                         0
                     });
@@ -139,11 +139,12 @@ impl MemoryDictionary {
                 if bytes[syllable_offset..].starts_with(syllable_bytes) {
                     queue_match(syllable_bytes.len(), false);
                 }
-                for_each_abbreviation_prefix(syllable, |consumed| {
-                    if bytes[syllable_offset..].starts_with(&syllable_bytes[..consumed]) {
-                        queue_match(consumed, true);
-                    }
-                });
+                self.rules
+                    .for_each_abbreviation_prefix(syllable, |consumed| {
+                        if bytes[syllable_offset..].starts_with(&syllable_bytes[..consumed]) {
+                            queue_match(consumed, true);
+                        }
+                    });
             }
         }
 
@@ -232,7 +233,7 @@ impl MemoryDictionary {
     ) -> Option<(Vec<PinyinCodeMatch>, PinyinGraphMatchCache)> {
         if self.layout.reading_count == 0
             || graph.input_len() == 0
-            || max_edits > MAX_CORRECTION_EDITS
+            || max_edits > self.parameters().pinyin.correction_edit_limit
             || max_states_per_start == 0
             || limit == 0
         {

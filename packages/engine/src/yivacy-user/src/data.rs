@@ -1,6 +1,5 @@
 //! User dictionary management and import/export value types.
 
-use super::overlay::{DEFAULT_COUNT_LIMIT, MAX_CONTEXT_ENTRIES};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
@@ -88,10 +87,13 @@ pub struct UserContextBigram {
 }
 
 impl UserDataExport {
-    pub(super) fn validate(&self) -> Result<(), YivacyError> {
+    pub(super) fn validate_with_parameters(
+        &self,
+        parameters: &yivacy_rules::LearningParameters,
+    ) -> Result<(), YivacyError> {
         if self.event_sequence < 0
-            || self.context_unigrams.len() > MAX_CONTEXT_ENTRIES
-            || self.context_bigrams.len() > MAX_CONTEXT_ENTRIES
+            || self.context_unigrams.len() > parameters.max_context_entries
+            || self.context_bigrams.len() > parameters.max_context_entries
         {
             return Err(YivacyError::new(ErrorCode::Parse));
         }
@@ -106,12 +108,12 @@ impl UserDataExport {
                     UserDictionaryLayer::Frequency => {
                         !entry
                             .frequency
-                            .is_some_and(|value| (0..=DEFAULT_COUNT_LIMIT).contains(&value))
+                            .is_some_and(|value| (0..=parameters.count_limit).contains(&value))
                             || !entry
                                 .last_sequence
                                 .is_some_and(|value| (0..=self.event_sequence).contains(&value))
                             || entry.source.is_none()
-                            || !valid_effective_frequency(entry.effective_frequency)
+                            || !valid_effective_frequency(parameters, entry.effective_frequency)
                     }
                     UserDictionaryLayer::Permanent => {
                         entry.frequency.is_some()
@@ -132,9 +134,9 @@ impl UserDataExport {
         for entry in &self.context_unigrams {
             if entry.word.is_empty()
                 || entry.word.chars().count() > 256
-                || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
+                || !(0..=parameters.count_limit).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
-                || !valid_effective_frequency(entry.effective_frequency)
+                || !valid_effective_frequency(parameters, entry.effective_frequency)
                 || !unigram_keys.insert(&entry.word)
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -146,9 +148,9 @@ impl UserDataExport {
                 || entry.previous_word.chars().count() > 256
                 || entry.next_word.is_empty()
                 || entry.next_word.chars().count() > 256
-                || !(0..=DEFAULT_COUNT_LIMIT).contains(&entry.frequency)
+                || !(0..=parameters.count_limit).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
-                || !valid_effective_frequency(entry.effective_frequency)
+                || !valid_effective_frequency(parameters, entry.effective_frequency)
                 || !bigram_keys.insert((&entry.previous_word, &entry.next_word))
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
@@ -158,8 +160,8 @@ impl UserDataExport {
     }
 }
 
-fn valid_effective_frequency(value: f64) -> bool {
-    value.is_finite() && (0.0..=DEFAULT_COUNT_LIMIT as f64).contains(&value)
+fn valid_effective_frequency(parameters: &yivacy_rules::LearningParameters, value: f64) -> bool {
+    value.is_finite() && (0.0..=parameters.count_limit as f64).contains(&value)
 }
 
 pub(super) fn valid_reading(reading: &[String]) -> bool {

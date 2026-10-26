@@ -4,8 +4,10 @@
 //! rules while keeping parsing, decoding, and runtime behavior in their own code.
 
 pub mod decoder;
+mod parameters;
 pub mod pinyin;
 pub mod runtime;
+pub use parameters::*;
 
 #[derive(Clone, Copy)]
 pub struct EngineRules {

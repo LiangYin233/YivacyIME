@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::LazyLock;
+use yivacy_rules::AbbreviationConfig;
+pub use yivacy_rules::EngineParameters;
 
 use yivacy_rules::{
-    decoder::{PARTIAL_PREFIX_PENALTY_Q16, SPELLING_OMISSION_PENALTY_Q16},
     pinyin::{AbbreviationRule, UvAliasRule},
     ENGINE_RULES,
 };
@@ -22,6 +23,57 @@ pub const MAX_CORRECTION_EDITS: u8 = ENGINE_RULES.pinyin.max_correction_edits;
 #[doc(hidden)]
 pub fn is_erased_spelling(spelling: &str) -> bool {
     ENGINE_RULES.pinyin.erased_spellings.contains(&spelling)
+}
+
+/// Compiled runtime spelling rules shared by a dictionary and its queries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpellingRules {
+    pub parameters: Arc<EngineParameters>,
+    abbreviations: BTreeMap<String, Vec<String>>,
+}
+impl SpellingRules {
+    pub fn new(parameters: Arc<EngineParameters>) -> Self {
+        let mut abbreviations = BTreeMap::<String, Vec<String>>::new();
+        for syllable in ENGINE_RULES.pinyin.syllables.iter().copied() {
+            Self::visit_prefixes(&parameters.pinyin.abbreviations, syllable, |length| {
+                abbreviations
+                    .entry(syllable[..length].into())
+                    .or_default()
+                    .push(syllable.into());
+            });
+        }
+        for targets in abbreviations.values_mut() {
+            targets.sort();
+            targets.dedup();
+        }
+        Self {
+            parameters,
+            abbreviations,
+        }
+    }
+    fn visit_prefixes(rules: &[AbbreviationConfig], syllable: &str, mut visit: impl FnMut(usize)) {
+        for rule in rules {
+            match rule {
+                AbbreviationConfig::FirstLetter if syllable.len() > 1 => visit(1),
+                AbbreviationConfig::InitialPrefixes { prefixes } => {
+                    for prefix in prefixes {
+                        if syllable.len() > prefix.len() && syllable.starts_with(prefix) {
+                            visit(prefix.len());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    pub fn for_each_abbreviation_prefix(&self, syllable: &str, visit: impl FnMut(usize)) {
+        Self::visit_prefixes(&self.parameters.pinyin.abbreviations, syllable, visit)
+    }
+}
+pub fn default_spelling_rules() -> Arc<SpellingRules> {
+    static DEFAULT: LazyLock<Arc<SpellingRules>> =
+        LazyLock::new(|| Arc::new(SpellingRules::new(Arc::new(EngineParameters::default()))));
+    Arc::clone(&DEFAULT)
 }
 
 /// One legal full, abbreviated, partial, or apostrophe-boundary graph edge.
@@ -61,8 +113,9 @@ pub struct PinyinGraphMatch {
 }
 
 /// All legal bounded pinyin paths through one input string.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PinyinGraph {
+    rules: Arc<SpellingRules>,
     input: String,
     max_correction_edits: u8,
     input_len: usize,
@@ -82,6 +135,25 @@ impl PinyinGraph {
     /// length before the common prefix, and it can change which edges are
     /// terminal partials. Those starts are rebuilt against the new input.
     pub fn new_incremental(code: &str, max_correction_edits: u8, previous: Option<&Self>) -> Self {
+        Self::new_incremental_with_rules(
+            code,
+            max_correction_edits,
+            previous,
+            default_spelling_rules(),
+        )
+    }
+
+    pub fn parameters(&self) -> &EngineParameters {
+        &self.rules.parameters
+    }
+
+    pub fn new_incremental_with_rules(
+        code: &str,
+        max_correction_edits: u8,
+        previous: Option<&Self>,
+        rules: Arc<SpellingRules>,
+    ) -> Self {
+        let previous = previous.filter(|old| Arc::ptr_eq(&old.rules, &rules));
         let chars: Vec<char> = code.chars().collect();
         let common_prefix = previous
             .filter(|old| old.max_correction_edits == max_correction_edits)
@@ -94,14 +166,14 @@ impl PinyinGraph {
             });
         let reusable_starts = if previous.is_some_and(|old| {
             old.max_correction_edits == max_correction_edits
-                && max_correction_edits <= ENGINE_RULES.pinyin.max_correction_edits
+                && max_correction_edits <= rules.parameters.pinyin.correction_edit_limit
         }) {
             common_prefix.saturating_sub(ENGINE_RULES.pinyin.max_syllable_length)
         } else {
             0
         };
         let valid_correction_setting =
-            max_correction_edits <= ENGINE_RULES.pinyin.max_correction_edits;
+            max_correction_edits <= rules.parameters.pinyin.correction_edit_limit;
         let mut edges_by_start = Vec::with_capacity(chars.len() + 1);
         let mut abbreviation_edges_by_start = Vec::with_capacity(chars.len() + 1);
         for start in 0..chars.len() {
@@ -114,7 +186,7 @@ impl PinyinGraph {
                 }
             }
             let (edges, abbreviation_edges) = if valid_correction_setting {
-                build_graph_edges_for_start(&chars, start, max_correction_edits)
+                build_graph_edges_for_start(&chars, start, max_correction_edits, &rules)
             } else {
                 (Vec::new(), Vec::new())
             };
@@ -124,6 +196,7 @@ impl PinyinGraph {
         edges_by_start.push(Arc::from([]));
         abbreviation_edges_by_start.push(Arc::from([]));
         Self {
+            rules,
             input: code.to_owned(),
             max_correction_edits,
             input_len: chars.len(),
@@ -183,7 +256,7 @@ impl PinyinGraph {
     ) -> Vec<PinyinGraphMatch> {
         if reading.is_empty()
             || self.input_len == 0
-            || max_edits > ENGINE_RULES.pinyin.max_correction_edits
+            || max_edits > self.rules.parameters.pinyin.correction_edit_limit
             || max_states_per_start == 0
             || limit == 0
         {
@@ -369,6 +442,7 @@ fn build_graph_edges_for_start(
     chars: &[char],
     start: usize,
     max_correction_edits: u8,
+    rules: &SpellingRules,
 ) -> (Vec<PinyinGraphEdge>, Vec<PinyinGraphEdge>) {
     let mut edges = Vec::new();
     let mut abbreviation_edges = Vec::new();
@@ -396,7 +470,7 @@ fn build_graph_edges_for_start(
     {
         typed.push(chars[end]);
         end += 1;
-        let variants = build_syllable_variants(&typed, max_correction_edits);
+        let variants = build_syllable_variants_with_rules(&typed, max_correction_edits, rules);
         for (variant, correction_edits) in variants {
             let variant = canonicalize_code(&variant);
             if PINYIN_SYLLABLES.contains(variant.as_str()) {
@@ -411,7 +485,7 @@ fn build_graph_edges_for_start(
                 });
             }
 
-            if let Some(targets) = PINYIN_ABBREVIATIONS.get(&variant) {
+            if let Some(targets) = rules.abbreviations.get(&variant) {
                 for target in targets {
                     abbreviation_edges.push(PinyinGraphEdge {
                         start,
@@ -419,7 +493,7 @@ fn build_graph_edges_for_start(
                         syllable: Some(target.clone()),
                         correction_edits,
                         correction_syllables: u8::from(correction_edits > 0),
-                        match_penalty: SPELLING_ABBREVIATION_PENALTY_Q16,
+                        match_penalty: rules.parameters.ranking.spelling_abbreviation_penalty_q16,
                         is_partial: false,
                     });
                 }
@@ -435,8 +509,12 @@ fn build_graph_edges_for_start(
                             correction_edits,
                             correction_syllables: u8::from(correction_edits > 0),
                             match_penalty: (target.len().saturating_sub(variant.len()) as i32)
-                                .saturating_mul(SPELLING_OMISSION_PENALTY_Q16)
-                                .saturating_add(PARTIAL_PREFIX_PENALTY_Q16),
+                                .saturating_mul(
+                                    rules.parameters.ranking.spelling_omission_penalty_q16,
+                                )
+                                .saturating_add(
+                                    rules.parameters.ranking.partial_prefix_penalty_q16,
+                                ),
                             is_partial: true,
                         });
                     }
@@ -491,7 +569,11 @@ fn schedule_reading_state(
     )));
 }
 
-fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
+fn build_syllable_variants_with_rules(
+    typed: &str,
+    max_edits: u8,
+    rules: &SpellingRules,
+) -> Vec<(String, u8)> {
     let mut best_edits = BTreeMap::from([(typed.to_owned(), 0)]);
     let mut pending = VecDeque::from([(typed.to_owned(), 0)]);
 
@@ -502,7 +584,14 @@ fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
 
         let bytes = spelling.as_bytes();
         for position in 1..bytes.len() {
-            if bytes[position - 1] == b'i' && bytes[position] == b'i' {
+            if bytes[position - 1] == bytes[position]
+                && rules
+                    .parameters
+                    .pinyin
+                    .deduplicate_letters
+                    .as_bytes()
+                    .contains(&bytes[position])
+            {
                 let mut candidate = bytes.to_vec();
                 candidate.remove(position);
                 let candidate = String::from_utf8(candidate)
@@ -511,7 +600,8 @@ fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
             }
         }
         for position in 0..bytes.len() {
-            let (neighbors, neighbor_count) = qwerty_row_neighbors(bytes[position]);
+            let (neighbors, neighbor_count) =
+                qwerty_row_neighbors_with_rules(bytes[position], rules);
             for neighbor in neighbors.into_iter().take(neighbor_count) {
                 let mut candidate = bytes.to_vec();
                 candidate[position] = neighbor;
@@ -524,27 +614,27 @@ fn build_syllable_variants(typed: &str, max_edits: u8) -> Vec<(String, u8)> {
         let initial = pinyin_initial(&spelling);
         let body = &spelling[initial.len()..];
         let mut derived = Vec::new();
-        for rule in ENGINE_RULES.pinyin.final_spelling_derivations {
-            if !rule.initials.contains(&initial) {
+        for rule in &rules.parameters.pinyin.final_spelling_derivations {
+            if !rule.initials.iter().any(|value| value == initial) {
                 continue;
             }
-            for misspelling in rule.misspellings {
-                if body == *misspelling {
+            for misspelling in &rule.misspellings {
+                if body == misspelling {
                     derived.push(format!("{initial}{}", rule.canonical_suffix));
                 }
             }
         }
 
-        for rule in ENGINE_RULES.pinyin.initial_spelling_derivations {
-            let Some(final_part) = spelling.strip_prefix(rule.typed_initial) else {
+        for rule in &rules.parameters.pinyin.initial_spelling_derivations {
+            let Some(final_part) = spelling.strip_prefix(rule.typed_initial.as_str()) else {
                 continue;
             };
-            if rule.finals.contains(&final_part) {
+            if rule.finals.iter().any(|value| value == final_part) {
                 derived.push(format!("{}{final_part}", rule.canonical_initial));
             }
         }
 
-        for rule in ENGINE_RULES.pinyin.missing_vowel_derivations {
+        for rule in &rules.parameters.pinyin.missing_vowel_derivations {
             if initial.len() != 1
                 || !rule.initials.contains(initial)
                 || body != rule.misspelled_final
@@ -589,8 +679,9 @@ fn pinyin_initial(spelling: &str) -> &'static str {
         .unwrap_or("")
 }
 
-fn qwerty_row_neighbors(byte: u8) -> ([u8; 2], usize) {
-    for row in ENGINE_RULES.pinyin.keyboard_rows {
+fn qwerty_row_neighbors_with_rules(byte: u8, rules: &SpellingRules) -> ([u8; 2], usize) {
+    for row in &rules.parameters.pinyin.keyboard_rows {
+        let row = row.as_bytes();
         if let Some(index) = row.iter().position(|key| *key == byte) {
             let left = index.checked_sub(1).map(|neighbor| row[neighbor]);
             let right = row.get(index + 1).copied();
@@ -824,23 +915,6 @@ pub fn for_each_abbreviation_prefix(syllable: &str, mut visit: impl FnMut(usize)
 
 static PINYIN_SYLLABLES: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| ENGINE_RULES.pinyin.syllables.iter().copied().collect());
-
-static PINYIN_ABBREVIATIONS: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
-    let mut prefixes = BTreeMap::<String, Vec<String>>::new();
-    for syllable in ENGINE_RULES.pinyin.syllables.iter().copied() {
-        for_each_abbreviation_prefix(syllable, |length| {
-            prefixes
-                .entry(syllable[..length].to_owned())
-                .or_default()
-                .push(syllable.to_owned());
-        });
-    }
-    for targets in prefixes.values_mut() {
-        targets.sort();
-        targets.dedup();
-    }
-    prefixes
-});
 
 static PINYIN_STRICT_PREFIXES: LazyLock<BTreeMap<String, Vec<String>>> = LazyLock::new(|| {
     let mut prefixes = BTreeMap::<String, Vec<String>>::new();

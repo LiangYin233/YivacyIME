@@ -28,7 +28,7 @@ mod selection;
 mod session;
 
 pub use candidate_query::{CandidateQuery, CandidateQueryResult};
-pub use engine::{CandidateStageTimings, Engine, EngineConfig};
+pub use engine::{CandidateStageTimings, Engine, EngineConfig, EngineParameters};
 pub use session::Session;
 
 #[cfg(test)]

@@ -19,8 +19,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use yivacy_types::{ErrorCode, LearningEvent, YivacyError};
 
-pub(super) const MAX_PENDING_EVENTS: u64 = 8_192;
-
+#[cfg(test)]
 pub(super) const MAX_EVENT_PUBLICATION_BATCH: usize = 128;
 
 pub(super) enum WriterMessage {
@@ -58,7 +57,13 @@ pub(super) fn writer_loop(
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let mut connection = match open_connection(&path) {
+    let parameters = Arc::clone(
+        &overlay
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .parameters,
+    );
+    let mut connection = match open_connection(&parameters, &path) {
         Ok(connection) => {
             available.store(true, Ordering::Release);
             connection
@@ -69,7 +74,7 @@ pub(super) fn writer_loop(
         }
     };
     let mut pending = VecDeque::<(LearningEvent, i64)>::new();
-    let mut retry_delay = Duration::from_millis(20);
+    let mut retry_delay = Duration::from_millis(parameters.retry_initial_ms);
     let mut retry_at = Instant::now();
     let mut deferred_message = None;
     publish_context_snapshot(&overlay, &context_snapshot);
@@ -77,21 +82,23 @@ pub(super) fn writer_loop(
     loop {
         if let Some((event, sequence)) = pending.front() {
             if Instant::now() >= retry_at {
-                match write_event(&mut connection, event, *sequence) {
+                match write_event(&parameters, &mut connection, event, *sequence) {
                     Ok(()) => {
                         pending.pop_front();
                         available.store(true, Ordering::Release);
                         stats.persisted.fetch_add(1, Ordering::Relaxed);
                         stats.pending.fetch_sub(1, Ordering::AcqRel);
-                        retry_delay = Duration::from_millis(20);
+                        retry_delay = Duration::from_millis(parameters.retry_initial_ms);
                         retry_at = Instant::now();
                         continue;
                     }
                     Err(_) => {
                         available.store(false, Ordering::Release);
                         retry_at = Instant::now() + retry_delay;
-                        retry_delay = (retry_delay * 2).min(Duration::from_secs(1));
-                        if let Ok(reopened) = open_connection(&path) {
+                        retry_delay = retry_delay
+                            .saturating_mul(parameters.retry_multiplier)
+                            .min(Duration::from_millis(parameters.retry_max_ms));
+                        if let Ok(reopened) = open_connection(&parameters, &path) {
                             connection = reopened;
                         }
                     }
@@ -117,9 +124,9 @@ pub(super) fn writer_loop(
 
         match message {
             WriterMessage::Event(event) => {
-                let mut events = Vec::with_capacity(MAX_EVENT_PUBLICATION_BATCH);
+                let mut events = Vec::with_capacity(parameters.event_publication_batch);
                 events.push(event);
-                while events.len() < MAX_EVENT_PUBLICATION_BATCH {
+                while events.len() < parameters.event_publication_batch {
                     match receiver.try_recv() {
                         Ok(WriterMessage::Event(event)) => events.push(event),
                         Ok(message) => {
@@ -212,7 +219,7 @@ pub(super) fn writer_loop(
                     let mut current = overlay
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *current = overlay_from_export(&export);
+                    *current = overlay_from_export(&export, Arc::clone(&parameters));
                     drop(current);
                     publish_context_snapshot(&overlay, &context_snapshot);
                 }
@@ -249,7 +256,7 @@ pub(super) fn enqueue_learning_event(
     if stats
         .pending
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
-            (pending < MAX_PENDING_EVENTS).then_some(pending + 1)
+            (pending < stats.limit).then_some(pending + 1)
         })
         .is_err()
     {

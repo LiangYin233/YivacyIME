@@ -1657,3 +1657,112 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
     let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
     let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
 }
+
+#[test]
+fn configured_input_limit_and_candidate_budget_are_not_capped_by_old_defaults() {
+    let dictionary = MemoryDictionary::new((0..40).map(|index| {
+        DictionaryEntry::from_syllables(
+            format!("{}词", char::from_u32(0x4e00 + index).unwrap()),
+            ["ni"],
+            100,
+        )
+    }));
+    let mut parameters = super::EngineParameters::default();
+    parameters.max_correction_edits = 0;
+    parameters.pinyin.max_code_length = 128;
+    parameters.decoder.max_word_candidates = 40;
+    let engine = Engine::from_parameters(dictionary.clone(), parameters).unwrap();
+    let mut session = engine.new_session().unwrap();
+    let result = session.handle(Action::InsertText("ni".into())).unwrap();
+    assert_eq!(result.snapshot.candidates.len(), 40);
+    session.handle(Action::Reset).unwrap();
+    session.handle(Action::InsertText("a".repeat(65))).unwrap();
+    let mut defaults = Engine::with_dictionary(dictionary).new_session().unwrap();
+    assert_eq!(
+        defaults
+            .handle(Action::InsertText("a".repeat(65)))
+            .unwrap_err()
+            .code(),
+        ErrorCode::InputTooLong
+    );
+}
+
+#[test]
+fn runtime_spelling_rules_are_isolated_from_other_engines_and_the_pack() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 100),
+        DictionaryEntry::from_syllables("书", ["shu"], 100),
+    ]);
+    let image = dictionary.to_image_bytes().to_vec();
+    let defaults = Engine::with_dictionary(dictionary.clone());
+    let mut parameters = super::EngineParameters::default();
+    parameters.pinyin.abbreviations.clear();
+    parameters.pinyin.keyboard_rows.clear();
+    parameters.pinyin.final_spelling_derivations.clear();
+    parameters.pinyin.initial_spelling_derivations.clear();
+    parameters.pinyin.missing_vowel_derivations.clear();
+    let configured = Engine::from_parameters(dictionary.clone(), parameters).unwrap();
+    for (code, expected) in [("nh", "你好"), ("sju", "书")] {
+        let original = defaults
+            .new_session()
+            .unwrap()
+            .handle(Action::InsertText(code.into()))
+            .unwrap();
+        let changed = configured
+            .new_session()
+            .unwrap()
+            .handle(Action::InsertText(code.into()))
+            .unwrap();
+        assert!(
+            original
+                .snapshot
+                .candidates
+                .iter()
+                .any(|row| row.text == expected),
+            "{code}"
+        );
+        assert!(
+            !changed
+                .snapshot
+                .candidates
+                .iter()
+                .any(|row| row.text == expected),
+            "{code}"
+        );
+    }
+    assert_eq!(dictionary.to_image_bytes(), image);
+}
+
+#[test]
+fn configured_score_scale_changes_ranking_scores_and_disabled_caches_preserve_results() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("甲乙", ["ni", "hao"], 100),
+        DictionaryEntry::from_syllables("丙丁", ["ni", "hao"], 1),
+    ]);
+    let run = |parameters| {
+        Engine::from_parameters(dictionary.clone(), parameters)
+            .unwrap()
+            .new_session()
+            .unwrap()
+            .handle(Action::InsertText("nihao".into()))
+            .unwrap()
+            .snapshot
+            .candidates
+    };
+    let defaults = super::EngineParameters::default();
+    let original = run(defaults.clone());
+    let mut uncached = defaults.clone();
+    uncached.cache.max_beam_ranks = 0;
+    uncached.cache.max_user_bucket_rows = 0;
+    uncached.cache.max_beam_user_scores = 0;
+    uncached.cache.max_correction_scores = 0;
+    assert_eq!(run(uncached), original);
+    let mut scaled = defaults;
+    scaled.ranking.q16_score_unit *= 2;
+    let changed = run(scaled);
+    assert_eq!(
+        changed.iter().map(|row| &row.text).collect::<Vec<_>>(),
+        original.iter().map(|row| &row.text).collect::<Vec<_>>()
+    );
+    assert_ne!(changed[0].score_q16, original[0].score_q16);
+}

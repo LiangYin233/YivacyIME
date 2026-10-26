@@ -1,7 +1,7 @@
 //! Dictionary frequency normalization and length-adjusted priors.
 
 use yivacy_dict::MemoryDictionary;
-use yivacy_rules::decoder::{DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16, Q16_SCORE_UNIT};
+use yivacy_rules::decoder::Q16_SCORE_UNIT;
 
 /// Corpus-relative unigram prior. Multiplying every positive source weight by
 /// the same factor leaves probabilities (including zero-weight smoothing) equal.
@@ -9,6 +9,8 @@ use yivacy_rules::decoder::{DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16, Q16_SCORE_UN
 pub(super) struct DictionaryWeightScale {
     total_mass: f64,
     zero_mass: f64,
+    score_unit: i32,
+    length_limit: usize,
 }
 
 impl Default for DictionaryWeightScale {
@@ -16,6 +18,8 @@ impl Default for DictionaryWeightScale {
         Self {
             total_mass: 1.0,
             zero_mass: 0.5,
+            score_unit: Q16_SCORE_UNIT,
+            length_limit: 8,
         }
     }
 }
@@ -26,13 +30,17 @@ impl DictionaryWeightScale {
             return Self {
                 total_mass: dictionary.candidate_count().max(1) as f64,
                 zero_mass: 1.0,
+                score_unit: dictionary.parameters().ranking.q16_score_unit,
+                length_limit: dictionary.parameters().ranking.length_bonus_character_limit,
             };
         };
-        let zero_mass = f64::from(minimum) * 0.5;
+        let zero_mass = f64::from(minimum) * dictionary.parameters().ranking.zero_weight_mass_ratio;
         Self {
             total_mass: dictionary.total_weight() as f64
                 + dictionary.zero_weight_count() as f64 * zero_mass,
             zero_mass,
+            score_unit: dictionary.parameters().ranking.q16_score_unit,
+            length_limit: dictionary.parameters().ranking.length_bonus_character_limit,
         }
     }
 
@@ -42,7 +50,7 @@ impl DictionaryWeightScale {
         } else {
             self.zero_mass
         };
-        ((mass / self.total_mass).log2() * f64::from(Q16_SCORE_UNIT)).round() as i32
+        ((mass / self.total_mass).log2() * f64::from(self.score_unit)).round() as i32
     }
 }
 
@@ -50,7 +58,10 @@ pub(super) fn entry_score_q16(dictionary: &MemoryDictionary, weight: i32, text: 
     entry_score_q16_with_length_bonus(
         weight,
         text,
-        DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
+        dictionary
+            .parameters()
+            .ranking
+            .length_bonus_per_character_q16,
         DictionaryWeightScale::new(dictionary),
     )
 }
@@ -61,7 +72,12 @@ pub(super) fn entry_score_q16_with_length_bonus(
     bonus_per_character_q16: i32,
     weight_scale: DictionaryWeightScale,
 ) -> i32 {
-    let length_bonus =
-        text.chars().count().saturating_sub(1).min(8) as i32 * bonus_per_character_q16;
+    let length_bonus = text
+        .chars()
+        .count()
+        .saturating_sub(1)
+        .min(weight_scale.length_limit)
+        .min(i32::MAX as usize) as i32;
+    let length_bonus = length_bonus.saturating_mul(bonus_per_character_q16);
     weight_scale.score_q16(weight).saturating_add(length_bonus)
 }

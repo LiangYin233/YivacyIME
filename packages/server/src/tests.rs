@@ -690,12 +690,15 @@ mod connection_read_tests {
         let (tx, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             serve_connection(
+                yivacy_host::ServerParameters {
+                    frame_timeout_ms: frame_timeout.as_millis() as u64,
+                    ..Default::default()
+                },
                 stream,
                 connection,
                 tx,
                 Logger::new(None, "error"),
                 Arc::new(RefreshControl::new(Vec::new())),
-                frame_timeout,
             );
         });
         (worker, rx)
@@ -731,4 +734,20 @@ mod connection_read_tests {
         worker.join().unwrap();
         assert!(started.elapsed() >= Duration::from_millis(80));
     }
+}
+
+#[test]
+fn standalone_engine_configuration_validation_is_read_only() {
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-invalid-engine-config-{}.json",
+        std::process::id()
+    ));
+    let bytes = br#"{"decoder":{"beam_width":"wide"}}"#;
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        crate::validate_engine_config_arguments(&[path.to_string_lossy().into_owned()]),
+        std::process::ExitCode::from(2)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let _ = std::fs::remove_file(path);
 }

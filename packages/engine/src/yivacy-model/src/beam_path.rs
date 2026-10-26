@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
-use yivacy_rules::decoder::{CORRECTION_EDIT_PENALTY_Q16, OCTAGRAM_ANNOTATION};
+use yivacy_rules::decoder::OCTAGRAM_ANNOTATION;
 use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 
 #[derive(Clone, Debug)]
@@ -260,13 +260,18 @@ pub(super) fn expand_beam_entry(
             || (edge.kind == SegmentKind::Exact
                 && edge.penalty_q16
                     > i32::from(edge.correction_syllables)
-                        .saturating_mul(CORRECTION_EDIT_PENALTY_Q16)),
+                        .saturating_mul(metadata.parameters.ranking.correction_edit_penalty_q16)),
         last_word: Arc::clone(&metadata.word),
         previous_word: Arc::clone(&path.last_word),
         last_word_id: metadata.text_id,
         previous_word_id: path.last_word_id,
     });
-    let pruned = if target.len() >= search.beam_width.saturating_mul(2).max(32) {
+    let pruned = if target.len()
+        >= search
+            .beam_width
+            .saturating_mul(metadata.parameters.decoder.prune_batch_multiplier)
+            .max(metadata.parameters.decoder.prune_batch_minimum)
+    {
         prune_paths(
             target,
             search.beam_width,

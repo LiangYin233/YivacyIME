@@ -22,12 +22,6 @@ pub struct RuntimeConfig {
     /// Optional Octagram `.gram` model selected for candidate reranking.
     #[serde(default)]
     pub octagram_model_id: Option<String>,
-    pub learning_enabled: bool,
-    pub max_correction_edits: u8,
-    /// User history context contribution, in percent.
-    pub user_context_weight_percent: u8,
-    /// Word segmentation boundary penalty, in model score units.
-    pub boundary_penalty_units: u8,
     pub log_level: String,
     /// Expert key mappings loaded from the user-edited runtime JSON.
     pub key_mappings: Vec<KeyMapping>,
@@ -41,10 +35,6 @@ impl Default for RuntimeConfig {
             dictionary_ids: Vec::new(),
             default_dictionary_enabled: true,
             octagram_model_id: None,
-            learning_enabled: true,
-            max_correction_edits: 1,
-            user_context_weight_percent: default_user_context_weight_percent(),
-            boundary_penalty_units: default_boundary_penalty_units(),
             log_level: "warn".to_owned(),
             key_mappings: default_key_mappings(),
         }
@@ -72,16 +62,8 @@ impl RuntimeConfig {
     }
 }
 
-const fn default_user_context_weight_percent() -> u8 {
-    20
-}
-
 const fn default_true() -> bool {
     true
-}
-
-const fn default_boundary_penalty_units() -> u8 {
-    32
 }
 
 /// Returns and validates the canonical runtime configuration defaults.

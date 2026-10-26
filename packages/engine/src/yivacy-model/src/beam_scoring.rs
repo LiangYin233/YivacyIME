@@ -14,10 +14,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use yivacy_dict::{DictionaryEntryView, EntryIdentity, MemoryDictionary};
-use yivacy_rules::decoder::{
-    DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16, OCTAGRAM_Q16_PER_SCORE_POINT,
-    SEGMENT_BOUNDARY_Q16_PER_UNIT,
-};
+#[cfg(test)]
+use yivacy_rules::decoder::{DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16, OCTAGRAM_Q16_PER_SCORE_POINT};
 use yivacy_types::{ContextScoreSnapshot, LearningToken};
 
 #[derive(Clone, Copy, Default)]
@@ -32,17 +30,17 @@ pub(super) fn segment_boundary_penalty_q16(edge_count: u16, settings: &BeamModel
         0
     } else {
         i32::from(
-            settings.search.boundary_penalty_units.min(
-                yivacy_rules::ENGINE_RULES
-                    .decoder
-                    .max_segment_boundary_penalty_units,
-            ),
+            settings
+                .search
+                .boundary_penalty_units
+                .min(settings.parameters.ranking.max_boundary_penalty_units),
         )
-        .saturating_mul(SEGMENT_BOUNDARY_Q16_PER_UNIT)
+        .saturating_mul(settings.parameters.ranking.segment_boundary_q16_per_unit)
     }
 }
 
 pub(super) struct BeamModelSettings {
+    pub(super) parameters: Arc<yivacy_rules::EngineParameters>,
     pub(super) search: BeamSearchSettings,
     pub(super) weight_scale: DictionaryWeightScale,
     pub(super) length_bonus_per_character_q16: i32,
@@ -56,6 +54,7 @@ pub(super) struct PreparedEntryMetadata {
     code_text_hash: u64,
     pub(super) text_id: usize,
     pub(super) reading: Arc<[String]>,
+    pub(super) parameters: Arc<yivacy_rules::EngineParameters>,
     user_static_scores: OnceLock<PreparedUserStaticScores>,
 }
 
@@ -97,6 +96,7 @@ impl PreparedEntryMetadata {
         reading: Arc<[String]>,
     ) -> Self {
         Self {
+            parameters: Arc::clone(&settings.parameters),
             score_q16: entry_score_q16_with_length_bonus(
                 entry.weight(),
                 entry.text(),
@@ -157,8 +157,8 @@ impl Default for PreparedEntryCache<'_> {
 pub(super) const MAX_CACHED_BEAM_USER_SCORES: usize = 16_384;
 
 /// Scores reused across paths in one beam decode with immutable scoring models.
-#[derive(Default)]
 pub(super) struct BeamScoreCache {
+    limit: usize,
     octagram_scores: OctagramScoreCache,
     pub(super) user_scores: HashMap<u64, Vec<CachedUserScore>>,
     user_static_scores: HashMap<u64, Vec<CachedUserStaticScore>>,
@@ -184,7 +184,23 @@ struct CachedUserStaticScore {
     phrase_bonus_q16: i32,
 }
 
+impl Default for BeamScoreCache {
+    fn default() -> Self {
+        Self::new(MAX_CACHED_BEAM_USER_SCORES)
+    }
+}
 impl BeamScoreCache {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            octagram_scores: OctagramScoreCache::default(),
+            user_scores: HashMap::new(),
+            user_static_scores: HashMap::new(),
+            cached_user_score_count: 0,
+            cached_user_static_score_count: 0,
+        }
+    }
+
     fn user_static_scores_q16(
         &mut self,
         model: &dyn ContextScoreSnapshot,
@@ -210,7 +226,7 @@ impl BeamScoreCache {
             model.word_preference_q16(entry.text()),
             model.phrase_bonus_q16(&code, entry.text()),
         );
-        if self.cached_user_static_score_count < MAX_CACHED_BEAM_USER_SCORES {
+        if self.cached_user_static_score_count < self.limit {
             self.user_static_scores
                 .entry(key)
                 .or_default()
@@ -271,7 +287,7 @@ impl BeamScoreCache {
         }) {
             return score.score_q16;
         }
-        let cache_slot = if self.cached_user_score_count < MAX_CACHED_BEAM_USER_SCORES {
+        let cache_slot = if self.cached_user_score_count < self.limit {
             Some((cache_history, history_window, key))
         } else {
             None
@@ -413,8 +429,26 @@ impl<'a> PreparedEntryCache<'a> {
 }
 
 impl BeamModelSettings {
+    pub(super) fn for_dictionary(
+        search: BeamSearchSettings,
+        dictionary: &MemoryDictionary,
+    ) -> Self {
+        Self {
+            parameters: dictionary.parameter_snapshot(),
+            search,
+            weight_scale: DictionaryWeightScale::new(dictionary),
+            length_bonus_per_character_q16: dictionary
+                .parameters()
+                .ranking
+                .length_bonus_per_character_q16,
+            octagram_q16_per_score_point: dictionary.parameters().octagram.q16_per_score_point,
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn new(search: BeamSearchSettings) -> Self {
         Self {
+            parameters: Arc::new(yivacy_rules::EngineParameters::default()),
             search,
             weight_scale: DictionaryWeightScale::default(),
             length_bonus_per_character_q16: DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16,
@@ -572,11 +606,10 @@ impl BeamScoringContext<'_> {
                 let history = self
                     .history_snapshot(path)
                     .expect("user context creates a history snapshot");
-                let weight_percent = settings.search.user_context_weight_percent.min(
-                    yivacy_rules::ENGINE_RULES
-                        .decoder
-                        .max_user_context_weight_percent,
-                );
+                let weight_percent = settings
+                    .search
+                    .user_context_weight_percent
+                    .min(settings.parameters.ranking.max_user_context_weight_percent);
                 if let Some(cache) = score_cache {
                     cache.user_score_q16_prepared(
                         model,
@@ -689,8 +722,7 @@ pub fn score_dictionary_entry_with_context(
         user_context,
     };
     let path = PartialPath::root(initial_context);
-    let mut settings = BeamModelSettings::new(search);
-    settings.weight_scale = DictionaryWeightScale::new(dictionary);
+    let settings = BeamModelSettings::for_dictionary(search, dictionary);
     let parts = scoring.extension_score_parts_q16(&path, entry, ends_input, &settings, 0);
     let (score, octagram_score, _user_score) = parts.scores(&path);
     let base_score = parts.base;

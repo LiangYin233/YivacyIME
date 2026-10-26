@@ -170,9 +170,13 @@ fn default_pack_can_be_disabled_persisted_and_reenabled() {
     write_pack(&pack_path);
     let root = DataRoot::from_path(&root_path).unwrap();
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_pack: Some(pack_path.clone()),
         default_dictionary_enabled: false,
-        learning_enabled: false,
         ..BackendOptions::new(root_path.clone())
     })
     .expect("the engine should run with an empty dictionary");
@@ -197,10 +201,14 @@ fn default_pack_can_be_disabled_persisted_and_reenabled() {
 
     let stored = root.read_runtime_config().unwrap().unwrap();
     let mut reopened = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_pack: Some(pack_path),
         default_dictionary_enabled: stored.default_dictionary_enabled,
         config_generation: stored.generation,
-        learning_enabled: false,
         ..BackendOptions::new(root_path.clone())
     })
     .expect("the disabled state should survive engine restart");
@@ -232,10 +240,14 @@ fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
     );
 
     let backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_pack: Some(default_pack),
         default_dictionary_enabled: false,
         dictionary_ids: vec!["custom".to_owned()],
-        learning_enabled: false,
         ..BackendOptions::new(root_path.clone())
     })
     .expect("an installed dictionary should load without the product default");
@@ -312,8 +324,12 @@ fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
     drop(store);
 
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_dictionary_enabled: false,
-        learning_enabled: false,
         ..BackendOptions::new(path.clone())
     })
     .expect("backend should open with learning disabled");
@@ -524,10 +540,14 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
     root.ensure_layout().unwrap();
     write_octagram_fixture(&root, "import-1");
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            user_context_weight_percent: 42,
+            boundary_penalty_units: 12,
+            ..Default::default()
+        }
+        .into(),
         octagram_model_id: Some("import-1".to_owned()),
-        learning_enabled: false,
-        user_context_weight_percent: 42,
-        boundary_penalty_units: 12,
         ..BackendOptions::new(path)
     })
     .expect("the selected model should load through the engine facade");
@@ -546,9 +566,20 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
         Some("import-1"),
         "the unchanged Named Pipe apply shape must preserve the loaded Octagram selection"
     );
-    let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(stored.user_context_weight_percent, 42);
-    assert_eq!(stored.boundary_penalty_units, 12);
+    assert_eq!(
+        root.read_engine_parameters()
+            .unwrap()
+            .unwrap()
+            .user_context_weight_percent,
+        42
+    );
+    assert_eq!(
+        root.read_engine_parameters()
+            .unwrap()
+            .unwrap()
+            .boundary_penalty_units,
+        12
+    );
 }
 
 #[test]
@@ -695,9 +726,13 @@ fn default_and_installed_packs_merge_duplicate_entries() {
     );
 
     let backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_pack: Some(default_pack),
         dictionary_ids: vec!["custom".to_owned()],
-        learning_enabled: false,
         ..BackendOptions::new(root_path.clone())
     })
     .expect("both packs should load");
@@ -719,14 +754,22 @@ fn unsupported_version_inputs_fail_for_explicit_and_installed_dictionary_paths()
     std::fs::write(&path, &bytes).unwrap();
 
     let explicit = BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         pack: Some(path.clone()),
-        learning_enabled: false,
         ..BackendOptions::new(root_path.clone())
     };
     let installed = BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         dictionary_ids: vec!["import-1".to_owned()],
         default_dictionary_enabled: false,
-        learning_enabled: false,
         ..BackendOptions::new(root_path.clone())
     };
     for options in [explicit, installed] {
@@ -970,9 +1013,13 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
         },
     };
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_pack: Some(pack_path),
         key_mappings: vec![mapping],
-        learning_enabled: false,
         ..BackendOptions::new(root.clone())
     })
     .expect("the maximum-sized candidate pack should load");
@@ -1079,8 +1126,12 @@ fn backend_partial_selection_respects_preedit_budget_and_recovers_after_overflow
         ],
     );
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         default_pack: Some(pack_path),
-        learning_enabled: false,
         ..BackendOptions::new(root.clone())
     })
     .expect("the preedit boundary fixture should load");
@@ -1474,8 +1525,12 @@ fn mapped_digit_selects_its_ordinal_from_the_reported_page() {
 #[test]
 fn route_key_starts_composition_on_the_first_letter() {
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings: default_engine_key_mappings(),
-        learning_enabled: false,
         ..BackendOptions::new(temp_root("route-first-letter"))
     })
     .unwrap();
@@ -1497,8 +1552,12 @@ fn route_key_starts_composition_on_the_first_letter() {
 #[test]
 fn composing_letters_are_normalized_to_lowercase_with_shift_or_caps_lock() {
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings: default_engine_key_mappings(),
-        learning_enabled: false,
         ..BackendOptions::new(temp_root("route-uppercase"))
     })
     .unwrap();
@@ -1551,7 +1610,11 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
         output,
     };
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings: vec![
             map(0x7c, ConfigKeyOutput::InsertCode { text: "shu".into() }),
             map(
@@ -1598,9 +1661,13 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
             .key_mappings,
     );
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         pack: Some(pack_path),
         key_mappings,
-        learning_enabled: false,
         ..BackendOptions::new(data_dir)
     })
     .unwrap();
@@ -1741,9 +1808,13 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
         [DictionaryEntry::from_syllables("第二", ["di", "er"], 100)],
     );
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         pack: Some(pack_path),
         key_mappings: default_engine_key_mappings(),
-        learning_enabled: false,
         ..BackendOptions::new(root.join("data"))
     })
     .unwrap();
@@ -1779,8 +1850,12 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
 #[test]
 fn reset_key_state_clears_pending_pairs_without_ending_composition() {
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings: default_engine_key_mappings(),
-        learning_enabled: false,
         ..BackendOptions::new(temp_root("route-reset-key-state"))
     })
     .unwrap();
@@ -1832,8 +1907,12 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
 #[test]
 fn unmapped_english_keys_pass_through_without_changing_the_preedit() {
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings: default_engine_key_mappings(),
-        learning_enabled: false,
         ..BackendOptions::new(temp_root("route-english-mode"))
     })
     .unwrap();
@@ -1876,8 +1955,12 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
         .unwrap()
         .output = ConfigKeyOutput::PassThrough;
     let mut backend = Backend::open(BackendOptions {
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings: mappings,
-        learning_enabled: false,
         ..BackendOptions::new(temp_root("route-pass-through"))
     })
     .unwrap();
@@ -1930,7 +2013,11 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
         output: ConfigKeyOutput::Commit,
     });
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings,
         ..BackendOptions::new(temp_root("route-pending-keys"))
     })
@@ -2096,7 +2183,11 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
             .key_mappings,
     );
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings,
         ..BackendOptions::new(data_dir)
     })
@@ -2161,7 +2252,11 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
             .key_mappings,
     );
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         key_mappings,
         pack: Some(pack_path),
         ..BackendOptions::new(data_dir)
@@ -2243,6 +2338,30 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
 }
 
 #[test]
+fn pipe_apply_preserves_pending_expert_parameters() {
+    let path = temp_root("apply-expert-parameters");
+    let root = DataRoot::from_path(&path).unwrap();
+    let mut backend = Backend::open(BackendOptions::new(path)).unwrap();
+    let mut parameters = yivacy_engine::EngineParameters::default();
+    parameters.learning_enabled = false;
+    parameters.max_correction_edits = 2;
+    parameters.user_context_weight_percent = 43;
+    parameters.boundary_penalty_units = 45;
+    parameters.decoder.beam_width = 17;
+    root.write_engine_parameters(&parameters).unwrap();
+
+    backend.handle(1, hello());
+    let config = runtime_config(&[]);
+    parameters.learning_enabled = config.learning_enabled;
+    parameters.max_correction_edits = config.max_correction_edits;
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(config)),
+        EngineResponse::Applied { generation: 1 }
+    );
+    assert_eq!(root.read_engine_parameters().unwrap().unwrap(), parameters);
+}
+
+#[test]
 fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let path = temp_root("apply");
     let root = DataRoot::from_path(&path).unwrap();
@@ -2254,7 +2373,11 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let ui_preferences = br#"{"schema_version":1,"candidate_ui":{"theme":"ocean","enter_ms":120,"exit_ms":400,"highlight_ms":90}}"#;
     std::fs::write(root.ui_preferences_path(), ui_preferences).unwrap();
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         ..BackendOptions::new(path)
     })
     .unwrap();
@@ -2282,8 +2405,20 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
     assert_eq!(stored.generation, 1);
-    assert!(!stored.learning_enabled);
-    assert_eq!(stored.max_correction_edits, 2);
+    assert!(
+        !root
+            .read_engine_parameters()
+            .unwrap()
+            .unwrap()
+            .learning_enabled
+    );
+    assert_eq!(
+        root.read_engine_parameters()
+            .unwrap()
+            .unwrap()
+            .max_correction_edits,
+        2
+    );
     assert_eq!(stored.dictionary_ids, vec!["custom"]);
     backend.handle(2, hello());
     let mut view = update(backend.handle(2, attach()));
@@ -2318,7 +2453,11 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
     let path = temp_root("apply-failure");
     let root = DataRoot::from_path(&path).unwrap();
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         ..BackendOptions::new(path)
     })
     .unwrap();
@@ -2351,7 +2490,11 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
 #[test]
 fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
     let mut backend = Backend::open(BackendOptions {
-        learning_enabled: false,
+        parameters: yivacy_engine::EngineParameters {
+            learning_enabled: false,
+            ..Default::default()
+        }
+        .into(),
         ..BackendOptions::new(temp_root("apply-auth"))
     })
     .unwrap();

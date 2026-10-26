@@ -8,7 +8,6 @@ use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredRuntimeConfig};
-use yivacy_ipc::engine::RuntimeConfig;
 
 pub(crate) mod catalog;
 pub(crate) mod commands;
@@ -83,31 +82,21 @@ pub(crate) struct SettingsState {
 }
 
 pub(crate) fn validate_runtime_config(config: &StoredRuntimeConfig) -> Result<(), UiError> {
-    if config.user_context_weight_percent > 50 || config.boundary_penalty_units > 64 {
-        return Err(UiError::new("invalid_runtime_config"));
-    }
-    RuntimeConfig {
-        dictionary_ids: config.dictionary_ids.clone(),
-        default_dictionary_enabled: config.default_dictionary_enabled,
-        learning_enabled: config.learning_enabled,
-        max_correction_edits: config.max_correction_edits,
-        log_level: config.log_level.clone(),
-        key_mappings: config.key_mappings.clone(),
-    }
-    .validate()
-    .map_err(|_| UiError::new("invalid_runtime_config"))
+    config
+        .validate()
+        .map_err(|_| UiError::new("invalid_runtime_config"))
 }
 
-pub(crate) const fn default_user_context_weight_percent() -> u8 {
-    20
+pub(crate) fn default_user_context_weight_percent() -> u8 {
+    yivacy_host::EngineParameters::default().user_context_weight_percent
 }
 
 const fn default_true() -> bool {
     true
 }
 
-const fn default_boundary_penalty_units() -> u8 {
-    32
+fn default_boundary_penalty_units() -> u8 {
+    yivacy_host::EngineParameters::default().boundary_penalty_units
 }
 
 #[derive(Clone, Default)]
@@ -146,6 +135,13 @@ impl SettingsStateStore {
         let mut state = self.0.lock().map_err(|_| UiError::new("state_lock"))?;
         let current = state.get_or_insert_with(default_settings);
         let mut next = current.clone();
+        let engine = root
+            .read_or_create_engine_parameters()
+            .map_err(UiError::new)?;
+        next.learning_enabled = engine.learning_enabled;
+        next.max_correction_edits = engine.max_correction_edits;
+        next.user_context_weight_percent = engine.user_context_weight_percent;
+        next.boundary_penalty_units = engine.boundary_penalty_units;
         update(&mut next)?;
         persist_runtime_settings_at(root, &next)?;
         let config = root

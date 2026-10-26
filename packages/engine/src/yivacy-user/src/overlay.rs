@@ -11,21 +11,16 @@ use yivacy_types::{
     LearningToken,
 };
 
-pub(super) const DEFAULT_COUNT_LIMIT: i64 = 1_000_000;
-
+#[cfg(test)]
 pub(super) const MAX_CONTEXT_ENTRIES: usize = 65_536;
 
+#[cfg(test)]
 pub(super) const LEARNING_HALF_LIFE_EVENTS: i64 = 1_440;
-
-pub(super) const CONTEXT_Q16_PER_LOG2_POINT: f64 = 4_096.0;
-
-const DEFAULT_SELECTION_WEIGHT: f64 = 1.0;
-
-const CHANGED_DEFAULT_SELECTION_WEIGHT: f64 = 2.0;
 
 /// Immutable user frequency overlay used by ranking before SQLite catches up.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserOverlay {
+    pub(super) parameters: Arc<yivacy_rules::LearningParameters>,
     pub(super) event_sequence: i64,
     pub(super) counts: BTreeMap<(String, String), OverlayEntry>,
     pub(super) permanent_entries: BTreeMap<(String, String), PermanentOverlayEntry>,
@@ -73,10 +68,17 @@ impl Default for OverlayEntry {
 }
 
 impl UserOverlay {
+    pub fn with_parameters(parameters: yivacy_rules::LearningParameters) -> Self {
+        Self {
+            parameters: Arc::new(parameters),
+            ..Self::default()
+        }
+    }
+
     pub fn increment(&mut self, event: &LearningEvent) {
         self.event_sequence = self.event_sequence.saturating_add(1);
         let sequence = self.event_sequence;
-        let observation_weight = event_observation_weight(event);
+        let observation_weight = event_observation_weight(&self.parameters, event);
         let tokens = learning_tokens(event);
         let reading = authoritative_reading(&tokens);
         let code = learning_phrase_code(&event.code, &reading);
@@ -85,12 +87,16 @@ impl UserOverlay {
             .entry((code.clone(), event.text.clone()))
             .or_default();
         count.effective_frequency = updated_effective_count(
+            &self.parameters,
             count.effective_frequency,
             count.last_sequence,
             sequence,
             observation_weight,
         );
-        count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
+        count.frequency = count
+            .frequency
+            .saturating_add(1)
+            .min(self.parameters.count_limit);
         count.last_sequence = sequence;
         count.source = event.source;
         if event.permanent {
@@ -105,6 +111,7 @@ impl UserOverlay {
         }
         for token in &tokens {
             increment_context_count(
+                &self.parameters,
                 &mut self.context_unigrams,
                 token.text.clone(),
                 sequence,
@@ -113,6 +120,7 @@ impl UserOverlay {
         }
         for pair in tokens.windows(2) {
             increment_context_count(
+                &self.parameters,
                 &mut self.context_bigrams,
                 (pair[0].text.clone(), pair[1].text.clone()),
                 sequence,
@@ -132,7 +140,8 @@ impl UserOverlay {
         let Some(entry) = self.counts.get(&(code.to_owned(), text.to_owned())) else {
             return 0.0;
         };
-        decayed_effective_count(
+        decayed_effective_count_with_parameters(
+            &self.parameters,
             entry.effective_frequency,
             entry.last_sequence,
             self.event_sequence,
@@ -210,7 +219,8 @@ impl UserOverlay {
             .map(|(word, count)| {
                 (
                     word.clone(),
-                    decayed_effective_count(
+                    decayed_effective_count_with_parameters(
+                        &self.parameters,
                         count.effective_frequency,
                         count.last_sequence,
                         self.event_sequence,
@@ -222,7 +232,8 @@ impl UserOverlay {
         for ((previous, next), count) in &self.context_bigrams {
             bigram.entry(previous.clone()).or_default().insert(
                 next.clone(),
-                decayed_effective_count(
+                decayed_effective_count_with_parameters(
+                    &self.parameters,
                     count.effective_frequency,
                     count.last_sequence,
                     self.event_sequence,
@@ -239,6 +250,7 @@ impl UserOverlay {
         for outgoing_context in outgoing.values_mut() {
             outgoing_context.missing_transition_and_unigram_score_q16 =
                 context_score_q16_from_counts(
+                    &self.parameters,
                     0.0,
                     outgoing_context.count,
                     0.0,
@@ -252,11 +264,15 @@ impl UserOverlay {
             .map(|(word, count)| {
                 (
                     word.clone(),
-                    preference_q16(decayed_effective_count(
-                        count.effective_frequency,
-                        count.last_sequence,
-                        self.event_sequence,
-                    )),
+                    preference_q16_with_parameters(
+                        &self.parameters,
+                        decayed_effective_count_with_parameters(
+                            &self.parameters,
+                            count.effective_frequency,
+                            count.last_sequence,
+                            self.event_sequence,
+                        ),
+                    ),
                 )
             })
             .collect();
@@ -264,11 +280,15 @@ impl UserOverlay {
         for ((code, text), entry) in &self.counts {
             phrase_preference.entry(code.clone()).or_default().insert(
                 text.clone(),
-                preference_q16(decayed_effective_count(
-                    entry.effective_frequency,
-                    entry.last_sequence,
-                    self.event_sequence,
-                )),
+                preference_q16_with_parameters(
+                    &self.parameters,
+                    decayed_effective_count_with_parameters(
+                        &self.parameters,
+                        entry.effective_frequency,
+                        entry.last_sequence,
+                        self.event_sequence,
+                    ),
+                ),
             );
         }
         for (code, text) in self.permanent_entries.keys() {
@@ -277,7 +297,7 @@ impl UserOverlay {
                 .or_default()
                 .entry(text.clone())
                 .or_default();
-            *preference = (*preference).max(4_096);
+            *preference = (*preference).max(self.parameters.permanent_preference_q16);
         }
         let mut learned = BTreeMap::<(String, String), LearnedWord>::new();
         for ((code, text), entry) in &self.counts {
@@ -303,7 +323,7 @@ impl UserOverlay {
                     code: code.clone(),
                     text: text.clone(),
                     reading: entry.reading.clone(),
-                    preference_q16: 4_096,
+                    preference_q16: self.parameters.permanent_preference_q16,
                     permanent: true,
                 });
             if phrase.reading.is_empty() {
@@ -318,6 +338,7 @@ impl UserOverlay {
         }
         let learned_word_index = LearnedWordIndex::new(learned.into_values().collect());
         UserContextSnapshot {
+            parameters: Arc::clone(&self.parameters),
             unigram,
             bigram,
             outgoing,
@@ -362,26 +383,32 @@ impl UserOverlay {
 }
 
 fn increment_context_count<K: Ord>(
+    parameters: &yivacy_rules::LearningParameters,
     counts: &mut BTreeMap<K, ContextCount>,
     key: K,
     sequence: i64,
     observation_weight: f64,
 ) {
-    if !counts.contains_key(&key) && counts.len() >= MAX_CONTEXT_ENTRIES {
+    if !counts.contains_key(&key) && counts.len() >= parameters.max_context_entries {
         return;
     }
     let count = counts.entry(key).or_default();
     count.effective_frequency = updated_effective_count(
+        parameters,
         count.effective_frequency,
         count.last_sequence,
         sequence,
         observation_weight,
     );
-    count.frequency = count.frequency.saturating_add(1).min(DEFAULT_COUNT_LIMIT);
+    count.frequency = count
+        .frequency
+        .saturating_add(1)
+        .min(parameters.count_limit);
     count.last_sequence = sequence;
 }
 
-pub(super) fn decayed_effective_count(
+pub(super) fn decayed_effective_count_with_parameters(
+    parameters: &yivacy_rules::LearningParameters,
     effective: f64,
     last_sequence: i64,
     current_sequence: i64,
@@ -390,36 +417,48 @@ pub(super) fn decayed_effective_count(
         return effective.max(0.0);
     }
     let elapsed = current_sequence.saturating_sub(last_sequence) as f64;
-    effective.max(0.0) * 2.0_f64.powf(-elapsed / LEARNING_HALF_LIFE_EVENTS as f64)
+    effective.max(0.0) * 2.0_f64.powf(-elapsed / parameters.half_life_events)
 }
 
 pub(super) fn updated_effective_count(
+    parameters: &yivacy_rules::LearningParameters,
     effective: f64,
     last_sequence: i64,
     current_sequence: i64,
     observation_weight: f64,
 ) -> f64 {
-    (decayed_effective_count(effective, last_sequence, current_sequence) + observation_weight)
-        .min(DEFAULT_COUNT_LIMIT as f64)
+    (decayed_effective_count_with_parameters(
+        parameters,
+        effective,
+        last_sequence,
+        current_sequence,
+    ) + observation_weight)
+        .min(parameters.count_limit as f64)
 }
 
-pub(super) fn event_observation_weight(event: &LearningEvent) -> f64 {
+pub(super) fn event_observation_weight(
+    parameters: &yivacy_rules::LearningParameters,
+    event: &LearningEvent,
+) -> f64 {
     if event.selection_signals.is_empty() {
-        return DEFAULT_SELECTION_WEIGHT;
+        return parameters.default_selection_weight;
     }
     if event
         .selection_signals
         .iter()
         .any(|signal| signal.changed_default)
     {
-        CHANGED_DEFAULT_SELECTION_WEIGHT
+        parameters.changed_default_selection_weight
     } else {
-        DEFAULT_SELECTION_WEIGHT
+        parameters.default_selection_weight
     }
 }
 
-pub(super) fn preference_q16(weighted_frequency: f64) -> i32 {
-    ((1.0 + weighted_frequency.max(0.0)).log2() * CONTEXT_Q16_PER_LOG2_POINT)
+pub(super) fn preference_q16_with_parameters(
+    parameters: &yivacy_rules::LearningParameters,
+    weighted_frequency: f64,
+) -> i32 {
+    ((1.0 + weighted_frequency.max(0.0)).log2() * parameters.context_q16_per_log2_point)
         .round()
         .clamp(0.0, i32::MAX as f64) as i32
 }
@@ -459,4 +498,18 @@ pub(super) fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String
     } else {
         raw_code.to_owned()
     }
+}
+
+#[cfg(test)]
+pub(super) fn decayed_effective_count(effective: f64, last: i64, current: i64) -> f64 {
+    decayed_effective_count_with_parameters(
+        &yivacy_rules::LearningParameters::default(),
+        effective,
+        last,
+        current,
+    )
+}
+#[cfg(test)]
+pub(super) fn preference_q16(frequency: f64) -> i32 {
+    preference_q16_with_parameters(&yivacy_rules::LearningParameters::default(), frequency)
 }

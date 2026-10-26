@@ -4,14 +4,29 @@ use yivacy_pinyin::{normalize_code_char, MAX_CODE_LENGTH};
 use yivacy_types::{Action, ErrorCode, KeyStroke, YivacyError};
 
 /// Mutable session-local code buffer. It never stores dictionary text.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InputBuffer {
     symbols: Vec<char>,
     cursor: usize,
+    limit: usize,
 }
 
+impl Default for InputBuffer {
+    fn default() -> Self {
+        Self::with_limit(MAX_CODE_LENGTH)
+    }
+}
 impl InputBuffer {
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            symbols: Vec::new(),
+            cursor: 0,
+            limit,
+        }
+    }
+
     /// Creates an empty input buffer.
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -41,7 +56,7 @@ impl InputBuffer {
     pub fn prepend(&mut self, prefix: &str) -> Result<(), YivacyError> {
         let chars = prefix.chars().collect::<Vec<_>>();
         let count = chars.len();
-        if self.symbols.len().saturating_add(count) > MAX_CODE_LENGTH {
+        if self.symbols.len().saturating_add(count) > self.limit {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
         self.symbols.splice(0..0, chars);
@@ -140,7 +155,7 @@ impl InputBuffer {
         if count == 0 {
             return Ok(false);
         }
-        if self.symbols.len().saturating_add(count) > MAX_CODE_LENGTH {
+        if self.symbols.len().saturating_add(count) > self.limit {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
         self.symbols

@@ -16,7 +16,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, load_dictionary_pack, ConfigKeyMapping, Engine, EngineConfig, ErrorCode,
+    built_in_entries, load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode,
     LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel, UserDictionaryClearScope,
     UserDictionaryLayer, YivacyError,
 };
@@ -45,11 +45,7 @@ pub struct BackendOptions {
     pub octagram_model_id: Option<String>,
     /// Generation of the settings runtime configuration this backend serves.
     pub config_generation: u64,
-    pub learning_enabled: bool,
-    pub user_context_weight_percent: u8,
-    pub boundary_penalty_units: u8,
-    /// Maximum adjacent-key corrections allowed for one input.
-    pub max_correction_edits: u8,
+    pub parameters: Arc<yivacy_engine::EngineParameters>,
     /// Validated expert mappings loaded from the user runtime JSON.
     pub key_mappings: Vec<ConfigKeyMapping>,
     /// Git commit embedded when the engine server was built.
@@ -67,10 +63,7 @@ impl BackendOptions {
             dictionary_ids: Vec::new(),
             octagram_model_id: None,
             config_generation: 0,
-            learning_enabled: true,
-            user_context_weight_percent: 20,
-            boundary_penalty_units: 32,
-            max_correction_edits: 1,
+            parameters: Arc::new(yivacy_engine::EngineParameters::default()),
             key_mappings: Vec::new(),
             engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
         }
@@ -168,7 +161,7 @@ impl Backend {
         let dictionary = load_dictionary(&options, &root)?;
         let octagram_model = load_octagram_model(&options, &root)?;
         // The state keeps its own handle on the sink, so teardown can drain it.
-        let learning = open_learning(&root);
+        let learning = open_learning(&root, &options.parameters);
         let engine = build_engine(&options, dictionary, octagram_model, learning.as_ref())
             .map_err(|failure| BackendError::EngineConfiguration(failure.code().as_u32()))?;
         let pack_id = loaded_pack_id(&options);
@@ -330,6 +323,9 @@ impl Backend {
             .config_generation
             .checked_add(1)
             .ok_or_else(|| failure(error_code::RESOURCE_LIMIT))?;
+        let mut parameters = (*self.options.parameters).clone();
+        parameters.learning_enabled = config.learning_enabled;
+        parameters.max_correction_edits = config.max_correction_edits;
         let options = BackendOptions {
             pack: None,
             default_pack: self.options.default_pack.clone(),
@@ -338,10 +334,7 @@ impl Backend {
             dictionary_ids: config.dictionary_ids.clone(),
             octagram_model_id: self.options.octagram_model_id.clone(),
             config_generation: generation,
-            learning_enabled: config.learning_enabled,
-            user_context_weight_percent: self.options.user_context_weight_percent,
-            boundary_penalty_units: self.options.boundary_penalty_units,
-            max_correction_edits: config.max_correction_edits,
+            parameters: Arc::new(parameters),
             key_mappings: config.key_mappings.iter().map(wire_key_mapping).collect(),
             engine_commit: self.options.engine_commit.clone(),
         };
@@ -388,7 +381,7 @@ impl Backend {
     pub fn status(&self) -> EngineStatus {
         let mut status = self.host.status();
         status.config_generation = self.config_generation;
-        if self.options.learning_enabled {
+        if self.options.parameters.learning_enabled {
             if let Some(learning) = &self.learning {
                 status.learning_available = learning.is_available();
                 if let Ok(stats) = learning.stats() {
@@ -435,16 +428,11 @@ fn build_engine(
     octagram_model: Option<OctagramModel>,
     learning: Option<&Arc<LearningSinkAdapter>>,
 ) -> Result<Engine, YivacyError> {
-    let config = EngineConfig {
-        max_correction_edits: options.max_correction_edits,
-        user_context_weight_percent: options.user_context_weight_percent,
-        boundary_penalty_units: options.boundary_penalty_units,
-    };
-    let mut engine = Engine::from_config(dictionary, config)?;
+    let mut engine = Engine::from_parameters(dictionary, (*options.parameters).clone())?;
     if let Some(model) = octagram_model {
         engine = engine.with_octagram_model(Arc::new(model));
     }
-    if options.learning_enabled {
+    if options.parameters.learning_enabled {
         if let Some(sink) = learning {
             engine = engine.with_learning_sink(Arc::clone(sink));
         }
@@ -606,8 +594,12 @@ fn load_octagram_model(
 ///
 /// A backend that cannot open its learning store still serves input; learning
 /// is additive and must never keep the algorithm from starting.
-fn open_learning(root: &DataRoot) -> Option<Arc<LearningSinkAdapter>> {
-    let store = LearningStore::open(root.user_db()).ok()?;
+fn open_learning(
+    root: &DataRoot,
+    parameters: &yivacy_engine::EngineParameters,
+) -> Option<Arc<LearningSinkAdapter>> {
+    let store =
+        LearningStore::open_with_parameters(root.user_db(), parameters.learning.clone()).ok()?;
     Some(LearningSinkAdapter::new(store))
 }
 
@@ -636,8 +628,8 @@ impl ConfigTask {
                 BackendError::Octagram(code) => failure(code),
                 _ => failure(error_code::INTERNAL),
             })?;
-        let learning = if self.learning.is_none() && options.learning_enabled {
-            open_learning(&self.root)
+        let learning = if self.learning.is_none() && options.parameters.learning_enabled {
+            open_learning(&self.root, &options.parameters)
         } else {
             self.learning
         };
@@ -649,13 +641,19 @@ impl ConfigTask {
             dictionary_ids: options.dictionary_ids.clone(),
             default_dictionary_enabled: options.default_dictionary_enabled,
             octagram_model_id: options.octagram_model_id.clone(),
-            learning_enabled: options.learning_enabled,
-            max_correction_edits: options.max_correction_edits,
-            user_context_weight_percent: options.user_context_weight_percent,
-            boundary_penalty_units: options.boundary_penalty_units,
             log_level: self.config.log_level,
             key_mappings: self.config.key_mappings,
         };
+        let mut parameters = self
+            .root
+            .read_engine_parameters()
+            .map_err(|_| failure(error_code::INTERNAL))?
+            .unwrap_or_else(|| (*options.parameters).clone());
+        parameters.learning_enabled = options.parameters.learning_enabled;
+        parameters.max_correction_edits = options.parameters.max_correction_edits;
+        self.root
+            .write_engine_parameters(&parameters)
+            .map_err(|_| failure(error_code::INTERNAL))?;
         self.root
             .write_runtime_config(&stored)
             .map_err(|_| failure(error_code::INTERNAL))?;

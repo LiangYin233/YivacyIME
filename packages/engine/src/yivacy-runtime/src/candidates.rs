@@ -96,16 +96,28 @@ fn apply_dictionary_context_rank(
     }
 }
 
-fn apply_multi_syllable_length_discount(candidate: &mut Candidate) {
-    let extra_characters = candidate.text.chars().count().saturating_sub(1).min(8) as i32;
+fn apply_multi_syllable_length_discount(
+    candidate: &mut Candidate,
+    parameters: &yivacy_rules::EngineParameters,
+) {
+    let extra_characters = candidate
+        .text
+        .chars()
+        .count()
+        .saturating_sub(1)
+        .min(parameters.ranking.length_bonus_character_limit) as i32;
     let penalty =
-        extra_characters.saturating_mul(ENGINE_RULES.runtime.multi_syllable_length_discount_q16);
+        extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 
-fn apply_incomplete_code_penalty(candidate: &mut Candidate, input_code_len: usize) {
+fn apply_incomplete_code_penalty(
+    candidate: &mut Candidate,
+    input_code_len: usize,
+    parameters: &yivacy_rules::EngineParameters,
+) {
     let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len)) as i32;
-    let penalty = uncovered.saturating_mul(ENGINE_RULES.runtime.incomplete_code_penalty_q16);
+    let penalty = uncovered.saturating_mul(parameters.ranking.incomplete_code_penalty_q16);
     candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
 }
 
@@ -247,17 +259,22 @@ impl Session {
         let input_code_len = code.chars().count();
         let flattened_code_len = code.chars().filter(|character| *character != '\'').count();
         let beam_settings = yivacy_model::BeamSearchSettings::new(
-            ENGINE_RULES.runtime.beam_width,
+            self.dictionary.parameters().decoder.beam_width,
             if single_final_query || self.max_correction_edits == 0 {
-                yivacy_model::MAX_WORD_CANDIDATES
+                self.dictionary.parameters().decoder.max_word_candidates
             } else {
-                yivacy_model::MAX_WORD_CANDIDATES + yivacy_model::MAX_CORRECTION_CANDIDATES
+                self.dictionary.parameters().decoder.max_word_candidates
+                    + self
+                        .dictionary
+                        .parameters()
+                        .decoder
+                        .max_correction_candidates
             },
         )
         .with_context_settings(
             self.user_context_weight_percent,
             self.boundary_penalty_units,
-            yivacy_model::MAX_PATHS_PER_CONTEXT,
+            self.dictionary.parameters().decoder.paths_per_context,
         );
         let mut dictionary_context_ranks = DictionaryContextRanks::new();
         let mut rank_dictionary_candidate = |candidate: &mut Candidate| {
@@ -281,15 +298,15 @@ impl Session {
                 );
             }
             if multi_syllable_query {
-                apply_multi_syllable_length_discount(candidate);
+                apply_multi_syllable_length_discount(candidate, self.dictionary.parameters());
             }
-            apply_incomplete_code_penalty(candidate, input_code_len);
+            apply_incomplete_code_penalty(candidate, input_code_len, self.dictionary.parameters());
         };
         let Some(mut exact_candidates) = measure_stage!(&mut timings, exact_candidates_ns, {
             yivacy_model::exact_candidates_with_analysis(
                 &self.dictionary,
                 analysis,
-                yivacy_model::MAX_WORD_CANDIDATES,
+                self.dictionary.parameters().decoder.max_word_candidates,
                 &mut rank_dictionary_candidate,
                 cancellation,
             )
@@ -322,7 +339,10 @@ impl Session {
         };
         if multi_syllable_query {
             for decoded in &mut decoded_sentences {
-                apply_multi_syllable_length_discount(&mut decoded.candidate);
+                apply_multi_syllable_length_discount(
+                    &mut decoded.candidate,
+                    self.dictionary.parameters(),
+                );
             }
         }
         let mut dictionary_match_kinds = BTreeMap::new();
@@ -434,7 +454,7 @@ impl Session {
             yivacy_model::abbreviation_candidates(
                 &self.dictionary,
                 code,
-                yivacy_model::MAX_PREFIX_ENTRIES,
+                self.dictionary.parameters().decoder.max_prefix_entries,
                 |candidate| {
                     #[cfg(feature = "benchmark-timings")]
                     {
@@ -469,21 +489,27 @@ impl Session {
             yivacy_model::prefix_candidates(
                 &self.dictionary,
                 analysis.code(),
-                yivacy_model::MAX_PREFIX_ENTRIES,
+                self.dictionary.parameters().decoder.max_prefix_entries,
                 |candidate| {
                     #[cfg(feature = "benchmark-timings")]
                     {
                         timings.prefix_rows_scored += 1;
                     }
                     rank_dictionary_candidate(candidate);
-                    candidate.score_q16 = candidate
-                        .score_q16
-                        .saturating_sub(yivacy_model::PARTIAL_PREFIX_PENALTY_Q16);
+                    candidate.score_q16 = candidate.score_q16.saturating_sub(
+                        self.dictionary
+                            .parameters()
+                            .ranking
+                            .partial_prefix_penalty_q16,
+                    );
                     let extends_input = candidate.code.chars().count() > flattened_code_len;
                     if complete_code_exists && extends_input {
-                        candidate.score_q16 = candidate
-                            .score_q16
-                            .saturating_sub(yivacy_model::COMPLETE_CODE_EXTENSION_PENALTY_Q16);
+                        candidate.score_q16 = candidate.score_q16.saturating_sub(
+                            self.dictionary
+                                .parameters()
+                                .ranking
+                                .complete_code_extension_penalty_q16,
+                        );
                     }
                     cap_supplemental(
                         candidate,
@@ -540,7 +566,7 @@ impl Session {
                 yivacy_model::prefix_unit_candidates_with_ranking(
                     &self.dictionary,
                     analysis,
-                    yivacy_model::MAX_WORD_CANDIDATES,
+                    self.dictionary.parameters().decoder.max_word_candidates,
                     &mut rank_dictionary_candidate,
                     cancellation,
                 )
@@ -582,14 +608,21 @@ impl Session {
             let regular = merge_candidates(
                 regular_candidates,
                 &canonical_code,
-                yivacy_model::MAX_WORD_CANDIDATES,
+                self.dictionary.parameters().decoder.max_word_candidates,
             );
             let corrections = merge_candidates(
                 ranked_corrections,
                 &canonical_code,
-                yivacy_model::MAX_CORRECTION_CANDIDATES,
+                self.dictionary
+                    .parameters()
+                    .decoder
+                    .max_correction_candidates,
             );
-            append_correction_candidates(regular, corrections, yivacy_model::MAX_WORD_CANDIDATES)
+            append_correction_candidates(
+                regular,
+                corrections,
+                self.dictionary.parameters().decoder.max_word_candidates,
+            )
         });
         let candidate_paths = measure_stage!(&mut timings, learning_paths_ns, {
             let mut candidate_paths = BTreeMap::new();

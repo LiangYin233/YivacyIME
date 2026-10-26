@@ -1,0 +1,614 @@
+{
+  "learning_enabled": true,
+  "max_correction_edits": 1,
+  "user_context_weight_percent": 20,
+  "boundary_penalty_units": 32,
+  "pinyin": {
+    "max_code_length": 64,
+    "correction_edit_limit": 2,
+    "abbreviations": [
+      {
+        "kind": "first_letter"
+      },
+      {
+        "kind": "initial_prefixes",
+        "prefixes": [
+          "zh",
+          "ch",
+          "sh"
+        ]
+      }
+    ],
+    "keyboard_rows": [
+      "qwertyuiop",
+      "asdfghjkl",
+      "zxcvbnm"
+    ],
+    "deduplicate_letters": "i",
+    "final_spelling_derivations": [
+      {
+        "initials": [
+          "z",
+          "c",
+          "s"
+        ],
+        "canonical_suffix": "ha",
+        "misspellings": [
+          "ah"
+        ]
+      },
+      {
+        "initials": [
+          "z",
+          "c",
+          "s"
+        ],
+        "canonical_suffix": "he",
+        "misspellings": [
+          "eh"
+        ]
+      },
+      {
+        "initials": [
+          "z",
+          "c",
+          "s"
+        ],
+        "canonical_suffix": "hi",
+        "misspellings": [
+          "ih"
+        ]
+      },
+      {
+        "initials": [
+          "z",
+          "c",
+          "s"
+        ],
+        "canonical_suffix": "hu",
+        "misspellings": [
+          "uh"
+        ]
+      },
+      {
+        "initials": [
+          "w",
+          "g",
+          "h",
+          "k"
+        ],
+        "canonical_suffix": "ai",
+        "misspellings": [
+          "ia"
+        ]
+      },
+      {
+        "initials": [
+          "q",
+          "j",
+          "x"
+        ],
+        "canonical_suffix": "ia",
+        "misspellings": [
+          "ai"
+        ]
+      },
+      {
+        "initials": [
+          "w",
+          "t",
+          "f",
+          "g",
+          "h",
+          "k",
+          "z"
+        ],
+        "canonical_suffix": "ei",
+        "misspellings": [
+          "ie"
+        ]
+      },
+      {
+        "initials": [
+          "j",
+          "q",
+          "x"
+        ],
+        "canonical_suffix": "ie",
+        "misspellings": [
+          "ei"
+        ]
+      },
+      {
+        "initials": [
+          "r",
+          "t",
+          "y",
+          "p",
+          "s",
+          "d",
+          "g",
+          "h",
+          "k",
+          "l",
+          "z",
+          "c",
+          "b",
+          "n",
+          "m"
+        ],
+        "canonical_suffix": "ao",
+        "misspellings": [
+          "oa"
+        ]
+      },
+      {
+        "initials": [
+          "y",
+          "p",
+          "f",
+          "m"
+        ],
+        "canonical_suffix": "ou",
+        "misspellings": [
+          "uo"
+        ]
+      },
+      {
+        "initials": [
+          "w",
+          "r",
+          "t",
+          "y",
+          "p",
+          "s",
+          "d",
+          "f",
+          "g",
+          "h",
+          "k",
+          "l",
+          "z",
+          "c",
+          "b",
+          "n",
+          "m"
+        ],
+        "canonical_suffix": "ang",
+        "misspellings": [
+          "nag",
+          "agn"
+        ]
+      },
+      {
+        "initials": [
+          "w",
+          "r",
+          "t",
+          "p",
+          "s",
+          "d",
+          "f",
+          "g",
+          "h",
+          "k",
+          "l",
+          "z",
+          "c",
+          "b",
+          "n",
+          "m"
+        ],
+        "canonical_suffix": "eng",
+        "misspellings": [
+          "wng",
+          "neg",
+          "egn"
+        ]
+      },
+      {
+        "initials": [
+          "q",
+          "t",
+          "y",
+          "p",
+          "d",
+          "j",
+          "l",
+          "x",
+          "b",
+          "n",
+          "m"
+        ],
+        "canonical_suffix": "ing",
+        "misspellings": [
+          "nig",
+          "ign"
+        ]
+      },
+      {
+        "initials": [
+          "r",
+          "t",
+          "y",
+          "s",
+          "d",
+          "g",
+          "h",
+          "k",
+          "l",
+          "z",
+          "c",
+          "n"
+        ],
+        "canonical_suffix": "ong",
+        "misspellings": [
+          "nog",
+          "ogn"
+        ]
+      },
+      {
+        "initials": [
+          "q",
+          "t",
+          "p",
+          "d",
+          "j",
+          "l",
+          "x",
+          "b",
+          "n",
+          "m"
+        ],
+        "canonical_suffix": "iao",
+        "misspellings": [
+          "ioa",
+          "oia"
+        ]
+      },
+      {
+        "initials": [
+          "r",
+          "t",
+          "s",
+          "g",
+          "h",
+          "k",
+          "z",
+          "c"
+        ],
+        "canonical_suffix": "ui",
+        "misspellings": [
+          "iu"
+        ]
+      },
+      {
+        "initials": [
+          "q",
+          "j",
+          "l",
+          "x",
+          "n",
+          "m"
+        ],
+        "canonical_suffix": "iu",
+        "misspellings": [
+          "ui"
+        ]
+      },
+      {
+        "initials": [
+          "q",
+          "j",
+          "l",
+          "x",
+          "n"
+        ],
+        "canonical_suffix": "iang",
+        "misspellings": [
+          "aing",
+          "inag"
+        ]
+      },
+      {
+        "initials": [
+          "g",
+          "k",
+          "h",
+          "zh",
+          "sh"
+        ],
+        "canonical_suffix": "ua",
+        "misspellings": [
+          "au"
+        ]
+      },
+      {
+        "initials": [
+          "g",
+          "h",
+          "k",
+          "zh",
+          "ch",
+          "sh"
+        ],
+        "canonical_suffix": "uai",
+        "misspellings": [
+          "aui",
+          "uia"
+        ]
+      },
+      {
+        "initials": [
+          "q",
+          "r",
+          "t",
+          "y",
+          "s",
+          "d",
+          "g",
+          "h",
+          "j",
+          "k",
+          "l",
+          "z",
+          "x",
+          "c"
+        ],
+        "canonical_suffix": "un",
+        "misspellings": [
+          "nu"
+        ]
+      },
+      {
+        "initials": [
+          "n",
+          "l",
+          "y",
+          "j",
+          "q",
+          "x"
+        ],
+        "canonical_suffix": "ue",
+        "misspellings": [
+          "eu"
+        ]
+      },
+      {
+        "initials": [
+          "g",
+          "h",
+          "k",
+          "zh",
+          "ch",
+          "sh"
+        ],
+        "canonical_suffix": "uang",
+        "misspellings": [
+          "aung",
+          "uagn",
+          "unag",
+          "augn"
+        ]
+      },
+      {
+        "initials": [
+          "j",
+          "q",
+          "x"
+        ],
+        "canonical_suffix": "iong",
+        "misspellings": [
+          "inog",
+          "oing",
+          "iogn",
+          "oign"
+        ]
+      },
+      {
+        "initials": [
+          "zh",
+          "ch",
+          "sh",
+          "b",
+          "p",
+          "m",
+          "f",
+          "d",
+          "t",
+          "n",
+          "l",
+          "g",
+          "k",
+          "h",
+          "j",
+          "q",
+          "x",
+          "r",
+          "z",
+          "c",
+          "s",
+          "y",
+          "w"
+        ],
+        "canonical_suffix": "ong",
+        "misspellings": [
+          "on"
+        ]
+      },
+      {
+        "initials": [
+          "t",
+          "l"
+        ],
+        "canonical_suffix": "eng",
+        "misspellings": [
+          "en"
+        ]
+      }
+    ],
+    "initial_spelling_derivations": [
+      {
+        "typed_initial": "hz",
+        "canonical_initial": "zh",
+        "finals": [
+          "a",
+          "e",
+          "i",
+          "u",
+          "ai",
+          "ei",
+          "an",
+          "en",
+          "ou",
+          "uo",
+          "ua",
+          "un",
+          "ui",
+          "uan",
+          "uai",
+          "uang",
+          "ang",
+          "eng",
+          "ong"
+        ]
+      },
+      {
+        "typed_initial": "hc",
+        "canonical_initial": "ch",
+        "finals": [
+          "a",
+          "e",
+          "i",
+          "u",
+          "ai",
+          "ei",
+          "an",
+          "en",
+          "ou",
+          "uo",
+          "ua",
+          "un",
+          "ui",
+          "uan",
+          "uai",
+          "uang",
+          "ang",
+          "eng",
+          "ong"
+        ]
+      },
+      {
+        "typed_initial": "hs",
+        "canonical_initial": "sh",
+        "finals": [
+          "a",
+          "e",
+          "i",
+          "u",
+          "ai",
+          "ei",
+          "an",
+          "en",
+          "ou",
+          "uo",
+          "ua",
+          "un",
+          "ui",
+          "uan",
+          "uai",
+          "uang",
+          "ang",
+          "eng",
+          "ong"
+        ]
+      }
+    ],
+    "missing_vowel_derivations": [
+      {
+        "initials": "qwrtypsdfghjklzxcbnm",
+        "misspelled_final": "ng",
+        "canonical_finals": [
+          "ang",
+          "eng",
+          "ing",
+          "ong"
+        ]
+      }
+    ]
+  },
+  "decoder": {
+    "max_segment_edges": 256,
+    "max_edge_entries": 16,
+    "max_prefix_entries": 16,
+    "max_prefix_codes": 64,
+    "max_word_candidates": 32,
+    "max_correction_candidates": 8,
+    "max_abbreviation_codes": 64,
+    "max_spelling_states": 4096,
+    "max_pinyin_graph_states_per_start": 4096,
+    "max_pinyin_code_matches": 4096,
+    "max_learned_words_per_search": 256,
+    "paths_per_context": 2,
+    "beam_width": 48,
+    "prune_batch_multiplier": 2,
+    "prune_batch_minimum": 32,
+    "learned_matches_per_start": 1
+  },
+  "ranking": {
+    "correction_edit_penalty_q16": 34087,
+    "spelling_abbreviation_penalty_q16": 2048,
+    "spelling_omission_penalty_q16": 4096,
+    "partial_prefix_penalty_q16": 4096,
+    "prefix_completion_penalty_per_letter_q16": 256,
+    "complete_code_extension_penalty_q16": 65536,
+    "segment_boundary_q16_per_unit": 1024,
+    "length_bonus_per_character_q16": 2048,
+    "length_bonus_character_limit": 8,
+    "q16_score_unit": 4096,
+    "zero_weight_mass_ratio": 0.5,
+    "unknown_context_penalty_q16": -196608,
+    "multi_syllable_length_discount_q16": 4096,
+    "incomplete_code_penalty_q16": 131072,
+    "raw_segment_penalty_q16": 65536,
+    "max_user_context_weight_percent": 50,
+    "max_boundary_penalty_units": 64
+  },
+  "octagram": {
+    "q16_per_score_point": 2048.0,
+    "collocation_penalty": -12.0,
+    "non_collocation_penalty": -12.0,
+    "weak_collocation_penalty": -24.0,
+    "rear_penalty": -18.0,
+    "collocation_min_length": 3
+  },
+  "learning": {
+    "count_limit": 1000000,
+    "max_context_entries": 65536,
+    "half_life_events": 1440.0,
+    "context_q16_per_log2_point": 4096.0,
+    "default_selection_weight": 1.0,
+    "changed_default_selection_weight": 2.0,
+    "permanent_preference_q16": 4096,
+    "context_smoothing": 1.0,
+    "max_pending_events": 8192,
+    "event_publication_batch": 128,
+    "sqlite_busy_timeout_ms": 100,
+    "retry_initial_ms": 20,
+    "retry_max_ms": 1000,
+    "retry_multiplier": 2
+  },
+  "cache": {
+    "max_beam_ranks": 1024,
+    "max_user_bucket_rows": 65536,
+    "max_beam_user_scores": 16384,
+    "max_correction_scores": 8192
+  },
+  "server": {
+    "host_reply_timeout_ms": 10000,
+    "accept_retry_ms": 100,
+    "frame_timeout_ms": 30000,
+    "write_timeout_ms": 1000,
+    "shutdown_ack_timeout_ms": 2000
+  }
+}

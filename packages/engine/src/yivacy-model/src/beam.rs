@@ -14,14 +14,12 @@ use super::learned::{
     LearnedBucket,
 };
 use super::octagram::OctagramModel;
-use super::weights::DictionaryWeightScale;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::PinyinGraph;
 use yivacy_rules::decoder::{
     DECODER_RULES, DEFAULT_SEGMENT_BOUNDARY_PENALTY_UNITS, DEFAULT_USER_CONTEXT_WEIGHT_PERCENT,
-    MAX_CORRECTION_CANDIDATES, MAX_SEGMENT_EDGES, MAX_WORD_CANDIDATES,
 };
 use yivacy_types::{Candidate, CandidateSource, ContextScoreSnapshot, LearningToken, SegmentKind};
 
@@ -137,17 +135,14 @@ pub fn beam_candidates_with_analysis_and_timings(
     #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_variables))]
     timings: &mut BeamStageTimings,
 ) -> Option<Vec<DecodedCandidate>> {
-    let mut score_cache = BeamScoreCache::default();
+    let mut score_cache = BeamScoreCache::new(dictionary.parameters().cache.max_beam_user_scores);
     let code = analysis.code();
     let scoring = BeamScoringContext {
         octagram,
         initial_context,
         user_context,
     };
-    let settings = BeamModelSettings {
-        weight_scale: DictionaryWeightScale::new(dictionary),
-        ..BeamModelSettings::new(search)
-    };
+    let settings = BeamModelSettings::for_dictionary(search, dictionary);
     if code.is_empty() || settings.search.beam_width == 0 || settings.search.limit == 0 {
         return Some(Vec::new());
     }
@@ -206,7 +201,7 @@ pub fn beam_candidates_with_analysis_and_timings(
                 .cloned()
                 .collect::<Vec<_>>();
             correction_edges.sort_by(edge_order);
-            correction_edges.truncate(MAX_SEGMENT_EDGES);
+            correction_edges.truncate(dictionary.parameters().decoder.max_segment_edges);
             for edge in correction_edges {
                 let shared_code = Arc::from(edge.code.as_str());
                 edges_by_start[edge.start].push(BeamEdge {
@@ -346,9 +341,9 @@ pub fn beam_candidates_with_analysis_and_timings(
         complete.sort_by(path_order);
         let mut candidates: Vec<DecodedCandidate> = Vec::new();
         let candidate_limit = search.limit.min(
-            MAX_WORD_CANDIDATES
+            dictionary.parameters().decoder.max_word_candidates
                 + if max_correction_edits > 0 {
-                    MAX_CORRECTION_CANDIDATES
+                    dictionary.parameters().decoder.max_correction_candidates
                 } else {
                     0
                 },

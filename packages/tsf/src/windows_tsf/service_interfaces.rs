@@ -117,13 +117,7 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
         self.candidate_visibility
             .set(CandidateVisibility::default());
         self.thread_manager_event_cookies.set([None; 2]);
-        let lifetime = ObjectLifetime::new();
-        std::thread::Builder::new()
-            .name("yivacy-runtime-start".into())
-            .spawn(move || {
-                let _lifetime = lifetime;
-                runtime::ensure_runtime_processes();
-            })
+        spawn_background_task("yivacy-runtime-start", runtime::ensure_runtime_processes)
             .map_err(|_| windows::core::Error::from_hresult(E_FAIL))?;
 
         let manager = thread_manager.ok()?.clone();

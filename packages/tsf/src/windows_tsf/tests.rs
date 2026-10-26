@@ -1,4 +1,53 @@
 macro_rules! yivacy_tests {
+    (display_attributes) => {
+        use super::*;
+
+        fn provider() -> ITfDisplayAttributeProvider {
+            TextService {
+                state: SharedState::new("display-attribute-lifetime".to_owned()),
+                notifier: RefCell::new(None),
+                _lifetime: ObjectLifetime::new(),
+            }
+            .into()
+        }
+
+        #[test]
+        fn display_attribute_com_objects_keep_the_dll_loaded_independently() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            assert_eq!(DllCanUnloadNow(), S_OK);
+
+            let owner = provider();
+            let enumerator = unsafe { owner.EnumDisplayAttributeInfo() }.unwrap();
+            drop(owner);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+
+            let clone = unsafe { enumerator.Clone() }.unwrap();
+            drop(enumerator);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+
+            let mut values = [None];
+            let mut fetched = 0;
+            unsafe {
+                clone.Next(&mut values, &mut fetched).unwrap();
+            }
+            assert_eq!(fetched, 1);
+            let info = values[0].take().unwrap();
+            drop(clone);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            assert_eq!(unsafe { info.GetGUID() }.unwrap(), GUID_YIVACY_COMPOSITION_ATTRIBUTE);
+            drop(info);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+
+            let owner = provider();
+            let direct_info =
+                unsafe { owner.GetDisplayAttributeInfo(&GUID_YIVACY_COMPOSITION_ATTRIBUTE) }
+                    .unwrap();
+            drop(owner);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            drop(direct_info);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+        }
+    };
     (service_interfaces) => {
         use super::*;
 
@@ -595,6 +644,21 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn language_bar_item_keeps_the_dll_loaded_until_its_last_reference_drops() {
+            let _guard = super::COM_TEST_LOCK.lock().unwrap();
+            assert_eq!(DllCanUnloadNow(), S_OK);
+
+            let item: ITfLangBarItemButton = LanguageBarItem {
+                state: Rc::new(LanguageBarState::default()),
+                _lifetime: ObjectLifetime::new(),
+            }
+            .into();
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            drop(item);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+        }
+
+        #[test]
         fn literal_focus_commit_does_not_recreate_a_host_terminated_composition() {
             assert!(should_skip_edit_without_composition(true, false));
             assert!(!should_skip_edit_without_composition(true, true));
@@ -670,6 +734,67 @@ macro_rules! yivacy_tests {
                 &refresh_state,
                 Some(&view)
             ));
+        }
+    };
+    (com_server) => {
+        use super::*;
+        use std::sync::mpsc::{channel, Receiver, Sender};
+        use std::time::{Duration, Instant};
+
+        struct ExitGate {
+            entered: Sender<()>,
+            release: Receiver<()>,
+        }
+
+        impl Drop for ExitGate {
+            fn drop(&mut self) {
+                let _ = self.entered.send(());
+                let _ = self.release.recv();
+            }
+        }
+
+        std::thread_local! {
+            static WORKER_EXIT_GATE: RefCell<Option<ExitGate>> = const { RefCell::new(None) };
+        }
+
+        #[test]
+        fn unload_waits_for_worker_body_tls_destructor_and_os_thread_exit() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            assert_eq!(DllCanUnloadNow(), S_OK);
+
+            let (body_started_tx, body_started_rx) = channel();
+            let (body_release_tx, body_release_rx) = channel();
+            let (exit_entered_tx, exit_entered_rx) = channel();
+            let (exit_release_tx, exit_release_rx) = channel();
+            spawn_background_task("com-unload-test", move || {
+                WORKER_EXIT_GATE.with(|gate| {
+                    *gate.borrow_mut() = Some(ExitGate {
+                        entered: exit_entered_tx,
+                        release: exit_release_rx,
+                    });
+                });
+                body_started_tx.send(()).unwrap();
+                let _ = body_release_rx.recv();
+            })
+            .unwrap();
+
+            body_started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker body did not start");
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+
+            body_release_tx.send(()).unwrap();
+            exit_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker TLS destructor did not start");
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+
+            exit_release_tx.send(()).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while DllCanUnloadNow() != S_OK && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert_eq!(DllCanUnloadNow(), S_OK);
         }
     };
 }

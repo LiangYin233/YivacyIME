@@ -13,6 +13,7 @@ mod runtime;
 mod service_interfaces;
 
 use candidate_refresh::RefreshMailbox;
+use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use key_routing::normalize_key;
 pub use registration::{
@@ -146,11 +147,11 @@ struct CompositionSlot {
     ITfThreadMgrEventSink
 )]
 struct TextService {
-    _lifetime: ObjectLifetime,
     /// Session state shared with the wake window, so a candidate action can
     /// be applied on the thread that owns the active context.
     state: Rc<SharedState>,
     notifier: RefCell<Option<ThreadNotifier>>,
+    _lifetime: ObjectLifetime,
 }
 
 impl core::ops::Deref for TextService {
@@ -328,6 +329,7 @@ impl SharedState {
         self.mode.reset(thread_id, compartment);
         let button: ITfLangBarItemButton = LanguageBarItem {
             state: Rc::clone(&self.mode),
+            _lifetime: ObjectLifetime::new(),
         }
         .into();
         let item: ITfLangBarItem = button.cast()?;

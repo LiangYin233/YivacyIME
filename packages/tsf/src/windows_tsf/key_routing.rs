@@ -268,18 +268,14 @@ impl SharedState {
         let (ready, result) = std::sync::mpsc::channel();
         let cancellation = waiter.clone();
         let waker = self.action_waker();
-        let lifetime = super::ObjectLifetime::new();
-        if std::thread::Builder::new()
-            .name("yivacy-navigation-confirm".into())
-            .spawn(move || {
-                let _lifetime = lifetime;
-                let viewport = waiter.wait(navigation_id, std::time::Duration::from_millis(500));
-                let _ = ready.send(viewport);
-                if let Some(waker) = waker {
-                    let _ = waker.wake();
-                }
-            })
-            .is_err()
+        if super::spawn_background_task("yivacy-navigation-confirm", move || {
+            let viewport = waiter.wait(navigation_id, std::time::Duration::from_millis(500));
+            let _ = ready.send(viewport);
+            if let Some(waker) = waker {
+                let _ = waker.wake();
+            }
+        })
+        .is_err()
         {
             return false;
         }

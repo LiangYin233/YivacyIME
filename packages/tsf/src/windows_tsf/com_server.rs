@@ -1,4 +1,28 @@
 use super::*;
+use std::os::windows::io::AsRawHandle;
+use std::thread::{self, JoinHandle};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::WaitForSingleObject;
+
+static BACKGROUND_WORKERS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+fn retain_running_workers(workers: &mut Vec<JoinHandle<()>>) {
+    // A closure can finish before its thread-local destructors and OS thread exit.
+    workers.retain(|worker| {
+        // SAFETY: the JoinHandle owns a valid thread handle throughout this check.
+        unsafe { WaitForSingleObject(HANDLE(worker.as_raw_handle()), 0) != WAIT_OBJECT_0 }
+    });
+}
+
+pub(super) fn spawn_background_task(
+    name: &str,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let mut workers = BACKGROUND_WORKERS.lock().expect("background workers");
+    retain_running_workers(&mut workers);
+    workers.push(thread::Builder::new().name(name.to_owned()).spawn(work)?);
+    Ok(())
+}
 
 #[implement(IClassFactory)]
 struct ClassFactory {
@@ -80,9 +104,20 @@ pub unsafe extern "system" fn DllGetClassObject(
 /// Standard COM unloadability probe.
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if LIVE_COM_OBJECTS.load(Ordering::SeqCst) == 0 && SERVER_LOCKS.load(Ordering::SeqCst) == 0 {
+    let mut workers = BACKGROUND_WORKERS.lock().expect("background workers");
+    retain_running_workers(&mut workers);
+    if workers.is_empty()
+        && LIVE_COM_OBJECTS.load(Ordering::SeqCst) == 0
+        && SERVER_LOCKS.load(Ordering::SeqCst) == 0
+    {
         S_OK
     } else {
         S_FALSE
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(com_server);
 }

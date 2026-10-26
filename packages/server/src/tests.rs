@@ -441,3 +441,102 @@ fn apostrophe_refresh_interrupts_follow_the_composition_condition() {
         }
     }
 }
+
+#[cfg(windows)]
+mod connection_read_tests {
+    use super::super::{serve_connection, HostMessage, Logger, RefreshControl};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use yivacy_ipc::engine::{
+        decode_engine_response, encode_engine_request, EngineRequest, EngineResponse,
+        InputInterruptRequest, InputMode, KeyEventPhase, KeyStrokeView,
+    };
+    use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
+
+    static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
+
+    fn pipe_pair() -> (PipeStream, PipeStream) {
+        let name = format!(
+            r"\\.\pipe\YivacyServer.ConnectionRead.{}.{}",
+            std::process::id(),
+            NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+        );
+        let server_name = name.clone();
+        let accept = thread::spawn(move || PipeStream::server(&server_name, true).unwrap());
+        let client = PipeStream::connect(&name, Duration::from_secs(2)).unwrap();
+        let server = accept.join().unwrap();
+        (server, client)
+    }
+
+    fn send_interrupt(stream: &mut PipeStream) {
+        let request = EngineRequest::InputInterrupt(InputInterruptRequest {
+            client_id: "connection-read-test".to_owned(),
+            refresh_id: 1,
+            stroke: KeyStrokeView::default(),
+            phase: KeyEventPhase::Down,
+            input_mode: InputMode::Chinese,
+            composing: false,
+        });
+        let frame = encode_engine_request(&request).unwrap();
+        write_frame_timeout(stream, &frame, Duration::from_secs(1)).unwrap();
+        let response = read_frame_timeout(stream, Duration::from_secs(1))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            decode_engine_response(&response).unwrap(),
+            EngineResponse::InputInterrupt(_)
+        ));
+    }
+
+    fn start_connection(
+        stream: PipeStream,
+        connection: u64,
+        frame_timeout: Duration,
+    ) -> (thread::JoinHandle<()>, mpsc::Receiver<HostMessage>) {
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            serve_connection(
+                stream,
+                connection,
+                tx,
+                Logger::new(None, "error"),
+                Arc::new(RefreshControl::new(Vec::new())),
+                frame_timeout,
+            );
+        });
+        (worker, rx)
+    }
+
+    #[test]
+    fn first_input_interrupt_switches_the_connection_to_idle_frame_reads() {
+        let (server, mut client) = pipe_pair();
+        let (worker, host_messages) = start_connection(server, 41, Duration::from_millis(120));
+
+        send_interrupt(&mut client);
+        thread::sleep(Duration::from_millis(200));
+        send_interrupt(&mut client);
+
+        drop(client);
+        worker.join().unwrap();
+        assert!(matches!(
+            host_messages.recv_timeout(Duration::from_secs(1)),
+            Ok(HostMessage::Disconnect { connection: 41 })
+        ));
+    }
+
+    #[test]
+    fn connection_still_requires_its_first_frame_within_the_timeout() {
+        let (server, _client) = pipe_pair();
+        let started = Instant::now();
+        let (worker, host_messages) = start_connection(server, 42, Duration::from_millis(120));
+
+        assert!(matches!(
+            host_messages.recv_timeout(Duration::from_secs(1)),
+            Ok(HostMessage::Disconnect { connection: 42 })
+        ));
+        worker.join().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(80));
+    }
+}

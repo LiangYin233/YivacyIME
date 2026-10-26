@@ -1,7 +1,9 @@
 use super::*;
 
 #[implement(ITfDisplayAttributeInfo)]
-struct CompositionAttributeInfo;
+struct CompositionAttributeInfo {
+    _lifetime: ObjectLifetime,
+}
 
 impl ITfDisplayAttributeInfo_Impl for CompositionAttributeInfo_Impl {
     fn GetGUID(&self) -> windows::core::Result<GUID> {
@@ -47,12 +49,14 @@ impl ITfDisplayAttributeInfo_Impl for CompositionAttributeInfo_Impl {
 #[implement(IEnumTfDisplayAttributeInfo)]
 struct CompositionAttributeEnumerator {
     yielded: Cell<bool>,
+    _lifetime: ObjectLifetime,
 }
 
 impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
     fn Clone(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
         Ok(CompositionAttributeEnumerator {
             yielded: Cell::new(self.yielded.get()),
+            _lifetime: ObjectLifetime::new(),
         }
         .into())
     }
@@ -73,7 +77,12 @@ impl IEnumTfDisplayAttributeInfo_Impl for CompositionAttributeEnumerator_Impl {
         }
         // SAFETY: the output array and fetched pointer were validated above.
         unsafe {
-            *values = Some(CompositionAttributeInfo.into());
+            *values = Some(
+                CompositionAttributeInfo {
+                    _lifetime: ObjectLifetime::new(),
+                }
+                .into(),
+            );
             *fetched = 1;
         }
         Ok(())
@@ -97,6 +106,7 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> windows::core::Result<IEnumTfDisplayAttributeInfo> {
         Ok(CompositionAttributeEnumerator {
             yielded: Cell::new(false),
+            _lifetime: ObjectLifetime::new(),
         }
         .into())
     }
@@ -109,9 +119,18 @@ impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
             return Err(E_POINTER.into());
         }
         if unsafe { *guid } == GUID_YIVACY_COMPOSITION_ATTRIBUTE {
-            Ok(CompositionAttributeInfo.into())
+            Ok(CompositionAttributeInfo {
+                _lifetime: ObjectLifetime::new(),
+            }
+            .into())
         } else {
             Err(E_NOINTERFACE.into())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(display_attributes);
 }

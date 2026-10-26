@@ -4,12 +4,11 @@ use super::super::bridge::CandidateRefresh;
 use super::super::engine_client::EngineClient;
 use super::super::engine_client::EngineClientError;
 use super::super::notify::ThreadWaker;
-use super::{tsf_debug, SharedState};
+use super::{spawn_background_task, tsf_debug, SharedState};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::thread;
 use yivacy_ipc::engine::EngineResponse;
 use yivacy_ipc::engine::SessionView;
 
@@ -137,36 +136,34 @@ impl SharedState {
         self.refresh_cancellation
             .replace(Some(Arc::clone(&cancellation)));
         let mailbox = Arc::clone(&self.refresh_mailbox);
-        let spawned = thread::Builder::new()
-            .name("yivacy-candidate-refresh".to_owned())
-            .spawn(move || {
-                let result = (!cancellation.load(Ordering::Acquire)).then(|| {
-                    handle.query_candidates_with_preview(refresh.id, |view| {
-                        if !cancellation.load(Ordering::Acquire) {
-                            publish_refresh_completion(
-                                &mailbox,
-                                RefreshCompletion {
-                                    key,
-                                    refresh: refresh.clone(),
-                                    result: Some(Ok(EngineResponse::Update(
-                                        yivacy_ipc::engine::UpdateResponse { view },
-                                    ))),
-                                    finished: false,
-                                },
-                            );
-                        }
-                    })
-                });
-                publish_refresh_completion(
-                    &mailbox,
-                    RefreshCompletion {
-                        key,
-                        refresh,
-                        result,
-                        finished: true,
-                    },
-                );
+        let spawned = spawn_background_task("yivacy-candidate-refresh", move || {
+            let result = (!cancellation.load(Ordering::Acquire)).then(|| {
+                handle.query_candidates_with_preview(refresh.id, |view| {
+                    if !cancellation.load(Ordering::Acquire) {
+                        publish_refresh_completion(
+                            &mailbox,
+                            RefreshCompletion {
+                                key,
+                                refresh: refresh.clone(),
+                                result: Some(Ok(EngineResponse::Update(
+                                    yivacy_ipc::engine::UpdateResponse { view },
+                                ))),
+                                finished: false,
+                            },
+                        );
+                    }
+                })
             });
+            publish_refresh_completion(
+                &mailbox,
+                RefreshCompletion {
+                    key,
+                    refresh,
+                    result,
+                    finished: true,
+                },
+            );
+        });
         if let Err(error) = spawned {
             tsf_debug(&format!(
                 "candidate refresh worker failed to start: {error}"

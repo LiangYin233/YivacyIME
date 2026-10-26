@@ -5,6 +5,7 @@ struct CompositionSink {
     composition: std::rc::Weak<RefCell<CompositionSlot>>,
     state: Weak<SharedState>,
     context_key: usize,
+    _lifetime: ObjectLifetime,
 }
 
 #[implement(ITfTextLayoutSink)]
@@ -15,6 +16,7 @@ struct TextLayoutSink {
     state: Weak<SharedState>,
     context_key: usize,
     thread_id: u32,
+    _lifetime: ObjectLifetime,
 }
 
 impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
@@ -36,6 +38,7 @@ impl ITfTextLayoutSink_Impl for TextLayoutSink_Impl {
             cursor_utf16: Rc::clone(&self.cursor_utf16),
             state: self.state.clone(),
             context_key: self.context_key,
+            _lifetime: ObjectLifetime::new(),
         }
         .into();
         unsafe {
@@ -56,6 +59,7 @@ struct AnchorEditSession {
     cursor_utf16: Rc<Cell<u32>>,
     state: Weak<SharedState>,
     context_key: usize,
+    _lifetime: ObjectLifetime,
 }
 
 impl ITfEditSession_Impl for AnchorEditSession_Impl {
@@ -108,6 +112,7 @@ pub(super) fn advise_layout_sink(
         state,
         context_key,
         thread_id,
+        _lifetime: ObjectLifetime::new(),
     }
     .into();
     let unknown: IUnknown = sink.cast()?;
@@ -155,6 +160,7 @@ struct EditSession {
     anchor: Rc<RefCell<RECT>>,
     state: Weak<SharedState>,
     context_key: usize,
+    _lifetime: ObjectLifetime,
 }
 
 impl ITfEditSession_Impl for EditSession_Impl {
@@ -193,6 +199,7 @@ pub(super) fn request_update(
         anchor: Rc::clone(&anchor),
         state,
         context_key,
+        _lifetime: ObjectLifetime::new(),
     }
     .into();
     unsafe {
@@ -230,6 +237,7 @@ pub(super) fn request_cancellation(
         anchor: Rc::new(RefCell::new(RECT::default())),
         state: Weak::new(),
         context_key: context_key(context),
+        _lifetime: ObjectLifetime::new(),
     }
     .into();
     unsafe {
@@ -320,6 +328,7 @@ fn apply_update(
             composition: Rc::downgrade(composition),
             state,
             context_key,
+            _lifetime: ObjectLifetime::new(),
         }
         .into();
         let started = tsf_result("StartComposition", unsafe {

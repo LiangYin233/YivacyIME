@@ -23,7 +23,9 @@ use yivacy_ipc::engine::{
     EngineRequest, EngineResponse, InputInterruptRequest, InputInterruptResponse,
 };
 use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
-use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME};
+use yivacy_winpipe::{
+    read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
+};
 
 const HOST_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -340,6 +342,7 @@ fn accept_connections(
                     connection_tx,
                     connection_logger,
                     connection_refresh_control,
+                    Duration::from_secs(30),
                 )
             });
     }
@@ -351,11 +354,21 @@ fn serve_connection(
     tx: Sender<HostMessage>,
     logger: Logger,
     refresh_control: Arc<RefreshControl>,
+    frame_timeout: Duration,
 ) {
     let mut client_id: Option<String> = None;
+    let mut first_frame = true;
     loop {
-        let frame = match read_frame_timeout(&mut stream, Duration::from_secs(30)) {
-            Ok(Some(frame)) => frame,
+        let frame = if first_frame {
+            read_frame_timeout(&mut stream, frame_timeout)
+        } else {
+            read_frame_after_idle(&mut stream, frame_timeout)
+        };
+        let frame = match frame {
+            Ok(Some(frame)) => {
+                first_frame = false;
+                frame
+            }
             Ok(None) => break,
             Err(error) => {
                 logger.log(

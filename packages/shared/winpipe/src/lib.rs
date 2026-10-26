@@ -96,13 +96,41 @@ pub fn read_frame_timeout(
     reader: &mut PipeStream,
     timeout: Duration,
 ) -> Result<Option<Vec<u8>>, PipeError> {
+    read_frame_timeout_impl(reader, timeout, false)
+}
+
+/// Waits indefinitely for the first frame byte, then applies `timeout` to the rest.
+///
+/// Framing and error handling match [`read_frame_timeout`].
+pub fn read_frame_after_idle(
+    reader: &mut PipeStream,
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, PipeError> {
+    read_frame_timeout_impl(reader, timeout, true)
+}
+
+fn read_frame_timeout_impl(
+    reader: &mut PipeStream,
+    timeout: Duration,
+    wait_for_first_byte: bool,
+) -> Result<Option<Vec<u8>>, PipeError> {
     #[cfg(windows)]
     {
-        let deadline = InstantDeadline::after(timeout);
         let result = (|| {
             let mut header = [0u8; FRAME_HEADER_BYTES];
-            if !read_exact_until(reader, &mut header, deadline)? {
+            if wait_for_first_byte
+                && !read_exact_until(reader, &mut header[..1], InstantDeadline::indefinite())?
+            {
                 return Ok(None);
+            }
+            let deadline = InstantDeadline::after(timeout);
+            let header_start = usize::from(wait_for_first_byte);
+            if !read_exact_until(reader, &mut header[header_start..], deadline)? {
+                return if wait_for_first_byte {
+                    Err(PipeError::InvalidFrame)
+                } else {
+                    Ok(None)
+                };
             }
             let length = frame_length_from_header(header)?;
             let mut payload = vec![0; length];
@@ -118,7 +146,7 @@ pub fn read_frame_timeout(
     }
     #[cfg(not(windows))]
     {
-        let _ = (reader, timeout);
+        let _ = (reader, timeout, wait_for_first_byte);
         Err(PipeError::Unsupported)
     }
 }
@@ -219,7 +247,7 @@ mod windows_pipe {
             Self(Instant::now().checked_add(timeout))
         }
 
-        fn indefinite() -> Self {
+        pub(super) fn indefinite() -> Self {
             Self(None)
         }
 
@@ -701,8 +729,8 @@ mod tests {
     #[cfg(windows)]
     mod windows_tests {
         use crate::{
-            read_frame, read_frame_timeout, write_frame_timeout, PipeError, PipeStream,
-            MAX_FRAME_BYTES,
+            read_frame, read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeError,
+            PipeStream, MAX_FRAME_BYTES,
         };
         use std::io::Write;
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -757,34 +785,54 @@ mod tests {
 
         #[test]
         fn read_timeout_covers_the_entire_frame_and_shuts_down_connection() {
+            for read in [read_frame_timeout, read_frame_after_idle] {
+                let (mut server, mut client) = pipe_pair();
+                let (ready_tx, ready_rx) = mpsc::channel();
+                let reader = thread::spawn(move || {
+                    let started = Instant::now();
+                    ready_tx.send(()).unwrap();
+                    let result = read(&mut server, Duration::from_millis(180));
+                    (server, result, started.elapsed())
+                });
+                ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                thread::sleep(Duration::from_millis(20));
+                let payload = b"trickled";
+                let header = (payload.len() as u32).to_be_bytes();
+                client.write_all(&header[..2]).unwrap();
+                thread::sleep(Duration::from_millis(110));
+                client.write_all(&header[2..]).unwrap();
+                client.write_all(&payload[..1]).unwrap();
+                thread::sleep(Duration::from_millis(110));
+                let _ = client.write_all(&payload[1..]);
+
+                let (mut server, result, elapsed) = reader.join().unwrap();
+                assert!(timed_out(&result), "expected timeout, got {result:?}");
+                assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+                let after_shutdown = read_frame(&mut server);
+                assert!(matches!(
+                    after_shutdown,
+                    Err(PipeError::Io(error))
+                        if error.kind() == std::io::ErrorKind::ConnectionAborted
+                ));
+            }
+        }
+
+        #[test]
+        fn idle_frame_reader_waits_for_a_frame_after_its_frame_budget() {
             let (mut server, mut client) = pipe_pair();
             let (ready_tx, ready_rx) = mpsc::channel();
             let reader = thread::spawn(move || {
-                let started = Instant::now();
                 ready_tx.send(()).unwrap();
-                let result = read_frame_timeout(&mut server, Duration::from_millis(180));
-                (server, result, started.elapsed())
+                read_frame_after_idle(&mut server, Duration::from_millis(120))
             });
             ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-            thread::sleep(Duration::from_millis(20));
-            let payload = b"trickled";
-            let header = (payload.len() as u32).to_be_bytes();
-            client.write_all(&header[..2]).unwrap();
-            thread::sleep(Duration::from_millis(110));
-            client.write_all(&header[2..]).unwrap();
-            client.write_all(&payload[..1]).unwrap();
-            thread::sleep(Duration::from_millis(110));
-            let _ = client.write_all(&payload[1..]);
+            thread::sleep(Duration::from_millis(180));
 
-            let (mut server, result, elapsed) = reader.join().unwrap();
-            assert!(timed_out(&result), "expected timeout, got {result:?}");
-            assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
-            let after_shutdown = read_frame(&mut server);
-            assert!(matches!(
-                after_shutdown,
-                Err(PipeError::Io(error))
-                    if error.kind() == std::io::ErrorKind::ConnectionAborted
-            ));
+            write_frame_timeout(&mut client, b"after idle", Duration::from_secs(1)).unwrap();
+            assert_eq!(
+                reader.join().unwrap().unwrap(),
+                Some(b"after idle".to_vec())
+            );
         }
 
         #[test]

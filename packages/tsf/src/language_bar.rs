@@ -1,4 +1,4 @@
-use super::{request_settings_window, tsf_debug, CLSID_YIVACY_IME};
+use super::{request_settings_window, tsf_debug, ObjectLifetime, CLSID_YIVACY_IME};
 use crate::bridge::InputMode;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -94,6 +94,7 @@ impl LanguageBarState {
 #[implement(ITfLangBarItemButton, ITfSource)]
 pub(crate) struct LanguageBarItem {
     pub(crate) state: Rc<LanguageBarState>,
+    pub(super) _lifetime: ObjectLifetime,
 }
 
 fn load_mode_icon(

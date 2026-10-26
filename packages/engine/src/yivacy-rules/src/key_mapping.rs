@@ -2,9 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputMode {
+    #[default]
     Chinese,
     English,
 }
@@ -76,4 +77,36 @@ pub enum KeyOutput {
 pub enum CandidateNav {
     Move { delta: i8 },
     Page { delta: i8 },
+}
+
+impl KeyModifiers {
+    /// Shift modifier bit.
+    pub const SHIFT: u16 = 1 << 0;
+    /// Control modifier bit.
+    pub const CONTROL: u16 = 1 << 1;
+    /// Alt modifier bit.
+    pub const ALT: u16 = 1 << 2;
+    /// Windows/Command modifier bit.
+    pub const SUPER: u16 = 1 << 3;
+
+    /// Returns true when this event carries any modifier that should be passed
+    /// to the host instead of the input method.
+    pub const fn has_host_shortcut(self) -> bool {
+        self.0 & (Self::CONTROL | Self::ALT | Self::SUPER) != 0
+    }
+
+    /// Validates that only known modifier bits are set.
+    pub const fn is_valid(self) -> bool {
+        self.0 & !(Self::SHIFT | Self::CONTROL | Self::ALT | Self::SUPER) == 0
+    }
+}
+
+impl CandidateNav {
+    /// Returns false when the intent would move nowhere.
+    pub const fn is_valid(self) -> bool {
+        let delta = match self {
+            Self::Move { delta } | Self::Page { delta } => delta,
+        };
+        delta != 0
+    }
 }

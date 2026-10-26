@@ -60,7 +60,7 @@ ENGINE and APP use independent `x.x.x` semantic versions:
 | ENGINE | `packages/engine`, its child crates, and `packages/server` | `packages/engine/Cargo.toml`: `workspace.package.version` | `engine-vX.Y.Z` |
 | APP | `packages/shared`, `packages/tsf`, `tools`, and `packages/ui` | Root `Cargo.toml`: `workspace.package.version` | `app-vX.Y.Z` |
 
-ENGINE has an independent Cargo workspace in `packages/engine/Cargo.toml`. All ten ENGINE members inherit its version with `version.workspace = true`; `packages/server` explicitly selects that workspace. Root workspace members inherit the APP version; the separate UI Cargo workspace, npm package and lockfile, and Tauri configuration also use APP. Local ENGINE dependencies use paths rather than repeating its semantic version.
+ENGINE has an independent Cargo workspace in `packages/engine/Cargo.toml`. All nine ENGINE members inherit its version with `version.workspace = true`; `packages/server` explicitly selects that workspace. Root workspace members inherit the APP version; the separate UI Cargo workspace, npm package and lockfile, and Tauri configuration also use APP. Local ENGINE dependencies use paths rather than repeating its semantic version.
 
 Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands. Its build output is under `packages/engine/target/`; APP output remains under `target/`, and UI output under `packages/ui/src-tauri/target/`. Repository-wide xtask checks and tests cover both APP and ENGINE workspaces.
 

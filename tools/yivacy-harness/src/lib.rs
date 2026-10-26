@@ -181,11 +181,9 @@ pub fn run_tsf(script: TsfHarnessScript) -> Result<TsfHarnessReport, YivacyError
 }
 
 fn harness_session() -> Result<EngineSession, YivacyError> {
-    let wire_key_mappings = yivacy_host::default_runtime_config()
+    let key_mappings = yivacy_host::default_runtime_config()
         .map_err(|_| YivacyError::new(ErrorCode::Internal))?
         .key_mappings;
-    let key_mappings = serde_json::from_value(serde_json::to_value(wire_key_mappings).unwrap())
-        .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
     Ok(EngineSession::new(
         harness_engine().new_session()?,
         key_mappings,

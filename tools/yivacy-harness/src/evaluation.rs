@@ -276,15 +276,6 @@ impl StageTimingSamples {
     }
 }
 
-pub fn evaluate_file(
-    pack: &Path,
-    grammar: Option<&Path>,
-    cases: &Path,
-    incremental: bool,
-) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
-    evaluate_file_with_trace(pack, grammar, cases, incremental, None)
-}
-
 /// Evaluates a pack and optionally streams every refresh's candidates as JSONL.
 pub fn evaluate_file_with_trace(
     pack: &Path,

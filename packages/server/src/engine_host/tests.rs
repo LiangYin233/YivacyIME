@@ -57,23 +57,14 @@ fn fixture_dictionary() -> MemoryDictionary {
     ])
 }
 
-fn engine_key_mappings(
-    mappings: impl IntoIterator<Item = yivacy_ipc::engine::KeyMapping>,
-) -> Vec<ConfigKeyMapping> {
-    mappings
-        .into_iter()
-        .map(|mapping| super::wire_key_mapping(&mapping))
-        .collect()
-}
-
 fn default_engine_key_mappings() -> Vec<ConfigKeyMapping> {
-    engine_key_mappings(default_runtime_config().unwrap().key_mappings)
+    default_runtime_config().unwrap().key_mappings
 }
 
 fn write_pack(path: &std::path::Path) -> &std::path::Path {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
-    std::fs::write(path, yivacy_pack::encode(&fixture_dictionary()))
+    std::fs::write(path, yivacy_dict::pack::encode(&fixture_dictionary()))
         .expect("fixture pack should write");
     path
 }
@@ -85,14 +76,15 @@ fn write_pack_with_entries(
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
     let dictionary = MemoryDictionary::new(entries);
-    std::fs::write(path, yivacy_pack::encode(&dictionary)).expect("fixture pack should write");
+    std::fs::write(path, yivacy_dict::pack::encode(&dictionary))
+        .expect("fixture pack should write");
 }
 
 fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
     std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
         .expect("the pack directory should exist");
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
-    std::fs::write(path, yivacy_pack::encode(&dictionary))
+    std::fs::write(path, yivacy_dict::pack::encode(&dictionary))
         .expect("correction fixture pack should write");
     path
 }
@@ -679,7 +671,7 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
     root.ensure_layout().expect("a fresh data root lays out");
 
     let path = root_path.join("facade.yvp");
-    std::fs::write(&path, yivacy_pack::encode(&fixture_dictionary()))
+    std::fs::write(&path, yivacy_dict::pack::encode(&fixture_dictionary()))
         .expect("the curated pack should be written");
     let loaded =
         yivacy_engine::load_dictionary_pack(&path).expect("the engine facade loads the pack");
@@ -733,7 +725,7 @@ fn unsupported_version_inputs_fail_for_explicit_and_installed_dictionary_paths()
     let root = DataRoot::from_path(&root_path).unwrap();
     root.ensure_layout().unwrap();
     let path = root.dictionary_pack("import-1").unwrap();
-    let mut bytes = yivacy_pack::encode(&fixture_dictionary());
+    let mut bytes = yivacy_dict::pack::encode(&fixture_dictionary());
     bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &bytes).unwrap();
@@ -1610,13 +1602,11 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     let pack_path = root.join("dictionary.yvp");
     let data_dir = root.join("data");
     write_pack(&pack_path);
-    let key_mappings = engine_key_mappings(
-        DataRoot::from_path(&data_dir)
-            .unwrap()
-            .read_or_create_runtime_config()
-            .unwrap()
-            .key_mappings,
-    );
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         pack: Some(pack_path),
@@ -2108,13 +2098,11 @@ fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
 #[test]
 fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects() {
     let data_dir = temp_root("route-pending-effects");
-    let key_mappings = engine_key_mappings(
-        DataRoot::from_path(&data_dir)
-            .unwrap()
-            .read_or_create_runtime_config()
-            .unwrap()
-            .key_mappings,
-    );
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings,
@@ -2173,13 +2161,11 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
     let data_dir = temp_root("route-viewport");
     let pack_path = data_dir.join("fixture.yvp");
     write_pack(&pack_path);
-    let key_mappings = engine_key_mappings(
-        DataRoot::from_path(&data_dir)
-            .unwrap()
-            .read_or_create_runtime_config()
-            .unwrap()
-            .key_mappings,
-    );
+    let key_mappings = DataRoot::from_path(&data_dir)
+        .unwrap()
+        .read_or_create_runtime_config()
+        .unwrap()
+        .key_mappings;
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings,

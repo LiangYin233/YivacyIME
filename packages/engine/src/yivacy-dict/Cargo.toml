@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 yivacy-rules.workspace = true
 crc32fast.workspace = true
+memmap2.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-types.workspace = true
 

@@ -9,11 +9,8 @@ license.workspace = true
 semver.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-toml_edit.workspace = true
-yivacy-pack.workspace = true
-
-[dev-dependencies]
 yivacy-dict.workspace = true
+toml_edit.workspace = true
 
 [lints]
 workspace = true

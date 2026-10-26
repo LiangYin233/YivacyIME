@@ -1,3 +1,5 @@
+import { DEFAULT_CANDIDATE_UI } from "../candidate/appearance";
+import type { SettingsState } from "../types";
 import type {
   OctagramModelItem,
   UserDictionaryCounts,
@@ -98,3 +100,62 @@ export const PREVIEW_KEY_MAPPING_JSON = JSON.stringify([
     output: { type: "alternate_text_after_composition", first: "“", second: "”" },
   },
 ]);
+
+const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
+  ? ""
+  : __YIVACY_PREVIEW_DATA_DIR__;
+
+const defaultSettings: SettingsState = {
+  candidate_ui: DEFAULT_CANDIDATE_UI,
+  learning_enabled: true,
+  default_dictionary_enabled: true,
+  max_correction_edits: 1,
+  first_letter_abbreviation: true,
+  retroflex_abbreviation: true,
+  user_context_weight_percent: 20,
+  boundary_penalty_units: 32,
+  data_dir: previewDataDirectory,
+  log_level: "warn",
+  dictionaries: [],
+  octagram_models: PREVIEW_OCTAGRAM_MODELS,
+  user_dictionary_counts: PREVIEW_USER_DICTIONARY_COUNTS,
+  key_mapping_json: PREVIEW_KEY_MAPPING_JSON,
+  toggle_input_shortcuts: ["left_shift", "right_shift"],
+  custom_toggle_keys: [],
+  paging_shortcuts: ["page_up_down"],
+};
+
+function cloneDefault(): SettingsState {
+  return structuredClone(defaultSettings);
+}
+
+export function loadPreviewSettings(): SettingsState {
+  try {
+    const stored = localStorage.getItem("yivacy-settings");
+    if (stored) {
+      const storedSettings = JSON.parse(stored) as Record<string, unknown>;
+      const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
+      merged.data_dir = previewDataDirectory;
+      merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
+      if (merged.octagram_models.length === 0) {
+        merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
+      }
+      merged.user_dictionary_counts = { ...PREVIEW_USER_DICTIONARY_COUNTS };
+      if (!merged.key_mapping_json || merged.key_mapping_json === "[]") {
+        merged.key_mapping_json = PREVIEW_KEY_MAPPING_JSON;
+      }
+      return merged;
+    }
+  } catch {
+    // Local preview can run with storage disabled.
+  }
+  return cloneDefault();
+}
+
+export function persistPreviewSettings(settings: SettingsState) {
+  try {
+    localStorage.setItem("yivacy-settings", JSON.stringify({ ...settings, user_dictionary_counts: null }));
+  } catch {
+    /* optional preview persistence */
+  }
+}

@@ -3,8 +3,6 @@ use std::time::Duration;
 #[cfg(windows)]
 use windows_pipe::InstantDeadline;
 
-pub const ENGINE_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Engine";
-pub const UI_PIPE_NAME: &str = r"\\.\pipe\YivacyIme.Ui";
 pub const FRAME_HEADER_BYTES: usize = 4;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 

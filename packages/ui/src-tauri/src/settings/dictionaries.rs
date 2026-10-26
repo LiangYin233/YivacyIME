@@ -2,25 +2,19 @@
 
 use crate::error::UiError;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
-use crate::settings::persistence::default_data_root;
-use crate::settings::{DictionaryItem, DictionaryMetadata, SettingsState, SettingsStateStore};
-use sha2::{Digest, Sha256};
+use crate::settings::persistence::{default_data_root, settings_from_runtime_config};
+use crate::settings::{DictionaryMetadata, SettingsState};
 use std::io::Read;
 use std::path::Path;
-use tauri::State;
 use yivacy_host::{files as host_file, DataRoot, MAX_DICTIONARY_IDS};
 
 pub(crate) const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
 
 #[tauri::command]
-pub(crate) async fn settings_import_dictionary(
-    settings: State<'_, SettingsStateStore>,
-    path: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
+pub(crate) async fn settings_import_dictionary(path: String) -> Result<SettingsState, UiError> {
     let root = default_data_root();
     tauri::async_runtime::spawn_blocking(move || {
-        import_dictionary_from_path(&root, &settings, Path::new(&path))
+        import_dictionary_from_path(&root, Path::new(&path))
     })
     .await
     .map_err(|_| UiError::new("dictionary_import_task_failed"))?
@@ -28,7 +22,6 @@ pub(crate) async fn settings_import_dictionary(
 
 pub(crate) fn import_dictionary_from_path(
     root: &DataRoot,
-    settings: &SettingsStateStore,
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
     let source_name = source_path
@@ -58,13 +51,7 @@ pub(crate) fn import_dictionary_from_path(
         return Err(UiError::new("dictionary_file_too_large"));
     }
 
-    let entry_count = yivacy_pack::decode(&contents)
-        .map_err(|_| UiError::new("invalid_dictionary_pack"))?
-        .candidate_count();
-    let hash = Sha256::digest(&contents)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    yivacy_dict::pack::decode(&contents).map_err(|_| UiError::new("invalid_dictionary_pack"))?;
     // Pack verification is independent; configuration and store mutations
     // share the same lock as settings changes and engine restarts.
     let _operation = ENGINE_LIFECYCLE_LOCK
@@ -111,64 +98,43 @@ pub(crate) fn import_dictionary_from_path(
     };
     let metadata_path = target.with_file_name("metadata.json");
     runtime_config.dictionary_ids.push(id.clone());
-    let persist_result = yivacy_host::atomic_write_json(&metadata_path, &metadata)
-        .map_err(|_| UiError::new("dictionary_metadata_write_failed"))
-        .and_then(|()| {
-            root.write_runtime_config(&runtime_config)
-                .map_err(|_| UiError::new("dictionary_config_write_failed"))
-        });
-    if let Err(error) = persist_result {
-        let _ = std::fs::remove_file(&metadata_path);
-        let _ = std::fs::remove_file(&target);
-        if let Some(parent) = target.parent() {
-            let _ = std::fs::remove_dir(parent);
+    let persist_result = (|| {
+        yivacy_host::atomic_write_json(&metadata_path, &metadata)
+            .map_err(|_| UiError::new("dictionary_metadata_write_failed"))?;
+        let updated = settings_from_runtime_config(root, &runtime_config)?;
+        root.write_runtime_config(&runtime_config)
+            .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
+        Ok(updated)
+    })();
+    match persist_result {
+        Ok(updated) => Ok(updated),
+        Err(error) => {
+            let _ = std::fs::remove_file(&metadata_path);
+            let _ = std::fs::remove_file(&target);
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+            Err(error)
         }
-        return Err(error);
     }
-
-    settings.update(|state| {
-        let item = DictionaryItem {
-            id: id.clone(),
-            name: metadata.name,
-            entries: u64::try_from(entry_count).unwrap_or(u64::MAX),
-            hash: format!("sha256: {}…", &hash[..12]),
-            license: "待确认".to_owned(),
-            enabled: true,
-            source: metadata.source,
-        };
-        if let Some(existing) = state.dictionaries.iter_mut().find(|entry| entry.id == id) {
-            *existing = item;
-        } else {
-            state.dictionaries.push(item);
-        }
-    })
 }
 
 #[tauri::command]
-pub(crate) async fn settings_remove_dictionary(
-    settings: State<'_, SettingsStateStore>,
-    id: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
+pub(crate) async fn settings_remove_dictionary(id: String) -> Result<SettingsState, UiError> {
     let root = default_data_root();
-    tauri::async_runtime::spawn_blocking(move || remove_dictionary(&root, &settings, &id))
+    tauri::async_runtime::spawn_blocking(move || remove_dictionary(&root, &id))
         .await
         .map_err(|_| UiError::new("dictionary_remove_task_failed"))?
 }
 
-pub(crate) fn remove_dictionary(
-    root: &DataRoot,
-    settings: &SettingsStateStore,
-    id: &str,
-) -> Result<SettingsState, UiError> {
+pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_dictionary_id"));
     }
-    if !settings
-        .get()?
+    if !super::persistence::settings_for_root(root)?
         .dictionaries
         .iter()
         .any(|dictionary| dictionary.id == id)
@@ -199,7 +165,7 @@ pub(crate) fn remove_dictionary(
         }
     }
 
-    settings.update(|state| state.dictionaries.retain(|dictionary| dictionary.id != id))
+    super::persistence::settings_for_root(root)
 }
 
 #[cfg(test)]

@@ -11,11 +11,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
     CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage,
 };
-use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream, UI_PIPE_NAME};
+use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream};
 
 const ACTION_QUEUE_CAPACITY: usize = 32;
 const OUTBOUND_QUEUE_CAPACITY: usize = 32;

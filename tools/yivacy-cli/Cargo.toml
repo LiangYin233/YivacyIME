@@ -16,7 +16,6 @@ sha2.workspace = true
 yivacy-dict.workspace = true
 yivacy-engine.workspace = true
 yivacy-ipc.workspace = true
-yivacy-pack.workspace = true
 yivacy-rime-import.workspace = true
 yivacy-types.workspace = true
 yivacy-user.workspace = true

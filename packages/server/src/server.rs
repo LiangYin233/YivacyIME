@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
+use yivacy_ipc::engine::ENGINE_PIPE_NAME;
 
 #[path = "engine_host/mod.rs"]
 pub(crate) mod engine_host;
@@ -23,9 +24,7 @@ use yivacy_ipc::engine::{
     EngineRequest, EngineResponse, InputInterruptRequest, InputInterruptResponse,
 };
 use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
-use yivacy_winpipe::{
-    read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream, ENGINE_PIPE_NAME,
-};
+use yivacy_winpipe::{read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream};
 
 #[derive(Default)]
 pub(super) struct RefreshControl {

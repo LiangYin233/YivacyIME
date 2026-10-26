@@ -154,7 +154,7 @@ pub fn beam_candidates_with_analysis_and_timings(
         .correction_graph
         .as_ref()
         .map_or(0, PinyinGraph::max_correction_edits);
-    let mut edges_by_start = measure_stage!(timings, graph_ns, {
+    let mut edges_by_start = yivacy_rules::measure_stage!(timings, graph_ns, {
         let full_spelling_coverage =
             has_zero_penalty_full_spelling_path(chars.len(), &analysis.edges);
         let mut edges_by_start: Vec<Vec<BeamEdge<'_>>> =
@@ -247,7 +247,7 @@ pub fn beam_candidates_with_analysis_and_timings(
         if current.is_empty() {
             continue;
         }
-        measure_stage!(timings, prepare_ns, {
+        yivacy_rules::measure_stage!(timings, prepare_ns, {
             for search_edge in search_edges.iter_mut() {
                 if is_cancelled(cancellation) {
                     return None;
@@ -283,7 +283,7 @@ pub fn beam_candidates_with_analysis_and_timings(
                 {
                     continue;
                 }
-                let rank_status = measure_stage!(
+                let rank_status = yivacy_rules::measure_stage!(
                     timings,
                     score_ns,
                     rank_edge_entries(
@@ -307,7 +307,7 @@ pub fn beam_candidates_with_analysis_and_timings(
                 }
                 #[cfg(not(feature = "benchmark-timings"))]
                 let _ = rank_status;
-                measure_stage!(timings, expand_prune_ns, {
+                yivacy_rules::measure_stage!(timings, expand_prune_ns, {
                     let expanded = !rank_scratch.ranked_entries.is_empty();
                     let mut last_push_pruned = false;
                     for scored in rank_scratch.ranked_entries.drain(..) {
@@ -336,7 +336,7 @@ pub fn beam_candidates_with_analysis_and_timings(
         }
     }
 
-    let candidates = measure_stage!(timings, finish_ns, {
+    let candidates = yivacy_rules::measure_stage!(timings, finish_ns, {
         let mut complete = beams[chars.len()].clone();
         complete.sort_by(path_order);
         let mut candidates: Vec<DecodedCandidate> = Vec::new();
@@ -398,7 +398,7 @@ pub fn beam_candidates_with_analysis_and_timings(
         timings.prepared_buckets = prepared_entries.bucket_count() as u64;
         timings.bucket_cache_hits = prepared_entries.bucket_cache_hits;
     }
-    measure_stage!(timings, cleanup_ns, {
+    yivacy_rules::measure_stage!(timings, cleanup_ns, {
         drop(rank_cache);
         drop(rank_scratch);
         drop(prune_scratch);

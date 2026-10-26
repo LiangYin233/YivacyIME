@@ -376,16 +376,7 @@ impl EngineHost {
                 };
                 let effect = decision.effect.map(|effect| match effect {
                     EngineKeyEffect::ToggleInputMode => KeyEffect::ToggleInputMode,
-                    EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate {
-                        nav: match nav {
-                            yivacy_engine::ConfigCandidateNav::Move { delta } => {
-                                yivacy_ipc::CandidateNav::Move { delta }
-                            }
-                            yivacy_engine::ConfigCandidateNav::Page { delta } => {
-                                yivacy_ipc::CandidateNav::Page { delta }
-                            }
-                        },
-                    },
+                    EngineKeyEffect::Navigate { nav } => KeyEffect::Navigate { nav },
                 });
                 EngineResponse::KeyDecision(KeyDecisionResponse {
                     disposition,

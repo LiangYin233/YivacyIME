@@ -15,22 +15,15 @@ if ([string]::IsNullOrWhiteSpace($Query)) { throw "Query must not be empty" }
 if ($ActiveSampleIntervalMilliseconds -lt 1) { throw "Active sample interval must be positive" }
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
-$resolvedServerPath = (Resolve-Path $ServerPath).Path
-$serverDirectory = Split-Path -Parent $resolvedServerPath
-$packPath = Join-Path $serverDirectory "yivacyime.yvp"
-if (-not (Test-Path -LiteralPath $packPath -PathType Leaf)) {
-    throw "The default dictionary pack must be beside the server: $packPath"
-}
-$resolvedReportDirectory = [System.IO.Path]::GetFullPath($ReportDirectory)
-if (Test-Path -LiteralPath $resolvedReportDirectory) {
-    throw "Report directory already exists: $resolvedReportDirectory"
-}
-New-Item -ItemType Directory -Path $resolvedReportDirectory | Out-Null
+. (Join-Path $PSScriptRoot "server-memory-common.ps1")
+$measurement = Initialize-ServerMeasurement -ServerPath $ServerPath -ReportDirectory $ReportDirectory
+$resolvedServerPath = $measurement.ServerPath
+$serverDirectory = $measurement.ServerDirectory
+$packPath = $measurement.PackPath
+$resolvedReportDirectory = $measurement.ReportDirectory
 $runDirectory = Join-Path $resolvedReportDirectory "run-01"
 $dataDirectory = Join-Path $runDirectory "data"
 New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
-
-. (Join-Path $PSScriptRoot "server-memory-common.ps1")
 
 $hostMetadata = Get-HostMetadata
 $repositoryMetadata = Get-RepositoryMetadata -RepositoryRoot $repositoryRoot
@@ -51,45 +44,18 @@ $attached = $false
 $reportWritten = $false
 
 try {
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($StartupTimeoutSeconds)
-    $readyStatus = $null
-    while ([DateTimeOffset]::UtcNow -lt $deadline) {
-        $process.Refresh()
-        if ($process.HasExited) { throw "Server exited before ready with code $($process.ExitCode)" }
-        $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", $pipeLeaf, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::None)
-        try {
-            $pipe.Connect(250)
-        }
-        catch {
-            $pipe.Dispose()
-            $pipe = $null
-            Start-Sleep -Milliseconds 100
-            continue
-        }
-        Send-EngineFrame -Stream $pipe -Message @{ kind = "hello"; payload = @{ client_id = $clientId } }
-        $hello = Receive-EngineFrame -Stream $pipe
-        if ($hello.kind -ne "hello") { throw "Expected hello response, received $($hello.kind)" }
-        Send-EngineFrame -Stream $pipe -Message @{ kind = "status" }
-        $statusFrame = Receive-EngineFrame -Stream $pipe
-        if ($statusFrame.kind -ne "status") { throw "Expected status response, received $($statusFrame.kind)" }
-        $readyStatus = $statusFrame.payload.status
-        break
-    }
-    if ($null -eq $readyStatus) { throw "Server did not become ready within $StartupTimeoutSeconds seconds" }
+    $connection = Wait-EngineReady -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId -TimeoutSeconds $StartupTimeoutSeconds
+    $pipe = $connection.Pipe
+    $readyStatus = $connection.Status
     if ($readyStatus.dictionary_size -ne $ExpectedDictionarySize) {
         throw "Status dictionary_size=$($readyStatus.dictionary_size), expected $ExpectedDictionarySize"
     }
     if ($readyStatus.session_count -ne 0) { throw "Ready status session_count must be 0" }
 
-    $configPath = Join-Path $dataDirectory "config.json"
-    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw "Runtime config was not created" }
-    $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($config.default_dictionary_enabled -ne $true) { throw "Default dictionary is not enabled" }
-    if (@($config.dictionary_ids).Count -ne 0) { throw "User dictionaries are selected" }
-    if ($null -ne $config.octagram_model_id) { throw "An Octagram model is selected" }
-    if ($config.learning_enabled -ne $true) { throw "Default learning is not enabled" }
-    $configHash = Get-FileSha256 -Path $configPath
-    Copy-Item -LiteralPath $configPath -Destination (Join-Path $runDirectory "config.json")
+    $configInfo = Get-ConfigInfo -DataDirectory $dataDirectory -RunDirectory $runDirectory
+    $config = $configInfo.Config
+    $configPath = $configInfo.ConfigPath
+    $configHash = $configInfo.ConfigSha256
 
     $readyAt = [DateTimeOffset]::Now
     $readyMemory = [YivacyServerMemory.Native]::ReadProcessMemory($process.Id)
@@ -139,7 +105,10 @@ try {
     $refreshUpdate = $null
     while ($null -eq $refreshUpdate) {
         $frame = Receive-EngineFrame -Stream $pipe
-        if ($frame.kind -eq "candidate_page") {
+        if ($frame.kind -eq "candidate_preview") {
+            [void]$candidatePages.Add($frame.payload.view.candidates)
+        }
+        elseif ($frame.kind -eq "candidate_page") {
             [void]$candidatePages.Add($frame.payload.candidates)
         }
         elseif ($frame.kind -eq "update") {
@@ -205,6 +174,7 @@ try {
         pack_sha256 = $packSha256
         config_path = $configPath
         config_sha256 = $configHash
+        engine_config_sha256 = $configInfo.EngineConfigSha256
         config = $config
         command_line_arguments = $serverArguments
         explicit_pack_argument_used = $false
@@ -263,13 +233,7 @@ finally {
     $process.Refresh()
     if (-not $process.HasExited) {
         try {
-            $cleanupPipe = [System.IO.Pipes.NamedPipeClientStream]::new(".", $pipeLeaf, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::None)
-            $cleanupPipe.Connect(1000)
-            Send-EngineFrame -Stream $cleanupPipe -Message @{ kind = "hello"; payload = @{ client_id = "$clientId-shutdown" } }
-            [void](Receive-EngineFrame -Stream $cleanupPipe)
-            Send-EngineFrame -Stream $cleanupPipe -Message @{ kind = "shutdown" }
-            [void](Receive-EngineFrame -Stream $cleanupPipe)
-            $cleanupPipe.Dispose()
+            [void](Invoke-EngineHandshake -PipeLeaf $pipeLeaf -ClientId "$clientId-shutdown" -Request @{ kind = "shutdown" })
             [void]$process.WaitForExit(5000)
         }
         catch {

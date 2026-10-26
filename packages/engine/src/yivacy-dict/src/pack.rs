@@ -3,10 +3,10 @@
 //! A pack is a fixed header plus one compiled `yivacy-dict` image. The header
 //! carries source lineage; the image carries its own structure and checksum.
 
+use crate::DictionaryBacking;
+use crate::MemoryDictionary;
 use std::ops::Range;
 use std::sync::Arc;
-use yivacy_dict::DictionaryBacking;
-pub use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_types::{ErrorCode, YivacyError};
 
 /// Current full-Pinyin YVP container version.
@@ -101,10 +101,10 @@ pub fn load_file_with_manifest(
     MemoryDictionary::from_backing(backing)
 }
 
-fn parse_header<'a>(
+fn parse_header(
     expected_manifest_hash: Option<[u8; 32]>,
-    bytes: &'a [u8],
-) -> Result<&'a [u8], YivacyError> {
+    bytes: &[u8],
+) -> Result<&[u8], YivacyError> {
     if bytes.len() < HEADER_SIZE || bytes.get(..4) != Some(MAGIC.as_slice()) {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
@@ -182,4 +182,7 @@ fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, YivacyError> {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    dictionary_tests!(pack);
+}

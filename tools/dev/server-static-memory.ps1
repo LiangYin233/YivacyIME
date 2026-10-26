@@ -21,109 +21,12 @@ if ($SampleIntervalMilliseconds -gt $SampleWindowMilliseconds) {
 }
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
-$resolvedServerPath = (Resolve-Path $ServerPath).Path
-$serverDirectory = Split-Path -Parent $resolvedServerPath
-$packPath = Join-Path $serverDirectory "yivacyime.yvp"
-if (-not (Test-Path -LiteralPath $packPath -PathType Leaf)) {
-    throw "The default dictionary pack must be beside the server: $packPath"
-}
-$resolvedReportDirectory = [System.IO.Path]::GetFullPath($ReportDirectory)
-if (Test-Path -LiteralPath $resolvedReportDirectory) {
-    throw "Report directory already exists: $resolvedReportDirectory"
-}
-New-Item -ItemType Directory -Path $resolvedReportDirectory | Out-Null
-
 . (Join-Path $PSScriptRoot "server-memory-common.ps1")
-
-function Connect-EnginePipe {
-    param([string]$PipeLeaf)
-    return [System.IO.Pipes.NamedPipeClientStream]::new(
-        ".",
-        $PipeLeaf,
-        [System.IO.Pipes.PipeDirection]::InOut,
-        [System.IO.Pipes.PipeOptions]::None
-    )
-}
-
-function Invoke-EngineHandshake {
-    param([string]$PipeLeaf, [string]$ClientId, [hashtable]$Request)
-    $pipe = Connect-EnginePipe -PipeLeaf $PipeLeaf
-    try {
-        $pipe.Connect(5000)
-        Send-EngineFrame -Stream $pipe -Message @{ kind = "hello"; payload = @{ client_id = $ClientId } }
-        $hello = Receive-EngineFrame -Stream $pipe
-        if ($hello.kind -ne "hello") { throw "Expected hello response, received $($hello.kind)" }
-        Send-EngineFrame -Stream $pipe -Message $Request
-        return Receive-EngineFrame -Stream $pipe
-    }
-    finally {
-        $pipe.Dispose()
-    }
-}
-
-function Wait-EngineReady {
-    param(
-        [System.Diagnostics.Process]$Process,
-        [string]$PipeLeaf,
-        [string]$ClientId,
-        [int]$TimeoutSeconds
-    )
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
-    while ([DateTimeOffset]::UtcNow -lt $deadline) {
-        $Process.Refresh()
-        if ($Process.HasExited) { throw "Server exited before ready with code $($Process.ExitCode)" }
-        $pipe = Connect-EnginePipe -PipeLeaf $PipeLeaf
-        try {
-            $pipe.Connect(250)
-        }
-        catch {
-            $pipe.Dispose()
-            Start-Sleep -Milliseconds 100
-            continue
-        }
-        try {
-            Send-EngineFrame -Stream $pipe -Message @{ kind = "hello"; payload = @{ client_id = $ClientId } }
-            $hello = Receive-EngineFrame -Stream $pipe
-            if ($hello.kind -ne "hello") { throw "Expected hello response, received $($hello.kind)" }
-            Send-EngineFrame -Stream $pipe -Message @{ kind = "status" }
-            $response = Receive-EngineFrame -Stream $pipe
-            if ($response.kind -ne "status") { throw "Expected status response, received $($response.kind)" }
-            return $response.payload.status
-        }
-        finally {
-            $pipe.Dispose()
-        }
-    }
-    throw "Server did not become ready within $TimeoutSeconds seconds"
-}
-
-function Get-ConfigInfo {
-    param([string]$DataDirectory, [string]$RunDirectory)
-    $configPath = Join-Path $DataDirectory "config.json"
-    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-        throw "Server did not create its runtime config at $configPath"
-    }
-    $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($config.default_dictionary_enabled -ne $true) {
-        throw "Default dictionary is not enabled in the isolated runtime config"
-    }
-    if (@($config.dictionary_ids).Count -ne 0) { throw "The isolated runtime config selected user dictionaries" }
-    if ($null -ne $config.octagram_model_id) { throw "The isolated runtime config selected an Octagram model" }
-    if ($config.learning_enabled -ne $true) { throw "Default learning is not enabled in the isolated runtime config" }
-    $octagramDirectory = Join-Path $DataDirectory "octagram"
-    $grammarFiles = @()
-    if (Test-Path -LiteralPath $octagramDirectory -PathType Container) {
-        $grammarFiles = @(Get-ChildItem -LiteralPath $octagramDirectory -Recurse -File -Filter "*.gram")
-    }
-    if ($grammarFiles.Count -ne 0) { throw "An Octagram model file exists in the isolated data directory" }
-    Copy-Item -LiteralPath $configPath -Destination (Join-Path $RunDirectory "config.json")
-    return [pscustomobject]@{
-        Config = $config
-        ConfigPath = $configPath
-        ConfigSha256 = Get-FileSha256 -Path $configPath
-        OctagramFilesInDataDirectory = $grammarFiles.Count
-    }
-}
+$measurement = Initialize-ServerMeasurement -ServerPath $ServerPath -ReportDirectory $ReportDirectory
+$resolvedServerPath = $measurement.ServerPath
+$serverDirectory = $measurement.ServerDirectory
+$packPath = $measurement.PackPath
+$resolvedReportDirectory = $measurement.ReportDirectory
 
 $hostMetadata = Get-HostMetadata
 $repositoryMetadata = Get-RepositoryMetadata -RepositoryRoot $repositoryRoot
@@ -147,7 +50,9 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
     $process = Start-Process -FilePath $resolvedServerPath -ArgumentList $quotedArguments -WorkingDirectory $serverDirectory -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
 
     try {
-        $status = Wait-EngineReady -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId -TimeoutSeconds $StartupTimeoutSeconds
+        $connection = Wait-EngineReady -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId -TimeoutSeconds $StartupTimeoutSeconds
+        $status = $connection.Status
+        $connection.Pipe.Dispose()
         $configInfo = Get-ConfigInfo -DataDirectory $dataDirectory -RunDirectory $runDirectory
         if ($status.dictionary_size -ne $ExpectedDictionarySize) {
             throw "Status dictionary_size=$($status.dictionary_size), expected $ExpectedDictionarySize"
@@ -200,6 +105,7 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
             pack_sha256 = $packSha256
             config_path = $configInfo.ConfigPath
             config_sha256 = $configInfo.ConfigSha256
+            engine_config_sha256 = $configInfo.EngineConfigSha256
             config = $configInfo.Config
             command_line_arguments = $serverArguments
             explicit_pack_argument_used = $false

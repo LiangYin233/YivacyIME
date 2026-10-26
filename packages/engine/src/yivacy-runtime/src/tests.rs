@@ -1,7 +1,7 @@
 use crate::candidate_merge::{
     append_correction_candidates, candidate_order, has_annotation, merge_candidates,
 };
-use crate::engine::{Engine, EngineConfig};
+use crate::engine::{Engine, EngineParameters};
 use crate::input::InputBuffer;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -339,39 +339,6 @@ fn cancelled_reading_bucket_can_be_resolved_by_the_next_live_query() {
     assert_eq!(
         cache.path(&candidate, None).unwrap(),
         crate::selection::candidate_learning_path(&candidate, &dictionary)
-    );
-}
-
-#[test]
-fn engine_config_accepts_limits_and_rejects_values_above_them() {
-    let defaults = EngineConfig::default();
-    assert!(Engine::from_config(MemoryDictionary::new([]), defaults).is_ok());
-
-    let mut invalid = defaults;
-    invalid.max_correction_edits = ENGINE_RULES.pinyin.max_correction_edits.saturating_add(1);
-    assert_eq!(
-        invalid.validate().unwrap_err().code(),
-        ErrorCode::InvalidInput
-    );
-
-    let mut invalid = defaults;
-    invalid.user_context_weight_percent = ENGINE_RULES
-        .decoder
-        .max_user_context_weight_percent
-        .saturating_add(1);
-    assert_eq!(
-        invalid.validate().unwrap_err().code(),
-        ErrorCode::InvalidInput
-    );
-
-    let mut invalid = defaults;
-    invalid.boundary_penalty_units = ENGINE_RULES
-        .decoder
-        .max_segment_boundary_penalty_units
-        .saturating_add(1);
-    assert_eq!(
-        invalid.validate().unwrap_err().code(),
-        ErrorCode::InvalidInput
     );
 }
 
@@ -1345,14 +1312,12 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
         DictionaryEntry::from_syllables("见", ["jian"], 10_000),
     ]);
     for (boundary, expected) in [(0, "是见"), (64, "世间")] {
-        let engine = Engine::from_config(
-            dictionary.clone(),
-            EngineConfig {
-                user_context_weight_percent: 20,
-                boundary_penalty_units: boundary,
-                ..EngineConfig::default()
-            },
-        )
+        let engine = Engine::from_parameters(dictionary.clone(), {
+            let mut parameters = EngineParameters::default();
+            parameters.ranking.user_context_weight_percent = 20;
+            parameters.ranking.boundary_penalty_units = boundary;
+            parameters
+        })
         .unwrap();
         let mut session = engine.new_session().unwrap();
         type_code(&mut session, "sjijian");
@@ -1643,15 +1608,17 @@ fn adaptive_word_frequency_ranking_is_scale_invariant_and_keeps_learning_paths()
 #[test]
 fn full_decode_remains_default_commit_when_prefix_scores_higher() {
     let sink = Arc::new(RecordingSink::default());
-    let engine = Engine::from_config(
+    let engine = Engine::from_parameters(
         MemoryDictionary::new([
             DictionaryEntry::from_syllables("春风", ["chun", "feng"], 1_000_000_000),
             DictionaryEntry::from_syllables("啊", ["a"], 1),
         ]),
-        EngineConfig {
-            max_correction_edits: 0,
-            user_context_weight_percent: 20,
-            boundary_penalty_units: 64,
+        {
+            let mut parameters = EngineParameters::default();
+            parameters.pinyin.max_correction_edits = 0;
+            parameters.ranking.user_context_weight_percent = 20;
+            parameters.ranking.boundary_penalty_units = 64;
+            parameters
         },
     )
     .expect("engine should create")
@@ -2066,7 +2033,12 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
         })
         .collect();
 
-    let combined = append_correction_candidates(regular.clone(), corrections.clone(), 64);
+    let combined = append_correction_candidates(
+        regular.clone(),
+        corrections.clone(),
+        64,
+        &Default::default(),
+    );
     assert_eq!(combined.len(), 64);
     assert_eq!(combined[0].text, "纠正0");
     assert_eq!(combined[1].text, "普通0");
@@ -2083,16 +2055,22 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
         8
     );
     assert_eq!(
-        append_correction_candidates(regular.clone(), Vec::new(), 64),
+        append_correction_candidates(regular.clone(), Vec::new(), 64, &Default::default()),
         regular
     );
     let mut outside_score_window = corrections.clone();
     outside_score_window[0].score_q16 = -100_000;
-    let filtered = append_correction_candidates(regular.clone(), outside_score_window, 64);
+    let filtered = append_correction_candidates(
+        regular.clone(),
+        outside_score_window,
+        64,
+        &Default::default(),
+    );
     assert!(!filtered.iter().any(|candidate| candidate.text == "纠正0"));
     let mut duplicates = corrections.clone();
     duplicates.push(regular[0].clone());
-    let small_limit = append_correction_candidates(regular.clone(), duplicates, 3);
+    let small_limit =
+        append_correction_candidates(regular.clone(), duplicates, 3, &Default::default());
     assert_eq!(small_limit.len(), 3);
     assert_eq!(small_limit[0].text, "纠正0");
     assert_eq!(small_limit[1].text, "普通0");
@@ -2133,7 +2111,7 @@ fn correction_word_limit_does_not_discard_single_character_candidates() {
         })
         .collect();
 
-    let candidates = append_correction_candidates(regular, corrections, 1);
+    let candidates = append_correction_candidates(regular, corrections, 1, &Default::default());
 
     assert_eq!(
         candidates
@@ -2183,10 +2161,79 @@ fn abbreviation_scores_participate_in_correction_cutoff() {
         annotation: Some("纠错".to_owned()),
     };
 
-    let candidates = append_correction_candidates(ordinary, vec![correction], 64);
+    let candidates =
+        append_correction_candidates(ordinary, vec![correction], 64, &Default::default());
     assert!(!candidates
         .iter()
         .any(|candidate| candidate.text == "纠错候选"));
+}
+
+#[test]
+fn configured_correction_word_limit_reaches_the_final_candidate_list() {
+    let dictionary = MemoryDictionary::new((0..20).map(|index| {
+        DictionaryEntry::from_syllables(
+            format!("{}好", char::from_u32(0x4e00 + index).unwrap()),
+            ["ni", "hao"],
+            100,
+        )
+    }));
+    for limit in [0, 4, 8, 16] {
+        let mut parameters = yivacy_rules::EngineParameters::default();
+        parameters.pinyin.abbreviations.clear();
+        parameters.decoder.max_correction_candidates = limit;
+        let mut session = Engine::from_parameters(dictionary.clone(), parameters)
+            .unwrap()
+            .new_session()
+            .unwrap();
+        let result = session.handle(Action::InsertText("nuhao".into())).unwrap();
+        assert_eq!(
+            result
+                .snapshot
+                .candidates
+                .iter()
+                .filter(|candidate| { has_annotation(candidate.annotation.as_deref(), "纠错") })
+                .count(),
+            limit
+        );
+    }
+}
+
+#[test]
+fn correction_cutoff_uses_the_configured_edit_penalty() {
+    let ordinary: Vec<_> = [100, 0]
+        .into_iter()
+        .enumerate()
+        .map(|(index, score)| Candidate {
+            id: index as u32 + 1,
+            text: format!("普通{index}"),
+            consumed_code_len: 5,
+            code: "input".into(),
+            source: CandidateSource::Dictionary,
+            score_q16: score,
+            annotation: None,
+        })
+        .collect();
+    let correction = Candidate {
+        id: 3,
+        text: "纠错候选".into(),
+        score_q16: 60,
+        annotation: Some("纠错".into()),
+        ..ordinary[0].clone()
+    };
+    for (penalty, expected) in [(40, false), (41, true)] {
+        let mut parameters = yivacy_rules::EngineParameters::default();
+        parameters.ranking.correction_edit_penalty_q16 = penalty;
+        let candidates = append_correction_candidates(
+            ordinary.clone(),
+            vec![correction.clone()],
+            64,
+            &parameters,
+        );
+        assert_eq!(
+            candidates.iter().any(|candidate| candidate.id == 3),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -3102,13 +3149,11 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     assert_eq!(baseline_first, "你们");
     assert_eq!(with_history.snapshot().candidates[0].text, "你好");
 
-    let context_disabled = Engine::from_config(
-        dictionary.clone(),
-        EngineConfig {
-            user_context_weight_percent: 0,
-            ..EngineConfig::default()
-        },
-    )
+    let context_disabled = Engine::from_parameters(dictionary.clone(), {
+        let mut parameters = EngineParameters::default();
+        parameters.ranking.user_context_weight_percent = 0;
+        parameters
+    })
     .expect("engine should create")
     .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
     let mut without_context_weight = context_disabled
@@ -3130,13 +3175,11 @@ fn corrected_sentences_follow_the_user_context_weight() {
         DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     for (weight, expected) in [(0, "你们"), (20, "你好")] {
-        let engine = Engine::from_config(
-            dictionary.clone(),
-            EngineConfig {
-                user_context_weight_percent: weight,
-                ..EngineConfig::default()
-            },
-        )
+        let engine = Engine::from_parameters(dictionary.clone(), {
+            let mut parameters = EngineParameters::default();
+            parameters.ranking.user_context_weight_percent = weight;
+            parameters
+        })
         .expect("engine should create")
         .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
         let mut session = engine.new_session().unwrap();

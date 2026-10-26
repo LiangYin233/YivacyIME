@@ -1,24 +1,5 @@
 //! Deterministic bounded segmentation, recall, and beam ranking for the portable runtime.
 
-#[cfg(feature = "benchmark-timings")]
-macro_rules! measure_stage {
-    ($timings:expr, $field:ident, $value:expr) => {{
-        let started = std::time::Instant::now();
-        let value = $value;
-        $timings.$field = $timings
-            .$field
-            .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
-        value
-    }};
-}
-
-#[cfg(not(feature = "benchmark-timings"))]
-macro_rules! measure_stage {
-    ($timings:expr, $field:ident, $value:expr) => {{
-        $value
-    }};
-}
-
 mod analysis;
 mod beam;
 mod beam_path;

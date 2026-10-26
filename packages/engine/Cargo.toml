@@ -14,7 +14,6 @@ benchmark-timings = ["yivacy-runtime/benchmark-timings"]
 [dependencies]
 yivacy-dict.workspace = true
 yivacy-model.workspace = true
-yivacy-pack.workspace = true
 yivacy-runtime.workspace = true
 yivacy-types.workspace = true
 yivacy-user.workspace = true
@@ -31,14 +30,13 @@ members = [
     "src/yivacy-pinyin",
     "src/yivacy-dict",
     "src/yivacy-model",
-    "src/yivacy-pack",
     "src/yivacy-runtime",
     "../server",
 ]
 exclude = ["../shared/host", "../shared/ipc", "../shared/winpipe"]
 
 [workspace.package]
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
@@ -49,7 +47,6 @@ yivacy-rules = { path = "src/yivacy-rules" }
 yivacy-pinyin = { path = "src/yivacy-pinyin" }
 yivacy-dict = { path = "src/yivacy-dict" }
 yivacy-model = { path = "src/yivacy-model" }
-yivacy-pack = { path = "src/yivacy-pack" }
 yivacy-runtime = { path = "src/yivacy-runtime" }
 yivacy-user = { path = "src/yivacy-user" }
 yivacy-engine = { path = "." }

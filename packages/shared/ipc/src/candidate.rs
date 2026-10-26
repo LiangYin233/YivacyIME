@@ -130,14 +130,7 @@ fn take_candidate_batch(
 ///
 /// The window owns the page breaks, so it alone can tell whether a move falls
 /// off the current page; the bridge only reports the raw key direction.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CandidateNav {
-    /// Move the highlight one row (left/up = -1, right/down = +1).
-    Move { delta: i8 },
-    /// Move one page (PageUp = -1, PageDown = +1).
-    Page { delta: i8 },
-}
+pub use yivacy_rules::CandidateNav;
 
 /// One navigation intent for the current candidate viewport.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -194,16 +187,6 @@ impl CandidateIntent {
     /// Builds one intent.
     pub fn new(navigation_id: u32, nav: CandidateNav) -> Self {
         Self { navigation_id, nav }
-    }
-}
-
-impl CandidateNav {
-    /// Returns false when the intent would move nowhere.
-    pub const fn is_valid(self) -> bool {
-        let delta = match self {
-            Self::Move { delta } | Self::Page { delta } => delta,
-        };
-        delta != 0
     }
 }
 

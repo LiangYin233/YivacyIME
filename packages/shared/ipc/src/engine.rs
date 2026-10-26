@@ -51,31 +51,9 @@ pub mod error_code {
     pub const INTERNAL: u32 = 5001;
 }
 
-/// Keyboard modifier bits carried over the engine channel.
-///
-/// The bit layout matches `yivacy_types::Modifiers`; the backend asserts that
-/// equality in a unit test so an internal renumbering cannot silently change
-/// host-shortcut behavior.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct KeyModifiers(pub u16);
-
-impl KeyModifiers {
-    /// Shift modifier bit.
-    pub const SHIFT: u16 = 1 << 0;
-    /// Control modifier bit.
-    pub const CONTROL: u16 = 1 << 1;
-    /// Alt modifier bit.
-    pub const ALT: u16 = 1 << 2;
-    /// Windows/Command modifier bit.
-    pub const SUPER: u16 = 1 << 3;
-
-    /// Returns true when this event carries any modifier that should be passed
-    /// to the host instead of the input method.
-    pub const fn has_host_shortcut(self) -> bool {
-        self.0 & (Self::CONTROL | Self::ALT | Self::SUPER) != 0
-    }
-}
+pub use yivacy_rules::{
+    InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+};
 
 /// One normalized platform key-down event. Key-up remains with the host.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -137,78 +115,6 @@ pub enum EditAction {
     Key(KeyStrokeView),
     Backspace,
     Delete,
-}
-
-/// Input mode supplied by the TSF bridge for one key decision.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InputMode {
-    #[default]
-    Chinese,
-    English,
-}
-
-/// Key identity used by user-authored runtime mappings.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct KeyPattern {
-    pub virtual_key: u16,
-    #[serde(default)]
-    pub scan_code: Option<u16>,
-    #[serde(default)]
-    pub extended: Option<bool>,
-    #[serde(default)]
-    pub unicode: Option<char>,
-    #[serde(default)]
-    pub modifiers: KeyModifiers,
-    #[serde(default)]
-    pub input_mode: Option<InputMode>,
-    /// Limits this mapping to an active or idle preedit; None matches both.
-    #[serde(default)]
-    pub when_composing: Option<bool>,
-}
-
-/// A key mapping and its engine-side effect.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct KeyMapping {
-    pub key: KeyPattern,
-    #[serde(default, skip_serializing_if = "is_default_key_mapping_trigger")]
-    pub trigger: KeyMappingTrigger,
-    pub output: KeyOutput,
-}
-
-/// When a configured key mapping should run.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyMappingTrigger {
-    #[default]
-    Down,
-    Tap,
-}
-
-fn is_default_key_mapping_trigger(trigger: &KeyMappingTrigger) -> bool {
-    *trigger == KeyMappingTrigger::Down
-}
-
-/// Supported key mapping outputs. Candidate navigation remains a UI intent so
-/// page layout and acknowledgement stay owned by the candidate window.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum KeyOutput {
-    InsertCode { text: String },
-    CommitText { text: String },
-    CommitTextAfterComposition { text: String },
-    AlternateTextAfterComposition { first: String, second: String },
-    MoveCursor { delta: i32 },
-    Backspace,
-    Delete,
-    Cancel,
-    Commit,
-    SelectCandidate,
-    SelectCandidateAt { ordinal: u8 },
-    Navigate { nav: crate::CandidateNav },
-    ToggleInputMode,
-    Consume,
-    PassThrough,
 }
 
 /// Engine-side context required to resolve a key against the shown page.
@@ -546,13 +452,6 @@ pub struct EngineStatus {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ClientStatus {
     pub client_id: String,
-}
-
-impl KeyModifiers {
-    /// Validates that only known modifier bits are set.
-    pub const fn is_valid(self) -> bool {
-        self.0 & !(Self::SHIFT | Self::CONTROL | Self::ALT | Self::SUPER) == 0
-    }
 }
 
 impl SessionView {

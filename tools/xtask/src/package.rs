@@ -205,7 +205,7 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
         }
     }
     let pack_path = source_dir.join(DEFAULT_DICTIONARY_PACK_NAME);
-    yivacy_pack::load_file(&pack_path).map_err(|error| {
+    yivacy_dict::pack::load_file(&pack_path).map_err(|error| {
         format!(
             "the default dictionary payload must be a valid YVP pack (error {}): {}",
             error.code().as_u32(),
@@ -261,13 +261,6 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     ];
     artifacts.extend(
         [
-            "assets/logoWithoutBg.svg",
-            "assets/logoWithBg.svg",
-            "assets/yivacy-zh.svg",
-            "assets/yivacy-en.svg",
-            "assets/yivacy-zh.png",
-            "assets/yivacy-en.png",
-            "assets/logo.png",
             "assets/logo.ico",
             "assets/yivacy-zh.ico",
             "assets/yivacy-en.ico",

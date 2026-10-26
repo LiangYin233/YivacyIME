@@ -1,10 +1,12 @@
 //! Octagram model import, selection, and removal.
 
 use crate::error::UiError;
-use crate::settings::catalog::{sha256_file_hex, validate_octagram_file};
+use crate::settings::catalog::{discover_octagram_models, validate_octagram_file};
 use crate::settings::lifecycle::{with_engine_paused, ENGINE_LIFECYCLE_LOCK};
-use crate::settings::persistence::{default_data_root, default_settings};
-use crate::settings::{OctagramMetadata, OctagramModelItem, SettingsState, SettingsStateStore};
+use crate::settings::persistence::{
+    default_data_root, settings_for_root, settings_from_runtime_config,
+};
+use crate::settings::{OctagramMetadata, SettingsState, SettingsStateStore};
 use std::path::Path;
 use tauri::State;
 use yivacy_host::{default_runtime_config, files as host_file, DataRoot};
@@ -30,24 +32,18 @@ pub(crate) fn set_octagram_model_enabled_at(
     id: &str,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(root, |state| {
-        if !state.octagram_models.iter().any(|model| model.id == id) {
+    settings.update_runtime(root, |config, _| {
+        let model_path = root
+            .octagram_model(id)
+            .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
+        if !model_path.is_file() {
             return Err(UiError::new("octagram_model_not_found"));
         }
         if enabled {
-            let model_path = root
-                .octagram_model(id)
-                .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
             validate_octagram_file(&model_path)?;
-            for model in &mut state.octagram_models {
-                model.enabled = model.id == id;
-            }
-        } else if let Some(model) = state
-            .octagram_models
-            .iter_mut()
-            .find(|model| model.id == id)
-        {
-            model.enabled = false;
+            config.octagram_model_id = Some(id.to_owned());
+        } else if config.octagram_model_id.as_deref() == Some(id) {
+            config.octagram_model_id = None;
         }
         Ok(())
     })
@@ -56,14 +52,10 @@ pub(crate) fn set_octagram_model_enabled_at(
 const MAX_OCTAGRAM_GRAM_BYTES: u64 = u32::MAX as u64;
 
 #[tauri::command]
-pub(crate) async fn settings_import_octagram_model(
-    settings: State<'_, SettingsStateStore>,
-    path: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
+pub(crate) async fn settings_import_octagram_model(path: String) -> Result<SettingsState, UiError> {
     let root = default_data_root();
     tauri::async_runtime::spawn_blocking(move || {
-        import_octagram_model_from_path(&root, &settings, Path::new(&path))
+        import_octagram_model_from_path(&root, Path::new(&path))
     })
     .await
     .map_err(|_| UiError::new("octagram_import_task_failed"))?
@@ -71,7 +63,6 @@ pub(crate) async fn settings_import_octagram_model(
 
 pub(crate) fn import_octagram_model_from_path(
     root: &DataRoot,
-    settings: &SettingsStateStore,
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
     let source_file_name = source_path
@@ -100,8 +91,6 @@ pub(crate) fn import_octagram_model_from_path(
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
-    let mut settings_state = settings.0.lock().map_err(|_| UiError::new("state_lock"))?;
-    let original_state = settings_state.get_or_insert_with(default_settings).clone();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
     let mut runtime_config = match root
@@ -141,9 +130,6 @@ pub(crate) fn import_octagram_model_from_path(
             return Err(UiError::new("octagram_write_failed"));
         }
         validate_octagram_file(&target)?;
-        let installed_metadata =
-            std::fs::metadata(&target).map_err(|_| UiError::new("octagram_write_failed"))?;
-        let sha256 = sha256_file_hex(&target).map_err(|_| UiError::new("octagram_hash_failed"))?;
         let metadata_path = root
             .octagram_model_metadata(&id)
             .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
@@ -153,31 +139,11 @@ pub(crate) fn import_octagram_model_from_path(
             .map_err(|_| UiError::new("octagram_metadata_failed"))?;
 
         runtime_config.octagram_model_id = Some(id.clone());
+        let updated = settings_from_runtime_config(root, &runtime_config)?;
         root.write_runtime_config(&runtime_config)
             .map_err(|_| UiError::new("octagram_config_write_failed"))?;
 
-        let mut next_state = original_state.clone();
-        for model in &mut next_state.octagram_models {
-            model.enabled = false;
-        }
-        let item = OctagramModelItem {
-            id: id.clone(),
-            name: name.clone(),
-            bytes: installed_metadata.len(),
-            sha256,
-            enabled: true,
-        };
-        if let Some(existing) = next_state
-            .octagram_models
-            .iter_mut()
-            .find(|model| model.id == id)
-        {
-            *existing = item;
-        } else {
-            next_state.octagram_models.push(item);
-        }
-        *settings_state = Some(next_state.clone());
-        Ok(next_state)
+        Ok(updated)
     })();
 
     match install_result {
@@ -196,46 +162,27 @@ pub(crate) fn import_octagram_model_from_path(
 }
 
 #[tauri::command]
-pub(crate) async fn settings_remove_octagram_model(
-    settings: State<'_, SettingsStateStore>,
-    id: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
+pub(crate) async fn settings_remove_octagram_model(id: String) -> Result<SettingsState, UiError> {
     let root = default_data_root();
-    tauri::async_runtime::spawn_blocking(move || remove_octagram_model(&root, &settings, &id))
+    tauri::async_runtime::spawn_blocking(move || remove_octagram_model(&root, &id))
         .await
         .map_err(|_| UiError::new("octagram_remove_task_failed"))?
 }
 
-pub(crate) fn remove_octagram_model(
-    root: &DataRoot,
-    settings: &SettingsStateStore,
-    id: &str,
-) -> Result<SettingsState, UiError> {
+pub(crate) fn remove_octagram_model(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_octagram_model_id"));
     }
-    with_engine_paused(root, |root| {
-        remove_octagram_model_paused(root, settings, id)
-    })
+    with_engine_paused(root, |root| remove_octagram_model_paused(root, id))
 }
 
-fn remove_octagram_model_paused(
-    root: &DataRoot,
-    settings: &SettingsStateStore,
-    id: &str,
-) -> Result<SettingsState, UiError> {
-    let mut settings_state = settings.0.lock().map_err(|_| UiError::new("state_lock"))?;
-    let current_state = settings_state.get_or_insert_with(default_settings);
-    if !current_state
-        .octagram_models
+fn remove_octagram_model_paused(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
+    if !discover_octagram_models(root, None)
         .iter()
         .any(|model| model.id == id)
     {
         return Err(UiError::new("octagram_model_not_found"));
     }
-    let mut next_state = current_state.clone();
-    next_state.octagram_models.retain(|model| model.id != id);
     let target = root
         .octagram_model(id)
         .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
@@ -257,8 +204,7 @@ fn remove_octagram_model_paused(
             return Err(UiError::new("octagram_remove_failed"));
         }
     }
-    *settings_state = Some(next_state.clone());
-    Ok(next_state)
+    settings_for_root(root)
 }
 
 #[cfg(test)]

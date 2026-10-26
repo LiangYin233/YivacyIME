@@ -35,7 +35,7 @@ pub(crate) fn discover_imported_dictionaries(
         let Ok(contents) = std::fs::read(&pack) else {
             continue;
         };
-        let Ok(entries) = yivacy_pack::decode(&contents) else {
+        let Ok(entries) = yivacy_dict::pack::decode(&contents) else {
             continue;
         };
         let hash = Sha256::digest(&contents)

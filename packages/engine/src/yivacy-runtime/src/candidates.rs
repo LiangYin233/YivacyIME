@@ -166,7 +166,7 @@ impl Session {
         };
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
         let mut timings = CandidateStageTimings::default();
-        let analysis = measure_stage!(&mut timings, analysis_ns, {
+        let analysis = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
             yivacy_model::SegmentationAnalysis::new_incremental(
                 &self.dictionary,
                 code,
@@ -205,7 +205,7 @@ impl Session {
         }
         let canonical_code = canonicalize_code(code);
         let single_final_query = is_single_final_query(code, &canonical_code);
-        let Some(mut segments) = measure_stage!(&mut timings, segments_ns, {
+        let Some(mut segments) = yivacy_rules::measure_stage!(&mut timings, segments_ns, {
             yivacy_model::best_segments_with_analysis_settings(
                 analysis,
                 self.boundary_penalty_units,
@@ -261,23 +261,25 @@ impl Session {
             }
             apply_incomplete_code_penalty(candidate, input_code_len, self.dictionary.parameters());
         };
-        let Some(mut exact_candidates) = measure_stage!(&mut timings, exact_candidates_ns, {
-            yivacy_model::exact_candidates_with_analysis(
-                &self.dictionary,
-                analysis,
-                self.dictionary.parameters().decoder.max_word_candidates,
-                &mut rank_dictionary_candidate,
-                cancellation,
-            )
-        }) else {
+        let Some(mut exact_candidates) =
+            yivacy_rules::measure_stage!(&mut timings, exact_candidates_ns, {
+                yivacy_model::exact_candidates_with_analysis(
+                    &self.dictionary,
+                    analysis,
+                    self.dictionary.parameters().decoder.max_word_candidates,
+                    &mut rank_dictionary_candidate,
+                    cancellation,
+                )
+            })
+        else {
             return Ok(None);
         };
         // Direct texts are used to recognize decoded candidates already covered by exact lookup.
-        let direct_texts = measure_stage!(&mut timings, direct_texts_ns, {
+        let direct_texts = yivacy_rules::measure_stage!(&mut timings, direct_texts_ns, {
             yivacy_model::exact_texts_with_analysis(&self.dictionary, analysis)
         });
         let mut beam_timings = yivacy_model::BeamStageTimings::default();
-        let decoded_sentences = measure_stage!(&mut timings, decode_beam_ns, {
+        let decoded_sentences = yivacy_rules::measure_stage!(&mut timings, decode_beam_ns, {
             yivacy_model::beam_candidates_with_analysis_and_timings(
                 &self.dictionary,
                 analysis,
@@ -326,7 +328,7 @@ impl Session {
             ) && match_kind(candidate, path) == yivacy_model::CandidateMatchKind::FullSpelling)
                 .then_some(candidate.score_q16)
         };
-        let best_complete_score = measure_stage!(
+        let best_complete_score = yivacy_rules::measure_stage!(
             &mut timings,
             classification_ns,
             exact_candidates
@@ -348,12 +350,12 @@ impl Session {
             flattened_code_len,
             best_complete_score,
         };
-        let (mut decoded_paths, mut supplemental_candidates) = measure_stage!(
+        let (mut decoded_paths, mut supplemental_candidates) = yivacy_rules::measure_stage!(
             &mut timings,
             decoded_merge_ns,
             merge_decoded_beam_results(decoded_sentences, &ranking_context, &mut exact_candidates)
         );
-        let best_full_pinyin_score = measure_stage!(
+        let best_full_pinyin_score = yivacy_rules::measure_stage!(
             &mut timings,
             classification_ns,
             supplemental_candidates
@@ -402,7 +404,7 @@ impl Session {
                 None,
             );
         }
-        let Some(abbreviations) = measure_stage!(&mut timings, abbreviation_ns, {
+        let Some(abbreviations) = yivacy_rules::measure_stage!(&mut timings, abbreviation_ns, {
             yivacy_model::abbreviation_candidates(
                 &self.dictionary,
                 code,
@@ -421,7 +423,7 @@ impl Session {
             return Ok(None);
         };
         let mut reading_cache = CandidateReadingCache::new(&self.dictionary);
-        measure_stage!(&mut timings, learning_paths_ns, {
+        yivacy_rules::measure_stage!(&mut timings, learning_paths_ns, {
             for candidate in &abbreviations {
                 if let Entry::Vacant(entry) = decoded_paths.entry(candidate_path_key(candidate)) {
                     let Some(token_path) = reading_cache.path(candidate, cancellation) else {
@@ -437,7 +439,7 @@ impl Session {
         let complete_code_exists = exact_candidates
             .iter()
             .any(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"));
-        let Some(prefixes) = measure_stage!(&mut timings, prefix_recall_ns, {
+        let Some(prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
             yivacy_model::prefix_candidates(
                 &self.dictionary,
                 analysis.code(),
@@ -514,20 +516,22 @@ impl Session {
         }
         let mut partial_candidates = Vec::new();
         if !single_final_query {
-            let Some(candidates) = measure_stage!(&mut timings, prefix_unit_candidates_ns, {
-                yivacy_model::prefix_unit_candidates_with_ranking(
-                    &self.dictionary,
-                    analysis,
-                    self.dictionary.parameters().decoder.max_word_candidates,
-                    &mut rank_dictionary_candidate,
-                    cancellation,
-                )
-            }) else {
+            let Some(candidates) =
+                yivacy_rules::measure_stage!(&mut timings, prefix_unit_candidates_ns, {
+                    yivacy_model::prefix_unit_candidates_with_ranking(
+                        &self.dictionary,
+                        analysis,
+                        self.dictionary.parameters().decoder.max_word_candidates,
+                        &mut rank_dictionary_candidate,
+                        cancellation,
+                    )
+                })
+            else {
                 return Ok(None);
             };
             partial_candidates = candidates;
         }
-        let mut ranked = measure_stage!(&mut timings, final_merge_ns, {
+        let mut ranked = yivacy_rules::measure_stage!(&mut timings, final_merge_ns, {
             let mut all_candidates = exact_candidates;
             all_candidates.extend(supplemental_candidates);
             all_candidates.extend(partial_candidates);
@@ -574,9 +578,10 @@ impl Session {
                 regular,
                 corrections,
                 self.dictionary.parameters().decoder.max_word_candidates,
+                self.dictionary.parameters(),
             )
         });
-        let candidate_paths = measure_stage!(&mut timings, learning_paths_ns, {
+        let candidate_paths = yivacy_rules::measure_stage!(&mut timings, learning_paths_ns, {
             let mut candidate_paths = BTreeMap::new();
             for candidate in &mut ranked {
                 if is_cancelled(cancellation) {
@@ -623,7 +628,7 @@ impl Session {
             timings.learning_bucket_scans = reading_cache.bucket_scans;
             timings.learning_rows_scanned = reading_cache.rows_scanned;
         }
-        measure_stage!(&mut timings, cleanup_ns, {
+        yivacy_rules::measure_stage!(&mut timings, cleanup_ns, {
             drop(reading_cache);
             drop(dictionary_context_ranks);
             drop(dictionary_match_kinds);

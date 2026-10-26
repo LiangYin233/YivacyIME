@@ -254,11 +254,7 @@ fn run(options: Options) -> ExitCode {
                 backend_options.default_dictionary_enabled = config.default_dictionary_enabled;
                 backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.config_generation = config.generation;
-                backend_options.key_mappings = config
-                    .key_mappings
-                    .iter()
-                    .map(server::engine_host::wire_key_mapping)
-                    .collect();
+                backend_options.key_mappings = config.key_mappings;
             }
             Err(error) => return runtime_settings_error(error),
         }

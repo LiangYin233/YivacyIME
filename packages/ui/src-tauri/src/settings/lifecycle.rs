@@ -4,10 +4,8 @@ use crate::diagnostics::ui_debug;
 use crate::engine_client::{is_engine_offline, query_engine_status, request_engine_shutdown};
 use crate::error::UiError;
 use crate::settings::catalog::{discover_imported_dictionaries, validate_octagram_file};
-use crate::settings::persistence::{
-    default_data_root, settings_for_root, settings_from_runtime_config,
-};
-use crate::settings::{validate_runtime_config, SettingsStateStore};
+use crate::settings::persistence::default_data_root;
+use crate::settings::validate_runtime_config;
 use crate::ui_preferences;
 use crate::ui_preferences::{CandidateUiConfig, UiPreferences};
 use std::path::Path;
@@ -119,7 +117,7 @@ fn wait_for_engine_start(child: &mut Child, timeout: Duration) -> Result<EngineS
     }
 }
 
-pub(crate) fn restart_engine(settings: &SettingsStateStore) -> Result<EngineStatus, UiError> {
+pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
@@ -141,6 +139,7 @@ pub(crate) fn restart_engine(settings: &SettingsStateStore) -> Result<EngineStat
     }) {
         return Err(UiError::new("runtime_dictionary_unavailable"));
     }
+
     if let Some(id) = config.octagram_model_id.as_deref() {
         let model = root
             .octagram_model(id)
@@ -162,7 +161,6 @@ pub(crate) fn restart_engine(settings: &SettingsStateStore) -> Result<EngineStat
     config.generation = generation;
     root.write_runtime_config(&config)
         .map_err(|_| UiError::new("runtime_config_write_failed"))?;
-    settings.replace(settings_from_runtime_config(&root, &config))?;
 
     if engine_status.is_some() {
         stop_engine_for_lifecycle()?;
@@ -173,12 +171,8 @@ pub(crate) fn restart_engine(settings: &SettingsStateStore) -> Result<EngineStat
 
 pub(crate) static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) fn reset_application_data_root(
-    root: &DataRoot,
-    settings: &SettingsStateStore,
-) -> Result<CandidateUiConfig, UiError> {
+pub(crate) fn reset_application_data_root(root: &DataRoot) -> Result<CandidateUiConfig, UiError> {
     if root.clear_contents().is_err() {
-        let _ = settings.replace(settings_for_root(root));
         return Err(UiError::new("data_reset_clear_failed"));
     }
 
@@ -194,15 +188,10 @@ pub(crate) fn reset_application_data_root(
     ui_preferences::write(root, &preferences)
         .map_err(|_| UiError::new("ui_preferences_reset_failed"))?;
 
-    let fresh = settings_from_runtime_config(root, &defaults);
-    settings.replace(fresh)?;
     Ok(preferences.candidate_ui)
 }
 
-pub(crate) fn reset_application_data(
-    app: &AppHandle,
-    settings: &SettingsStateStore,
-) -> Result<(), UiError> {
+pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
     let _operation = ENGINE_LIFECYCLE_LOCK
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
@@ -210,13 +199,7 @@ pub(crate) fn reset_application_data(
     stop_engine_for_lifecycle()?;
 
     let root = default_data_root();
-    let candidate_ui = match reset_application_data_root(&root, settings) {
-        Ok(candidate_ui) => candidate_ui,
-        Err(error) => {
-            let _ = settings.replace(settings_for_root(&root));
-            return Err(error);
-        }
-    };
+    let candidate_ui = reset_application_data_root(&root)?;
     if let Err(error) = app.emit("candidate-ui-changed", &candidate_ui) {
         ui_debug(&format!("candidate UI reset event failed: {error}"));
     }

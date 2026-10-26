@@ -335,7 +335,7 @@ impl Backend {
             octagram_model_id: self.options.octagram_model_id.clone(),
             config_generation: generation,
             parameters: Arc::new(parameters),
-            key_mappings: config.key_mappings.iter().map(wire_key_mapping).collect(),
+            key_mappings: config.key_mappings.clone(),
             engine_commit: self.options.engine_commit.clone(),
         };
         Ok(ConfigTask {
@@ -438,65 +438,6 @@ fn build_engine(
         }
     }
     Ok(engine)
-}
-
-pub(crate) fn wire_key_mapping(mapping: &yivacy_ipc::engine::KeyMapping) -> ConfigKeyMapping {
-    use yivacy_engine::{
-        ConfigCandidateNav as StoredNav, ConfigInputMode as StoredMode,
-        ConfigKeyMappingTrigger as StoredTrigger, ConfigKeyModifiers as StoredModifiers,
-        ConfigKeyOutput as StoredOutput, ConfigKeyPattern as StoredPattern,
-    };
-    use yivacy_ipc::engine::{InputMode, KeyMappingTrigger, KeyOutput};
-    let key = &mapping.key;
-    ConfigKeyMapping {
-        key: StoredPattern {
-            virtual_key: key.virtual_key,
-            scan_code: key.scan_code,
-            extended: key.extended,
-            unicode: key.unicode,
-            when_composing: key.when_composing,
-            modifiers: StoredModifiers(key.modifiers.0),
-            input_mode: key.input_mode.map(|mode| match mode {
-                InputMode::Chinese => StoredMode::Chinese,
-                InputMode::English => StoredMode::English,
-            }),
-        },
-        trigger: match mapping.trigger {
-            KeyMappingTrigger::Down => StoredTrigger::Down,
-            KeyMappingTrigger::Tap => StoredTrigger::Tap,
-        },
-        output: match &mapping.output {
-            KeyOutput::InsertCode { text } => StoredOutput::InsertCode { text: text.clone() },
-            KeyOutput::CommitText { text } => StoredOutput::CommitText { text: text.clone() },
-            KeyOutput::CommitTextAfterComposition { text } => {
-                StoredOutput::CommitTextAfterComposition { text: text.clone() }
-            }
-            KeyOutput::AlternateTextAfterComposition { first, second } => {
-                StoredOutput::AlternateTextAfterComposition {
-                    first: first.clone(),
-                    second: second.clone(),
-                }
-            }
-            KeyOutput::MoveCursor { delta } => StoredOutput::MoveCursor { delta: *delta },
-            KeyOutput::Backspace => StoredOutput::Backspace,
-            KeyOutput::Delete => StoredOutput::Delete,
-            KeyOutput::Cancel => StoredOutput::Cancel,
-            KeyOutput::Commit => StoredOutput::Commit,
-            KeyOutput::SelectCandidate => StoredOutput::SelectCandidate,
-            KeyOutput::SelectCandidateAt { ordinal } => {
-                StoredOutput::SelectCandidateAt { ordinal: *ordinal }
-            }
-            KeyOutput::Navigate { nav } => StoredOutput::Navigate {
-                nav: match nav {
-                    yivacy_ipc::CandidateNav::Move { delta } => StoredNav::Move { delta: *delta },
-                    yivacy_ipc::CandidateNav::Page { delta } => StoredNav::Page { delta: *delta },
-                },
-            },
-            KeyOutput::ToggleInputMode => StoredOutput::ToggleInputMode,
-            KeyOutput::Consume => StoredOutput::Consume,
-            KeyOutput::PassThrough => StoredOutput::PassThrough,
-        },
-    }
 }
 
 fn failure(code: u32) -> EngineResponse {

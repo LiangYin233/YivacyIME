@@ -34,7 +34,7 @@ pub(super) fn verify_pack_with_source(path: &Path, manifest: &Path) -> i32 {
     };
     use sha2::{Digest, Sha256};
     let expected: [u8; 32] = Sha256::digest(bytes).into();
-    match yivacy_pack::load_file_with_manifest(Some(expected), path) {
+    match yivacy_dict::pack::load_file_with_manifest(Some(expected), path) {
         Ok(dictionary) => {
             println!("{{\"candidate_count\":{}}}", dictionary.candidate_count());
             0
@@ -81,7 +81,7 @@ pub(super) fn inspect_pack(path: &Path) -> i32 {
 }
 
 pub(super) fn build_fixture(path: &Path) -> i32 {
-    let bytes = match yivacy_pack::compile(&built_in_entries()) {
+    let bytes = match yivacy_dict::pack::compile(&built_in_entries()) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("pack compilation failed ({})", error.code().as_u32());
@@ -101,7 +101,7 @@ pub(super) fn build_fixture(path: &Path) -> i32 {
 }
 
 fn load_pack(path: &Path) -> Result<MemoryDictionary, ErrorCode> {
-    yivacy_pack::load_file(path).map_err(|error| error.code())
+    yivacy_dict::pack::load_file(path).map_err(|error| error.code())
 }
 
 fn hash_prefix(path: &Path) -> Option<String> {

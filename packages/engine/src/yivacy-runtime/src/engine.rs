@@ -53,38 +53,6 @@ pub struct CandidateStageTimings {
     pub beam: yivacy_model::BeamStageTimings,
 }
 
-/// Algorithm settings supplied by the host when it creates an engine.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EngineConfig {
-    pub max_correction_edits: u8,
-    pub user_context_weight_percent: u8,
-    pub boundary_penalty_units: u8,
-}
-
-impl EngineConfig {
-    /// Validates settings against the limits used by the engine algorithms.
-    pub fn validate(&self) -> Result<(), YivacyError> {
-        if self.max_correction_edits > ENGINE_RULES.pinyin.max_correction_edits
-            || self.user_context_weight_percent
-                > ENGINE_RULES.decoder.max_user_context_weight_percent
-            || self.boundary_penalty_units > ENGINE_RULES.decoder.max_segment_boundary_penalty_units
-        {
-            return Err(YivacyError::new(ErrorCode::InvalidInput));
-        }
-        Ok(())
-    }
-}
-
-impl Default for EngineConfig {
-    fn default() -> Self {
-        Self {
-            max_correction_edits: ENGINE_RULES.pinyin.default_correction_edits,
-            user_context_weight_percent: ENGINE_RULES.decoder.default_user_context_weight_percent,
-            boundary_penalty_units: ENGINE_RULES.decoder.default_segment_boundary_penalty_units,
-        }
-    }
-}
-
 /// Process-shared immutable dictionary and full-Pinyin engine settings.
 #[derive(Clone)]
 pub struct Engine {
@@ -112,18 +80,6 @@ impl Engine {
             user_context_weight_percent: ENGINE_RULES.decoder.default_user_context_weight_percent,
             boundary_penalty_units: ENGINE_RULES.decoder.default_segment_boundary_penalty_units,
         }
-    }
-
-    /// Creates an engine from the host-resolved dictionary and algorithm settings.
-    pub fn from_config(
-        dictionary: MemoryDictionary,
-        config: EngineConfig,
-    ) -> Result<Self, YivacyError> {
-        let mut parameters = EngineParameters::default();
-        parameters.pinyin.max_correction_edits = config.max_correction_edits;
-        parameters.ranking.user_context_weight_percent = config.user_context_weight_percent;
-        parameters.ranking.boundary_penalty_units = config.boundary_penalty_units;
-        Self::from_parameters(dictionary, parameters)
     }
 
     pub fn from_parameters(

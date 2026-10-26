@@ -183,7 +183,7 @@ impl Session {
             };
             #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
             let mut timings = CandidateStageTimings::default();
-            let Some(analysis) = measure_stage!(&mut timings, analysis_ns, {
+            let Some(analysis) = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
                 yivacy_model::SegmentationAnalysis::new_incremental_cancellable(
                     &self.dictionary,
                     &code,
@@ -229,7 +229,7 @@ impl Session {
         } else {
             SnapshotStatus::CandidateVisible
         };
-        let result = measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
+        let result = yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
             let snapshot = make_snapshot(
                 &self.selected_text,
                 &self.input,

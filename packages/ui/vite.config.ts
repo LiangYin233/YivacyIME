@@ -12,8 +12,12 @@ function previewDataDirectory() {
 export default defineConfig(({ command }) => ({
   clearScreen: false,
   plugins: [react()],
+  optimizeDeps: { entries: ["index.html"] },
   define: command === "serve"
     ? { __YIVACY_PREVIEW_DATA_DIR__: JSON.stringify(previewDataDirectory()) }
     : undefined,
-  server: { host: "127.0.0.1", port: 1420, strictPort: true },
+  server: {
+    host: "127.0.0.1", port: 1420, strictPort: true,
+    watch: { ignored: ["**/src-tauri/target/**"] },
+  },
 }));

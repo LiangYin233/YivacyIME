@@ -1,6 +1,6 @@
 [package]
 name = "yivacy-ui"
-version = "1.2.1"
+version = "2.0.0"
 description = "Tauri candidate window for Yivacy IME"
 authors = ["Yivacy IME"]
 edition = "2021"
@@ -20,7 +20,7 @@ tauri-plugin-dialog = "=2.7.3"
 yivacy-ipc = { path = "../../shared/ipc" }
 sha2 = "0.10.9"
 tokio = { version = "1.53.2", features = ["time"] }
-yivacy-pack = { path = "../../engine/src/yivacy-pack" }
+yivacy-dict = { path = "../../engine/src/yivacy-dict" }
 yivacy-winpipe = { path = "../../shared/winpipe" }
 
 [target.'cfg(windows)'.dependencies]

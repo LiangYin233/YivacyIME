@@ -32,7 +32,7 @@ yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.1.0" }
 yivacy-tsf = { path = "packages/tsf", version = "0.1.0" }
 yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.1.0" }
 yivacy-engine = { path = "packages/engine" }
-yivacy-pack = { path = "packages/engine/src/yivacy-pack" }
+yivacy-dict = { path = "packages/engine/src/yivacy-dict" }
 "#);
 
                 for (path, name) in [
@@ -63,7 +63,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-yivacy-pack.workspace = true
+yivacy-dict.workspace = true
 
 [workspace]
 resolver = "2"
@@ -72,9 +72,8 @@ members = [
     "src/yivacy-rules",
     "src/yivacy-user",
     "src/yivacy-pinyin",
-    "src/yivacy-dict",
     "src/yivacy-model",
-    "src/yivacy-pack",
+    "src/yivacy-dict",
     "src/yivacy-runtime",
     "../server",
 ]
@@ -87,9 +86,8 @@ yivacy-types = { path = "src/yivacy-types" }
 yivacy-rules = { path = "src/yivacy-rules" }
 yivacy-user = { path = "src/yivacy-user" }
 yivacy-pinyin = { path = "src/yivacy-pinyin" }
-yivacy-dict = { path = "src/yivacy-dict" }
 yivacy-model = { path = "src/yivacy-model" }
-yivacy-pack = { path = "src/yivacy-pack" }
+yivacy-dict = { path = "src/yivacy-dict" }
 yivacy-runtime = { path = "src/yivacy-runtime" }
 yivacy-engine = { path = "." }
 yivacy-host = { path = "../shared/host" }
@@ -100,12 +98,11 @@ yivacy-host = { path = "../shared/host" }
                     ("packages/engine/src/yivacy-rules", "yivacy-rules"),
                     ("packages/engine/src/yivacy-user", "yivacy-user"),
                     ("packages/engine/src/yivacy-pinyin", "yivacy-pinyin"),
-                    ("packages/engine/src/yivacy-dict", "yivacy-dict"),
                     ("packages/engine/src/yivacy-model", "yivacy-model"),
-                    ("packages/engine/src/yivacy-pack", "yivacy-pack"),
+                    ("packages/engine/src/yivacy-dict", "yivacy-dict"),
                     ("packages/engine/src/yivacy-runtime", "yivacy-runtime"),
                 ] {
-                    let dependencies = if name == "yivacy-pack" {
+                    let dependencies = if name == "yivacy-dict" {
                         "\n[dependencies]\nyivacy-types.workspace = true\n"
                     } else {
                         ""
@@ -139,7 +136,7 @@ name = "yivacy-ui"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
-yivacy-pack = { path = "../../engine/src/yivacy-pack" }
+yivacy-dict = { path = "../../engine/src/yivacy-dict" }
 [workspace]
 "#);
                 fixture.write("packages/ui/src-tauri/src/lib.rs", "");
@@ -186,7 +183,7 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
             assert_eq!(fixture.read("packages/ui/package-lock.json"), npm_before);
             assert!(fixture.read("Cargo.lock").contains("name = \"yivacy-engine\"\nversion = \"0.1.1\""));
             assert!(fixture.read("packages/engine/Cargo.lock").contains("name = \"yivacy-engine\"\nversion = \"0.1.1\""));
-            assert!(fixture.read("packages/ui/src-tauri/Cargo.lock").contains("name = \"yivacy-pack\"\nversion = \"0.1.1\""));
+            assert!(fixture.read("packages/ui/src-tauri/Cargo.lock").contains("name = \"yivacy-dict\"\nversion = \"0.1.1\""));
             assert!(fixture.read("packages/engine/Cargo.toml").contains("version = \"0.1.1\""));
             assert!(fixture.read("packages/server/Cargo.toml").contains("version.workspace = true"));
         }
@@ -222,7 +219,7 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
         #[test]
         fn version_check_detects_manifest_dependency_and_lockfile_drift() {
             for (path, before, after) in [
-                ("packages/engine/src/yivacy-pack/Cargo.toml", "version.workspace = true", "version = \"0.1.0\""),
+                ("packages/engine/src/yivacy-dict/Cargo.toml", "version.workspace = true", "version = \"0.1.0\""),
                 ("packages/tsf/Cargo.toml", "version.workspace = true", "version = \"0.1.0\""),
                 ("packages/engine/Cargo.toml", "yivacy-types = { path = \"src/yivacy-types\" }", "yivacy-types = { path = \"src/yivacy-types\", version = \"0.1.0\" }"),
                 ("Cargo.toml", "version = \"0.1.0\" }", "version = \"0.9.0\" }"),
@@ -230,7 +227,7 @@ yivacy-pack = { path = "../../engine/src/yivacy-pack" }
                 ("packages/ui/src-tauri/tauri.conf.json", "0.1.0", "0.9.0"),
                 ("Cargo.lock", "name = \"yivacy-engine\"\nversion = \"0.1.0\"", "name = \"yivacy-engine\"\nversion = \"0.9.0\""),
                 ("packages/engine/Cargo.lock", "name = \"yivacy-engine\"\nversion = \"0.1.0\"", "name = \"yivacy-engine\"\nversion = \"0.9.0\""),
-                ("packages/ui/src-tauri/Cargo.lock", "name = \"yivacy-pack\"\nversion = \"0.1.0\"", "name = \"yivacy-pack\"\nversion = \"0.9.0\""),
+                ("packages/ui/src-tauri/Cargo.lock", "name = \"yivacy-dict\"\nversion = \"0.1.0\"", "name = \"yivacy-dict\"\nversion = \"0.9.0\""),
             ] {
                 let fixture = VersionFixture::new();
                 let changed = fixture.read(path).replace(before, after);
@@ -381,6 +378,7 @@ fn every_file_the_installer_requires_is_packaged() {
 #[test]
 fn default_package_does_not_require_or_stage_external_grammar_models() {
     let artifacts = super::packaged_artifacts("release");
+    assert!(artifacts.iter().any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_PACK_NAME));
     assert!(artifacts
         .iter()
         .all(|artifact| !artifact.name.ends_with(".gram")));
@@ -394,7 +392,7 @@ fn default_package_does_not_require_or_stage_external_grammar_models() {
     std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
     std::fs::write(
         dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME),
-        yivacy_pack::encode(&yivacy_dict::built_in_entries()),
+        yivacy_dict::pack::encode(&yivacy_dict::built_in_entries()),
     )
     .expect("dictionary fixture should be written");
     std::fs::write(
@@ -417,7 +415,7 @@ fn default_package_rejects_an_unsupported_dictionary_version() {
     ));
     let dictionary = root.join(super::DEFAULT_DICTIONARY_SOURCE_DIR);
     std::fs::create_dir_all(&dictionary).expect("dictionary fixture directory should be created");
-    let mut bytes = yivacy_pack::encode(&yivacy_dict::built_in_entries());
+    let mut bytes = yivacy_dict::pack::encode(&yivacy_dict::built_in_entries());
     bytes[4..6].copy_from_slice(&2u16.to_le_bytes());
     std::fs::write(dictionary.join(super::DEFAULT_DICTIONARY_PACK_NAME), bytes)
         .expect("unsupported-version dictionary fixture should be written");
@@ -615,7 +613,7 @@ fn the_candidate_window_dependencies_match_its_shared_surface() {
     declared.sort_unstable();
     assert_eq!(
         declared,
-        ["yivacy-host", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"],
+        ["yivacy-dict", "yivacy-host", "yivacy-ipc", "yivacy-winpipe"],
         "the candidate window uses only its declared shared crates"
     );
 }

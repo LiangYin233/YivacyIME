@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { build } from 'esbuild';
-import { Window } from 'happy-dom';
+import { installReactDom, bundleReactComponent } from '../test-support.mjs';
 import { writeFile, unlink } from 'node:fs/promises';
 
 test('candidate page limit previews, saves with appearance, and restores the default', async () => {
-  const window = new Window();
-  const previous = new Map();
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
-    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
-  }
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { window, restore } = installReactDom();
   const pending = [];
   globalThis.appearanceTest = {
     settings: { candidate_ui: { candidates_per_page: 7, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 } },
@@ -21,9 +14,8 @@ test('candidate page limit previews, saves with appearance, and restores the def
   let root;
   let act;
   try {
-    const bundled = await build({
-      entryPoints: ['src/settings/sections/AppearancePage.tsx'], bundle: true, write: false,
-      format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external',
+    const bundled = await bundleReactComponent({
+      entryPoints: ['src/settings/sections/AppearancePage.tsx'],
       plugins: [{ name: 'settings-state', setup(builder) {
         builder.onResolve({ filter: /^\.\.\/store$/ }, () => ({ path: 'store', namespace: 'appearance-test' }));
         builder.onLoad({ filter: /.*/, namespace: 'appearance-test' }, () => ({
@@ -78,11 +70,6 @@ test('candidate page limit previews, saves with appearance, and restores the def
     if (root) await act(async () => root.unmount());
     await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
     delete globalThis.appearanceTest;
-    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
-    for (const [name, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete globalThis[name];
-    }
-    await window.happyDOM.close();
+    await restore();
   }
 });

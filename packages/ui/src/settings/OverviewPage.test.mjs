@@ -1,17 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { build } from 'esbuild';
-import { Window } from 'happy-dom';
+import { installReactDom, bundleReactComponent } from '../test-support.mjs';
 import { writeFile, unlink } from 'node:fs/promises';
 
 test('input preference switches serialize saves, preserve failed values, and surface custom keys', async () => {
-  const window = new Window();
-  const previous = new Map();
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
-    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
-  }
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const { window, restore } = installReactDom();
   const pending = [];
   globalThis.overviewTest = {
     settings: {
@@ -38,9 +31,8 @@ test('input preference switches serialize saves, preserve failed values, and sur
   let root;
   let act;
   try {
-    const bundled = await build({
-      entryPoints: ['src/settings/sections/OverviewPage.tsx'], bundle: true, write: false,
-      format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external',
+    const bundled = await bundleReactComponent({
+      entryPoints: ['src/settings/sections/OverviewPage.tsx'],
       plugins: [{ name: 'settings-state', setup(builder) {
         builder.onResolve({ filter: /^\.\.\/store$/ }, () => ({ path: 'store', namespace: 'overview-test' }));
         builder.onLoad({ filter: /.*/, namespace: 'overview-test' }, () => ({
@@ -139,11 +131,6 @@ test('input preference switches serialize saves, preserve failed values, and sur
     if (root) await act(async () => root.unmount());
     await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
     delete globalThis.overviewTest;
-    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
-    for (const [name, descriptor] of previous) {
-      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-      else delete globalThis[name];
-    }
-    await window.happyDOM.close();
+    await restore();
   }
 });

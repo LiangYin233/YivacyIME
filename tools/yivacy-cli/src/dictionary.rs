@@ -95,7 +95,7 @@ fn import_rime(input: &Path, output: &Path, allow_invalid: bool) -> i32 {
         }
     };
     let manifest_hash = Sha256::digest(&manifest).into();
-    let pack = match yivacy_pack::compile_with_manifest(manifest_hash, &report.dictionary) {
+    let pack = match yivacy_dict::pack::compile_with_manifest(manifest_hash, &report.dictionary) {
         Ok(pack) => pack,
         Err(error) => {
             eprintln!(
@@ -147,7 +147,7 @@ fn import_jsonl(input: &Path, output: &Path) -> i32 {
         Ok(dictionary) => dictionary,
         Err(code) => return code,
     };
-    let bytes = match yivacy_pack::compile(&dictionary) {
+    let bytes = match yivacy_dict::pack::compile(&dictionary) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!(

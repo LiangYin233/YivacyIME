@@ -1,12 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
-import { DEFAULT_CANDIDATE_UI } from "../candidate/appearance";
 import { hasTauri, invokeSettings } from "../ipc";
 import {
   getPreviewUserDictionaryPage,
-  PREVIEW_KEY_MAPPING_JSON,
-  PREVIEW_OCTAGRAM_MODELS,
-  PREVIEW_USER_DICTIONARY_COUNTS,
+  loadPreviewSettings,
+  persistPreviewSettings,
 } from "./previewData";
 import type {
   EngineRuntimeStatus,
@@ -17,71 +15,6 @@ import type {
 } from "../types";
 
 export const USER_DICTIONARY_PAGE_SIZE = 8;
-
-const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
-  ? ""
-  : __YIVACY_PREVIEW_DATA_DIR__;
-
-const defaultSettings: SettingsState = {
-  candidate_ui: DEFAULT_CANDIDATE_UI,
-  learning_enabled: true,
-  default_dictionary_enabled: true,
-  max_correction_edits: 1,
-  first_letter_abbreviation: true,
-  retroflex_abbreviation: true,
-  user_context_weight_percent: 20,
-  boundary_penalty_units: 32,
-  data_dir: previewDataDirectory,
-  log_level: "warn",
-  dictionaries: [],
-  octagram_models: hasTauri ? [] : PREVIEW_OCTAGRAM_MODELS,
-  user_dictionary_counts: hasTauri ? null : PREVIEW_USER_DICTIONARY_COUNTS,
-  key_mapping_json: hasTauri ? "[]" : PREVIEW_KEY_MAPPING_JSON,
-  toggle_input_shortcuts: ["left_shift", "right_shift"],
-  custom_toggle_keys: [],
-  paging_shortcuts: ["page_up_down"],
-};
-
-function cloneDefault(): SettingsState {
-  return structuredClone(defaultSettings);
-}
-
-function loadLocalSettings(): SettingsState {
-  try {
-    const stored = localStorage.getItem("yivacy-settings");
-    if (stored) {
-      const storedSettings = JSON.parse(stored) as Record<string, unknown>;
-      const merged = { ...cloneDefault(), ...storedSettings } as SettingsState;
-      if (!hasTauri || !merged.data_dir) {
-        merged.data_dir = previewDataDirectory;
-      }
-      merged.dictionaries = merged.dictionaries.filter((item) => item.id.startsWith("import-"));
-      if (hasTauri) {
-        merged.user_dictionary_counts = null;
-      } else {
-        if (merged.octagram_models.length === 0) {
-          merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
-        }
-        merged.user_dictionary_counts = { ...PREVIEW_USER_DICTIONARY_COUNTS };
-        if (!merged.key_mapping_json || merged.key_mapping_json === "[]") {
-          merged.key_mapping_json = PREVIEW_KEY_MAPPING_JSON;
-        }
-      }
-      return merged;
-    }
-  } catch {
-    // Local preview can run with storage disabled.
-  }
-  return cloneDefault();
-}
-
-function persistSettings(settings: SettingsState) {
-  try {
-    localStorage.setItem("yivacy-settings", JSON.stringify({ ...settings, user_dictionary_counts: null }));
-  } catch {
-    /* optional preview persistence */
-  }
-}
 
 type ToastTone = "success" | "error";
 
@@ -112,7 +45,7 @@ export type SettingsContextValue = {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
-  const [settings, setSettings] = useState<SettingsState>(loadLocalSettings);
+  const [settings, setSettings] = useState<SettingsState | null>(() => hasTauri ? null : loadPreviewSettings());
   const [activeSection, setActiveSection] = useState<SettingsSection>("overview");
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(hasTauri ? undefined : null);
   const [toast, setToast] = useState<{ message: string; tone: ToastTone } | null>(null);
@@ -121,7 +54,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const restartInFlight = useRef(false);
   const [restartingEngine, setRestartingEngine] = useState(false);
 
-  useEffect(() => persistSettings(settings), [settings]);
+  useEffect(() => { if (!hasTauri && settings) persistPreviewSettings(settings); }, [settings]);
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
@@ -132,6 +65,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (!hasTauri) return;
     const remote = await invokeSettings<SettingsState>("settings_get_state", undefined, (message) => showToast(message, "error"));
     if (remote) setSettings(remote);
   }, [showToast]);
@@ -187,7 +121,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         setSettings(remote);
       } else {
         setSettings((current) => {
-          const draft = structuredClone(current);
+          const draft = structuredClone(current!);
           localApply(draft);
           return draft;
         });
@@ -239,7 +173,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       showToast("请在桌面应用中重置应用数据", "error");
       return;
     }
-    const dataDirectory = settings.data_dir || "本机数据目录";
+    const dataDirectory = settings?.data_dir || "本机数据目录";
     const confirmed = window.confirm(
       `将清空此数据目录中的全部内容：\n${dataDirectory}\n\n包括导入词库、搭配模型、输入与外观设置、用户词条、日志和临时文件。操作无法撤销。完成后将恢复默认设置并重启引擎。\n\n是否继续？`,
     );
@@ -257,7 +191,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       await refreshEngineStatus();
     }
     if (reset) showToast("应用数据已重置，默认设置已恢复");
-  }, [settings.data_dir, refresh, refreshEngineStatus, showToast]);
+  }, [settings?.data_dir, refresh, refreshEngineStatus, showToast]);
 
   const exportUserData = useCallback(async () => {
     try {
@@ -279,12 +213,14 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, [showToast]);
 
-  const value = useMemo<SettingsContextValue>(
-    () => ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast }),
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const value = useMemo<SettingsContextValue | null>(
+    () => settings ? ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast }) : null,
     [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast],
   );
 
-  return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
+  return value ? <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider> : <p role="status">{toast?.message ?? "正在读取设置…"}</p>;
 }
 
 export function useSettings(): SettingsContextValue {

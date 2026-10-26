@@ -20,7 +20,7 @@ yivacy-winpipe.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-yivacy-pack.workspace = true
+yivacy-dict.workspace = true
 
 [lints]
 workspace = true

@@ -26,8 +26,9 @@ pub(crate) async fn settings_get_state(
     let settings = settings.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let user_dictionary_counts = query_user_dictionary_counts().ok();
-        settings.update(|state| state.user_dictionary_counts = user_dictionary_counts)?;
-        settings.get_with_key_mapping_json(&default_data_root())
+        let mut state = settings.get()?;
+        state.user_dictionary_counts = user_dictionary_counts;
+        Ok(state)
     })
     .await
     .map_err(|_| UiError::new("settings_state_task_failed"))?
@@ -121,20 +122,15 @@ pub(crate) fn settings_set_abbreviation(
 }
 
 #[tauri::command]
-pub(crate) async fn settings_restart_engine(
-    settings: State<'_, SettingsStateStore>,
-) -> Result<EngineStatus, UiError> {
-    let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || restart_engine(&settings))
+pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
+    tauri::async_runtime::spawn_blocking(restart_engine)
         .await
         .map_err(|_| UiError::new("engine_restart_task_failed"))?
 }
 
 #[tauri::command]
-pub(crate) fn candidate_get_ui_config(
-    settings: State<'_, SettingsStateStore>,
-) -> Result<CandidateUiConfig, UiError> {
-    Ok(settings.get()?.candidate_ui)
+pub(crate) fn candidate_get_ui_config() -> Result<CandidateUiConfig, UiError> {
+    Ok(crate::ui_preferences::load(&default_data_root()).candidate_ui)
 }
 
 #[tauri::command]
@@ -157,8 +153,8 @@ pub(crate) fn settings_set_learning(
     settings: State<'_, SettingsStateStore>,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |state| {
-        state.learning_enabled = enabled;
+    settings.update_runtime(&default_data_root(), |_, engine| {
+        engine.learning.enabled = enabled;
         Ok(())
     })
 }
@@ -168,11 +164,11 @@ pub(crate) fn settings_set_max_correction_edits(
     settings: State<'_, SettingsStateStore>,
     max_correction_edits: u8,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |state| {
+    settings.update_runtime(&default_data_root(), |_, engine| {
         if max_correction_edits > 2 {
             return Err(UiError::new("invalid_max_correction_edits"));
         }
-        state.max_correction_edits = max_correction_edits;
+        engine.pinyin.max_correction_edits = max_correction_edits;
         Ok(())
     })
 }
@@ -183,12 +179,12 @@ pub(crate) fn settings_set_decode_preferences(
     user_context_weight_percent: u8,
     boundary_penalty_units: u8,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |state| {
+    settings.update_runtime(&default_data_root(), |_, engine| {
         if user_context_weight_percent > 50 || boundary_penalty_units > 64 {
             return Err(UiError::new("invalid_decode_preferences"));
         }
-        state.user_context_weight_percent = user_context_weight_percent;
-        state.boundary_penalty_units = boundary_penalty_units;
+        engine.ranking.user_context_weight_percent = user_context_weight_percent;
+        engine.ranking.boundary_penalty_units = boundary_penalty_units;
         Ok(())
     })
 }
@@ -198,11 +194,11 @@ pub(crate) fn settings_set_log_level(
     settings: State<'_, SettingsStateStore>,
     level: String,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |state| {
+    settings.update_runtime(&default_data_root(), |config, _| {
         if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
             return Err(UiError::new("invalid_log_level"));
         }
-        state.log_level = level;
+        config.log_level = level;
         Ok(())
     })
 }
@@ -213,13 +209,18 @@ pub(crate) fn settings_set_dictionary_enabled(
     id: String,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |state| {
-        let dictionary = state
-            .dictionaries
-            .iter_mut()
-            .find(|dictionary| dictionary.id == id)
-            .ok_or_else(|| UiError::new("dictionary_not_found"))?;
-        dictionary.enabled = enabled;
+    settings.update_runtime(&default_data_root(), |config, _| {
+        if !default_data_root()
+            .dictionary_pack(&id)
+            .map_err(|_| UiError::new("invalid_dictionary_id"))?
+            .is_file()
+        {
+            return Err(UiError::new("dictionary_not_found"));
+        }
+        config.dictionary_ids.retain(|current| current != &id);
+        if enabled {
+            config.dictionary_ids.push(id);
+        }
         Ok(())
     })
 }
@@ -229,8 +230,8 @@ pub(crate) fn settings_set_default_dictionary_enabled(
     settings: State<'_, SettingsStateStore>,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |state| {
-        state.default_dictionary_enabled = enabled;
+    settings.update_runtime(&default_data_root(), |config, _| {
+        config.default_dictionary_enabled = enabled;
         Ok(())
     })
 }
@@ -268,12 +269,8 @@ pub(crate) async fn settings_clear_user_dictionary(
 }
 
 #[tauri::command]
-pub(crate) async fn settings_reset_application_data(
-    app: AppHandle,
-    settings: State<'_, SettingsStateStore>,
-) -> Result<bool, UiError> {
-    let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || reset_application_data(&app, &settings))
+pub(crate) async fn settings_reset_application_data(app: AppHandle) -> Result<bool, UiError> {
+    tauri::async_runtime::spawn_blocking(move || reset_application_data(&app))
         .await
         .map_err(|_| UiError::new("application_data_reset_task_failed"))??;
     Ok(true)

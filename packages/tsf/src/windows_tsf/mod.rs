@@ -1,3 +1,4 @@
+use yivacy_ipc::UI_PIPE_NAME;
 mod candidate_refresh;
 mod candidate_surface;
 mod candidate_ui;
@@ -75,7 +76,7 @@ use yivacy_ipc::{
     encode_ui_message, CandidateAction, CandidateMessage, CandidateNav, CandidateSnapshot,
     CandidateViewport, ScreenRect, UiMessage,
 };
-use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream, UI_PIPE_NAME};
+use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
 /// Stable CLSID used by the installer, registry, and COM class factory.
 pub const CLSID_YIVACY_IME: GUID = GUID::from_u128(0x81071ad1_bcf4_4ee4_a598_93cc8954dc01);

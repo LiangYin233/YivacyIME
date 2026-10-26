@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
     CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
 };
-use yivacy_winpipe::UI_PIPE_NAME;
 
 #[derive(Clone, Default)]
 pub(crate) struct CandidateState {

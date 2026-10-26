@@ -185,6 +185,7 @@ pub(super) fn append_correction_candidates(
     mut ranked: Vec<Candidate>,
     corrections: Vec<Candidate>,
     limit: usize,
+    parameters: &yivacy_rules::EngineParameters,
 ) -> Vec<Candidate> {
     let (ordinary_floor, ordinary_best) =
         ranked
@@ -210,7 +211,7 @@ pub(super) fn append_correction_candidates(
         let correction_can_compete = ordinary_best.is_none_or(|best| {
             candidate
                 .score_q16
-                .saturating_add(yivacy_model::CORRECTION_EDIT_PENALTY_Q16)
+                .saturating_add(parameters.ranking.correction_edit_penalty_q16)
                 > best
         });
         if !correction_can_compete
@@ -226,7 +227,7 @@ pub(super) fn append_correction_candidates(
             continue;
         }
         if candidate.text.chars().count() > 1
-            && corrected_words == yivacy_model::MAX_CORRECTION_CANDIDATES
+            && corrected_words == parameters.decoder.max_correction_candidates
         {
             continue;
         }

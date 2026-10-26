@@ -4444,9 +4444,10 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "crc32fast",
+ "memmap2",
  "yivacy-pinyin",
  "yivacy-rules",
  "yivacy-types",
@@ -4454,7 +4455,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "garde",
  "serde",
@@ -4467,31 +4468,23 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "yivacy-pack"
-version = "2.0.0"
-dependencies = [
- "memmap2",
- "yivacy-dict",
- "yivacy-types",
+ "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-pinyin"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rules"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "garde",
  "serde",
@@ -4501,14 +4494,15 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
+ "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-ui"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "garde",
  "serde",
@@ -4519,15 +4513,15 @@ dependencies = [
  "tauri-plugin-dialog",
  "tokio",
  "windows",
+ "yivacy-dict",
  "yivacy-host",
  "yivacy-ipc",
- "yivacy-pack",
  "yivacy-winpipe",
 ]
 
 [[package]]
 name = "yivacy-winpipe"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "windows",
 ]

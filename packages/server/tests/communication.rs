@@ -39,7 +39,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         yivacy_engine::DictionaryEntry::from_syllables("你".repeat(253), ["ma"], 100),
         yivacy_engine::DictionaryEntry::from_syllables("好".repeat(771), ["hao"], 100),
     ]);
-    std::fs::write(pack_path, yivacy_pack::encode(&dictionary)).unwrap();
+    std::fs::write(pack_path, yivacy_dict::pack::encode(&dictionary)).unwrap();
     root.write_runtime_config(&config).unwrap();
     let mut server = Server::start(&name, &path);
     let mut main = connect(&name);
@@ -391,7 +391,7 @@ fn install_correction_pack(root: &yivacy_host::DataRoot) {
             ["shi"],
             100,
         )]);
-    std::fs::write(path, yivacy_pack::encode(&dictionary)).unwrap();
+    std::fs::write(path, yivacy_dict::pack::encode(&dictionary)).unwrap();
 }
 
 #[test]

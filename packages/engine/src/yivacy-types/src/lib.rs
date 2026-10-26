@@ -494,8 +494,7 @@ pub struct HandleResult {
     pub committed: Option<CommitResult>,
 }
 
-mod key_mapping;
-pub use key_mapping::{
+pub use yivacy_rules::{
     CandidateNav, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
 };
 

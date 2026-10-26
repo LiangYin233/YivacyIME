@@ -1,6 +1,7 @@
 //! Compact dictionary compilation and query views backed by a validated shared image.
 
 mod image;
+pub mod pack;
 
 use yivacy_pinyin::flatten_code;
 
@@ -72,4 +73,7 @@ pub fn built_in_entries() -> MemoryDictionary {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    dictionary_tests!(dictionary);
+}

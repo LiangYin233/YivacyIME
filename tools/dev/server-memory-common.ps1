@@ -294,3 +294,112 @@ function Get-RepositoryMetadata {
         measurement_worktree_status_short = $statusLines
     }
 }
+
+function Connect-EnginePipe {
+    param([string]$PipeLeaf)
+    return [System.IO.Pipes.NamedPipeClientStream]::new(
+        ".",
+        $PipeLeaf,
+        [System.IO.Pipes.PipeDirection]::InOut,
+        [System.IO.Pipes.PipeOptions]::None
+    )
+}
+
+function Open-EngineMeasurementConnection {
+    param([string]$PipeLeaf, [string]$ClientId, [int]$TimeoutMilliseconds = 5000)
+    $pipe = Connect-EnginePipe -PipeLeaf $PipeLeaf
+    try {
+        $pipe.Connect($TimeoutMilliseconds)
+        Send-EngineFrame -Stream $pipe -Message @{ kind = "hello"; payload = @{ client_id = $ClientId } }
+        $hello = Receive-EngineFrame -Stream $pipe
+        if ($hello.kind -ne "hello") { throw "Expected hello response, received $($hello.kind)" }
+        return $pipe
+    } catch { $pipe.Dispose(); throw }
+}
+
+function Invoke-EngineHandshake {
+    param([string]$PipeLeaf, [string]$ClientId, [hashtable]$Request)
+    $pipe = Open-EngineMeasurementConnection -PipeLeaf $PipeLeaf -ClientId $ClientId
+    try {
+        Send-EngineFrame -Stream $pipe -Message $Request
+        return Receive-EngineFrame -Stream $pipe
+    } finally { $pipe.Dispose() }
+}
+
+function Wait-EngineReady {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$PipeLeaf,
+        [string]$ClientId,
+        [int]$TimeoutSeconds
+    )
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTimeOffset]::UtcNow -lt $deadline) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Server exited before ready with code $($Process.ExitCode)" }
+        try {
+            $pipe = Open-EngineMeasurementConnection -PipeLeaf $PipeLeaf -ClientId $ClientId -TimeoutMilliseconds 250
+        }
+        catch {
+            Start-Sleep -Milliseconds 100
+            continue
+        }
+        try {
+            Send-EngineFrame -Stream $pipe -Message @{ kind = "status" }
+            $response = Receive-EngineFrame -Stream $pipe
+            if ($response.kind -ne "status") { throw "Expected status response, received $($response.kind)" }
+            return [pscustomobject]@{ Status = $response.payload.status; Pipe = $pipe }
+        }
+        catch {
+            $pipe.Dispose()
+            throw
+        }
+    }
+    throw "Server did not become ready within $TimeoutSeconds seconds"
+}
+
+function Get-ConfigInfo {
+    param([string]$DataDirectory, [string]$RunDirectory)
+    $configPath = Join-Path $DataDirectory "config.json"
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+        throw "Server did not create its runtime config at $configPath"
+    }
+    $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($config.default_dictionary_enabled -ne $true) {
+        throw "Default dictionary is not enabled in the isolated runtime config"
+    }
+    if (@($config.dictionary_ids).Count -ne 0) { throw "The isolated runtime config selected user dictionaries" }
+    if ($null -ne $config.octagram_model_id) { throw "The isolated runtime config selected an Octagram model" }
+    $octagramDirectory = Join-Path $DataDirectory "octagram"
+    $grammarFiles = @(Get-ChildItem -LiteralPath $octagramDirectory -Recurse -File -Filter "*.gram")
+    if ($grammarFiles.Count -ne 0) { throw "An Octagram model file exists in the isolated data directory" }
+    $enginePath = Join-Path $DataDirectory "engine.json"
+    $engine = Get-Content -LiteralPath $enginePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($engine.learning.enabled -ne $true) { throw "Default learning is not enabled in engine.json" }
+    Copy-Item -LiteralPath $enginePath -Destination (Join-Path $RunDirectory "engine.json")
+    Copy-Item -LiteralPath $configPath -Destination (Join-Path $RunDirectory "config.json")
+    return [pscustomobject]@{
+        Config = $config
+        ConfigPath = $configPath
+        ConfigSha256 = Get-FileSha256 -Path $configPath
+        EngineConfigSha256 = Get-FileSha256 -Path $enginePath
+        OctagramFilesInDataDirectory = $grammarFiles.Count
+    }
+}
+
+function Initialize-ServerMeasurement {
+    param([string]$ServerPath, [string]$ReportDirectory)
+    $resolvedServerPath = (Resolve-Path $ServerPath).Path
+    $serverDirectory = Split-Path -Parent $resolvedServerPath
+    $packPath = Join-Path $serverDirectory "yivacyime.yvp"
+    if (-not (Test-Path -LiteralPath $packPath -PathType Leaf)) {
+        throw "The default dictionary pack must be beside the server: $packPath"
+    }
+    $resolvedReportDirectory = [System.IO.Path]::GetFullPath($ReportDirectory)
+    if (Test-Path -LiteralPath $resolvedReportDirectory) {
+        throw "Report directory already exists: $resolvedReportDirectory"
+    }
+    New-Item -ItemType Directory -Path $resolvedReportDirectory | Out-Null
+
+    return [pscustomobject]@{ ServerPath = $resolvedServerPath; ServerDirectory = $serverDirectory; PackPath = $packPath; ReportDirectory = $resolvedReportDirectory }
+}

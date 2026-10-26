@@ -35,7 +35,6 @@ const BRIDGE_FORBIDDEN: &[&str] = &[
     "yivacy-types",
     "yivacy-dict",
     "yivacy-model",
-    "yivacy-pack",
     "yivacy-pinyin",
     "yivacy-user",
     "yivacy-engine",
@@ -60,7 +59,6 @@ const SERVER_ALLOWED: &[&str] = &[
 const CORE_ALLOWED: &[&str] = &[
     "yivacy-dict",
     "yivacy-model",
-    "yivacy-pack",
     "yivacy-runtime",
     "yivacy-types",
     "yivacy-user",
@@ -137,7 +135,7 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
         .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
     const FRONTEND_ALLOWED: &[&str] =
-        &["yivacy-host", "yivacy-ipc", "yivacy-pack", "yivacy-winpipe"];
+        &["yivacy-host", "yivacy-ipc", "yivacy-dict", "yivacy-winpipe"];
     for line in frontend.lines() {
         let line = line.trim();
         if line.starts_with('#') {

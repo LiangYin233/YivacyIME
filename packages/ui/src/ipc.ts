@@ -170,8 +170,10 @@ export function subscribeCandidate(handler: (snapshot: CandidateSnapshot) => voi
 }
 
 /** Notifies the candidate surface when the native window must close without a snapshot. */
-export function subscribeCandidateHide(handler: (generation: number) => void): () => void {
-  return subscribeEvent("candidate-hide-request", handler);
+export function subscribeCandidateHide(handler: (generation: number, nativeRevision: number) => void): () => void {
+  return subscribeEvent<{ generation: number; native_revision: number }>("candidate-hide-request", (request) => {
+    handler(request.generation, request.native_revision);
+  });
 }
 
 /** Subscribes to anchor-only updates for the current candidate snapshot. */

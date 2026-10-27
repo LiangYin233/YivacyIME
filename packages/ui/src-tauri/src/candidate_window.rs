@@ -39,6 +39,12 @@ struct CandidateAnchorUpdate {
     native_revision: u64,
 }
 
+#[derive(serde::Serialize, Clone)]
+struct CandidateHideRequest {
+    generation: u64,
+    native_revision: u64,
+}
+
 #[tauri::command]
 pub(crate) fn get_candidate_snapshot(
     state: State<'_, CandidateState>,
@@ -315,9 +321,20 @@ pub(crate) fn candidate_finish_exit(
 }
 
 pub(crate) fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateState) {
+    let native_revision = state
+        .routing
+        .lock()
+        .map(|routing| routing.revision())
+        .expect("candidate routing lock");
     let generation = state.visibility_generation.fetch_add(1, Ordering::SeqCst) + 1;
     if let Some(window) = app.get_webview_window("candidate") {
-        if let Err(error) = window.emit("candidate-hide-request", generation) {
+        if let Err(error) = window.emit(
+            "candidate-hide-request",
+            CandidateHideRequest {
+                generation,
+                native_revision,
+            },
+        ) {
             ui_debug(&format!("candidate hide animation event failed: {error}"));
         }
     }
@@ -384,7 +401,7 @@ fn render_candidate_snapshot(
         .get_webview_window("candidate")
         .ok_or_else(|| UiError::new("candidate_window_missing"))?;
     let was_visible = window.is_visible().ok();
-    if snapshot.visible && !snapshot.candidates.is_empty() {
+    if snapshot.visible {
         state.visibility_generation.fetch_add(1, Ordering::SeqCst);
     }
     let revision = state
@@ -399,10 +416,9 @@ fn render_candidate_snapshot(
             native_revision: revision,
         },
     );
-    // A visible snapshot permits display, but only a measured nonempty page
-    // may open the window through candidate_content_size. Empty snapshots and
-    // ended compositions still close any previously presented page.
-    if !snapshot.visible || snapshot.candidates.is_empty() {
+    // A pending query keeps the current surface. Empty completed results and
+    // ended compositions close it; only measured nonempty pages can open it.
+    if !snapshot.visible || (snapshot.selectable && snapshot.candidates.is_empty()) {
         schedule_candidate_window_hide(app, state);
     }
     if let Err(error) = &emit_result {

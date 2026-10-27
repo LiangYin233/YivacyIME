@@ -32,7 +32,11 @@ test('candidate event subscriptions release listeners before or after setup comp
         const unsubscribe = subscribe(payload => received.push(payload));
         const listener = pending.shift();
         assert.equal(listener.name, name);
-        listener.handler({ payload: name === 'candidate-anchor' ? { anchor: 42, native_revision: 1 } : 42 });
+        const payloads = {
+          'candidate-anchor': { anchor: 42, native_revision: 1 },
+          'candidate-hide-request': { generation: 42, native_revision: 1 },
+        };
+        listener.handler({ payload: payloads[name] ?? 42 });
         assert.deepEqual(received, [42]);
         if (closeBeforeSetup) unsubscribe();
         listener.resolve(() => released++);
@@ -142,7 +146,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(measuredRows-beforeDuplicate.measuredRows,1,'only the changed candidate text is measured');
     delaySizing = false;
     assert.equal(frame().classList.contains('candidate-entering'),true);
-    await act(async()=>{ handlers.snapshot({...snapshot('旧候选'),visible:false}); handlers.hide(1); });
+    await act(async()=>{ handlers.snapshot({...snapshot('旧候选'),visible:false}); handlers.hide(1,1); });
     const reportedPages = viewports.length;
     delaySizing = true;
     await act(async()=>handlers.snapshot(snapshot('过期候选')));
@@ -197,7 +201,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(viewports.at(-1).page_index,0);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
-    await act(async()=>{handlers.snapshot({...snapshot('新候选'),visible:false});handlers.hide(2);});
+    await act(async()=>{handlers.snapshot({...snapshot('新候选'),visible:false});handlers.hide(2,0);});
     await act(async()=>endExit());
     assert.equal(frame(),null);
     assert.deepEqual(exits,[2]);

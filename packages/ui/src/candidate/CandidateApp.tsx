@@ -187,9 +187,7 @@ export function CandidateApp() {
     [snapshot, pageLayout, windowLimits, navigation, limitsReady],
   );
   const displayedSelectable = surfaceShown && !exiting && activePresentation === presentation && snapshot.selectable;
-  const showActivePresentation = snapshot.visible
-    && activePresentation !== null
-    && (!snapshot.selectable || activePresentation === presentation);
+  const showActivePresentation = activePresentation !== null && (snapshot.visible || exiting);
 
   // The latest view state for the intent listener, which is subscribed once.
   const snapshotRef = useRef(snapshot);
@@ -230,8 +228,11 @@ export function CandidateApp() {
       pendingIntents.current = [];
       setAnimatedHighlightNavigationId(null);
       setNavigation((current) => ({ ...current, navigationId: 0 }));
-      const hasContent = next.visible && next.candidates.length > 0;
-      if (hasContent && !next.selectable && shownRef.current) preservedNavigationSnapshot.current = next;
+      const hasContent = next.visible
+        && (next.candidates.length > 0 || (!next.selectable && shownRef.current));
+      if (hasContent && next.candidates.length > 0 && !next.selectable && shownRef.current) {
+        preservedNavigationSnapshot.current = next;
+      }
       if (hasContent) {
         clearExitTimer();
         ++visibilityTransition.current;
@@ -285,9 +286,10 @@ export function CandidateApp() {
       snapshotRef.current = next;
       setSnapshot(next);
     });
-    const unsubscribeHide = subscribeCandidateHide((generation) => {
-      hideGeneration.current = generation;
+    const unsubscribeHide = subscribeCandidateHide((generation, nativeRevision) => {
       const current = snapshotRef.current;
+      if (current.native_revision !== undefined && nativeRevision < current.native_revision) return;
+      hideGeneration.current = generation;
       if (!current.visible) return;
       applySnapshot({ ...current, visible: false, selectable: false });
     });
@@ -372,8 +374,11 @@ export function CandidateApp() {
         return;
       }
       if (sameCandidateWindowGeometry(current.pending, geometry)) {
-        geometrySync.current = { ...current, pendingPresentation: presentation };
-        return;
+        const pendingSnapshot = current.pendingPresentation?.snapshot;
+        if (pendingSnapshot?.native_revision === snapshot.native_revision) {
+          geometrySync.current = { ...current, pendingPresentation: presentation };
+          return;
+        }
       }
 
       const version = current.version + 1;

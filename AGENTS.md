@@ -64,11 +64,11 @@ ENGINE has an independent Cargo workspace in `packages/engine/Cargo.toml`. All n
 
 Use `--manifest-path packages/engine/Cargo.toml --workspace` for ENGINE-wide Cargo commands. Its build output is under `packages/engine/target/`; APP output remains under `target/`, and UI output under `packages/ui/src-tauri/target/`. Repository-wide xtask checks and tests cover both APP and ENGINE workspaces.
 
-For implementation tasks, autonomously assess the completed changes and update the affected ENGINE and/or APP version before committing or handing off the result. Do not wait for a separate version-bump request. Use a patch increment for fixes and internal refactors, a minor increment for backward-compatible features, and a major increment for breaking changes. Honor any version or increment explicitly specified by the user.
+For implementation tasks, autonomously assess the completed changes and update the affected ENGINE and/or APP version before committing or handing off the result. Do not wait for a separate version-bump request. Use a patch increment for fixes and internal refactors, and a minor increment for backward-compatible features. Never increase the Major version of ENGINE or APP without the user's explicit confirmation; a breaking change alone does not authorize a Major increase. Honor any version or increment explicitly specified by the user.
 
 Bump each affected group once per coherent task, after the implementation is settled; do not bump again for intermediate edits, tests, builds, or packaging. Documentation-only, test-only, and commit-only tasks keep current versions unless the user requests a bump.
 
-Use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize workspace versions, explicit internal dependency constraints, and all three Cargo lockfiles (APP, ENGINE, and UI). Updating one group keeps the other group's version unchanged. Do not update version fields independently by hand.
+Use `cargo xtask version <engine|app|both> <patch|minor|major>` to synchronize workspace versions, explicit internal dependency constraints, and all three Cargo lockfiles (APP, ENGINE, and UI). Use `cargo xtask version set <engine|app> <x.x.x>` for an explicitly requested exact version correction. Updating one group keeps the other group's version unchanged. Do not update version fields independently by hand.
 
 Use `cargo xtask version show` to read current versions and `cargo xtask version check` to check consistency. Both `cargo xtask check` and `cargo xtask package` include the version check. Use `cargo xtask verify` for the complete local checks and tests.
 

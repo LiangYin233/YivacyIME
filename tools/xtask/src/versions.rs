@@ -88,10 +88,13 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<i32, String> {
         [] => read(root)?,
         [command] if command == "show" => read(root)?,
         [command] if command == "check" => check(root)?,
+        [command, group, version] if command == "set" => {
+            set(root, Group::parse(group)?, version)?
+        }
         [group, increment] => bump(root, Group::parse(group)?, increment)?,
         _ => {
             return Err(
-                "usage: cargo xtask version [show|check|<engine|app|both> <patch|minor|major>]"
+                "usage: cargo xtask version [show|check|<engine|app|both> <patch|minor|major>|set <engine|app> <x.x.x>]"
                     .to_owned(),
             )
         }
@@ -376,10 +379,31 @@ fn bump(root: &Path, group: Group, level: &str) -> Result<Versions, String> {
     let mut versions = check(root)?;
     if group.engine() {
         versions.engine = increment(&versions.engine, level)?;
-        update_workspace_version(root, ENGINE_MANIFEST, &versions.engine)?;
     }
     if group.app() {
         versions.app = increment(&versions.app, level)?;
+    }
+
+    synchronize(root, group, versions)
+}
+
+fn set(root: &Path, group: Group, target: &str) -> Result<Versions, String> {
+    let mut versions = check(root)?;
+    match group {
+        Group::Engine => versions.engine = parse_version(Some(target), "ENGINE")?,
+        Group::App => versions.app = parse_version(Some(target), "APP")?,
+        Group::Both => {
+            return Err("set requires one version group: engine or app".to_owned());
+        }
+    }
+    synchronize(root, group, versions)
+}
+
+fn synchronize(root: &Path, group: Group, versions: Versions) -> Result<Versions, String> {
+    if group.engine() {
+        update_workspace_version(root, ENGINE_MANIFEST, &versions.engine)?;
+    }
+    if group.app() {
         update_workspace_version(root, super::APP_MANIFEST, &versions.app)?;
     }
 

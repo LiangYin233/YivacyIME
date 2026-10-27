@@ -32,7 +32,7 @@ fn mappings(preset: PagingShortcut) -> Vec<KeyMapping> {
                 unicode: None,
                 modifiers: KeyModifiers(modifiers),
                 input_mode: Some(InputMode::Chinese),
-                when_composing: (preset == PagingShortcut::MinusEquals).then_some(true),
+                when_composing: Some(true),
             },
             trigger: KeyMappingTrigger::Down,
             output: KeyOutput::Navigate {

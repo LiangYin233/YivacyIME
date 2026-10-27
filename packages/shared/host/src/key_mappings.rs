@@ -27,6 +27,18 @@ pub(crate) fn default_key_mapping(
     }
 }
 
+fn default_composing_key_mapping(
+    virtual_key: u16,
+    modifiers: u16,
+    input_mode: Option<InputMode>,
+    trigger: KeyMappingTrigger,
+    output: KeyOutput,
+) -> KeyMapping {
+    let mut mapping = default_key_mapping(virtual_key, modifiers, input_mode, trigger, output);
+    mapping.key.when_composing = Some(true);
+    mapping
+}
+
 pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
     use CandidateNav::{Move, Page};
     use KeyMappingTrigger::{Down, Tap};
@@ -62,7 +74,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         default_key_mapping(32, 0, chinese, Down, Commit),
         default_key_mapping(13, 0, chinese, Down, Commit),
         default_key_mapping(13, 1, chinese, Down, Commit),
-        default_key_mapping(
+        default_composing_key_mapping(
             33,
             1,
             chinese,
@@ -71,7 +83,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                 nav: Page { delta: -1 },
             },
         ),
-        default_key_mapping(
+        default_composing_key_mapping(
             34,
             1,
             chinese,
@@ -80,7 +92,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                 nav: Page { delta: 1 },
             },
         ),
-        default_key_mapping(
+        default_composing_key_mapping(
             33,
             0,
             chinese,
@@ -89,7 +101,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                 nav: Page { delta: -1 },
             },
         ),
-        default_key_mapping(
+        default_composing_key_mapping(
             34,
             0,
             chinese,
@@ -98,9 +110,9 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                 nav: Page { delta: 1 },
             },
         ),
-        default_key_mapping(37, 0, chinese, Down, MoveCursor { delta: -1 }),
-        default_key_mapping(39, 0, chinese, Down, MoveCursor { delta: 1 }),
-        default_key_mapping(
+        default_composing_key_mapping(37, 0, chinese, Down, MoveCursor { delta: -1 }),
+        default_composing_key_mapping(39, 0, chinese, Down, MoveCursor { delta: 1 }),
+        default_composing_key_mapping(
             38,
             0,
             chinese,
@@ -109,7 +121,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                 nav: Move { delta: -1 },
             },
         ),
-        default_key_mapping(
+        default_composing_key_mapping(
             40,
             0,
             chinese,

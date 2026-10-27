@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-host"
-version = "2.0.4"
+version = "2.1.0"
 dependencies = [
  "garde",
  "serde",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-ipc"
-version = "2.0.4"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-winpipe"
-version = "2.0.4"
+version = "2.1.0"
 dependencies = [
  "windows",
  "yivacy-ipc",

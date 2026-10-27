@@ -206,7 +206,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .correction-slider-row { display: flex; align-items: center; gap: 9px; }
 .correction-slider { width: 100%; min-width: 0; margin: 0; accent-color: tokens.$brand; cursor: pointer; }
 .correction-value { flex: 0 0 54px; color: tokens.$text-primary; font-size: tokens.$text-sm; font-variant-numeric: tabular-nums; text-align: right; }
-.correction-scale { display: flex; justify-content: space-between; width: calc(100% - 63px); margin-top: 3px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
+.correction-scale { display: flex; justify-content: space-between; width: 100%; margin-top: 3px; color: tokens.$text-muted; font-size: tokens.$text-xs; }
 .danger-zone {
   display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 18px 22px; border-color: #f0dfdc; background: #fffafa;
   h2 { margin-bottom: 0; color: tokens.$text-danger; font-size: tokens.$text-lg; }
@@ -228,8 +228,10 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   display: grid; gap: 15px; min-width: 0;
   > * { min-width: 0; }
 }
-.shortcut-setting { flex-wrap: wrap; }
-.shortcut-toggle-group { display: flex; align-items: center; flex: 0 0 auto; gap: 16px; }
+.shortcut-setting { flex-wrap: wrap; padding: 10px 0; }
+.shortcut-setting > span { flex: 1 1 250px; min-width: 0; }
+.shortcut-setting small { max-width: 360px; line-height: 1.5; white-space: normal; }
+.shortcut-toggle-group { display: flex; align-items: center; flex: 0 1 auto; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }
 .shortcut-toggle { display: inline-flex; align-items: center; gap: 7px; }
 .shortcut-toggle label { color: tokens.$text-secondary; font-size: tokens.$text-sm; white-space: nowrap; cursor: pointer; }
 .shortcut-custom-keys { max-width: 300px; color: tokens.$text-secondary; font-size: tokens.$text-sm; text-align: right; overflow-wrap: anywhere; }

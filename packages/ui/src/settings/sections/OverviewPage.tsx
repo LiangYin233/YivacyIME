@@ -130,9 +130,6 @@ export function OverviewPage() {
                       }, "拼音错拼纠正设置已保存，重启引擎后生效");
                     }}
                   />
-                  <output className="correction-value" htmlFor="max-correction-edits">
-                    {settings.max_correction_edits === 0 ? "关闭" : `${settings.max_correction_edits} 处`}
-                  </output>
                 </div>
                 <div className="correction-scale" aria-hidden="true"><span>关闭</span><span>1 处</span><span>2 处</span></div>
               </div>
@@ -158,7 +155,7 @@ export function OverviewPage() {
           <div className="status-grid">
             <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_version ?? "—"}</strong></div></div>
             <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
-            <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>配置代次</span><strong>{engineStatus?.config_generation.toLocaleString() ?? "—"}</strong></div></div>
+            <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>APP 版本</span><strong>{__APP_VERSION__}</strong></div></div>
           </div>
         </section>
       </div>

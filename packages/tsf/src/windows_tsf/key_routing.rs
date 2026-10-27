@@ -27,21 +27,6 @@ use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
 use yivacy_ipc::engine::KeyStrokeView;
 
-pub(super) struct DeferredConfirmation {
-    key: usize,
-    event: TsfKeyEvent,
-    request: EngineRequest,
-    released: Option<TsfKeyEvent>,
-    waiter: crate::transport::ViewportWaiter,
-    result: std::sync::mpsc::Receiver<Option<yivacy_ipc::CandidateViewport>>,
-}
-
-impl Drop for DeferredConfirmation {
-    fn drop(&mut self) {
-        self.waiter.cancel();
-    }
-}
-
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
@@ -120,33 +105,23 @@ impl SharedState {
         key: usize,
         event: TsfKeyEvent,
     ) -> bool {
-        {
-            let mut pending = self.pending_confirmation.borrow_mut();
-            if let Some(pending) = pending.as_mut() {
-                if pending.key == key
-                    && event.phase == KeyEventPhase::Up
-                    && pending.event.phase == KeyEventPhase::Down
-                    && pending.event.virtual_key == event.virtual_key
-                    && pending.event.scan_code == event.scan_code
-                    && pending.event.extended == event.extended
-                {
-                    pending.released = Some(event);
-                    return true;
-                }
-            }
-        }
-        self.finish_deferred_confirmation(true);
         if !self.attach_context_for_key(context, key) {
             self.fail_key_event_to_host(key, event.phase, "attach_failed");
             return false;
         }
+        let custom_candidate_ui = self.custom_candidate_ui();
         let (viewport, navigation_pending) = self
             .active_context
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
             .map(|state| {
-                let navigation_pending = state.navigation.pending();
+                let navigation_pending = state.navigation.pending()
+                    || state.view.as_ref().is_some_and(|view| {
+                        view.composing
+                            && (!view.candidates_selectable
+                                || (custom_candidate_ui && state.viewport.is_none()))
+                    });
                 if state.navigation.pending() {
                     // This is still the last viewport the UI acknowledged.
                     (state.viewport.clone(), navigation_pending)
@@ -198,18 +173,6 @@ impl SharedState {
             .as_ref()
             .map(|client| client.route_key(&request));
         match response {
-            Some(Ok(EngineResponse::KeyDecision(decision)))
-                if matches!(
-                    decision.effect,
-                    Some(yivacy_ipc::engine::KeyEffect::AwaitViewport)
-                ) =>
-            {
-                if !self.defer_confirmation(key, event, request) {
-                    self.fail_key_event_to_host(key, event.phase, "candidate_viewport_unavailable");
-                    return false;
-                }
-                true
-            }
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 self.apply_key_decision(key, decision)
             }
@@ -253,90 +216,6 @@ impl SharedState {
         }
     }
 
-    fn defer_confirmation(&self, key: usize, event: TsfKeyEvent, request: EngineRequest) -> bool {
-        let Some(waiter) = self
-            .transport
-            .borrow()
-            .as_ref()
-            .map(|transport| transport.viewport_waiter())
-        else {
-            return false;
-        };
-        let Some(navigation_id) = self
-            .active_context
-            .borrow()
-            .as_ref()
-            .map(|state| state.navigation.navigation_id)
-        else {
-            return false;
-        };
-        let (ready, result) = std::sync::mpsc::channel();
-        let cancellation = waiter.clone();
-        let waker = self.action_waker();
-        if super::spawn_background_task("yivacy-navigation-confirm", move || {
-            let viewport = waiter.wait(navigation_id, std::time::Duration::from_millis(500));
-            let _ = ready.send(viewport);
-            if let Some(waker) = waker {
-                let _ = waker.wake();
-            }
-        })
-        .is_err()
-        {
-            return false;
-        }
-        self.pending_confirmation
-            .replace(Some(DeferredConfirmation {
-                key,
-                event,
-                request,
-                released: None,
-                waiter: cancellation,
-                result,
-            }));
-        true
-    }
-
-    pub(super) fn finish_deferred_confirmation(&self, wait: bool) {
-        let Some(mut pending) = self.pending_confirmation.borrow_mut().take() else {
-            return;
-        };
-        let result = if wait {
-            pending
-                .result
-                .recv()
-                .map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
-        } else {
-            pending.result.try_recv()
-        };
-        let viewport = match result {
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                self.pending_confirmation.replace(Some(pending));
-                return;
-            }
-            result => result.ok().flatten(),
-        };
-        if let (Some(viewport), EngineRequest::RouteKeyEvent(route)) =
-            (viewport, &mut pending.request)
-        {
-            self.apply_viewport(viewport.clone());
-            route.context.viewport = Some(viewport);
-            route.context.navigation_pending = false;
-            self.route_key_event(pending.key, pending.event, pending.request.clone());
-            if let Some(event) = pending.released {
-                if let EngineRequest::RouteKeyEvent(route) = &mut pending.request {
-                    route.phase = event.phase;
-                }
-                self.route_key_event(pending.key, event, pending.request.clone());
-            }
-        } else {
-            self.fail_key_event_to_host(
-                pending.key,
-                pending.event.phase,
-                "candidate_viewport_unavailable",
-            );
-        }
-    }
-
     pub(super) fn apply_key_decision(&self, key: usize, decision: KeyDecisionResponse) -> bool {
         if let Some(view) = decision.view {
             match self.apply_view(key, view) {
@@ -351,9 +230,7 @@ impl SharedState {
             }
         }
         match decision.effect {
-            Some(yivacy_ipc::engine::KeyEffect::AwaitViewport) => {
-                unreachable!("viewport wait precedes applying decisions")
-            }
+            Some(yivacy_ipc::engine::KeyEffect::AwaitViewport) => {}
             Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {
                 if let Err(error) = self.mode.toggle() {
                     tsf_error("engine input mode toggle", &error);

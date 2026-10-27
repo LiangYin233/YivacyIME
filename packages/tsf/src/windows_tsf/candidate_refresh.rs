@@ -67,7 +67,6 @@ pub(super) fn refresh_result_is_current(
 
 impl SharedState {
     pub(super) fn clear_candidate_refresh(&self) {
-        self.pending_confirmation.borrow_mut().take();
         let mut refresh = self.candidate_refresh.get();
         refresh.cancel();
         self.candidate_refresh.set(refresh);
@@ -244,6 +243,9 @@ impl SharedState {
                             extends.then(|| {
                                 let suffix = view.candidates[previous_len..].to_vec();
                                 state.view = Some(view.clone());
+                                if !suffix.is_empty() {
+                                    state.viewport = None;
+                                }
                                 suffix
                             })
                         })

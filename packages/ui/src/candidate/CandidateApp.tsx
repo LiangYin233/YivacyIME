@@ -187,6 +187,9 @@ export function CandidateApp() {
     [snapshot, pageLayout, windowLimits, navigation, limitsReady],
   );
   const displayedSelectable = surfaceShown && !exiting && activePresentation === presentation && snapshot.selectable;
+  const showActivePresentation = snapshot.visible
+    && activePresentation !== null
+    && (!snapshot.selectable || activePresentation === presentation);
 
   // The latest view state for the intent listener, which is subscribed once.
   const snapshotRef = useRef(snapshot);
@@ -415,7 +418,7 @@ export function CandidateApp() {
 
   // Report the viewport so the bridge can resolve numbered and Enter commits.
   useEffect(() => {
-    if (!hasTauri || !surfaceShown || !presentation || activePresentation !== presentation || pageCount === 0) return;
+    if (!hasTauri || !snapshot.selectable || !surfaceShown || !presentation || activePresentation !== presentation || pageCount === 0) return;
     const visibleIds = snapshot.candidates
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
@@ -435,7 +438,7 @@ export function CandidateApp() {
     () =>
       subscribeCandidateIntent((intent: CandidateIntent) => {
         const current = snapshotRef.current;
-        if (!current.visible) {
+        if (!current.visible || !current.selectable) {
           return;
         }
         pendingIntents.current.push(intent);
@@ -445,7 +448,7 @@ export function CandidateApp() {
   );
 
   useLayoutEffect(() => {
-    if (!snapshot.visible || pageStarts.length < 2) return;
+    if (!snapshot.visible || !snapshot.selectable || pageStarts.length < 2) return;
     const intents = pendingIntents.current.splice(0);
     if (intents.length === 0) return;
     let next = navigation;
@@ -469,7 +472,7 @@ export function CandidateApp() {
 
   return (
     <>
-      {activePresentation ? (
+      {showActivePresentation ? (
         <div
           style={candidateAppearanceStyle(appearance)}
           data-candidate-theme={appearance.theme}

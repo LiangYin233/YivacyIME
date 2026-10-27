@@ -699,8 +699,6 @@ fn run_backend(
     refresh_control: Arc<RefreshControl>,
     completion_tx: Sender<HostMessage>,
 ) -> bool {
-    let mut pending_keys: Vec<(String, ConnectionId, EngineRequest, Sender<EngineResponse>)> =
-        Vec::new();
     let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
     let mut applying = false;
     let mut queued_applies = std::collections::VecDeque::new();
@@ -735,13 +733,6 @@ fn run_backend(
                     refresh_control.set_mappings(backend.key_mappings().to_vec());
                     logger.set_level(&log_level);
                     for (_, _, _, response_tx) in pending_text_replies.drain(..) {
-                        let _ = response_tx.send(EngineResponse::Error(
-                            yivacy_ipc::engine::ErrorResponse {
-                                code: error_code::HELLO_REQUIRED,
-                            },
-                        ));
-                    }
-                    for (_, _, _, response_tx) in pending_keys.drain(..) {
                         let _ = response_tx.send(EngineResponse::Error(
                             yivacy_ipc::engine::ErrorResponse {
                                 code: error_code::HELLO_REQUIRED,
@@ -790,34 +781,6 @@ fn run_backend(
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(response);
-                }
-                for (pending_client, connection, mut request, response_tx) in
-                    std::mem::take(&mut pending_keys)
-                {
-                    if pending_client != client_id
-                        || (backend.deferred_key_client(connection, &request).is_some()
-                            && failed.is_none())
-                    {
-                        pending_keys.push((pending_client, connection, request, response_tx));
-                        continue;
-                    }
-                    // The newly computed list starts on its first page.
-                    if let EngineRequest::RouteKeyEvent(route) = &mut request {
-                        route.context.viewport = None;
-                    }
-                    let response = failed.clone().unwrap_or_else(|| {
-                        backend.handle_with_refresh_cancellation(connection, request, None)
-                    });
-                    if !defer_pending_text(
-                        &mut backend,
-                        connection,
-                        &response,
-                        &response_tx,
-                        &completion_tx,
-                        &mut pending_text_replies,
-                    ) {
-                        let _ = response_tx.send(response);
-                    }
                 }
             }
             HostMessage::Disconnect { connection } => backend.disconnect(connection),
@@ -872,26 +835,6 @@ fn run_backend(
                                 ));
                             }
                         }
-                        Err(response) => {
-                            let _ = reply.send(response);
-                        }
-                    }
-                    continue;
-                }
-                if let Some(client_id) = backend.deferred_key_client(connection, &request) {
-                    if backend.query_pending(&client_id) {
-                        pending_keys.push((client_id, connection, request, reply));
-                        continue;
-                    }
-                    let token = Arc::new(AtomicBool::new(false));
-                    match start_candidate_query(
-                        &mut backend,
-                        &client_id,
-                        token,
-                        &completion_tx,
-                        None,
-                    ) {
-                        Ok(()) => pending_keys.push((client_id, connection, request, reply)),
                         Err(response) => {
                             let _ = reply.send(response);
                         }

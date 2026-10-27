@@ -105,14 +105,7 @@ impl SharedState {
         let (actions, viewports) = {
             let transport = self.transport.borrow();
             match transport.as_ref() {
-                Some(transport) => (
-                    transport.drain_actions(),
-                    if self.pending_confirmation.borrow().is_some() {
-                        Vec::new()
-                    } else {
-                        transport.drain_viewports()
-                    },
-                ),
+                Some(transport) => (transport.drain_actions(), transport.drain_viewports()),
                 None => (Vec::new(), Vec::new()),
             }
         };
@@ -124,7 +117,6 @@ impl SharedState {
                 self.apply_viewport(viewport);
             }
         }
-        self.finish_deferred_confirmation(false);
     }
 
     /// Caches the viewport the window reported for the current view.
@@ -134,7 +126,10 @@ impl SharedState {
     pub(super) fn apply_viewport(&self, viewport: CandidateViewport) {
         let mut accepted = false;
         if let Some(state) = self.active_context.borrow_mut().as_mut() {
-            if state.view.is_some()
+            if state
+                .view
+                .as_ref()
+                .is_some_and(|view| view.candidates_selectable)
                 && state.navigation.navigation_id == viewport.navigation_id
                 && self.accept_custom_viewport(&viewport)
             {

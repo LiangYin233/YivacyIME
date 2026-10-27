@@ -234,33 +234,6 @@ impl EngineHost {
             .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))
     }
 
-    pub(super) fn deferred_key_client(
-        &self,
-        connection: ConnectionId,
-        request: &EngineRequest,
-    ) -> Option<String> {
-        let EngineRequest::RouteKeyEvent(route) = request else {
-            return None;
-        };
-        let active = self
-            .session
-            .as_ref()
-            .filter(|active| active.owner == connection)?;
-        let event = KeyInputEvent {
-            phase: view::to_engine_key_event_phase(route.phase),
-            stroke: view::to_engine_physical_key_stroke(route.stroke),
-        };
-        let context = KeyRoutingContext {
-            input_mode: view::to_engine_input_mode(route.context.input_mode),
-            viewport: None,
-            navigation_pending: route.context.navigation_pending,
-        };
-        active
-            .session
-            .key_requires_candidates(event, &context)
-            .then(|| self.clients[&connection].clone())
-    }
-
     pub(super) fn pending_text_client(&self, connection: ConnectionId) -> Option<String> {
         self.session
             .as_ref()
@@ -277,11 +250,6 @@ impl EngineHost {
             .ok_or_else(|| error(error_code::NO_ACTIVE_SESSION))?
             .prepare_candidate_query(cancellation)
             .map_err(|failure| error(failure.code().as_u32()))
-    }
-
-    pub(super) fn query_pending(&mut self, client_id: &str) -> bool {
-        self.query_session(client_id)
-            .is_some_and(|session| session.candidate_query_pending())
     }
 
     pub(super) fn finish_query(
@@ -361,13 +329,6 @@ impl EngineHost {
             }),
             navigation_pending: route.context.navigation_pending,
         };
-        if session.key_requires_viewport(event, &context) {
-            return EngineResponse::KeyDecision(KeyDecisionResponse {
-                disposition: KeyDisposition::Consume,
-                effect: Some(KeyEffect::AwaitViewport),
-                view: None,
-            });
-        }
         match session.route_key_event(event, &context) {
             Ok(decision) => {
                 let disposition = match decision.disposition {

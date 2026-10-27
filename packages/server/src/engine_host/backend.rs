@@ -124,17 +124,6 @@ impl Backend {
     pub(crate) fn has_client(&self, connection: ConnectionId) -> bool {
         self.host.has_client(connection)
     }
-    pub(crate) fn deferred_key_client(
-        &self,
-        connection: ConnectionId,
-        request: &EngineRequest,
-    ) -> Option<String> {
-        self.host.deferred_key_client(connection, request)
-    }
-
-    pub(crate) fn query_pending(&mut self, client_id: &str) -> bool {
-        self.host.query_pending(client_id)
-    }
     pub(crate) fn prepare_query(
         &mut self,
         client_id: &str,

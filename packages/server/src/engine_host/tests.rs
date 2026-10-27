@@ -1377,21 +1377,22 @@ fn mapped_abcd_is_applied_immediately_during_pending_navigation() {
 }
 
 #[test]
-fn confirmation_retries_after_the_viewport_arrives_and_keeps_the_key_pair() {
+fn candidate_selection_is_consumed_while_its_viewport_is_pending() {
     let mut host = host();
     host.handle(1, hello());
     host.handle(1, attach());
     let view = update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text('s')))));
     assert!(view.composing);
-    let waiting = key_decision(host.handle(
+    let ignored = key_decision(host.handle(
         1,
         routed_key_while_navigation_pending(13, Some('\r'), KeyModifiers(0), None),
     ));
-    assert_eq!(
-        waiting.effect,
-        Some(yivacy_ipc::engine::KeyEffect::AwaitViewport)
-    );
-    assert!(waiting.view.is_none());
+    assert_eq!(ignored.disposition, KeyDisposition::Consume);
+    assert!(ignored.effect.is_none());
+    assert!(ignored.view.is_none());
+    let released = key_decision(host.handle(1, routed_key_up(13, Some('\r'), KeyModifiers(0))));
+    assert_eq!(released.disposition, KeyDisposition::Consume);
+    assert!(released.view.is_none());
     let candidate = view.candidates.first().unwrap();
     let viewport = yivacy_ipc::CandidateViewport {
         page_starts: vec![0],
@@ -1409,9 +1410,10 @@ fn confirmation_retries_after_the_viewport_arrives_and_keeps_the_key_pair() {
         committed.view.unwrap().commit_utf16,
         Some(candidate.text.encode_utf16().collect())
     );
-    let released = key_decision(host.handle(1, routed_key_up(13, Some('\r'), KeyModifiers(0))));
-    assert_eq!(released.disposition, KeyDisposition::Consume);
-    assert!(released.view.is_none());
+    let committed_key_release =
+        key_decision(host.handle(1, routed_key_up(13, Some('\r'), KeyModifiers(0))));
+    assert_eq!(committed_key_release.disposition, KeyDisposition::Consume);
+    assert!(committed_key_release.view.is_none());
 }
 
 #[test]

@@ -1269,22 +1269,6 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn a_background_viewport_waiter_does_not_stop_navigation_delivery() {
-            let name = pipe_name();
-            let listener = UiListener::start(name.clone());
-            let (transport, _) = CandidateTransport::start_at(&name).unwrap();
-            let mut ui = listener.accept();
-            let waiter = transport.viewport_waiter();
-            let waiting = thread::spawn(move || waiter.wait(2,Duration::from_secs(1)));
-            assert!(transport.send_intent(CandidateIntent::new(2,CandidateNav::Move {delta:1})));
-            assert!(matches!(ui.receive(),CandidateMessage::Intent { intent } if intent.navigation_id==2));
-            ui.send(CandidateMessage::Viewport { viewport:CandidateViewport {
-                page_starts:vec![0],navigation_id:2,page_index:0,page_count:1,visible_ids:vec![4],selected_id:Some(4),
-            }}).unwrap();
-            assert_eq!(waiting.join().unwrap().unwrap().selected_id,Some(4));
-        }
-
-        #[test]
         fn large_candidate_snapshots_are_sent_as_ordered_transfer_pages() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());

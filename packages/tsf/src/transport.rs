@@ -148,50 +148,10 @@ pub struct CandidateTransport {
     worker: Option<JoinHandle<()>>,
 }
 
-#[derive(Clone)]
-pub struct ViewportWaiter {
-    shared: Arc<Shared>,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl ViewportWaiter {
-    pub fn cancel(&self) {
-        let _queue = self.shared.viewports.lock().expect("viewport queue");
-        self.cancelled.store(true, Ordering::Release);
-        self.shared.viewport_changed.notify_all();
-    }
-    pub fn wait(&self, navigation_id: u32, timeout: Duration) -> Option<CandidateViewport> {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut queue = self.shared.viewports.lock().ok()?;
-        loop {
-            if self.cancelled.load(Ordering::Acquire) {
-                return None;
-            }
-            if let Some(viewport) = queue
-                .pop_back()
-                .filter(|view| view.navigation_id == navigation_id)
-            {
-                return Some(viewport);
-            }
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                return None;
-            }
-            queue = self
-                .shared
-                .viewport_changed
-                .wait_timeout(queue, remaining)
-                .ok()?
-                .0;
-        }
-    }
-}
-
 struct Shared {
     snapshot: Mutex<Option<Arc<CandidateSnapshot>>>,
     actions: Mutex<VecDeque<CandidateAction>>,
     viewports: Mutex<VecDeque<CandidateViewport>>,
-    viewport_changed: Condvar,
     outbound: OutboundQueue,
     wake: Mutex<Option<ActionWaker>>,
     active: Mutex<Option<PipeStream>>,
@@ -204,7 +164,6 @@ impl Shared {
             snapshot: Mutex::new(None),
             actions: Mutex::new(VecDeque::with_capacity(ACTION_QUEUE_CAPACITY)),
             viewports: Mutex::new(VecDeque::with_capacity(1)),
-            viewport_changed: Condvar::new(),
             outbound: OutboundQueue::new(),
             wake: Mutex::new(None),
             active: Mutex::new(None),
@@ -356,12 +315,6 @@ impl CandidateTransport {
             .map(|mut queue| queue.drain(..).collect())
             .unwrap_or_default()
     }
-    pub fn viewport_waiter(&self) -> ViewportWaiter {
-        ViewportWaiter {
-            shared: Arc::clone(&self.shared),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
-    }
 }
 
 impl Drop for CandidateTransport {
@@ -470,7 +423,6 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
                     false
                 };
                 if inserted {
-                    shared.viewport_changed.notify_all();
                     wake_owner(&shared);
                 }
             }

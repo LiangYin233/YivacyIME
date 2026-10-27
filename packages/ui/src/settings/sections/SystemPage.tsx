@@ -1,11 +1,14 @@
 import FolderOpenOutlinedIcon from "@mui/icons-material/FolderOpenOutlined";
+import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
+import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
+import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 import { useState } from "react";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
 import { KeyMappingsView } from "../components/KeyMappingsView";
 
 export function SystemPage() {
-  const { settings, update, resetApplicationData, showToast } = useSettings();
+  const { settings, engineStatus, update, resetApplicationData, showToast } = useSettings();
   const [resettingKeyMappings, setResettingKeyMappings] = useState(false);
   const [resettingApplicationData, setResettingApplicationData] = useState(false);
 
@@ -42,7 +45,7 @@ export function SystemPage() {
 
   return (
     <div className="page-stack">
-      <section className="panel">
+      <section className="panel system-preferences-panel">
         <div className="setting-list">
           <div className="setting-line">
             <span><strong>数据目录</strong><small>{settings.data_dir || "正在获取本机目录…"}</small></span>
@@ -60,6 +63,14 @@ export function SystemPage() {
               <option value="debug">调试</option>
             </select>
           </label>
+        </div>
+      </section>
+      <section className="panel status-panel">
+        <div className="panel-heading"><div><h2>引擎运行状态</h2></div></div>
+        <div className="status-grid">
+          <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_version ?? "—"}</strong></div></div>
+          <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
+          <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>APP 版本</span><strong>{__APP_VERSION__}</strong></div></div>
         </div>
       </section>
       <section className="panel">

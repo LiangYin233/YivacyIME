@@ -112,8 +112,6 @@ const defaultSettings: SettingsState = {
   max_correction_edits: 1,
   first_letter_abbreviation: true,
   retroflex_abbreviation: true,
-  user_context_weight_percent: 20,
-  boundary_penalty_units: 32,
   data_dir: previewDataDirectory,
   log_level: "warn",
   dictionaries: [],

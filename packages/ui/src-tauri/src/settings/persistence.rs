@@ -40,8 +40,6 @@ pub(crate) fn settings_from_runtime_config(
         max_correction_edits: engine.pinyin.max_correction_edits,
         first_letter_abbreviation,
         retroflex_abbreviation,
-        user_context_weight_percent: engine.ranking.user_context_weight_percent,
-        boundary_penalty_units: engine.ranking.boundary_penalty_units,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
         dictionaries,

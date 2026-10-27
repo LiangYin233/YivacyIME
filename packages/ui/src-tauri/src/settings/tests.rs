@@ -1086,8 +1086,9 @@ macro_rules! yivacy_tests {
             assert!(!refreshed.retroflex_abbreviation);
             assert_eq!(refreshed.max_correction_edits, 2);
             assert!(!refreshed.learning_enabled);
-            assert_eq!(refreshed.user_context_weight_percent, 35);
-            assert_eq!(refreshed.boundary_penalty_units, 17);
+            let persisted = temporary.root.read_engine_parameters().unwrap().unwrap();
+            assert_eq!(persisted.ranking.user_context_weight_percent, 35);
+            assert_eq!(persisted.ranking.boundary_penalty_units, 17);
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), before_engine);
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), before_config);
         }

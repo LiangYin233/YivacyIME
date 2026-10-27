@@ -66,8 +66,6 @@ pub(crate) struct SettingsState {
     max_correction_edits: u8,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,
-    user_context_weight_percent: u8,
-    boundary_penalty_units: u8,
     data_dir: String,
     log_level: String,
     dictionaries: Vec<DictionaryItem>,

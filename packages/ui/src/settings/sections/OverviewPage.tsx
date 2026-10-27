@@ -1,12 +1,8 @@
 import { useState } from "react";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
-import HistoryOutlinedIcon from "@mui/icons-material/HistoryOutlined";
-import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
-import MenuBookOutlinedIcon from "@mui/icons-material/MenuBookOutlined";
 import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { useSettings } from "../store";
 import { Toggle } from "../components/Toggle";
-import { DecodingSettings } from "./DecodingSettings";
 import type { AbbreviationPresetId, PagingShortcutId, ToggleShortcutKeyId } from "../../types";
 
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
@@ -21,7 +17,7 @@ const PAGING_SHORTCUTS: { id: PagingShortcutId; label: string }[] = [
 ];
 
 export function OverviewPage() {
-  const { settings, engineStatus, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
+  const { settings, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
   const dictionaryCounts = settings.user_dictionary_counts;
   const [savingInputPreference, setSavingInputPreference] = useState(false);
 
@@ -144,18 +140,6 @@ export function OverviewPage() {
               <Toggle id="retroflex-abbreviation" ariaLabel="zh / ch / sh 简拼" checked={settings.retroflex_abbreviation}
                 disabled={savingInputPreference} onChange={(enabled) => void setAbbreviation("retroflex", enabled)} />
             </div>
-          </div>
-        </section>
-        <DecodingSettings />
-        <section className="panel status-panel">
-          <div className="panel-heading">
-            <div><h2>引擎运行状态</h2></div>
-            <button className="text-button" onClick={() => void refreshEngineStatus()}>刷新状态 <RefreshOutlinedIcon fontSize="inherit" /></button>
-          </div>
-          <div className="status-grid">
-            <div className="status-item"><span className="status-icon blue"><MemoryOutlinedIcon fontSize="inherit" /></span><div><span>引擎版本</span><strong>{engineStatus?.engine_version ?? "—"}</strong></div></div>
-            <div className="status-item"><span className="status-icon blue"><MenuBookOutlinedIcon fontSize="inherit" /></span><div><span>已加载词条</span><strong>{engineStatus?.dictionary_size.toLocaleString() ?? "—"}</strong></div></div>
-            <div className="status-item"><span className="status-icon blue"><HistoryOutlinedIcon fontSize="inherit" /></span><div><span>APP 版本</span><strong>{__APP_VERSION__}</strong></div></div>
           </div>
         </section>
       </div>

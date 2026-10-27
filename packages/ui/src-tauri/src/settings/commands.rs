@@ -174,22 +174,6 @@ pub(crate) fn settings_set_max_correction_edits(
 }
 
 #[tauri::command]
-pub(crate) fn settings_set_decode_preferences(
-    settings: State<'_, SettingsStateStore>,
-    user_context_weight_percent: u8,
-    boundary_penalty_units: u8,
-) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |_, engine| {
-        if user_context_weight_percent > 50 || boundary_penalty_units > 64 {
-            return Err(UiError::new("invalid_decode_preferences"));
-        }
-        engine.ranking.user_context_weight_percent = user_context_weight_percent;
-        engine.ranking.boundary_penalty_units = boundary_penalty_units;
-        Ok(())
-    })
-}
-
-#[tauri::command]
 pub(crate) fn settings_set_log_level(
     settings: State<'_, SettingsStateStore>,
     level: String,

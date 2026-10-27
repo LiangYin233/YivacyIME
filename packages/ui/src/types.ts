@@ -116,8 +116,6 @@ export type SettingsState = {
   max_correction_edits: number;
   first_letter_abbreviation: boolean;
   retroflex_abbreviation: boolean;
-  user_context_weight_percent: number;
-  boundary_penalty_units: number;
   data_dir: string;
   log_level: string;
   dictionaries: DictionaryItem[];

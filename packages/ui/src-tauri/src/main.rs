@@ -53,7 +53,6 @@ fn main() {
             settings::commands::settings_set_candidate_ui,
             settings::commands::settings_set_learning,
             settings::commands::settings_set_max_correction_edits,
-            settings::commands::settings_set_decode_preferences,
             settings::commands::settings_set_log_level,
             settings::commands::settings_set_dictionary_enabled,
             settings::commands::settings_set_default_dictionary_enabled,

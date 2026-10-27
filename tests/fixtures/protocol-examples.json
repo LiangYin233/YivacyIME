@@ -3,7 +3,7 @@
     "header_bytes": 4,
     "length_byte_order": "big-endian",
     "encoding": "UTF-8",
-    "max_payload_bytes": 65536
+    "max_payload_bytes": 1048576
   },
   "engine_pipe": "\\\\.\\pipe\\YivacyIme.Engine",
   "ui_pipe": "\\\\.\\pipe\\YivacyIme.Ui",
@@ -64,7 +64,8 @@
             "commit_utf16": null,
             "end_composition": true,
             "candidates": [],
-            "candidates_selectable": true
+            "candidates_selectable": true,
+            "candidate_update": "replace"
           }
         }
       }
@@ -149,7 +150,8 @@
                 "annotation": null
               }
             ],
-            "candidates_selectable": true
+            "candidates_selectable": true,
+            "candidate_update": "replace"
           }
         }
       }
@@ -236,7 +238,8 @@
             ],
             "end_composition": true,
             "candidates": [],
-            "candidates_selectable": true
+            "candidates_selectable": true,
+            "candidate_update": "replace"
           }
         }
       }
@@ -366,7 +369,12 @@
         "channel": "candidate",
         "payload": {
           "type": "anchor",
-          "anchor": { "left": 240, "top": 360, "right": 240, "bottom": 384 }
+          "anchor": {
+            "left": 240,
+            "top": 360,
+            "right": 240,
+            "bottom": 384
+          }
         }
       }
     },
@@ -396,6 +404,27 @@
               }
             ],
             "selectable": true
+          }
+        }
+      }
+    },
+    {
+      "label": "candidate-state",
+      "channel": "ui",
+      "direction": "TSF -> UI",
+      "message": {
+        "channel": "candidate",
+        "payload": {
+          "type": "state",
+          "state": {
+            "visible": true,
+            "selectable": false,
+            "anchor": {
+              "left": 240,
+              "top": 180,
+              "right": 280,
+              "bottom": 210
+            }
           }
         }
       }
@@ -569,7 +598,8 @@
                 "text": "书",
                 "annotation": null
               }
-            ]
+            ],
+            "candidate_update": "replace"
           }
         }
       }
@@ -582,42 +612,6 @@
         "kind": "refresh_candidates",
         "payload": {
           "refresh_id": 41
-        }
-      }
-    },
-    {
-      "label": "input-interrupt",
-      "channel": "engine",
-      "direction": "TSF sideband -> server",
-      "message": {
-        "kind": "input_interrupt",
-        "payload": {
-          "client_id": "tsf-2a-1",
-          "refresh_id": 41,
-          "stroke": {
-            "virtual_key": 72,
-            "scan_code": 0,
-            "extended": false,
-            "repeat": false,
-            "caps_lock": false,
-            "unicode": "h",
-            "modifiers": 0
-          },
-          "phase": "down",
-          "input_mode": "chinese",
-          "composing": true
-        }
-      }
-    },
-    {
-      "label": "input-interrupt-result",
-      "channel": "engine",
-      "direction": "server -> TSF sideband",
-      "message": {
-        "kind": "input_interrupt",
-        "payload": {
-          "invalidates_refresh": true,
-          "cancellation_requested": true
         }
       }
     },
@@ -646,7 +640,8 @@
                 "text": "书",
                 "annotation": null
               }
-            ]
+            ],
+            "candidate_update": "replace"
           }
         }
       }
@@ -701,18 +696,11 @@
           "context": {
             "input_mode": "chinese",
             "viewport": {
-              "navigation_id": 4,
-              "page_index": 1,
-              "page_count": 2,
               "visible_ids": [
                 2,
                 3
               ],
-              "selected_id": 2,
-              "page_starts": [
-                0,
-                2
-              ]
+              "selected_id": 2
             },
             "navigation_pending": false
           }
@@ -739,18 +727,11 @@
           "context": {
             "input_mode": "chinese",
             "viewport": {
-              "navigation_id": 4,
-              "page_index": 1,
-              "page_count": 2,
               "visible_ids": [
                 2,
                 3
               ],
-              "selected_id": 2,
-              "page_starts": [
-                0,
-                2
-              ]
+              "selected_id": 2
             },
             "navigation_pending": false
           }
@@ -778,10 +759,13 @@
             "composing": false,
             "preedit_utf16": [],
             "cursor_utf16": 0,
-            "commit_utf16": [20320],
+            "commit_utf16": [
+              20320
+            ],
             "end_composition": true,
             "candidates_selectable": true,
-            "candidates": []
+            "candidates": [],
+            "candidate_update": "replace"
           }
         }
       }
@@ -939,8 +923,18 @@
         "kind": "candidate_page",
         "payload": {
           "candidates": [
-            { "id": 1, "ordinal": 1, "text": "书", "annotation": null },
-            { "id": 2, "ordinal": 2, "text": "数", "annotation": null }
+            {
+              "id": 1,
+              "ordinal": 1,
+              "text": "书",
+              "annotation": null
+            },
+            {
+              "id": 2,
+              "ordinal": 2,
+              "text": "数",
+              "annotation": null
+            }
           ]
         }
       }
@@ -954,8 +948,18 @@
         "payload": {
           "type": "candidate_page",
           "candidates": [
-            { "id": 1, "ordinal": 1, "text": "书", "annotation": null },
-            { "id": 2, "ordinal": 2, "text": "数", "annotation": null }
+            {
+              "id": 1,
+              "ordinal": 1,
+              "text": "书",
+              "annotation": null
+            },
+            {
+              "id": 2,
+              "ordinal": 2,
+              "text": "数",
+              "annotation": null
+            }
           ]
         }
       }
@@ -1247,7 +1251,12 @@
     {
       "name": "candidate-anchor",
       "direction": "Rust event -> WebView",
-      "payload": { "left": 240, "top": 360, "right": 240, "bottom": 384 }
+      "payload": {
+        "left": 240,
+        "top": 360,
+        "right": 240,
+        "bottom": 384
+      }
     },
     {
       "name": "candidate-snapshot",
@@ -1405,6 +1414,19 @@
         "generation": 7
       },
       "result": null
+    },
+    {
+      "name": "candidate-state",
+      "payload": {
+        "visible": true,
+        "selectable": false,
+        "anchor": {
+          "left": 240,
+          "top": 180,
+          "right": 280,
+          "bottom": 210
+        }
+      }
     }
   ],
   "runtime_config_examples": [

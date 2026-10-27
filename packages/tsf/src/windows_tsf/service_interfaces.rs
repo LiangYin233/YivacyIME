@@ -9,6 +9,9 @@ impl SharedState {
         lparam: LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         let _busy = self.enter_callback();
+        self.key_deadline.set(Some(
+            std::time::Instant::now() + super::super::engine_client::KEY_ROUTE_TIMEOUT,
+        ));
         if !self.allow_input_context(context.ok().ok()) {
             return Ok(false.into());
         }

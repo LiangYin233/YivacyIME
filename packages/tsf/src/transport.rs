@@ -14,7 +14,7 @@ use std::time::Duration;
 use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage,
+    CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect, UiMessage,
 };
 use yivacy_winpipe::{read_frame, write_frame_timeout, PipeStream};
 
@@ -29,6 +29,7 @@ type ActionWaker = Arc<dyn Fn() + Send + Sync>;
 enum OutboundMessage {
     Append(Vec<yivacy_ipc::CandidateItem>),
     Snapshot(Arc<CandidateSnapshot>),
+    State(CandidateStateUpdate),
     Anchor(ScreenRect),
     Intent(CandidateIntent),
 }
@@ -44,6 +45,7 @@ struct OutboundState {
     messages: VecDeque<OutboundMessage>,
     closed: bool,
     overflowed: bool,
+    disconnected: bool,
 }
 
 struct OutboundQueue {
@@ -58,6 +60,7 @@ impl OutboundQueue {
                 messages: VecDeque::with_capacity(OUTBOUND_QUEUE_CAPACITY),
                 closed: false,
                 overflowed: false,
+                disconnected: false,
             }),
             changed: Condvar::new(),
         }
@@ -74,6 +77,9 @@ impl OutboundQueue {
         let replace_tail = match (state.messages.back(), &message) {
             (Some(OutboundMessage::Snapshot(queued)), OutboundMessage::Snapshot(snapshot)) => {
                 queued.visible == snapshot.visible
+            }
+            (Some(OutboundMessage::State(queued)), OutboundMessage::State(state)) => {
+                queued.visible == state.visible
             }
             (Some(OutboundMessage::Anchor(_)), OutboundMessage::Anchor(_)) => true,
             _ => false,
@@ -100,6 +106,7 @@ impl OutboundQueue {
         }
         state.messages.clear();
         state.overflowed = false;
+        state.disconnected = false;
         if let Some(snapshot) = snapshot {
             state
                 .messages
@@ -108,24 +115,28 @@ impl OutboundQueue {
         self.changed.notify_one();
     }
 
-    fn pop(&self, stop: &AtomicBool, disconnected: &AtomicBool) -> Option<OutboundMessage> {
+    fn pop(&self, stop: &AtomicBool) -> Option<OutboundMessage> {
         let mut state = self.state.lock().ok()?;
         loop {
             if state.closed
                 || state.overflowed
                 || stop.load(Ordering::Acquire)
-                || disconnected.load(Ordering::Acquire)
+                || state.disconnected
             {
                 return None;
             }
             if let Some(message) = state.messages.pop_front() {
                 return Some(message);
             }
-            let waited = self
-                .changed
-                .wait_timeout(state, Duration::from_millis(100))
-                .ok()?;
-            state = waited.0;
+            state = self.changed.wait(state).ok()?;
+        }
+    }
+
+    fn disconnect_current(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.disconnected = true;
+            state.messages.clear();
+            self.changed.notify_all();
         }
     }
 
@@ -134,10 +145,6 @@ impl OutboundQueue {
             state.closed = true;
             state.messages.clear();
         }
-        self.changed.notify_all();
-    }
-
-    fn wake(&self) {
         self.changed.notify_all();
     }
 }
@@ -258,12 +265,33 @@ impl CandidateTransport {
         let Ok(mut latest) = self.shared.snapshot.lock() else {
             return false;
         };
-        if let Some(snapshot) = latest.as_ref() {
-            let mut updated = (**snapshot).clone();
-            updated.anchor = anchor;
-            *latest = Some(Arc::new(updated));
+        if let Some(snapshot) = latest.as_mut() {
+            Arc::make_mut(snapshot).anchor = anchor;
         }
         let result = self.shared.outbound.push(OutboundMessage::Anchor(anchor));
+        drop(latest);
+        self.finish_outbound_push(result)
+    }
+
+    /// Updates display metadata while preserving the current candidate list.
+    pub fn send_state(&self, state: CandidateStateUpdate) -> bool {
+        let Ok(mut latest) = self.shared.snapshot.lock() else {
+            return false;
+        };
+        let Some(snapshot) = latest.as_mut() else {
+            return false;
+        };
+        if snapshot.visible == state.visible
+            && snapshot.selectable == state.selectable
+            && snapshot.anchor == state.anchor
+        {
+            return true;
+        }
+        let current = Arc::make_mut(snapshot);
+        current.visible = state.visible;
+        current.selectable = state.selectable;
+        current.anchor = state.anchor;
+        let result = self.shared.outbound.push(OutboundMessage::State(state));
         drop(latest);
         self.finish_outbound_push(result)
     }
@@ -333,6 +361,7 @@ impl Drop for CandidateTransport {
 }
 
 fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>) {
+    reset_inbound_for_reconnect(&shared);
     let Ok(mut current) = shared.active.lock() else {
         return;
     };
@@ -366,13 +395,11 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
     }
 
     let writer_pipe = reader.clone();
-    let disconnected = Arc::new(AtomicBool::new(false));
     let writer_shared = Arc::clone(&shared);
-    let writer_disconnected = Arc::clone(&disconnected);
     let writer = thread::Builder::new()
         .name("yivacy-candidate-writer".to_owned())
         .spawn(move || {
-            run_writer(writer_pipe, writer_shared, writer_disconnected);
+            run_writer(writer_pipe, writer_shared);
         });
 
     let Ok(writer) = writer else {
@@ -381,7 +408,7 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
         return;
     };
 
-    while !shared.stop.load(Ordering::Acquire) && !disconnected.load(Ordering::Acquire) {
+    while !shared.stop.load(Ordering::Acquire) {
         let frame = match read_frame(&mut reader) {
             Ok(Some(frame)) => frame,
             Ok(None) | Err(_) => break,
@@ -430,40 +457,42 @@ fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>
         }
     }
 
-    disconnected.store(true, Ordering::Release);
-    shared.outbound.wake();
+    shared.outbound.disconnect_current();
     reader.shutdown();
     let _ = writer.join();
     clear_active(&shared);
 }
 
-fn run_writer(mut stream: PipeStream, shared: Arc<Shared>, disconnected: Arc<AtomicBool>) {
-    while let Some(message) = shared.outbound.pop(&shared.stop, &disconnected) {
+fn reset_inbound_for_reconnect(shared: &Shared) {
+    if let Ok(mut actions) = shared.actions.lock() {
+        actions.clear();
+    }
+    if let Ok(mut viewports) = shared.viewports.lock() {
+        viewports.clear();
+    }
+}
+
+fn run_writer(mut stream: PipeStream, shared: Arc<Shared>) {
+    while let Some(message) = shared.outbound.pop(&shared.stop) {
         let messages = match message {
             OutboundMessage::Append(candidates) => {
                 CandidateSnapshot::candidate_pages(candidates.into_iter())
             }
             OutboundMessage::Snapshot(snapshot) => (*snapshot).clone().into_messages(),
-            OutboundMessage::Intent(intent) => Ok(vec![CandidateMessage::Intent { intent }]),
-            OutboundMessage::Anchor(anchor) => Ok(vec![CandidateMessage::Anchor { anchor }]),
-        };
-        let Ok(messages) = messages else {
-            stream.shutdown();
-            disconnected.store(true, Ordering::Release);
-            shared.outbound.wake();
-            return;
+            OutboundMessage::State(state) => vec![CandidateMessage::State { state }],
+            OutboundMessage::Intent(intent) => vec![CandidateMessage::Intent { intent }],
+            OutboundMessage::Anchor(anchor) => vec![CandidateMessage::Anchor { anchor }],
         };
         for message in messages {
             let encoded = encode_ui_message(&UiMessage::Candidate(message));
             let Ok(encoded) = encoded else {
+                shared.outbound.disconnect_current();
                 stream.shutdown();
-                disconnected.store(true, Ordering::Release);
-                shared.outbound.wake();
                 return;
             };
             if write_frame_timeout(&mut stream, &encoded, WRITE_TIMEOUT).is_err() {
-                disconnected.store(true, Ordering::Release);
-                shared.outbound.wake();
+                shared.outbound.disconnect_current();
+                stream.shutdown();
                 return;
             }
         }

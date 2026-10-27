@@ -15,6 +15,7 @@ import {
   subscribeCandidateIntent,
   syncCandidateContentSize,
   subscribeCandidateAppend,
+  subscribeCandidateState,
 } from "../ipc";
 import {
   applyCandidateIntent,
@@ -36,7 +37,7 @@ import {
   type CandidatePresentation,
   type CandidateWindowGeometry,
 } from "./layout";
-import type { CandidateUiConfig, CandidateIntent, CandidateSnapshot, CandidateWindowLimits } from "../types";
+import type { CandidateUiConfig, CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, CandidateWindowLimits } from "../types";
 
 // `visible` permits presentation. The native window opens only after this
 // surface has measured a nonempty page and synchronized its content size.
@@ -151,9 +152,11 @@ export function CandidateApp() {
   const [windowLimits, setWindowLimits] = useState<CandidateWindowLimits>(
     hasTauri ? FALLBACK_WINDOW_LIMITS : DEFAULT_WINDOW_LIMITS,
   );
-  const [limitsSnapshot, setLimitsSnapshot] = useState<CandidateSnapshot | null>(null);
+  const [limitsAnchor, setLimitsAnchor] = useState<CandidateSnapshot["anchor"] | null>(null);
   const [pageLayout, setPageLayout] = useState<CandidatePageLayout | null>(null);
   const [navigation, setNavigation] = useState<CandidateNavigationState>({ pageIndex: 0, selectedId: null, navigationId: 0 });
+  const lastViewport = useRef<CandidateViewport | null>(null);
+  const pendingState = useRef<{ state: CandidateStateUpdate; native_revision: number } | null>(null);
   const [animatedHighlightNavigationId, setAnimatedHighlightNavigationId] = useState<number | null>(null);
   const { pageIndex, selectedId, navigationId } = navigation;
   const pendingIntents = useRef<CandidateIntent[]>([]);
@@ -180,8 +183,8 @@ export function CandidateApp() {
     pendingPresentation: CandidatePresentation | null;
     applied: CandidateWindowGeometry | null;
   }>({ version: 0, pending: null, pendingPresentation: null, applied: null });
-  const limitsReady = !hasTauri || limitsSnapshot === snapshot || candidateLimitsContainAnchor(windowLimits, snapshot.anchor);
-  const pageStarts = pageLayout?.snapshot === snapshot ? pageLayout.starts : [];
+  const limitsReady = !hasTauri || (limitsAnchor !== null && sameCandidateAnchor(limitsAnchor, snapshot.anchor)) || candidateLimitsContainAnchor(windowLimits, snapshot.anchor);
+  const pageStarts = pageLayout?.candidates === snapshot.candidates ? pageLayout.starts : [];
   const presentation = useMemo(
     () => limitsReady ? candidatePresentation(snapshot, pageLayout, windowLimits, navigation) : null,
     [snapshot, pageLayout, windowLimits, navigation, limitsReady],
@@ -217,11 +220,21 @@ export function CandidateApp() {
     const applySnapshot = (incoming: CandidateSnapshot) => {
       // An initial invoke response can arrive after newer native events.
       if (incoming.native_revision !== undefined && snapshotRef.current.native_revision !== undefined
-          && incoming.native_revision < snapshotRef.current.native_revision) return;
+          && incoming.native_revision <= snapshotRef.current.native_revision) return;
       let next = incoming;
+      const incomingRevision = incoming.native_revision ?? 0;
+      const queuedState = pendingState.current;
+      if (queuedState && queuedState.native_revision > (next.native_revision ?? 0)) {
+        next = { ...next, ...queuedState.state, native_revision: queuedState.native_revision };
+      }
+      pendingState.current = null;
       for (const append of pendingAppends.current.splice(0)) {
-        if (incoming.visible && append.native_revision > (next.native_revision ?? 0)) {
-          next = {...next, native_revision: append.native_revision, candidates: [...next.candidates, ...append.candidates]};
+        if (append.native_revision > incomingRevision) {
+          next = {
+            ...next,
+            native_revision: Math.max(next.native_revision ?? 0, append.native_revision),
+            candidates: [...next.candidates, ...append.candidates],
+          };
         }
       }
       latestLimitsRequest.current += 1;
@@ -230,6 +243,7 @@ export function CandidateApp() {
       setNavigation((current) => ({ ...current, navigationId: 0 }));
       const hasContent = next.visible
         && (next.candidates.length > 0 || (!next.selectable && shownRef.current));
+      lastViewport.current = null;
       if (hasContent && next.candidates.length > 0 && !next.selectable && shownRef.current) {
         preservedNavigationSnapshot.current = next;
       }
@@ -263,17 +277,71 @@ export function CandidateApp() {
       setSnapshot(next);
     };
 
+    const applyState = (state: CandidateStateUpdate, nativeRevision: number) => {
+      const current = snapshotRef.current;
+      if (current.native_revision === undefined && current.candidates.length === 0) {
+        if (!pendingState.current || pendingState.current.native_revision < nativeRevision) {
+          pendingState.current = { state, native_revision: nativeRevision };
+        }
+        return;
+      }
+      if (current.native_revision !== undefined && nativeRevision <= current.native_revision) return;
+      const anchorChanged = !sameCandidateAnchor(current.anchor, state.anchor);
+      if (anchorChanged) latestLimitsRequest.current += 1;
+      const next = { ...current, ...state, native_revision: nativeRevision };
+      if (preservedNavigationSnapshot.current?.candidates === current.candidates) {
+        preservedNavigationSnapshot.current = next;
+      }
+      const hasContent = next.visible
+        && (next.candidates.length > 0 || (!next.selectable && shownRef.current));
+      if (hasContent) {
+        clearExitTimer();
+        ++visibilityTransition.current;
+        exitActiveRef.current = false;
+        hideGeneration.current = null;
+        setExiting(false);
+      } else {
+        const geometry = geometrySync.current;
+        geometrySync.current = {
+          version: geometry.version + 1,
+          pending: null,
+          pendingPresentation: null,
+          applied: null,
+        };
+        if (shownRef.current) {
+          clearExitTimer();
+          const transition = ++visibilityTransition.current;
+          exitActiveRef.current = true;
+          setExiting(true);
+          exitTimer.current = window.setTimeout(() => {
+            if (visibilityTransition.current !== transition || !exitActiveRef.current) return;
+            finishExit();
+          }, appearanceRef.current.exit_ms + 60);
+          setEntering(false);
+        }
+      }
+      snapshotRef.current = next;
+      setSnapshot(next);
+    };
+
     const unsubscribeSnapshot = subscribeCandidate(applySnapshot);
     const unsubscribeAppend = subscribeCandidateAppend(({candidates, native_revision}) => {
       const current = snapshotRef.current;
       if (native_revision <= (current.native_revision ?? 0)) return;
-      if (!current.visible) { pendingAppends.current.push({candidates, native_revision}); return; }
+      if (current.native_revision === undefined && current.candidates.length === 0) {
+        pendingAppends.current.push({candidates, native_revision});
+        return;
+      }
       const next = {...current, native_revision, candidates: [...current.candidates, ...candidates]};
+      lastViewport.current = null;
       const geometry = geometrySync.current;
       geometrySync.current = {...geometry, version: geometry.version + 1, pending: null, pendingPresentation: null};
       preservedNavigationSnapshot.current = next;
       snapshotRef.current = next;
       setSnapshot(next);
+    });
+    const unsubscribeState = subscribeCandidateState(({state, native_revision}) => {
+      applyState(state, native_revision);
     });
     const unsubscribeAnchor = subscribeCandidateAnchor((anchor, revision) => {
       const current = snapshotRef.current;
@@ -291,11 +359,12 @@ export function CandidateApp() {
       if (current.native_revision !== undefined && nativeRevision < current.native_revision) return;
       hideGeneration.current = generation;
       if (!current.visible) return;
-      applySnapshot({ ...current, visible: false, selectable: false });
+      applyState({ ...current, visible: false, selectable: false }, nativeRevision);
     });
     return () => {
       unsubscribeSnapshot();
       unsubscribeAppend();
+      unsubscribeState();
       unsubscribeAnchor();
       unsubscribeHide();
       clearExitTimer();
@@ -304,12 +373,13 @@ export function CandidateApp() {
 
   useEffect(() => {
     if (!snapshot.visible || !hasTauri) return;
+    if (limitsAnchor && sameCandidateAnchor(limitsAnchor, snapshot.anchor)) return;
     if (candidateLimitsContainAnchor(windowLimits, snapshot.anchor)) return;
     const request = latestLimitsRequest.current;
     void getCandidateWindowLimits(snapshot.anchor).then((limits) => {
       if (request !== latestLimitsRequest.current) return;
       setWindowLimits((current) => updateCandidateWindowLimits(current, limits));
-      setLimitsSnapshot(snapshot);
+      setLimitsAnchor(snapshot.anchor);
     });
   }, [snapshot]);
 
@@ -320,7 +390,7 @@ export function CandidateApp() {
       rowWidths.current.clear();
       setMeasurementEpoch((epoch) => epoch + 1);
       setWindowLimits((current) => ({ ...current, displayBounds: undefined }));
-      setLimitsSnapshot(null);
+      setLimitsAnchor(null);
       const current = snapshotRef.current;
       if (current.visible) {
         const next = { ...current };
@@ -333,12 +403,18 @@ export function CandidateApp() {
   // Measure every row and break pages to fit the anchor display's work area.
   useLayoutEffect(() => {
     setAnimatedHighlightNavigationId(null);
-    if (!snapshot.visible || snapshot.candidates.length === 0) {
+    if (snapshot.candidates.length === 0) {
+      setPageLayout(null);
+      preservedNavigationSnapshot.current = null;
       setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
     }
     if (!limitsReady) return;
-    const preserveNavigation = preservedNavigationSnapshot.current === snapshot || pageLayout?.snapshot === snapshot;
+    if (pageLayout?.candidates === snapshot.candidates
+        && pageLayout.limits === windowLimits
+        && pageLayout.candidatesPerPage === appearance.candidates_per_page) return;
+    const preserveNavigation = preservedNavigationSnapshot.current === snapshot
+      || pageLayout?.candidates === snapshot.candidates;
     if (preserveNavigation) preservedNavigationSnapshot.current = null;
     const widths = measureRowWidths(measureRef.current);
     measurementRows.forEach(([key], index) => rowWidths.current.set(key, widths[index]));
@@ -350,10 +426,10 @@ export function CandidateApp() {
       candidateListBudget(windowLimits.maxWindowWidth),
       appearance.candidates_per_page,
     );
-    setPageLayout({ snapshot, limits: windowLimits, starts });
+    setPageLayout({ candidates: snapshot.candidates, limits: windowLimits, candidatesPerPage: appearance.candidates_per_page, starts });
     const nextNavigation = candidateNavigationForLayout(snapshot, starts, navigation, preserveNavigation);
     setNavigation(nextNavigation);
-  }, [snapshot, windowLimits, limitsReady, appearance.candidates_per_page]);
+  }, [snapshot.candidates, snapshot.visible, snapshot.selected_id, windowLimits, limitsReady, appearance.candidates_per_page]);
 
   // Resize from the current page so both dimensions track changed content.
   useLayoutEffect(() => {
@@ -427,14 +503,26 @@ export function CandidateApp() {
     const visibleIds = snapshot.candidates
       .slice(pageStart, pageEnd)
       .map((item) => item.id);
-    sendViewport({
+    const viewport = {
       page_starts: pageStarts.slice(0, -1),
       navigation_id: navigationId,
       page_index: pageIndex,
       page_count: pageCount,
       visible_ids: visibleIds,
       selected_id: selectedId,
-    });
+    };
+    const previous = lastViewport.current;
+    if (previous
+        && previous.navigation_id === viewport.navigation_id
+        && previous.page_index === viewport.page_index
+        && previous.page_count === viewport.page_count
+        && previous.selected_id === viewport.selected_id
+        && previous.page_starts.length === viewport.page_starts.length
+        && previous.page_starts.every((start, index) => start === viewport.page_starts[index])
+        && previous.visible_ids.length === viewport.visible_ids.length
+        && previous.visible_ids.every((id, index) => id === viewport.visible_ids[index])) return;
+    lastViewport.current = viewport;
+    sendViewport(viewport);
     // `visibleIds` is derived from the listed values, so it is not listed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snapshot, surfaceShown, activePresentation, presentation, pageIndex, pageCount, pageStart, pageEnd, selectedId, navigationId]);

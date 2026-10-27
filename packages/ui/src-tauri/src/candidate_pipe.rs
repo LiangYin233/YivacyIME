@@ -5,12 +5,11 @@ use std::time::Duration;
 
 use yivacy_ipc::{
     decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-    CandidateSnapshot, ScreenRect, UiMessage,
+    CandidateSnapshot, CandidateStateUpdate, ScreenRect, UiMessage,
 };
 use yivacy_winpipe::{read_frame, read_frame_timeout, write_frame_timeout, PipeStream};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
-const WRITER_POLL: Duration = Duration::from_millis(25);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 const LISTENER_RETRY: Duration = Duration::from_millis(200);
 const OUTBOUND_QUEUE: usize = 32;
@@ -19,7 +18,7 @@ const OUTBOUND_QUEUE: usize = 32;
 pub struct PeerSender {
     pub connection: u64,
     pub client_id: String,
-    sender: SyncSender<UiMessage>,
+    sender: Arc<Mutex<Option<SyncSender<UiMessage>>>>,
 }
 
 #[derive(Default)]
@@ -47,7 +46,7 @@ impl CandidateRouting {
         candidates: &[yivacy_ipc::CandidateItem],
     ) -> Option<u64> {
         if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
-            || self.active_peer.as_ref().map(|peer| peer.connection) != Some(peer.connection)
+            || self.snapshot_owner != Some(peer.connection)
         {
             return None;
         }
@@ -66,16 +65,15 @@ impl CandidateRouting {
     }
 
     pub fn set_local_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
-        let snapshot = self.publish_snapshot(snapshot);
+        self.publish_snapshot(&snapshot);
         self.snapshot_owner = None;
         self.active_peer = None;
         snapshot
     }
 
-    fn publish_snapshot(&mut self, snapshot: CandidateSnapshot) -> CandidateSnapshot {
+    fn publish_snapshot(&mut self, snapshot: &CandidateSnapshot) {
         self.revision += 1;
         self.snapshot = Some(snapshot.clone());
-        snapshot
     }
 
     /// Records the live connection for a stable TSF client identity. A reconnect
@@ -87,6 +85,7 @@ impl CandidateRouting {
         if previous.is_some_and(|previous| previous != peer.connection)
             && previous == self.snapshot_owner
         {
+            self.revision += 1;
             self.snapshot = None;
             self.snapshot_owner = None;
             self.active_peer = None;
@@ -100,7 +99,7 @@ impl CandidateRouting {
     /// A hidden snapshot is accepted only from the peer that owns the visible
     /// candidate surface. Snapshots from the current connection are processed
     /// in pipe arrival order.
-    pub fn apply_snapshot(&mut self, peer: &PeerSender, snapshot: CandidateSnapshot) -> bool {
+    pub fn apply_snapshot(&mut self, peer: &PeerSender, snapshot: &CandidateSnapshot) -> bool {
         if self.current_connections.get(&peer.client_id) != Some(&peer.connection) {
             return false;
         }
@@ -123,19 +122,46 @@ impl CandidateRouting {
         true
     }
 
+    /// Applies metadata while preserving the current rows and their owner.
+    pub fn apply_state(&mut self, peer: &PeerSender, state: CandidateStateUpdate) -> Option<u64> {
+        if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
+            || self.snapshot_owner != Some(peer.connection)
+        {
+            return None;
+        }
+        let snapshot = self.snapshot.as_mut()?;
+        if snapshot.visible == state.visible
+            && snapshot.selectable == state.selectable
+            && snapshot.anchor == state.anchor
+        {
+            return None;
+        }
+        snapshot.visible = state.visible;
+        snapshot.selectable = state.selectable;
+        snapshot.anchor = state.anchor;
+        self.revision += 1;
+        if state.visible {
+            self.active_peer = Some(peer.clone());
+        } else {
+            self.active_peer = None;
+        }
+        Some(self.revision)
+    }
+
     pub fn apply_anchor(&mut self, peer: &PeerSender, anchor: ScreenRect) -> bool {
         if self.current_connections.get(&peer.client_id) != Some(&peer.connection)
             || self.active_peer.as_ref().map(|active| active.connection) != Some(peer.connection)
         {
             return false;
         }
-        if let Some(snapshot) = self.snapshot.as_mut() {
-            if snapshot.anchor == anchor {
-                return false;
-            }
-            snapshot.anchor = anchor;
-            self.revision += 1;
+        let Some(snapshot) = self.snapshot.as_mut() else {
+            return false;
+        };
+        if snapshot.anchor == anchor {
+            return false;
         }
+        snapshot.anchor = anchor;
+        self.revision += 1;
         true
     }
 
@@ -197,7 +223,14 @@ impl CandidateRouting {
                 return Err(RoutingError::Invalid);
             }
         }
-        match active.sender.try_send(UiMessage::Candidate(message)) {
+        let sender = active
+            .sender
+            .lock()
+            .map_err(|_| RoutingError::Disconnected)?;
+        let Some(sender) = sender.as_ref() else {
+            return Err(RoutingError::Disconnected);
+        };
+        match sender.try_send(UiMessage::Candidate(message)) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(RoutingError::Full),
             Err(TrySendError::Disconnected(_)) => Err(RoutingError::Disconnected),
@@ -216,6 +249,7 @@ impl CandidateRouting {
             .as_ref()
             .is_some_and(|active| current_connection && active.connection == connection);
         if owns_snapshot || owns_route {
+            self.revision += 1;
             self.snapshot = None;
             self.snapshot_owner = None;
             self.active_peer = None;
@@ -324,21 +358,13 @@ fn serve_peer(
     let peer = PeerSender {
         connection,
         client_id: client_id.clone(),
-        sender,
+        sender: Arc::new(Mutex::new(Some(sender))),
     };
-    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let writer_closed = Arc::clone(&closed);
     let mut writer_stream = stream.clone();
     let writer = std::thread::Builder::new()
         .name(format!("yivacy-ui-writer-{connection}"))
         .spawn(move || {
-            use std::sync::atomic::Ordering;
-            while !writer_closed.load(Ordering::Acquire) {
-                let message = match receiver.recv_timeout(WRITER_POLL) {
-                    Ok(message) => message,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
+            while let Ok(message) = receiver.recv() {
                 let Ok(payload) = encode_ui_message(&message) else {
                     break;
                 };
@@ -375,6 +401,7 @@ fn serve_peer(
     while let Some(UiMessage::Candidate(
         message @ (CandidateMessage::Snapshot { .. }
         | CandidateMessage::CandidatePage { .. }
+        | CandidateMessage::State { .. }
         | CandidateMessage::Anchor { .. }
         | CandidateMessage::Intent { .. }
         | CandidateMessage::SettingsOpen),
@@ -389,10 +416,10 @@ fn serve_peer(
         });
     }
 
-    use std::sync::atomic::Ordering;
-    closed.store(true, Ordering::Release);
     stream.shutdown();
-    // Shutdown cancels a pending frame write; the writer's queue poll is bounded.
+    if let Ok(mut sender) = peer.sender.lock() {
+        sender.take();
+    }
     let _ = writer.join();
     if let Ok(mut peers) = peers.lock() {
         if peers

@@ -23,6 +23,18 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn candidate_state_updates_contain_only_metadata() {
+            let message = CandidateMessage::State { state: CandidateStateUpdate {
+                visible: true, selectable: false, anchor: snapshot().anchor,
+            }};
+            let encoded = encode_candidate_message(&message).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            assert!(value["state"].get("candidates").is_none());
+            assert!(value["state"].get("selected_id").is_none());
+            assert_eq!(decode_candidate_message(&encoded).unwrap(), message);
+        }
+
+        #[test]
         fn candidate_snapshot_and_action_round_trip_without_semantic_candidate_validation() {
             let mut waiting = snapshot();
             waiting.selectable = false;
@@ -112,7 +124,7 @@ macro_rules! yivacy_tests {
             let expected = state.clone();
             let mut received = Vec::new();
             let mut transferred_bytes = 0;
-            for message in state.into_messages().unwrap() {
+            for message in state.into_messages() {
                 let message = crate::ui::UiMessage::Candidate(message);
                 let encoded = crate::ui::encode_ui_message(&message).unwrap();
                 assert!(encoded.len() <= crate::MAX_REQUEST_BYTES);
@@ -131,7 +143,7 @@ macro_rules! yivacy_tests {
                 }
             }
             assert_eq!(received, expected.candidates);
-            assert!(transferred_bytes > crate::MAX_REQUEST_BYTES);
+            assert!(transferred_bytes > 64 * 1024);
 
             let viewport = CandidateViewport {
                 page_starts: (0..4_096).step_by(7).collect(),
@@ -157,8 +169,8 @@ macro_rules! yivacy_tests {
                 .collect();
             let expected = state.candidates.clone();
 
-            let messages = state.into_messages().unwrap();
-            assert!(messages.len() > 2);
+            let messages = state.into_messages();
+            assert_eq!(messages.len(), 2);
             let mut received = Vec::new();
             for message in messages {
                 let bytes = crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(message)).unwrap();
@@ -179,7 +191,7 @@ macro_rules! yivacy_tests {
             }
             assert_eq!(received, expected);
 
-            let pages = CandidateSnapshot::candidate_pages(expected.clone().into_iter()).unwrap();
+            let pages = CandidateSnapshot::candidate_pages(expected.clone().into_iter());
             let mut appended = Vec::new();
             for message in pages {
                 let bytes = crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(message)).unwrap();
@@ -196,49 +208,24 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_transfer_rejects_one_item_that_cannot_fit_a_frame() {
+        fn oversized_candidate_batch_is_rejected_by_the_final_encoder() {
             let mut state = snapshot();
-            state.candidates = vec![CandidateItem {
-                id: 1,
-                ordinal: 1,
-                text: "\u{7}".repeat(crate::MAX_REQUEST_BYTES),
-                annotation: None,
-            }];
-            assert_eq!(
-                state.into_messages(),
-                Err(ProtocolErrorCode::CandidatePayloadTooLarge)
-            );
+            state.candidates[0].text = "x".repeat(crate::MAX_REQUEST_BYTES);
+            let messages = state.into_messages();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(crate::ui::encode_ui_message(&crate::ui::UiMessage::Candidate(messages[0].clone())), Err(ProtocolErrorCode::RequestTooLarge));
         }
 
         #[test]
-        fn page_only_candidates_obey_the_exact_ui_frame_limit() {
-            let row = CandidateItem {
-                id: 7,
-                ordinal: 7,
-                text: String::new(),
-                annotation: None,
-            };
-            let page = crate::ui::UiMessage::Candidate(CandidateMessage::CandidatePage {
-                candidates: vec![row.clone()],
-            });
-            let overhead = serde_json::to_vec(&page).unwrap().len();
-            let candidate = CandidateItem {
-                text: "x".repeat(crate::MAX_REQUEST_BYTES - overhead),
-                ..row
-            };
+        fn candidate_encoder_checks_the_complete_one_mib_payload() {
             let mut state = snapshot();
-            state.candidates = vec![candidate.clone()];
-            let messages = state.clone().into_messages().unwrap();
-            assert_eq!(messages.len(), 2);
-            assert!(matches!(&messages[0], CandidateMessage::Snapshot { snapshot }
-                if snapshot.candidates.is_empty()));
-            assert!(matches!(&messages[1], CandidateMessage::CandidatePage { candidates }
-                if candidates == &[candidate]));
-            let page = crate::ui::UiMessage::Candidate(messages[1].clone());
-            assert_eq!(crate::ui::encode_ui_message(&page).unwrap().len(), crate::MAX_REQUEST_BYTES);
-
+            state.candidates[0].text.clear();
+            let overhead = serde_json::to_vec(&CandidateMessage::Snapshot { snapshot: state.clone() }).unwrap().len();
+            state.candidates[0].text = "x".repeat(crate::MAX_REQUEST_BYTES - overhead);
+            let message = CandidateMessage::Snapshot { snapshot: state.clone() };
+            assert_eq!(encode_candidate_message(&message).unwrap().len(), crate::MAX_REQUEST_BYTES);
             state.candidates[0].text.push('x');
-            assert_eq!(state.into_messages(), Err(ProtocolErrorCode::CandidatePayloadTooLarge));
+            assert_eq!(encode_candidate_message(&CandidateMessage::Snapshot { snapshot: state }), Err(ProtocolErrorCode::CandidatePayloadTooLarge));
         }
 
         #[test]
@@ -430,6 +417,7 @@ macro_rules! yivacy_tests {
                 commit_utf16: None,
                 end_composition: false,
                 candidates_selectable: true,
+                candidate_update: CandidateUpdateKind::Replace,
                 candidates: vec![CandidateItem {
                     id: 4,
                     ordinal: 1,
@@ -441,47 +429,39 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn request_and_response_frames_round_trip() {
-            let request = EngineRequest::Input(InputRequest {
-                action: EngineAction::Key(KeyStrokeView::text('s')),
-            });
-            let encoded = encode_engine_request(&request).expect("request should encode");
-            assert_eq!(decode_engine_request(&encoded).unwrap(), request);
-
-            let response = EngineResponse::Update(UpdateResponse { view: view() });
-            let encoded = encode_engine_response(&response).expect("response should encode");
-            assert_eq!(decode_engine_response(&encoded).unwrap(), response);
-
             for request in [
-                EngineRequest::Edit(EditRequest {
-                    action: EditAction::Key(KeyStrokeView::text('s')),
-                }),
+                EngineRequest::Input(InputRequest { action: EngineAction::Key(KeyStrokeView::text('s')) }),
+                EngineRequest::Edit(EditRequest { action: EditAction::Key(KeyStrokeView::text('s')) }),
                 EngineRequest::RefreshCandidates { refresh_id: 17 },
-                EngineRequest::InputInterrupt(InputInterruptRequest {
-                    composing: true,
-                    client_id: "3f9a".to_owned(),
-                    refresh_id: 17,
-                    stroke: KeyStrokeView::text('h'),
-                    phase: KeyEventPhase::Down,
-                    input_mode: InputMode::Chinese,
-                }),
+                EngineRequest::QueryCandidates { client_id: "client".into(), refresh_id: 17 },
             ] {
-                let encoded = encode_engine_request(&request).expect("deferred request encodes");
+                let encoded = encode_engine_request(&request).unwrap();
                 assert_eq!(decode_engine_request(&encoded).unwrap(), request);
-                if matches!(&request, EngineRequest::InputInterrupt(_)) {
-                    for field in ["phase", "composing"] {
-                        let mut missing_field: serde_json::Value =
-                            serde_json::from_slice(&encoded).unwrap();
-                        missing_field["payload"].as_object_mut().unwrap().remove(field);
-                        assert!(decode_engine_request(&serde_json::to_vec(&missing_field).unwrap()).is_err());
-                    }
-                }
             }
-            let response = EngineResponse::InputInterrupt(InputInterruptResponse {
-                invalidates_refresh: true,
-                cancellation_requested: true,
+            for kind in [CandidateUpdateKind::Keep, CandidateUpdateKind::Replace, CandidateUpdateKind::Append] {
+                let mut state = view();
+                state.candidate_update = kind;
+                if kind == CandidateUpdateKind::Keep { state.candidates.clear(); }
+                let response = EngineResponse::Update(UpdateResponse { view: state });
+                let encoded = encode_engine_response(&response).unwrap();
+                assert_eq!(decode_engine_response(&encoded).unwrap(), response);
+            }
+        }
+
+        #[test]
+        fn key_routing_transmits_only_the_shown_candidate_identities() {
+            let viewport = KeyCandidateViewport { visible_ids: vec![7, 9], selected_id: Some(9) };
+            let request = EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                stroke: KeyStrokeView::text('s'), phase: KeyEventPhase::Down,
+                context: KeyContext { input_mode: InputMode::Chinese, viewport: Some(viewport), navigation_pending: false },
             });
-            let encoded = encode_engine_response(&response).expect("interrupt response encodes");
-            assert_eq!(decode_engine_response(&encoded).unwrap(), response);
+            let encoded = encode_engine_request(&request).unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+            let fields = value["payload"]["context"]["viewport"].as_object().unwrap();
+            assert_eq!(fields.len(), 2);
+            assert_eq!(fields["visible_ids"], serde_json::json!([7, 9]));
+            assert_eq!(fields["selected_id"], 9);
+            assert_eq!(decode_engine_request(&encoded).unwrap(), request);
         }
 
         #[test]
@@ -911,27 +891,10 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn refresh_and_interrupt_requests_validate_ids_and_client_identity() {
+        fn refresh_requests_validate_ids_and_client_identity() {
             assert!(encode_engine_request(&EngineRequest::RefreshCandidates { refresh_id: 0 }).is_err());
-            for request in [
-                InputInterruptRequest {
-                    composing: true,
-                    client_id: "../bad".to_owned(),
-                    refresh_id: 1,
-                    stroke: KeyStrokeView::text('a'),
-                    phase: KeyEventPhase::Down,
-                    input_mode: InputMode::Chinese,
-                },
-                InputInterruptRequest {
-                    composing: true,
-                    client_id: "client".to_owned(),
-                    refresh_id: 0,
-                    stroke: KeyStrokeView::text('a'),
-                    phase: KeyEventPhase::Down,
-                    input_mode: InputMode::Chinese,
-                },
-            ] {
-                assert!(encode_engine_request(&EngineRequest::InputInterrupt(request)).is_err());
+            for (client_id, refresh_id) in [("../bad", 1), ("client", 0)] {
+                assert!(encode_engine_request(&EngineRequest::QueryCandidates { client_id: client_id.into(), refresh_id }).is_err());
             }
         }
 
@@ -998,6 +961,7 @@ macro_rules! yivacy_tests {
                     }
                     "candidate-intent" => Some(crate::CandidateMessage::Intent { intent: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate-anchor" => Some(crate::CandidateMessage::Anchor { anchor: serde_json::from_value(example["payload"].clone()).unwrap() }),
+                    "candidate-state" => Some(crate::CandidateMessage::State { state: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate-snapshot" => Some(crate::CandidateMessage::Snapshot { snapshot: serde_json::from_value(example["payload"].clone()).unwrap() }),
                     "candidate_viewport" => Some(crate::CandidateMessage::Viewport { viewport: serde_json::from_value(example["arguments"]["viewport"].clone()).unwrap() }),
                     _ => None,

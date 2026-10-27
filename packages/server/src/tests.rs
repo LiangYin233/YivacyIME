@@ -1,21 +1,13 @@
 use super::{encode_response_frames, log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use yivacy_engine::{
-    ConfigCandidateNav, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
-    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern,
-};
 use yivacy_ipc::engine::{
-    EngineResponse, InputInterruptRequest, InputMode, KeyDecisionResponse, KeyDisposition,
-    KeyEventPhase, KeyModifiers, KeyStrokeView, SessionView, UpdateResponse,
+    CandidateUpdateKind, EngineResponse, KeyDecisionResponse, KeyDisposition, SessionView,
+    UpdateResponse,
 };
 use yivacy_ipc::CandidateItem;
 
 static NEXT_LOG: AtomicU64 = AtomicU64::new(1);
-
-fn default_key_mappings() -> Vec<ConfigKeyMapping> {
-    yivacy_host::default_runtime_config().unwrap().key_mappings
-}
 
 #[test]
 fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
@@ -35,6 +27,7 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
             commit_utf16: None,
             end_composition: false,
             candidates_selectable: true,
+            candidate_update: CandidateUpdateKind::Replace,
             candidates,
         },
     }))
@@ -50,7 +43,9 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
         .map(|frame| yivacy_ipc::engine::decode_engine_response(frame).unwrap())
         .collect::<Vec<_>>();
     assert!(
-        matches!(&decoded[0], EngineResponse::CandidatePreview(update) if update.view.candidates.len() == 64)
+        matches!(&decoded[0], EngineResponse::CandidatePreview(update)
+            if update.view.candidate_update == CandidateUpdateKind::Replace
+                && update.view.candidates.len() == 64)
     );
     assert!(decoded[1..decoded.len() - 1].iter().all(
         |response| matches!(response, EngineResponse::CandidatePage(page)
@@ -63,15 +58,16 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
         update.view.candidates.len(),
         5_422 % yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
     );
+    assert_eq!(update.view.candidate_update, CandidateUpdateKind::Append);
 }
 
 #[test]
-fn engine_response_frames_page_by_serialized_bytes_and_reassemble_in_order() {
-    let candidates = (1..=100)
+fn engine_response_frames_page_by_item_count_and_reassemble_in_order() {
+    let candidates = (1..=130)
         .map(|id| CandidateItem {
             id,
             ordinal: id as u16,
-            text: "词".repeat(1_024),
+            text: format!("候选词{id:04}"),
             annotation: Some("annotation".to_owned()),
         })
         .collect::<Vec<_>>();
@@ -82,89 +78,85 @@ fn engine_response_frames_page_by_serialized_bytes_and_reassemble_in_order() {
         commit_utf16: None,
         end_composition: false,
         candidates_selectable: true,
+        candidate_update: CandidateUpdateKind::Replace,
         candidates: candidates.clone(),
     };
 
-    fn assert_reassembled(
-        response: EngineResponse,
-        candidates: &[CandidateItem],
-        expects_preview: bool,
-    ) {
-        let expected = response.clone();
-        let frames = encode_response_frames(response)
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
+    let frames = encode_response_frames(EngineResponse::Update(UpdateResponse { view }))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
 
-        assert!(frames.len() >= 4);
-        assert!(frames
-            .iter()
-            .all(|frame| frame.len() <= yivacy_ipc::MAX_REQUEST_BYTES));
-
-        let mut received = Vec::new();
-        let mut saw_preview = false;
-        let mut terminal = None;
-        for (index, frame) in frames.iter().enumerate() {
-            match yivacy_ipc::engine::decode_engine_response(frame).unwrap() {
-                EngineResponse::CandidatePreview(update) => {
-                    assert!(expects_preview);
-                    assert_eq!(index, 0);
-                    assert!(!saw_preview);
-                    saw_preview = true;
-                    assert!(!update.view.candidates.is_empty());
-                    assert!(
-                        update.view.candidates.len() < yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
-                    );
-                    received.extend(update.view.candidates);
-                }
-                EngineResponse::CandidatePage(page) => {
-                    assert!(!page.candidates.is_empty());
-                    assert!(page.candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
-                    received.extend(page.candidates);
-                }
-                EngineResponse::Update(mut update) => {
-                    assert_eq!(index + 1, frames.len());
-                    assert!(
-                        update.view.candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE
-                    );
-                    received.extend(std::mem::take(&mut update.view.candidates));
-                    update.view.candidates = received.clone();
-                    terminal = Some(EngineResponse::Update(update));
-                }
-                EngineResponse::KeyDecision(mut decision) => {
-                    assert!(!expects_preview);
-                    assert_eq!(index + 1, frames.len());
-                    let view = decision.view.as_mut().expect("terminal decision view");
-                    assert!(view.candidates.len() <= yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
-                    received.extend(std::mem::take(&mut view.candidates));
-                    view.candidates = received.clone();
-                    terminal = Some(EngineResponse::KeyDecision(decision));
-                }
-                other => panic!("unexpected candidate frame: {other:?}"),
+    assert_eq!(frames.len(), 3);
+    assert!(frames
+        .iter()
+        .all(|frame| frame.len() <= yivacy_ipc::MAX_REQUEST_BYTES));
+    let mut received = Vec::new();
+    for (index, frame) in frames.iter().enumerate() {
+        match yivacy_ipc::engine::decode_engine_response(frame).unwrap() {
+            EngineResponse::CandidatePreview(update) => {
+                assert_eq!(index, 0);
+                assert_eq!(update.view.candidate_update, CandidateUpdateKind::Replace);
+                assert_eq!(update.view.candidates.len(), 64);
+                received.extend(update.view.candidates);
             }
+            EngineResponse::CandidatePage(page) => {
+                assert_eq!(index, 1);
+                assert_eq!(page.candidates.len(), 64);
+                received.extend(page.candidates);
+            }
+            EngineResponse::Update(mut update) => {
+                assert_eq!(index + 1, frames.len());
+                assert_eq!(update.view.candidate_update, CandidateUpdateKind::Append);
+                assert_eq!(update.view.candidates.len(), 2);
+                received.extend(std::mem::take(&mut update.view.candidates));
+            }
+            other => panic!("unexpected candidate frame: {other:?}"),
         }
-        assert_eq!(saw_preview, expects_preview);
-        assert_eq!(received, candidates);
-        assert_eq!(terminal.unwrap(), expected);
     }
-
-    assert_reassembled(
-        EngineResponse::Update(UpdateResponse { view: view.clone() }),
-        &candidates,
-        true,
-    );
-    assert_reassembled(
-        EngineResponse::KeyDecision(KeyDecisionResponse {
-            disposition: KeyDisposition::Consume,
-            effect: None,
-            view: Some(view),
-        }),
-        &candidates,
-        false,
-    );
+    assert_eq!(received, candidates);
 }
 
 #[test]
-fn an_engine_candidate_that_cannot_fit_any_frame_fails_before_emitting_pages() {
+fn nonpreview_key_decision_pages_keep_replace_on_the_terminal_view() {
+    let candidates = (1..=130)
+        .map(|id| CandidateItem {
+            id,
+            ordinal: id as u16,
+            text: format!("候选词{id:04}"),
+            annotation: None,
+        })
+        .collect::<Vec<_>>();
+    let frames = encode_response_frames(EngineResponse::KeyDecision(KeyDecisionResponse {
+        disposition: KeyDisposition::Consume,
+        effect: None,
+        view: Some(SessionView {
+            composing: true,
+            preedit_utf16: vec![115, 104, 117],
+            cursor_utf16: 3,
+            commit_utf16: None,
+            end_composition: false,
+            candidates_selectable: false,
+            candidate_update: CandidateUpdateKind::Replace,
+            candidates,
+        }),
+    }))
+    .collect::<Result<Vec<_>, _>>()
+    .unwrap();
+
+    assert_eq!(frames.len(), 3);
+    let first = yivacy_ipc::engine::decode_engine_response(&frames[0]).unwrap();
+    let second = yivacy_ipc::engine::decode_engine_response(&frames[1]).unwrap();
+    let terminal = yivacy_ipc::engine::decode_engine_response(&frames[2]).unwrap();
+    assert!(matches!(first, EngineResponse::CandidatePage(page) if page.candidates.len() == 64));
+    assert!(matches!(second, EngineResponse::CandidatePage(page) if page.candidates.len() == 64));
+    assert!(matches!(&terminal, EngineResponse::KeyDecision(decision)
+        if decision.view.as_ref().is_some_and(|view|
+            view.candidate_update == CandidateUpdateKind::Replace
+                && view.candidates.len() == 2)));
+}
+
+#[test]
+fn a_single_response_over_the_frame_limit_is_rejected() {
     let response = EngineResponse::Update(UpdateResponse {
         view: SessionView {
             composing: true,
@@ -173,20 +165,13 @@ fn an_engine_candidate_that_cannot_fit_any_frame_fails_before_emitting_pages() {
             commit_utf16: None,
             end_composition: false,
             candidates_selectable: true,
-            candidates: vec![
-                CandidateItem {
-                    id: 1,
-                    ordinal: 1,
-                    text: "词".to_owned(),
-                    annotation: None,
-                },
-                CandidateItem {
-                    id: 2,
-                    ordinal: 2,
-                    text: "词".to_owned(),
-                    annotation: Some("annotation".repeat(yivacy_ipc::MAX_REQUEST_BYTES)),
-                },
-            ],
+            candidate_update: CandidateUpdateKind::Replace,
+            candidates: vec![CandidateItem {
+                id: 1,
+                ordinal: 1,
+                text: "词".to_owned(),
+                annotation: Some("a".repeat(yivacy_ipc::MAX_REQUEST_BYTES)),
+            }],
         },
     });
     let frames = encode_response_frames(response).collect::<Vec<_>>();
@@ -194,67 +179,6 @@ fn an_engine_candidate_that_cannot_fit_any_frame_fails_before_emitting_pages() {
         frames,
         vec![Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge)]
     );
-}
-
-#[test]
-fn candidates_that_only_fit_a_page_precede_an_empty_update() {
-    let empty_page = EngineResponse::CandidatePage(yivacy_ipc::engine::CandidatePageResponse {
-        candidates: Vec::new(),
-    });
-    let empty_update = EngineResponse::Update(UpdateResponse {
-        view: SessionView {
-            composing: true,
-            preedit_utf16: vec![115, 104, 117],
-            cursor_utf16: 3,
-            commit_utf16: None,
-            end_composition: false,
-            candidates_selectable: true,
-            candidates: Vec::new(),
-        },
-    });
-    let row_shell = CandidateItem {
-        id: 1,
-        ordinal: 1,
-        text: String::new(),
-        annotation: None,
-    };
-    let row_overhead = serde_json::to_vec(&row_shell).unwrap().len();
-    let page_base = serde_json::to_vec(&empty_page).unwrap().len();
-    let update_base = serde_json::to_vec(&empty_update).unwrap().len();
-    assert!(update_base > page_base);
-    let text = "x".repeat(yivacy_ipc::MAX_REQUEST_BYTES - page_base - row_overhead);
-    let candidate = CandidateItem { text, ..row_shell };
-
-    let page = EngineResponse::CandidatePage(yivacy_ipc::engine::CandidatePageResponse {
-        candidates: vec![candidate.clone()],
-    });
-    let mut full_update = empty_update.clone();
-    if let EngineResponse::Update(update) = &mut full_update {
-        update.view.candidates.push(candidate.clone());
-    }
-    assert_eq!(
-        yivacy_ipc::engine::encode_engine_response(&page)
-            .unwrap()
-            .len(),
-        yivacy_ipc::MAX_REQUEST_BYTES
-    );
-    assert_eq!(
-        yivacy_ipc::engine::encode_engine_response(&full_update),
-        Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge)
-    );
-
-    let frames = encode_response_frames(full_update)
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert_eq!(frames.len(), 2);
-    assert!(matches!(
-        yivacy_ipc::engine::decode_engine_response(&frames[0]).unwrap(),
-        EngineResponse::CandidatePage(page) if page.candidates == vec![candidate]
-    ));
-    assert!(matches!(
-        yivacy_ipc::engine::decode_engine_response(&frames[1]).unwrap(),
-        EngineResponse::Update(update) if update.view.candidates.is_empty()
-    ));
 }
 
 fn temporary_log_path() -> std::path::PathBuf {
@@ -323,317 +247,58 @@ fn logger_uses_the_configured_level_and_accepts_updates() {
 }
 
 #[test]
-fn input_interrupt_only_cancels_the_matching_client_and_refresh_id() {
-    let control = crate::server::RefreshControl::new(default_key_mappings());
+fn refresh_registration_cancels_superseded_work_without_cross_client_cancellation() {
+    let control = crate::server::RefreshControl::default();
     let client_a_old = control.register("client-a", 41);
     let client_a_current = control.register("client-a", 42);
     let client_b = control.register("client-b", 41);
 
-    let stale = control.interrupt(InputInterruptRequest {
-        composing: true,
-        client_id: "client-a".to_owned(),
-        refresh_id: 41,
-        stroke: text_key('a'),
-        phase: KeyEventPhase::Down,
-        input_mode: InputMode::Chinese,
-    });
-    assert!(stale.invalidates_refresh);
-    assert!(!stale.cancellation_requested);
     assert!(client_a_old.load(Ordering::Acquire));
     assert!(!client_a_current.load(Ordering::Acquire));
+    assert!(!client_b.load(Ordering::Acquire));
 
-    let other_client = control.interrupt(InputInterruptRequest {
-        composing: true,
-        client_id: "client-b".to_owned(),
-        refresh_id: 41,
-        stroke: text_key('b'),
-        phase: KeyEventPhase::Down,
-        input_mode: InputMode::Chinese,
-    });
-    assert!(other_client.cancellation_requested);
-    assert!(client_b.load(Ordering::Acquire));
-
-    let current = control.interrupt(InputInterruptRequest {
-        composing: true,
-        client_id: "client-a".to_owned(),
-        refresh_id: 42,
-        stroke: text_key('c'),
-        phase: KeyEventPhase::Down,
-        input_mode: InputMode::Chinese,
-    });
-    assert!(current.cancellation_requested);
-    assert!(client_a_current.load(Ordering::Acquire));
+    let stale = control.register("client-a", 40);
+    assert!(stale.load(Ordering::Acquire));
+    assert!(!client_a_current.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(
+        &client_a_current,
+        &control.register("client-a", 42)
+    ));
 }
 
 #[test]
-fn input_interrupt_before_register_is_retained_for_that_refresh() {
-    let control = crate::server::RefreshControl::new(default_key_mappings());
-    let previous = control.register("client-a", 41);
-    let response = control.interrupt(InputInterruptRequest {
-        composing: true,
-        client_id: "client-a".to_owned(),
-        refresh_id: 42,
-        stroke: text_key('a'),
-        phase: KeyEventPhase::Down,
-        input_mode: InputMode::Chinese,
-    });
-    assert!(response.invalidates_refresh);
-    assert!(response.cancellation_requested);
-    assert!(previous.load(Ordering::Acquire));
+fn refresh_finish_and_disconnect_cancel_only_the_owned_refresh() {
+    let control = crate::server::RefreshControl::default();
+    let old = control.register("client-a", 41);
+    let current = control.register("client-a", 42);
+    let other_client = control.register("client-b", 42);
 
-    let token = control.register("client-a", 42);
-    assert!(token.load(Ordering::Acquire));
-    let repeated = control.register("client-a", 42);
-    assert!(Arc::ptr_eq(&token, &repeated));
-    assert!(repeated.load(Ordering::Acquire));
-}
-
-#[test]
-fn stale_interrupt_and_register_cannot_replace_a_newer_refresh() {
-    let control = crate::server::RefreshControl::new(default_key_mappings());
-    let current = control.register("client-a", 43);
-
-    let stale_interrupt = control.interrupt(InputInterruptRequest {
-        composing: true,
-        client_id: "client-a".to_owned(),
-        refresh_id: 42,
-        stroke: text_key('a'),
-        phase: KeyEventPhase::Down,
-        input_mode: InputMode::Chinese,
-    });
-    assert!(stale_interrupt.invalidates_refresh);
-    assert!(!stale_interrupt.cancellation_requested);
+    control.finish("client-a", 41);
     assert!(!current.load(Ordering::Acquire));
-
-    let stale_register = control.register("client-a", 42);
-    assert!(stale_register.load(Ordering::Acquire));
-    assert!(!current.load(Ordering::Acquire));
-
     control.finish("client-a", 42);
     assert!(!current.load(Ordering::Acquire));
-    let same_current = control.register("client-a", 43);
-    assert!(Arc::ptr_eq(&current, &same_current));
-}
 
-#[test]
-fn candidate_dependent_and_host_keys_do_not_cancel_candidate_refreshes() {
-    let control = crate::server::RefreshControl::new(Vec::new());
-    for (index, virtual_key) in [0x25, 0x0d, 0x31, 0x26].into_iter().enumerate() {
-        let client_id = format!("client-{index}");
-        let token = control.register(&client_id, 1);
-        let response = control.interrupt(InputInterruptRequest {
-            composing: true,
-            client_id,
-            refresh_id: 1,
-            stroke: KeyStrokeView {
-                virtual_key,
-                modifiers: KeyModifiers(0),
-                ..KeyStrokeView::default()
-            },
-            phase: KeyEventPhase::Down,
-            input_mode: InputMode::Chinese,
-        });
-        assert!(!response.invalidates_refresh);
-        assert!(!response.cancellation_requested);
-        assert!(!token.load(Ordering::Acquire));
-    }
-}
-
-#[test]
-fn unmapped_keys_do_not_interrupt_refresh() {
-    let control = crate::server::RefreshControl::new(Vec::new());
-    let token = control.register("unmapped", 1);
-    let response = control.interrupt(InputInterruptRequest {
-        composing: true,
-        client_id: "unmapped".to_owned(),
-        refresh_id: 1,
-        stroke: text_key('a'),
-        phase: KeyEventPhase::Down,
-        input_mode: InputMode::Chinese,
-    });
-    assert!(!response.invalidates_refresh);
-    assert!(!response.cancellation_requested);
-    assert!(!token.load(Ordering::Acquire));
-}
-
-#[test]
-fn mapped_composition_edits_invalidate_refresh_only_on_key_down() {
-    let control = crate::server::RefreshControl::new(default_key_mappings());
-    for (index, virtual_key) in [0x08, 0x2e, 0x1b].into_iter().enumerate() {
-        for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
-            let client_id = format!("client-{index}-{phase:?}");
-            let token = control.register(&client_id, 1);
-            let response = control.interrupt(InputInterruptRequest {
-                composing: true,
-                client_id,
-                refresh_id: 1,
-                stroke: KeyStrokeView {
-                    virtual_key,
-                    modifiers: KeyModifiers(0),
-                    ..KeyStrokeView::default()
-                },
-                phase,
-                input_mode: InputMode::Chinese,
-            });
-            assert_eq!(response.invalidates_refresh, phase == KeyEventPhase::Down);
-            assert_eq!(
-                response.cancellation_requested,
-                phase == KeyEventPhase::Down
-            );
-            assert_eq!(token.load(Ordering::Acquire), phase == KeyEventPhase::Down);
-        }
-    }
-}
-
-#[test]
-fn mapped_refresh_invalidations_follow_output_and_trigger_phase() {
-    let mapping = |virtual_key, trigger, output| ConfigKeyMapping {
-        key: ConfigKeyPattern {
-            when_composing: None,
-            virtual_key,
-            scan_code: None,
-            extended: None,
-            unicode: None,
-            modifiers: ConfigKeyModifiers(0),
-            input_mode: Some(ConfigInputMode::Chinese),
-        },
-        trigger,
-        output,
-    };
-    let mappings = vec![
-        mapping(
-            u16::from(b'X'),
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::InsertCode {
-                text: "shu".to_owned(),
-            },
-        ),
-        mapping(
-            0x08,
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::Backspace,
-        ),
-        mapping(0x2e, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Delete),
-        mapping(
-            0x25,
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::MoveCursor { delta: -1 },
-        ),
-        mapping(0x1b, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Cancel),
-        mapping(
-            u16::from(b'T'),
-            ConfigKeyMappingTrigger::Tap,
-            ConfigKeyOutput::InsertCode {
-                text: "ni".to_owned(),
-            },
-        ),
-        mapping(
-            u16::from(b'C'),
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::Commit,
-        ),
-        mapping(
-            u16::from(b'S'),
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::SelectCandidate,
-        ),
-        mapping(
-            u16::from(b'N'),
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::Navigate {
-                nav: ConfigCandidateNav::Move { delta: 1 },
-            },
-        ),
-        mapping(
-            u16::from(b'A'),
-            ConfigKeyMappingTrigger::Down,
-            ConfigKeyOutput::CommitText {
-                text: "a".to_owned(),
-            },
-        ),
-    ];
-    let control = crate::server::RefreshControl::new(mappings);
-    let cases = [
-        (u16::from(b'X'), KeyEventPhase::Down, true),
-        (0x08, KeyEventPhase::Down, true),
-        (0x2e, KeyEventPhase::Down, true),
-        (0x25, KeyEventPhase::Down, true),
-        (0x1b, KeyEventPhase::Down, true),
-        (u16::from(b'T'), KeyEventPhase::Down, false),
-        (u16::from(b'T'), KeyEventPhase::Up, true),
-        (u16::from(b'C'), KeyEventPhase::Down, false),
-        (u16::from(b'S'), KeyEventPhase::Down, false),
-        (u16::from(b'N'), KeyEventPhase::Down, false),
-        // An explicit mapping overrides the default alphabetic insertion rule.
-        (u16::from(b'A'), KeyEventPhase::Down, false),
-    ];
-    for (index, (virtual_key, phase, expected)) in cases.into_iter().enumerate() {
-        let client_id = format!("mapped-{index}");
-        let token = control.register(&client_id, 8);
-        let response = control.interrupt(InputInterruptRequest {
-            composing: true,
-            client_id,
-            refresh_id: 8,
-            stroke: KeyStrokeView {
-                virtual_key,
-                modifiers: KeyModifiers(0),
-                ..KeyStrokeView::default()
-            },
-            phase,
-            input_mode: InputMode::Chinese,
-        });
-        assert_eq!(response.invalidates_refresh, expected);
-        assert_eq!(response.cancellation_requested, expected);
-        assert_eq!(token.load(Ordering::Acquire), expected);
-    }
-}
-
-fn text_key(character: char) -> KeyStrokeView {
-    KeyStrokeView {
-        virtual_key: u16::from(character.to_ascii_uppercase() as u8),
-        unicode: Some(character),
-        ..KeyStrokeView::default()
-    }
-}
-
-#[test]
-fn apostrophe_refresh_interrupts_follow_the_composition_condition() {
-    let key_mappings = yivacy_host::default_runtime_config().unwrap().key_mappings;
-    let control = crate::server::RefreshControl::new(key_mappings);
-    for composing in [false, true] {
-        for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
-            let client_id = format!("apostrophe-{composing}-{phase:?}");
-            let token = control.register(&client_id, 9);
-            let response = control.interrupt(InputInterruptRequest {
-                client_id,
-                refresh_id: 9,
-                stroke: KeyStrokeView {
-                    virtual_key: 0xde,
-                    unicode: Some('\''),
-                    ..KeyStrokeView::default()
-                },
-                phase,
-                input_mode: InputMode::Chinese,
-                composing,
-            });
-            let expected = composing && phase == KeyEventPhase::Down;
-            assert_eq!(response.invalidates_refresh, expected);
-            assert_eq!(response.cancellation_requested, expected);
-            assert_eq!(token.load(Ordering::Acquire), expected);
-        }
-    }
+    let after_finish = control.register("client-a", 43);
+    control.disconnect("client-a");
+    assert!(after_finish.load(Ordering::Acquire));
+    assert!(!other_client.load(Ordering::Acquire));
+    assert!(old.load(Ordering::Acquire));
 }
 
 #[cfg(windows)]
 mod connection_read_tests {
-    use super::super::{serve_connection, HostMessage, Logger, RefreshControl};
+    use super::super::{
+        disconnect_closed_query_owners, run_backend, serve_connection, Backend, BackendOptions,
+        HostMessage, HostReply, Logger, PendingKeyRoute, PendingTextReply, RefreshControl,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{mpsc, Arc};
     use std::thread;
     use std::time::{Duration, Instant};
     use yivacy_ipc::engine::{
-        decode_engine_response, encode_engine_request, EngineRequest, EngineResponse,
-        InputInterruptRequest, InputMode, KeyEventPhase, KeyStrokeView,
+        decode_engine_response, encode_engine_request, AttachRequest, EditAction, EditRequest,
+        EngineRequest, EngineResponse, HelloRequest, HelloResponse, InputMode, KeyContext,
+        KeyDisposition, KeyEventPhase, KeyRouteRequest, KeyStrokeView, RuntimeConfig,
     };
     use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -652,23 +317,139 @@ mod connection_read_tests {
         (server, client)
     }
 
-    fn send_interrupt(stream: &mut PipeStream) {
-        let request = EngineRequest::InputInterrupt(InputInterruptRequest {
-            client_id: "connection-read-test".to_owned(),
-            refresh_id: 1,
-            stroke: KeyStrokeView::default(),
+    fn backend_with_mapping(
+        label: &str,
+        mapping: yivacy_engine::ConfigKeyMapping,
+    ) -> (Backend, std::path::PathBuf, String) {
+        let root = std::env::temp_dir().join(format!(
+            "yivacy-query-owner-{label}-{}-{}",
+            std::process::id(),
+            NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let pack_path = root.join("dictionary.yvp");
+        let dictionary = yivacy_engine::MemoryDictionary::new([
+            yivacy_engine::DictionaryEntry::from_syllables("书", ["shu"], 100),
+            yivacy_engine::DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
+            yivacy_engine::DictionaryEntry::from_syllables("你", ["ni"], 100),
+        ]);
+        std::fs::write(&pack_path, yivacy_dict::pack::encode(&dictionary)).unwrap();
+        let mut parameters = yivacy_engine::EngineParameters::default();
+        parameters.learning.enabled = false;
+        let client_id = format!("query-owner-{label}");
+        let mut backend = Backend::open(BackendOptions {
+            pack: Some(pack_path),
+            default_dictionary_enabled: false,
+            parameters: Arc::new(parameters),
+            key_mappings: vec![mapping],
+            ..BackendOptions::new(root.join("data"))
+        })
+        .unwrap();
+        assert!(matches!(
+            backend.handle(
+                1,
+                EngineRequest::Hello(HelloRequest {
+                    client_id: client_id.clone(),
+                }),
+            ),
+            EngineResponse::Hello(_)
+        ));
+        assert!(matches!(
+            backend.handle(1, EngineRequest::Attach(AttachRequest {})),
+            EngineResponse::Update(_)
+        ));
+        (backend, root, client_id)
+    }
+
+    fn mapping(
+        virtual_key: u16,
+        output: yivacy_engine::ConfigKeyOutput,
+    ) -> yivacy_engine::ConfigKeyMapping {
+        yivacy_engine::ConfigKeyMapping {
+            key: yivacy_engine::ConfigKeyPattern {
+                when_composing: Some(true),
+                virtual_key,
+                scan_code: None,
+                extended: None,
+                unicode: None,
+                modifiers: yivacy_engine::ConfigKeyModifiers(0),
+                input_mode: Some(yivacy_engine::ConfigInputMode::Chinese),
+            },
+            trigger: yivacy_engine::ConfigKeyMappingTrigger::Down,
+            output,
+        }
+    }
+
+    fn edit_code(backend: &mut Backend, code: &str) {
+        for character in code.chars() {
+            assert!(matches!(
+                backend.handle(
+                    1,
+                    EngineRequest::Edit(EditRequest {
+                        action: EditAction::Key(KeyStrokeView::text(character)),
+                    }),
+                ),
+                EngineResponse::Update(_)
+            ));
+        }
+    }
+
+    fn query_result(backend: &mut Backend, client_id: &str) -> yivacy_engine::CandidateQueryResult {
+        backend
+            .prepare_query(
+                client_id,
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            )
+            .unwrap()
+            .run()
+            .unwrap()
+            .expect("the current query completes")
+    }
+
+    fn route(
+        virtual_key: u16,
+        unicode: Option<char>,
+        viewport: Option<yivacy_ipc::engine::KeyCandidateViewport>,
+    ) -> KeyRouteRequest {
+        KeyRouteRequest {
+            stroke: KeyStrokeView {
+                virtual_key,
+                unicode,
+                ..KeyStrokeView::default()
+            },
             phase: KeyEventPhase::Down,
-            input_mode: InputMode::Chinese,
-            composing: false,
+            context: KeyContext {
+                input_mode: InputMode::Chinese,
+                viewport,
+                navigation_pending: false,
+            },
+        }
+    }
+
+    fn greet(stream: &mut PipeStream, host_messages: &mpsc::Receiver<HostMessage>) {
+        let request = EngineRequest::Hello(HelloRequest {
+            client_id: "connection-read-test".to_owned(),
         });
         let frame = encode_engine_request(&request).unwrap();
         write_frame_timeout(stream, &frame, Duration::from_secs(1)).unwrap();
+        let message = host_messages.recv_timeout(Duration::from_secs(1)).unwrap();
+        let HostMessage::Request {
+            request: EngineRequest::Hello(_),
+            reply,
+            ..
+        } = message
+        else {
+            panic!("expected hello request")
+        };
+        reply
+            .send(EngineResponse::Hello(HelloResponse { started_ms: 1 }))
+            .unwrap();
         let response = read_frame_timeout(stream, Duration::from_secs(1))
             .unwrap()
             .unwrap();
         assert!(matches!(
             decode_engine_response(&response).unwrap(),
-            EngineResponse::InputInterrupt(_)
+            EngineResponse::Hello(_)
         ));
     }
 
@@ -688,20 +469,21 @@ mod connection_read_tests {
                 connection,
                 tx,
                 Logger::new(None, "error"),
-                Arc::new(RefreshControl::new(Vec::new())),
+                Arc::new(RefreshControl::default()),
             );
         });
         (worker, rx)
     }
 
     #[test]
-    fn first_input_interrupt_switches_the_connection_to_idle_frame_reads() {
+    fn greeted_connection_waits_for_later_frames_after_the_idle_timeout() {
         let (server, mut client) = pipe_pair();
         let (worker, host_messages) = start_connection(server, 41, Duration::from_millis(120));
 
-        send_interrupt(&mut client);
+        greet(&mut client, &host_messages);
         thread::sleep(Duration::from_millis(200));
-        send_interrupt(&mut client);
+        greet(&mut client, &host_messages);
+        thread::sleep(Duration::from_millis(200));
 
         drop(client);
         worker.join().unwrap();
@@ -723,6 +505,286 @@ mod connection_read_tests {
         ));
         worker.join().unwrap();
         assert!(started.elapsed() >= Duration::from_millis(80));
+    }
+
+    #[test]
+    fn pending_route_owner_close_discards_a_prepared_query_before_apply() {
+        let (mut backend, root, client_id) = backend_with_mapping(
+            "closed-route",
+            mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
+        );
+        edit_code(&mut backend, "shu");
+        let route = route(0x20, Some(' '), None);
+        assert!(backend.key_requires_candidates(1, &route));
+        let result = query_result(&mut backend, &client_id);
+
+        let (pipe, client_pipe) = pipe_pair();
+        let (reply_tx, _reply_rx) = mpsc::channel();
+        let pending_key = PendingKeyRoute {
+            connection: 1,
+            route,
+            reply: HostReply {
+                sender: reply_tx,
+                stream: pipe.clone(),
+            },
+        };
+        drop(client_pipe);
+        assert!(!pending_key.reply.is_connected());
+        let completion = HostMessage::QueryComplete {
+            client_id: client_id.clone(),
+            result: Ok(Some(result)),
+            reply: None,
+            resume_key: Some(pending_key),
+        };
+        let HostMessage::QueryComplete {
+            client_id,
+            result,
+            reply,
+            resume_key,
+        } = completion
+        else {
+            unreachable!();
+        };
+        disconnect_closed_query_owners(&mut backend, &client_id, &[], resume_key.as_ref());
+        assert!(matches!(
+            backend.finish_query(&client_id, result),
+            EngineResponse::Error(error)
+                if error.code == yivacy_ipc::engine::error_code::NO_ACTIVE_SESSION
+        ));
+        assert_eq!(backend.status().session_count, 0);
+        assert!(reply.is_none());
+        drop(backend);
+        drop(pipe);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disconnected_pending_text_owner_is_removed_before_suffix_query_finishes() {
+        let (mut backend, root, client_id) = backend_with_mapping(
+            "closed-suffix",
+            mapping(
+                0xbc,
+                yivacy_engine::ConfigKeyOutput::CommitTextAfterComposition {
+                    text: "，".to_owned(),
+                },
+            ),
+        );
+        edit_code(&mut backend, "womenni");
+        let initial_result = query_result(&mut backend, &client_id);
+        let EngineResponse::Update(initial) =
+            backend.finish_query(&client_id, Ok(Some(initial_result)))
+        else {
+            panic!("initial candidate query completes");
+        };
+        let prefix = initial
+            .view
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == "我们")
+            .expect("prefix candidate")
+            .id;
+        let route = route(
+            0xbc,
+            Some(','),
+            Some(yivacy_ipc::engine::KeyCandidateViewport {
+                visible_ids: vec![prefix],
+                selected_id: Some(prefix),
+            }),
+        );
+        let EngineResponse::KeyDecision(decision) =
+            backend.handle(1, EngineRequest::RouteKeyEvent(route))
+        else {
+            panic!("mapped suffix begins a deferred candidate query");
+        };
+        assert_eq!(
+            backend.pending_text_client(1).as_deref(),
+            Some(client_id.as_str())
+        );
+        let result = query_result(&mut backend, &client_id);
+
+        let (pipe, client_pipe) = pipe_pair();
+        let (reply_tx, _reply_rx) = mpsc::channel();
+        let pending_text: Vec<PendingTextReply> = vec![(
+            client_id.clone(),
+            1,
+            decision,
+            HostReply {
+                sender: reply_tx,
+                stream: pipe.clone(),
+            },
+        )];
+        drop(client_pipe);
+        assert!(!pending_text[0].3.is_connected());
+        let completion = HostMessage::QueryComplete {
+            client_id: client_id.clone(),
+            result: Ok(Some(result)),
+            reply: None,
+            resume_key: None,
+        };
+        let HostMessage::QueryComplete {
+            client_id,
+            result,
+            reply,
+            resume_key,
+        } = completion
+        else {
+            unreachable!();
+        };
+        disconnect_closed_query_owners(
+            &mut backend,
+            &client_id,
+            &pending_text,
+            resume_key.as_ref(),
+        );
+        assert!(matches!(
+            backend.finish_query(&client_id, result),
+            EngineResponse::Error(error)
+                if error.code == yivacy_ipc::engine::error_code::NO_ACTIVE_SESSION
+        ));
+        assert_eq!(backend.status().session_count, 0);
+        assert!(reply.is_none());
+        drop(backend);
+        drop(pipe);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_dependent_key_replays_before_a_later_failed_apply() {
+        let (mut backend, root, client_id) = backend_with_mapping(
+            "apply-order",
+            mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
+        );
+        edit_code(&mut backend, "shu");
+        let route = route(0x20, Some(' '), None);
+        assert!(backend.key_requires_candidates(1, &route));
+        let result = query_result(&mut backend, &client_id);
+
+        let (pipe, _client_pipe) = pipe_pair();
+        let (key_tx, key_rx) = mpsc::channel();
+        let (apply_tx, apply_rx) = mpsc::channel();
+        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+        let (host_tx, host_rx) = mpsc::channel();
+        let completion_tx = host_tx.clone();
+        let host_reply = |sender| HostReply {
+            sender,
+            stream: pipe.clone(),
+        };
+        let apply_config = RuntimeConfig {
+            dictionary_ids: vec!["missing-pack".to_owned()],
+            default_dictionary_enabled: false,
+            learning_enabled: false,
+            max_correction_edits: 1,
+            log_level: "info".to_owned(),
+            key_mappings: Vec::new(),
+        };
+        host_tx
+            .send(HostMessage::Request {
+                connection: 1,
+                request: EngineRequest::Apply(apply_config),
+                refresh_cancellation: None,
+                reply: host_reply(apply_tx),
+                shutdown_written: None,
+            })
+            .unwrap();
+        host_tx
+            .send(HostMessage::QueryComplete {
+                client_id,
+                result: Ok(Some(result)),
+                reply: None,
+                resume_key: Some(PendingKeyRoute {
+                    connection: 1,
+                    route,
+                    reply: host_reply(key_tx),
+                }),
+            })
+            .unwrap();
+
+        let shutdown_sender = host_tx.clone();
+        let shutdown_reply = host_reply(shutdown_tx);
+        let driver = thread::spawn(move || {
+            let key_response = key_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let apply_response = apply_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            shutdown_sender
+                .send(HostMessage::Request {
+                    connection: 1,
+                    request: EngineRequest::Shutdown,
+                    refresh_cancellation: None,
+                    reply: shutdown_reply,
+                    shutdown_written: None,
+                })
+                .unwrap();
+            let shutdown_response = shutdown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            (key_response, apply_response, shutdown_response)
+        });
+
+        assert!(run_backend(
+            yivacy_host::ServerParameters::default(),
+            backend,
+            host_rx,
+            Logger::new(None, "error"),
+            completion_tx,
+        ));
+        let (key_response, apply_response, shutdown_response) = driver.join().unwrap();
+        assert!(matches!(apply_response, EngineResponse::Error(_)));
+        let EngineResponse::KeyDecision(decision) = key_response else {
+            panic!("the deferred key is replayed");
+        };
+        assert_eq!(decision.disposition, KeyDisposition::Consume);
+        assert_eq!(
+            decision.view.unwrap().commit_utf16,
+            Some("书".encode_utf16().collect())
+        );
+        assert!(matches!(shutdown_response, EngineResponse::Shutdown));
+        drop(pipe);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn query_reply_timeout_cancels_and_finishes_unhelloed_query_registration() {
+        let (server, mut client) = pipe_pair();
+        let (tx, rx) = mpsc::channel();
+        let control = Arc::new(RefreshControl::default());
+        let server_control = Arc::clone(&control);
+        let worker = thread::spawn(move || {
+            serve_connection(
+                yivacy_host::ServerParameters {
+                    host_reply_timeout_ms: 80,
+                    ..Default::default()
+                },
+                server,
+                43,
+                tx,
+                Logger::new(None, "error"),
+                server_control,
+            );
+        });
+        let bytes = encode_engine_request(&EngineRequest::QueryCandidates {
+            client_id: "unhelloed-query".to_owned(),
+            refresh_id: 17,
+        })
+        .unwrap();
+        write_frame_timeout(&mut client, &bytes, Duration::from_secs(1)).unwrap();
+        let message = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let HostMessage::Request {
+            refresh_cancellation: Some(cancellation),
+            ..
+        } = message
+        else {
+            panic!("query registration carries its cancellation token");
+        };
+        assert!(!cancellation.load(Ordering::Acquire));
+        drop(client);
+        worker.join().unwrap();
+        assert!(cancellation.load(Ordering::Acquire));
+        assert!(!control
+            .active
+            .lock()
+            .unwrap()
+            .contains_key("unhelloed-query"));
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(HostMessage::Disconnect { connection: 43 })
+        ));
     }
 }
 

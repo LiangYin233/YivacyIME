@@ -7,7 +7,7 @@ use super::edit_session;
 use super::{tsf_debug, tsf_error, ContextState, SharedState, ViewApplyResult};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use yivacy_ipc::engine::SessionView;
+use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
 use yivacy_ipc::ScreenRect;
 
 impl SharedState {
@@ -114,7 +114,12 @@ impl SharedState {
         self.send_candidate_snapshot(snapshot);
     }
 
-    pub(super) fn store_view(&self, key: usize, view: SessionView) {
+    pub(super) fn store_view(
+        &self,
+        key: usize,
+        view: SessionView,
+    ) -> Option<Vec<yivacy_ipc::CandidateItem>> {
+        let mut appended = None;
         if let Some(state) = self
             .active_context
             .borrow_mut()
@@ -122,10 +127,41 @@ impl SharedState {
             .filter(|state| state.key == key)
         {
             state.attached = true;
+            let mut view = view;
+            let candidate_update = view.candidate_update;
+            match candidate_update {
+                CandidateUpdateKind::Keep => {
+                    let current = state
+                        .view
+                        .as_mut()
+                        .expect("a Keep update follows the session's full Attach view");
+                    view.candidates = std::mem::take(&mut current.candidates);
+                    view.candidate_update = CandidateUpdateKind::Replace;
+                }
+                CandidateUpdateKind::Append => {
+                    let current = state
+                        .view
+                        .as_mut()
+                        .expect("an Append update follows a candidate Replace");
+                    let tail = std::mem::take(&mut view.candidates);
+                    view.candidates = std::mem::take(&mut current.candidates);
+                    if !tail.is_empty() {
+                        view.candidates.extend(tail.iter().cloned());
+                        appended = Some(tail);
+                        state.viewport = None;
+                        let navigation_id = state.navigation.navigation_id;
+                        let _ = state.navigation.acknowledge(navigation_id);
+                    }
+                    view.candidate_update = CandidateUpdateKind::Replace;
+                }
+                CandidateUpdateKind::Replace => {
+                    state.viewport = None;
+                    state.navigation.reset_view();
+                }
+            }
             state.view = Some(view);
-            state.viewport = None;
-            state.navigation.reset_view();
         }
+        appended
     }
 
     pub(super) fn composing(&self, key: usize) -> bool {
@@ -191,7 +227,7 @@ impl SharedState {
                     view.candidates.len(),
                     view.preedit_utf16.len()
                 ));
-                self.store_view(key, view);
+                let _ = self.store_view(key, view);
                 self.commit_preedit_literally(key, "request_edit_session_failed");
                 self.publish_ended_view(key, "request_edit_session_failed");
                 self.detach_context_for_key(key);
@@ -207,8 +243,12 @@ impl SharedState {
         let composing = view.composing;
         let preedit_utf16_len = view.preedit_utf16.len();
         let candidate_refresh_pending = composing && !view.candidates_selectable;
-        let mut snapshot = candidate_snapshot(&view, anchor);
-        self.store_view(key, view);
+        let update_kind = view.candidate_update;
+        let candidate_count = view.candidates.len();
+        let selectable = view.candidates_selectable;
+        let snapshot = (update_kind == CandidateUpdateKind::Replace)
+            .then(|| candidate_snapshot(&view, anchor));
+        let appended = self.store_view(key, view);
         let mut refresh = self.candidate_refresh.get();
         if candidate_refresh_pending {
             if input_changed || !refresh.pending() {
@@ -227,16 +267,26 @@ impl SharedState {
             }
         }
         let mut visibility = self.candidate_visibility.get();
-        snapshot.visible = visibility.on_view_update(composing);
+        let visible = visibility.on_view_update(composing);
         self.candidate_visibility.set(visibility);
         tsf_debug(&format!(
-            "candidate view update context={key:#x} visible={} composing={composing} selectable={} candidates={} preedit_utf16_len={}",
-            snapshot.visible,
-            snapshot.selectable,
-            snapshot.candidates.len(),
+            "candidate view update context={key:#x} visible={visible} composing={composing} selectable={selectable} candidates={} preedit_utf16_len={}",
+            candidate_count,
             preedit_utf16_len
         ));
-        self.send_candidate_snapshot(snapshot);
+        if let Some(mut snapshot) = snapshot {
+            snapshot.visible = visible;
+            self.send_candidate_snapshot(snapshot);
+        } else {
+            self.send_candidate_state_update(yivacy_ipc::CandidateStateUpdate {
+                visible,
+                selectable,
+                anchor,
+            });
+            if let Some(appended) = appended.filter(|candidates| !candidates.is_empty()) {
+                self.append_candidate_ui(appended);
+            }
+        }
         if candidate_refresh_pending {
             self.wake_candidate_actions();
         }

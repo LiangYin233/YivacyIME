@@ -55,7 +55,7 @@ impl SharedState {
         self.send_candidate_snapshot(candidate_snapshot(&ended_view(), ScreenRect::default()));
         if state.attached {
             if let Some(client) = self.engine.borrow().as_ref() {
-                let _ = client.request_key_path(&EngineRequest::Detach);
+                let _ = client.request_until(&EngineRequest::Detach, self.key_request_deadline());
             }
         }
         if let Err(error) = edit_session::request_cancellation(
@@ -182,8 +182,9 @@ impl SharedState {
             .is_some_and(|state| state.key == key && state.attached);
         if attached {
             if let Some(client) = self.engine.borrow().as_ref() {
-                if key_path {
-                    let _ = client.request_key_path(&EngineRequest::Detach);
+                if key_path || self.key_deadline.get().is_some() {
+                    let _ =
+                        client.request_until(&EngineRequest::Detach, self.key_request_deadline());
                 } else {
                     let _ = client.request(&EngineRequest::Detach);
                 }
@@ -221,7 +222,10 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return false;
             };
-            client.request_key_path(&EngineRequest::Attach(AttachRequest {}))
+            client.request_until(
+                &EngineRequest::Attach(AttachRequest {}),
+                self.key_request_deadline(),
+            )
         };
         match response {
             Ok(EngineResponse::Update(update)) => {

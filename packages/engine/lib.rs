@@ -28,8 +28,8 @@ pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDiction
 
 mod key_routing;
 pub use key_routing::{
-    input_invalidates_refresh, EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect,
-    KeyEventPhase, KeyInputEvent, KeyRoutingContext, PhysicalKeyStroke,
+    EngineSession, KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
+    KeyRoutingContext, PhysicalKeyStroke,
 };
 
 #[cfg(test)]

@@ -73,6 +73,8 @@ pub struct KeyRoutingDecision {
     pub effect: Option<KeyEffect>,
     pub snapshot: Option<Snapshot>,
     pub candidates_current: bool,
+    /// True when this decision replaces the published candidate contents.
+    pub candidates_changed: bool,
 }
 
 /// One input session plus the pressed-key state needed to pair key-up events.
@@ -202,14 +204,6 @@ impl EngineSession {
                                     | ConfigKeyOutput::AlternateTextAfterComposition { .. }
                             )
                     }))
-    }
-
-    pub fn key_requires_viewport(&self, event: KeyInputEvent, context: &KeyRoutingContext) -> bool {
-        context.navigation_pending
-            && self.is_composing()
-            && self
-                .triggered_key_mapping(event, context)
-                .is_some_and(|mapping| is_candidate_action(&mapping.output))
     }
 
     fn triggered_key_mapping(
@@ -413,13 +407,19 @@ impl EngineSession {
 
     fn apply_edit(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
         let result = self.session.edit(action)?;
-        Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
+        let mut decision = self.decision_from_handle_result(KeyDisposition::Consume, None, result);
+        decision.candidates_changed = !self.is_composing();
+        Ok(decision)
     }
 
     fn apply_action(&mut self, action: Action) -> Result<KeyRoutingDecision, YivacyError> {
+        let retains_candidates = matches!(action, Action::MoveCursor { .. });
         match self.session.handle(action) {
             Ok(result) => {
-                Ok(self.decision_from_handle_result(KeyDisposition::Consume, None, result))
+                let mut decision =
+                    self.decision_from_handle_result(KeyDisposition::Consume, None, result);
+                decision.candidates_changed = !retains_candidates || !self.is_composing();
+                Ok(decision)
             }
             Err(failure) if failure.code() == ErrorCode::NoComposition => Ok(self.pass_through()),
             Err(failure) => Err(failure),
@@ -569,6 +569,7 @@ impl EngineSession {
         snapshot: Option<Snapshot>,
     ) -> KeyRoutingDecision {
         KeyRoutingDecision {
+            candidates_changed: snapshot.is_some(),
             disposition,
             effect,
             snapshot,
@@ -593,36 +594,6 @@ impl DerefMut for EngineSession {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.session
     }
-}
-
-/// Reports whether this key's mapped action can invalidate an active refresh.
-pub fn input_invalidates_refresh(
-    mappings: &[ConfigKeyMapping],
-    stroke: PhysicalKeyStroke,
-    mode: ConfigInputMode,
-    phase: KeyEventPhase,
-    composing: bool,
-) -> bool {
-    if let Some(mapping) = mappings
-        .iter()
-        .find(|mapping| key_matches(&mapping.key, stroke, mode, composing))
-    {
-        let fires_on_phase = matches!(
-            (mapping.trigger, phase),
-            (ConfigKeyMappingTrigger::Down, KeyEventPhase::Down)
-                | (ConfigKeyMappingTrigger::Tap, KeyEventPhase::Up)
-        );
-        return fires_on_phase
-            && matches!(
-                mapping.output,
-                ConfigKeyOutput::InsertCode { .. }
-                    | ConfigKeyOutput::Backspace
-                    | ConfigKeyOutput::Delete
-                    | ConfigKeyOutput::MoveCursor { .. }
-                    | ConfigKeyOutput::Cancel
-            );
-    }
-    false
 }
 
 fn key_matches(

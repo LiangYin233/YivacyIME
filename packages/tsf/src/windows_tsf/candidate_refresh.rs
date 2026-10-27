@@ -5,6 +5,7 @@ use super::super::engine_client::EngineClient;
 use super::super::engine_client::EngineClientError;
 use super::super::notify::ThreadWaker;
 use super::{spawn_background_task, tsf_debug, SharedState};
+use std::collections::VecDeque;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ pub(super) struct RefreshCompletion {
 
 #[derive(Default)]
 pub(super) struct RefreshMailbox {
-    pub(super) completion: Option<RefreshCompletion>,
+    pub(super) completions: VecDeque<RefreshCompletion>,
     pub(super) waker: Option<ThreadWaker>,
 }
 
@@ -37,7 +38,7 @@ pub(super) fn publish_refresh_completion(
     completion: RefreshCompletion,
 ) {
     let waker = if let Ok(mut mailbox) = mailbox.lock() {
-        mailbox.completion = Some(completion);
+        mailbox.completions.push_back(completion);
         mailbox.waker
     } else {
         return;
@@ -175,51 +176,60 @@ impl SharedState {
     }
 
     pub(super) fn take_refresh_completion(&self) -> Option<RefreshCompletion> {
-        let completion = self.refresh_mailbox.lock().ok()?.completion.take()?;
-        let mut refresh_state = self.candidate_refresh.get();
-        if completion.finished {
-            if !refresh_state.complete(completion.refresh.id) {
-                return None;
+        loop {
+            let completion = self.refresh_mailbox.lock().ok()?.completions.pop_front()?;
+            let mut refresh_state = self.candidate_refresh.get();
+            if refresh_state.matches(completion.refresh.id) {
+                return Some(completion);
             }
-            self.candidate_refresh.set(refresh_state);
-            self.refresh_cancellation.borrow_mut().take();
-        } else if !refresh_state.matches(completion.refresh.id) {
-            return None;
+            // Cancellation can leave an obsolete preview ahead of a newer
+            // completion. Drop stale entries and release their worker token
+            // when the terminal entry arrives, then continue draining.
+            if completion.finished && refresh_state.complete(completion.refresh.id) {
+                self.candidate_refresh.set(refresh_state);
+                self.refresh_cancellation.borrow_mut().take();
+            }
         }
-        Some(completion)
+    }
+
+    pub(super) fn discard_refresh_completions(&self) {
+        while let Some(completion) = self.take_refresh_completion() {
+            if completion.finished {
+                let mut refresh_state = self.candidate_refresh.get();
+                if refresh_state.complete(completion.refresh.id) {
+                    self.candidate_refresh.set(refresh_state);
+                    self.refresh_cancellation.borrow_mut().take();
+                }
+            }
+        }
     }
 
     pub(super) fn apply_refresh_completion(&self) {
-        let Some(completion) = self.take_refresh_completion() else {
-            return;
-        };
-        let mut refresh_state = self.candidate_refresh.get();
-        let current = self.active_context.borrow().as_ref().is_some_and(|state| {
-            refresh_result_is_current(
-                completion.key,
-                &completion.refresh,
-                state.attached,
-                state.key,
-                &refresh_state,
-                state.view.as_ref(),
-            )
-        });
-        if !current {
-            tsf_debug(&format!(
+        while let Some(completion) = self.take_refresh_completion() {
+            let refresh_state = self.candidate_refresh.get();
+            let current = self.active_context.borrow().as_ref().is_some_and(|state| {
+                refresh_result_is_current(
+                    completion.key,
+                    &completion.refresh,
+                    state.attached,
+                    state.key,
+                    &refresh_state,
+                    state.view.as_ref(),
+                )
+            });
+            if !current {
+                tsf_debug(&format!(
                     "candidate refresh completion discarded as stale refresh_id={} context={:#x} preedit_utf16_len={}",
                     completion.refresh.id,
                     completion.key,
                     completion.refresh.preedit_utf16.len()
                 ));
-            return;
-        }
-        if completion.finished {
-            refresh_state.cancel();
-            self.candidate_refresh.set(refresh_state);
-        }
-        match completion.result {
-            Some(Ok(EngineResponse::Update(update))) if update.view.candidates_selectable => {
-                tsf_debug(&format!(
+            } else {
+                match completion.result {
+                    Some(Ok(EngineResponse::Update(update)))
+                        if update.view.candidates_selectable =>
+                    {
+                        tsf_debug(&format!(
                         "candidate refresh completed refresh_id={} context={:#x} composing={} selectable={} candidates={} preedit_utf16_len={}",
                         completion.refresh.id,
                         completion.key,
@@ -228,38 +238,14 @@ impl SharedState {
                         update.view.candidates.len(),
                         update.view.preedit_utf16.len()
                     ));
-                let view = update.view;
-                let appended = {
-                    let mut active = self.active_context.borrow_mut();
-                    active
-                        .as_mut()
-                        .filter(|state| state.key == completion.key)
-                        .and_then(|state| {
-                            let previous = state.view.as_ref()?;
-                            let previous_len = previous.candidates.len();
-                            let extends = previous.candidates_selectable
-                                && previous_len > 0
-                                && view.candidates.starts_with(&previous.candidates);
-                            extends.then(|| {
-                                let suffix = view.candidates[previous_len..].to_vec();
-                                state.view = Some(view.clone());
-                                if !suffix.is_empty() {
-                                    state.viewport = None;
-                                }
-                                suffix
-                            })
-                        })
-                };
-                if let Some(appended) = appended {
-                    if !appended.is_empty() {
-                        self.append_candidate_ui(appended);
+                        let _ = self.apply_view_with_query(
+                            completion.key,
+                            update.view,
+                            !completion.finished,
+                        );
                     }
-                } else {
-                    let _ = self.apply_view_with_query(completion.key, view, !completion.finished);
-                }
-            }
-            Some(Ok(EngineResponse::Update(update))) => {
-                tsf_debug(&format!(
+                    Some(Ok(EngineResponse::Update(update))) => {
+                        tsf_debug(&format!(
                         "candidate refresh returned nonselectable view refresh_id={} context={:#x} composing={} candidates={} preedit_utf16_len={}",
                         completion.refresh.id,
                         completion.key,
@@ -267,29 +253,39 @@ impl SharedState {
                         update.view.candidates.len(),
                         update.view.preedit_utf16.len()
                     ));
-            }
-            Some(Ok(EngineResponse::Error(error))) => {
-                tsf_debug(&format!(
-                    "candidate refresh rejected refresh_id={} context={:#x} code={}",
-                    completion.refresh.id, completion.key, error.code
-                ));
-                self.degrade_all("candidate_refresh_rejected", false);
-            }
-            Some(Ok(_)) => {
-                tsf_debug(&format!(
+                    }
+                    Some(Ok(EngineResponse::Error(error))) => {
+                        tsf_debug(&format!(
+                            "candidate refresh rejected refresh_id={} context={:#x} code={}",
+                            completion.refresh.id, completion.key, error.code
+                        ));
+                        self.degrade_all("candidate_refresh_rejected", false);
+                    }
+                    Some(Ok(_)) => {
+                        tsf_debug(&format!(
                     "candidate refresh returned unexpected response refresh_id={} context={:#x}",
                     completion.refresh.id, completion.key
                 ));
-                self.degrade_all("candidate_refresh_unexpected_response", false);
+                        self.degrade_all("candidate_refresh_unexpected_response", false);
+                    }
+                    Some(Err(error)) => {
+                        tsf_debug(&format!(
+                            "candidate refresh failed refresh_id={} context={:#x}: {error}",
+                            completion.refresh.id, completion.key
+                        ));
+                        self.degrade_all("candidate_refresh_transport_failed", false);
+                    }
+                    None => {}
+                }
             }
-            Some(Err(error)) => {
-                tsf_debug(&format!(
-                    "candidate refresh failed refresh_id={} context={:#x}: {error}",
-                    completion.refresh.id, completion.key
-                ));
-                self.degrade_all("candidate_refresh_transport_failed", false);
+            if completion.finished {
+                let mut refresh_state = self.candidate_refresh.get();
+                if refresh_state.complete(completion.refresh.id) {
+                    refresh_state.cancel();
+                    self.candidate_refresh.set(refresh_state);
+                    self.refresh_cancellation.borrow_mut().take();
+                }
             }
-            None => {}
         }
     }
 }

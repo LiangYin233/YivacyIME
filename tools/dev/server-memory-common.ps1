@@ -243,8 +243,8 @@ function Send-EngineFrame {
     param([System.IO.Stream]$Stream, [hashtable]$Message)
     $json = ConvertTo-Json -InputObject $Message -Depth 30 -Compress
     $payload = [System.Text.Encoding]::UTF8.GetBytes($json)
-    if ($payload.Length -eq 0 -or $payload.Length -gt 65536) {
-        throw "Engine frame payload is outside the 1..65536 byte limit"
+    if ($payload.Length -eq 0 -or $payload.Length -gt 1048576) {
+        throw "Engine frame payload is outside the 1..1048576 byte limit"
     }
     $header = [BitConverter]::GetBytes([uint32]$payload.Length)
     if ([BitConverter]::IsLittleEndian) { [Array]::Reverse($header) }
@@ -258,7 +258,7 @@ function Receive-EngineFrame {
     [byte[]]$header = Read-ExactBytes -Stream $Stream -Length 4
     if ([BitConverter]::IsLittleEndian) { [Array]::Reverse($header) }
     $length = [BitConverter]::ToUInt32($header, 0)
-    if ($length -eq 0 -or $length -gt 65536) {
+    if ($length -eq 0 -or $length -gt 1048576) {
         throw "Engine server returned an invalid frame length: $length"
     }
     [byte[]]$payload = Read-ExactBytes -Stream $Stream -Length ([int]$length)

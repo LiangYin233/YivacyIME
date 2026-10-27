@@ -104,13 +104,15 @@ export type CandidateNavigationState = {
 };
 
 export type CandidatePageLayout = {
-  snapshot: CandidateSnapshot;
+  candidates: CandidateItem[];
   limits: CandidateWindowLimits;
+  candidatesPerPage: number;
   starts: number[];
 };
 
 /** A complete page is retained as one unit, including throughout fade-out. */
 export type CandidatePresentation = CandidatePageLayout & {
+  snapshot: CandidateSnapshot;
   navigation: CandidateNavigationState;
 };
 
@@ -122,11 +124,11 @@ export function candidatePresentation(
 ): CandidatePresentation | null {
   if (
     !snapshot.visible || snapshot.candidates.length === 0
-    || layout?.snapshot !== snapshot || layout.limits !== limits
+    || layout?.candidates !== snapshot.candidates || layout.limits !== limits
   ) return null;
   const [start, end] = pageRange(layout.starts, navigation.pageIndex);
   if (end <= start) return null;
-  return { ...layout, navigation };
+  return { ...layout, snapshot, navigation };
 }
 
 /**

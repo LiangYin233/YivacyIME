@@ -3,8 +3,9 @@ macro_rules! yivacy_tests {
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::mpsc;
+        use std::sync::{Arc, Mutex};
         use std::time::Instant;
-        use yivacy_ipc::candidate::{CandidateItem, CandidateNav, ScreenRect};
+        use yivacy_ipc::candidate::{CandidateItem, CandidateNav, CandidateStateUpdate, ScreenRect};
         use yivacy_ipc::{
             decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, UiMessage,
         };
@@ -118,16 +119,13 @@ macro_rules! yivacy_tests {
                 text: "字".to_owned(),
                 annotation: None,
             }).collect();
-            assert!(encode_ui_message(&UiMessage::Candidate(CandidateMessage::Snapshot {
-                snapshot: state.clone(),
-            })).is_err());
-            let mut messages = state.clone().into_messages().unwrap().into_iter();
+            let mut messages = state.clone().into_messages().into_iter();
             send_candidate(&mut host, messages.next().unwrap());
             let (received_peer, CandidateMessage::Snapshot { snapshot: received }) = receive_message(&event_rx) else { panic!("first batch"); };
             assert_eq!(received.candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
             let mut routing = CandidateRouting::default();
             routing.connected(&peer);
-            routing.apply_snapshot(&received_peer, received);
+            routing.apply_snapshot(&received_peer, &received);
             for message in messages { send_candidate(&mut host, message); }
             while routing.snapshot().unwrap().candidates.len() < state.candidates.len() {
                 let (peer, CandidateMessage::CandidatePage { candidates }) = receive_message(&event_rx) else { panic!("append batch"); };
@@ -171,14 +169,15 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn layout_anchor_updates_only_the_current_owner_without_replacing_candidates() {
-            let (sender, _) = mpsc::sync_channel(1);
-            let owner = PeerSender { connection: 1, client_id: "owner".into(), sender: sender.clone() };
-            let other = PeerSender { connection: 2, client_id: "other".into(), sender };
+            let (owner_sender, _owner_receiver) = mpsc::sync_channel(1);
+            let (other_sender, _other_receiver) = mpsc::sync_channel(1);
+            let owner = PeerSender { connection: 1, client_id: "owner".into(), sender: Arc::new(Mutex::new(Some(owner_sender))) };
+            let other = PeerSender { connection: 2, client_id: "other".into(), sender: Arc::new(Mutex::new(Some(other_sender))) };
             let mut routing = CandidateRouting::default();
             routing.connected(&owner);
             routing.connected(&other);
             let original = snapshot(11, true);
-            routing.apply_snapshot(&owner, original.clone());
+            routing.apply_snapshot(&owner, &original);
             let anchor = ScreenRect { left: 100, top: 200, right: 100, bottom: 220 };
             assert!(!routing.apply_anchor(&other, anchor));
             assert_eq!(routing.snapshot(), Some(&original));
@@ -186,6 +185,53 @@ macro_rules! yivacy_tests {
             assert_eq!(routing.snapshot().unwrap().anchor, anchor);
             assert_eq!(routing.snapshot().unwrap().candidates, original.candidates);
             assert_eq!(routing.snapshot().unwrap().selected_id, original.selected_id);
+        }
+
+        #[test]
+        fn candidate_state_updates_keep_rows_and_require_the_snapshot_owner() {
+            let (owner_sender, owner_receiver) = mpsc::sync_channel(1);
+            let (other_sender, _other_receiver) = mpsc::sync_channel(1);
+            let owner = PeerSender { connection: 7, client_id: "owner".into(), sender: Arc::new(Mutex::new(Some(owner_sender))) };
+            let other = PeerSender { connection: 8, client_id: "other".into(), sender: Arc::new(Mutex::new(Some(other_sender))) };
+            let mut routing = CandidateRouting::default();
+            routing.connected(&owner);
+            routing.connected(&other);
+            let original = snapshot(11, true);
+            assert!(routing.apply_snapshot(&owner, &original));
+            let rows = original.candidates.clone();
+            let previous_revision = routing.revision();
+            let state = CandidateStateUpdate {
+                visible: false,
+                selectable: false,
+                anchor: ScreenRect { left: 100, top: 200, right: 100, bottom: 220 },
+            };
+
+            assert_eq!(routing.apply_state(&other, state), None);
+            assert_eq!(routing.apply_state(&owner, state), Some(previous_revision + 1));
+            let snapshot = routing.snapshot().unwrap();
+            assert_eq!(snapshot.candidates, rows);
+            assert_eq!((snapshot.visible, snapshot.selectable, snapshot.anchor),
+                (false, false, state.anchor));
+            assert_eq!(routing.send_candidate_message(CandidateMessage::Action {
+                action: CandidateAction::Cancel,
+            }), Err(RoutingError::Unavailable));
+
+            let tail = CandidateItem { id: 12, ordinal: 2, text: "追加".into(), annotation: None };
+            assert_eq!(routing.append_candidates(&owner, std::slice::from_ref(&tail)), Some(previous_revision + 2));
+            assert_eq!(routing.snapshot().unwrap().candidates.last(), Some(&tail));
+
+            let visible = CandidateStateUpdate { visible: true, ..state };
+            assert_eq!(routing.apply_state(&owner, visible), Some(previous_revision + 3));
+            assert_eq!(routing.snapshot().unwrap().candidates.len(), rows.len() + 1);
+            assert_eq!(routing.send_candidate_message(CandidateMessage::Action {
+                action: CandidateAction::Cancel,
+            }), Ok(()));
+            assert_eq!(
+                owner_receiver.recv().unwrap(),
+                UiMessage::Candidate(CandidateMessage::Action {
+                    action: CandidateAction::Cancel,
+                })
+            );
         }
 
         #[test]
@@ -223,7 +269,7 @@ macro_rules! yivacy_tests {
             assert_eq!(received_peer_a.connection, peer_a.connection);
             assert_eq!(received_a, snapshot_a);
             assert!(routing
-                .apply_snapshot(&received_peer_a, received_a));
+                .apply_snapshot(&received_peer_a, &received_a));
 
             send_candidate(
                 &mut host_b,
@@ -241,7 +287,7 @@ macro_rules! yivacy_tests {
             assert_eq!(received_peer_b.connection, peer_b.connection);
             assert_eq!(received_b, snapshot_b);
             assert!(routing
-                .apply_snapshot(&received_peer_b, received_b));
+                .apply_snapshot(&received_peer_b, &received_b));
             let intent_a = CandidateIntent::new(1, CandidateNav::Move { delta: 1 });
             send_candidate(
                 &mut host_a,
@@ -286,7 +332,7 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Snapshot { snapshot } = message else {
                 panic!("host A should send a hidden snapshot");
             };
-            assert!(!routing.apply_snapshot(&hidden_peer, snapshot));
+            assert!(!routing.apply_snapshot(&hidden_peer, &snapshot));
             assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
 
             let mut waiting = snapshot_b.clone();
@@ -299,7 +345,7 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Snapshot { snapshot: waiting } = message else {
                 panic!("host B should publish a pending snapshot");
             };
-            assert!(routing.apply_snapshot(&waiting_peer, waiting));
+            assert!(routing.apply_snapshot(&waiting_peer, &waiting));
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
                     action: CandidateAction::Select { candidate_id: 11 },
@@ -316,7 +362,7 @@ macro_rules! yivacy_tests {
             let CandidateMessage::Snapshot { snapshot: ready } = message else {
                 panic!("host B should publish refreshed candidates");
             };
-            assert!(routing.apply_snapshot(&ready_peer, ready));
+            assert!(routing.apply_snapshot(&ready_peer, &ready));
             assert_eq!(routing.snapshot().unwrap(), &snapshot_b);
             assert_eq!(
                 routing.send_candidate_message(CandidateMessage::Action {
@@ -421,7 +467,7 @@ macro_rules! yivacy_tests {
                 };
                 assert_eq!(received_peer.connection, peer.connection);
                 assert_eq!(received, value);
-                assert!(routing.apply_snapshot(&received_peer, received));
+                assert!(routing.apply_snapshot(&received_peer, &received));
                 assert_eq!(routing.snapshot().unwrap().visible, visible);
             }
             assert!(!routing.snapshot().unwrap().visible);
@@ -447,25 +493,24 @@ macro_rules! yivacy_tests {
                 },
             );
             let (peer, message) = receive_message(&event_rx);
-            assert!(routing
-                .apply_snapshot(
-                    &peer,
-                    match message {
-                        CandidateMessage::Snapshot { snapshot } => snapshot,
-                        _ => panic!("old connection should send a snapshot"),
-                    }
-                ));
+            let CandidateMessage::Snapshot { snapshot: old_snapshot } = message else {
+                panic!("old connection should send a snapshot");
+            };
+            assert!(routing.apply_snapshot(&peer, &old_snapshot));
 
+            let before_reconnect = routing.revision();
             let mut new_stream = connect(&name, "stable-host");
             let new_peer = receive_connected(&event_rx);
             assert_ne!(new_peer.connection, old_peer.connection);
             assert!(routing.connected(&new_peer));
             assert!(routing.snapshot().is_none());
+            assert_eq!(routing.revision(), before_reconnect + 1);
 
             let (disconnected, client_id) = receive_disconnect(&event_rx);
             assert_eq!(disconnected, old_peer.connection);
             assert_eq!(client_id, "stable-host");
             assert!(!routing.disconnected(disconnected, &client_id));
+            assert_eq!(routing.revision(), before_reconnect + 1);
 
             send_candidate(
                 &mut new_stream,
@@ -475,22 +520,20 @@ macro_rules! yivacy_tests {
             );
             let (peer, message) = receive_message(&event_rx);
             assert_eq!(peer.connection, new_peer.connection);
-            assert!(routing
-                .apply_snapshot(
-                    &peer,
-                    match message {
-                        CandidateMessage::Snapshot { snapshot } => snapshot,
-                        _ => panic!("new connection should send a snapshot"),
-                    }
-                ));
+            let CandidateMessage::Snapshot { snapshot: new_snapshot } = message else {
+                panic!("new connection should send a snapshot");
+            };
+            assert!(routing.apply_snapshot(&peer, &new_snapshot));
             assert_eq!(routing.snapshot().unwrap().candidates[0].id, 2);
 
+            let before_disconnect = routing.revision();
             new_stream.shutdown();
             drop(new_stream);
             let (disconnected, client_id) = receive_disconnect(&event_rx);
             assert_eq!(disconnected, new_peer.connection);
             assert!(routing.disconnected(disconnected, &client_id));
             assert!(routing.snapshot().is_none());
+            assert_eq!(routing.revision(), before_disconnect + 1);
         }
 
     };

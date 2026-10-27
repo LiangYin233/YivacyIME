@@ -7,6 +7,7 @@ use windows::Win32::UI::TextServices::{
     TF_CLUIE_CURRENTPAGE, TF_CLUIE_DOCUMENTMGR, TF_CLUIE_PAGEINDEX, TF_CLUIE_SELECTION,
     TF_CLUIE_STRING,
 };
+use yivacy_ipc::CandidateStateUpdate;
 
 pub(super) const VIEWPORT_UPDATED: u32 =
     TF_CLUIE_CURRENTPAGE | TF_CLUIE_PAGEINDEX | TF_CLUIE_SELECTION;
@@ -47,6 +48,16 @@ impl CandidateModel {
 
     fn count(&self) -> usize {
         self.snapshot.candidates.len()
+    }
+
+    fn update_state(&mut self, state: CandidateStateUpdate) -> bool {
+        let changed = self.snapshot.visible != state.visible
+            || self.snapshot.selectable != state.selectable
+            || self.snapshot.anchor != state.anchor;
+        self.snapshot.visible = state.visible;
+        self.snapshot.selectable = state.selectable;
+        self.snapshot.anchor = state.anchor;
+        changed
     }
 
     /// The self-drawn window always shows a highlight: the model selection when
@@ -371,6 +382,40 @@ impl SharedState {
             self.update_host_viewport();
         }
         self.notify_candidate_ui(UPDATED);
+    }
+
+    /// Applies visibility and selectability changes while retaining the current
+    /// rows, measured pages, host selection, and candidate-window navigation.
+    pub(super) fn update_candidate_ui_state(&self, state: CandidateStateUpdate) {
+        let (changed, was_active, active) = {
+            let mut model = self.candidate_ui.model.borrow_mut();
+            let was_active = model.snapshot.visible && !model.snapshot.candidates.is_empty();
+            let changed = model.update_state(state);
+            let active = model.snapshot.visible && !model.snapshot.candidates.is_empty();
+            (changed, was_active, active)
+        };
+        if !active {
+            if self.candidate_ui.registration.borrow().is_some() {
+                self.end_candidate_ui();
+            }
+            if changed {
+                self.notify_candidate_ui(UPDATED);
+            }
+            return;
+        }
+        if !was_active && self.candidate_ui.registration.borrow().is_none() {
+            let manager = self
+                .thread_manager
+                .borrow()
+                .as_ref()
+                .and_then(|manager| manager.cast::<ITfUIElementMgr>().ok());
+            if let Some(manager) = manager {
+                self.begin_candidate_ui(manager);
+            }
+        }
+        if changed {
+            self.notify_candidate_ui(UPDATED);
+        }
     }
 
     fn begin_candidate_ui(&self, manager: ITfUIElementMgr) {

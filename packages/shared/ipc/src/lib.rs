@@ -26,14 +26,14 @@ pub mod ui;
 
 pub use candidate::{
     decode_candidate_message, encode_candidate_message, CandidateAction, CandidateIntent,
-    CandidateItem, CandidateMessage, CandidateNav, CandidateSnapshot, CandidateViewport,
-    ScreenRect, CANDIDATES_PER_TRANSFER_PAGE, CANDIDATE_SURFACE_MAX_WIDTH_PX, MAX_CANDIDATES,
-    UI_PIPE_NAME,
+    CandidateItem, CandidateMessage, CandidateNav, CandidateSnapshot, CandidateStateUpdate,
+    CandidateViewport, ScreenRect, CANDIDATES_PER_TRANSFER_PAGE, CANDIDATE_SURFACE_MAX_WIDTH_PX,
+    MAX_CANDIDATES, UI_PIPE_NAME,
 };
 pub use ui::{decode_ui_message, encode_ui_message, UiMessage};
 
 /// Largest accepted single frame on any Yivacy local channel.
-pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 /// Maximum length of a bounded request identifier.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
 

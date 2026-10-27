@@ -25,6 +25,7 @@ test('candidate event subscriptions release listeners before or after setup comp
       ['candidate-intent', ipc.subscribeCandidateIntent],
       ['candidate-hide-request', ipc.subscribeCandidateHide],
       ['candidate-anchor', ipc.subscribeCandidateAnchor],
+      ['candidate-state', ipc.subscribeCandidateState],
     ]) {
       for (const closeBeforeSetup of [false, true]) {
         let released = 0;
@@ -89,6 +90,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     subscribeCandidate: fn => { handlers.snapshot = fn; return () => {}; },
     subscribeCandidateAppend: fn => { handlers.append = fn; return () => {}; },
     subscribeCandidateAnchor: fn => { handlers.anchor = fn; return () => {}; },
+    subscribeCandidateState: fn => { handlers.state = fn; return () => {}; },
     subscribeCandidateDisplayChanged: fn => { handlers['candidate-display-changed'] = fn; return () => {}; },
     subscribeCandidateHide: fn => { handlers.hide = fn; return () => {}; },
     subscribeCandidateIntent: fn => { handlers.intent = fn; return () => {}; },
@@ -101,7 +103,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
       builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
       builder.onLoad({filter:/.*/,namespace:'candidate-test'},args=>({contents:args.path==='event'
         ? 'export const listen=globalThis.candidateTest.listen;'
-        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
+        : 'export const {hasTauri,invokeSettings,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateState,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
     }}],
   });
   // A temporary module in this package keeps external React imports shared with the renderer.
@@ -121,13 +123,32 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
   const endExit = () => { const event = new window.Event('animationend',{bubbles:true}); event.animationName='candidate-frame-exit'; frame().querySelector('.candidate-surface').dispatchEvent(event); };
   try {
     await act(async()=>root.render(createElement(CandidateApp)));
-    await act(async()=>handlers.append({native_revision:2,candidates:[
+    const initialSnapshot = snapshot('旧候选');
+    const firstTail = [
       {id:4,ordinal:4,text:'尾部一',annotation:null},{id:5,ordinal:5,text:'尾部二',annotation:null},
-    ]}));
-    await act(async()=>handlers.snapshot({...snapshot('旧候选'),native_revision:1}));
+    ];
+    await act(async()=>handlers.append({native_revision:2,candidates:firstTail}));
+    await act(async()=>handlers.snapshot({...initialSnapshot,native_revision:1}));
     assert.equal(viewports.at(-1).page_count,3,'tail events arriving before the initial snapshot are retained');
-    await act(async()=>handlers.append({native_revision:2,candidates:[{id:6,ordinal:6,text:'已包含的尾批',annotation:null}]}));
-    assert.equal(viewports.at(-1).page_count,3,'a snapshot already includes older append events');
+    const secondTail = {id:6,ordinal:6,text:'第二尾批',annotation:null};
+    await act(async()=>handlers.append({native_revision:3,candidates:[secondTail]}));
+    assert.equal(viewports.at(-1).page_count,3,'the next tail page extends the current snapshot');
+    await act(async()=>handlers.intent({navigation_id:1,nav:{move:{delta:1}}}));
+    const duplicateSnapshot = {
+      ...initialSnapshot,
+      native_revision:3,
+      candidates:[...initialSnapshot.candidates,...firstTail,secondTail],
+    };
+    await act(async()=>handlers.snapshot(duplicateSnapshot));
+    assert.equal(viewports.at(-1).navigation_id,1,'a same-revision initial snapshot does not reset navigation');
+    assert.equal(viewports.at(-1).selected_id,2);
+    const fiveCandidates = [...initialSnapshot.candidates,...firstTail].slice(0,5);
+    await act(async()=>handlers.snapshot({...initialSnapshot,native_revision:4,candidates:fiveCandidates}));
+    const beforeTailViewport = viewports.length;
+    await act(async()=>handlers.append({native_revision:5,candidates:[secondTail]}));
+    assert.equal(viewports.length,beforeTailViewport+1,'append re-acknowledges the viewport even when its rows are unchanged');
+    assert.equal(viewports.at(-1).navigation_id,0);
+    assert.deepEqual(viewports.at(-1).visible_ids,[1,2]);
     await act(async()=>handlers.snapshot({...snapshot('过期初始响应'),native_revision:1}));
     assert.match(frame().textContent,/旧候选/);
     assert.equal(frame().classList.contains('candidate-entering'),true);
@@ -167,6 +188,7 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(frame().querySelector('li').classList.contains('selected'),true);
     await act(async()=>frame().querySelector('li').dispatchEvent(new window.MouseEvent('mousedown',{bubbles:true})));
     assert.deepEqual(selections,[]);
+    await act(async()=>handlers.snapshot(snapshot('新候选')));
     await act(async()=>handlers.intent({navigation_id:1,nav:{move:{delta:1}}}));
     assert.equal(viewports.at(-1).navigation_id,1);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
@@ -188,6 +210,13 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(viewports.at(-1).navigation_id,2);
     assert.equal(viewports.at(-1).page_index,1);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),false);
+    const beforeStateMeasured = measuredRows;
+    const beforeStateViewports = viewports.length;
+    await act(async()=>handlers.state({state:{visible:true,selectable:true,anchor:{left:100,top:200,right:100,bottom:220}},native_revision:4}));
+    assert.equal(measuredRows,beforeStateMeasured,'metadata state keeps the measured candidate layout');
+    assert.equal(viewports.length,beforeStateViewports,'an identical viewport is not resent for metadata changes');
+    assert.equal(viewports.at(-1).navigation_id,2,'state updates preserve navigation acknowledgement');
+    assert.equal(viewports.at(-1).selected_id,3,'state updates preserve the current selection');
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(0px, 0px, 0)');
     await act(async()=>handlers.snapshot({
       ...snapshot('批量导航'), candidates:snapshot('批量导航').candidates.slice(0,2),
@@ -201,7 +230,18 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
     assert.equal(viewports.at(-1).page_index,0);
     assert.equal(frame().querySelector('.candidate-list-wrap').classList.contains('is-animating-highlight'),true);
     assert.equal(frame().querySelector('.candidate-highlight').style.transform,'translate3d(72px, 0px, 0)');
-    await act(async()=>{handlers.snapshot({...snapshot('新候选'),visible:false});handlers.hide(2,0);});
+    const hiddenAnchor = {left:10,top:20,right:10,bottom:40};
+    await act(async()=>handlers.state({state:{visible:false,selectable:false,anchor:hiddenAnchor},native_revision:5}));
+    await act(async()=>handlers.append({native_revision:6,candidates:[{id:3,ordinal:3,text:'隐藏期间追加',annotation:null}]}));
+    await act(async()=>handlers.state({state:{visible:true,selectable:true,anchor:hiddenAnchor},native_revision:7}));
+    assert.equal(viewports.at(-1).selected_id,2,'reopening after a tail append keeps the selected candidate');
+    assert.equal(viewports.at(-1).navigation_id,2,'reopening after a tail append keeps the navigation epoch');
+    await act(async()=>handlers.intent({navigation_id:3,nav:{page:{delta:1}}}));
+    assert.deepEqual(viewports.at(-1).visible_ids,[3],'tail rows appended while hidden are retained on reopening');
+    await act(async()=>handlers.hide(2,8));
+    assert.equal(frame().classList.contains('candidate-exiting'),true,'disconnecting the current owner starts the exit animation');
+    await act(async()=>handlers.snapshot({...snapshot('断开前的初始响应'),native_revision:7}));
+    assert.equal(frame().classList.contains('candidate-exiting'),true,'a delayed initial snapshot cannot restore the disconnected owner');
     await act(async()=>endExit());
     assert.equal(frame(),null);
     assert.deepEqual(exits,[2]);

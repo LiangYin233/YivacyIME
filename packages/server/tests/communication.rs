@@ -172,11 +172,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     else {
         unreachable!();
     };
-    comma.context.viewport = Some(yivacy_ipc::CandidateViewport {
-        page_starts: vec![0],
-        navigation_id: 0,
-        page_index: 0,
-        page_count: 1,
+    comma.context.viewport = Some(yivacy_ipc::engine::KeyCandidateViewport {
         visible_ids: vec![prefix],
         selected_id: Some(prefix),
     });
@@ -223,11 +219,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     else {
         unreachable!();
     };
-    comma.context.viewport = Some(yivacy_ipc::CandidateViewport {
-        page_starts: vec![0],
-        navigation_id: 0,
-        page_index: 0,
-        page_count: 1,
+    comma.context.viewport = Some(yivacy_ipc::engine::KeyCandidateViewport {
         visible_ids: vec![prefix_id],
         selected_id: Some(prefix_id),
     });

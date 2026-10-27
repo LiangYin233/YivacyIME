@@ -8,12 +8,25 @@ use yivacy_engine::{
     PhysicalKeyStroke, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
-    EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase, KeyStrokeView,
-    SessionView,
+    CandidateUpdateKind, EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase,
+    KeyStrokeView, SessionView,
 };
 
 /// Immutable view of one internal snapshot.
 pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
+    let mut view = retained_session_view(snapshot, candidates_selectable);
+    view.candidate_update = CandidateUpdateKind::Replace;
+    view.candidates = snapshot
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| candidate_item(candidate, index))
+        .collect();
+    view
+}
+
+/// A composition edit that retains the already-published candidate contents.
+pub fn retained_session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
     SessionView {
         composing: !snapshot.preedit.is_empty(),
         preedit_utf16: snapshot.preedit.encode_utf16().collect(),
@@ -24,12 +37,8 @@ pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> Session
             .map(|commit| commit.text.encode_utf16().collect()),
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
         candidates_selectable,
-        candidates: snapshot
-            .candidates
-            .iter()
-            .enumerate()
-            .map(|(index, candidate)| candidate_item(candidate, index))
-            .collect(),
+        candidate_update: CandidateUpdateKind::Keep,
+        candidates: Vec::new(),
     }
 }
 

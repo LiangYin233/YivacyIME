@@ -65,65 +65,40 @@ pub struct CandidateSnapshot {
 
 impl CandidateSnapshot {
     /// Publishes the first batch immediately, then appends the remaining rows.
-    pub fn into_messages(mut self) -> Result<Vec<CandidateMessage>, ProtocolErrorCode> {
+    pub fn into_messages(mut self) -> Vec<CandidateMessage> {
         let mut candidates = std::mem::take(&mut self.candidates).into_iter();
-        let empty_snapshot = CandidateMessage::Snapshot {
-            snapshot: self.clone(),
-        };
-        self.candidates = take_candidate_batch(&mut candidates, &empty_snapshot)?;
+        self.candidates = candidates
+            .by_ref()
+            .take(CANDIDATES_PER_TRANSFER_PAGE)
+            .collect();
         let mut messages = vec![CandidateMessage::Snapshot { snapshot: self }];
-        messages.extend(Self::candidate_pages(candidates)?);
-        Ok(messages)
+        messages.extend(Self::candidate_pages(candidates));
+        messages
     }
 
-    /// Splits appended candidates into frames that fit the UI channel.
+    /// Splits appended candidates into fixed-size transfer batches.
     pub fn candidate_pages(
         mut candidates: std::vec::IntoIter<CandidateItem>,
-    ) -> Result<Vec<CandidateMessage>, ProtocolErrorCode> {
+    ) -> Vec<CandidateMessage> {
         let mut messages = Vec::new();
         while candidates.len() > 0 {
-            let empty_page = CandidateMessage::CandidatePage {
-                candidates: Vec::new(),
-            };
             messages.push(CandidateMessage::CandidatePage {
-                candidates: take_candidate_batch(&mut candidates, &empty_page)?,
+                candidates: candidates
+                    .by_ref()
+                    .take(CANDIDATES_PER_TRANSFER_PAGE)
+                    .collect(),
             });
         }
-        Ok(messages)
+        messages
     }
 }
 
-fn take_candidate_batch(
-    candidates: &mut std::vec::IntoIter<CandidateItem>,
-    empty_message: &CandidateMessage,
-) -> Result<Vec<CandidateItem>, ProtocolErrorCode> {
-    let envelope = serde_json::to_vec(&crate::ui::UiMessage::Candidate(empty_message.clone()))
-        .map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    if envelope.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    let allow_empty = matches!(empty_message, CandidateMessage::Snapshot { .. });
-    let mut frame_bytes = envelope.len();
-    let mut count = 0usize;
-    for candidate in candidates
-        .as_slice()
-        .iter()
-        .take(CANDIDATES_PER_TRANSFER_PAGE)
-    {
-        let item_bytes = serde_json::to_vec(candidate)
-            .map_err(|_| ProtocolErrorCode::InvalidJson)?
-            .len();
-        let added_bytes = item_bytes + usize::from(count != 0);
-        if frame_bytes.saturating_add(added_bytes) > crate::MAX_REQUEST_BYTES {
-            break;
-        }
-        frame_bytes += added_bytes;
-        count += 1;
-    }
-    if count == 0 && candidates.len() > 0 && !allow_empty {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    Ok(candidates.by_ref().take(count).collect())
+/// Metadata update that retains the current candidate contents and layout.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CandidateStateUpdate {
+    pub visible: bool,
+    pub selectable: bool,
+    pub anchor: ScreenRect,
 }
 
 /// One navigation intent the bridge forwards to the window.
@@ -171,6 +146,8 @@ pub enum CandidateMessage {
     CandidatePage { candidates: Vec<CandidateItem> },
     /// Bridge -> window: the current composition and full candidate list.
     Snapshot { snapshot: CandidateSnapshot },
+    /// Bridge -> window: update presentation state without replacing candidates.
+    State { state: CandidateStateUpdate },
     /// Bridge -> window: layout changed without changing candidate contents.
     Anchor { anchor: ScreenRect },
     /// Bridge -> window: one navigation key the window must apply.
@@ -213,7 +190,7 @@ impl CandidateMessage {
         match self {
             // Snapshot candidate fields are carried as supplied; frame size and
             // JSON field types are still checked by the codec.
-            Self::Snapshot { .. } | Self::Anchor { .. } => Ok(()),
+            Self::Snapshot { .. } | Self::State { .. } | Self::Anchor { .. } => Ok(()),
             Self::CandidatePage { candidates } => {
                 if candidates.is_empty() || candidates.len() > CANDIDATES_PER_TRANSFER_PAGE {
                     return Err(ProtocolErrorCode::InvalidCandidateMessage);

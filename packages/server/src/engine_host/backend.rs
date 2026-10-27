@@ -21,8 +21,9 @@ use yivacy_engine::{
     UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
-    error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, RuntimeConfig,
-    StatusResponse, UserDataExportRequest, UserDictionaryEntry, UserDictionaryPageResponse,
+    error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, KeyRouteRequest,
+    RuntimeConfig, StatusResponse, UserDataExportRequest, UserDictionaryEntry,
+    UserDictionaryPageResponse,
 };
 
 use super::host::{ConnectionId, EngineHost};
@@ -120,6 +121,13 @@ impl Backend {
         connection: ConnectionId,
     ) -> Result<String, EngineResponse> {
         self.host.refresh_client(connection)
+    }
+    pub(crate) fn key_requires_candidates(
+        &self,
+        connection: ConnectionId,
+        route: &KeyRouteRequest,
+    ) -> bool {
+        self.host.key_requires_candidates(connection, route)
     }
     pub(crate) fn has_client(&self, connection: ConnectionId) -> bool {
         self.host.has_client(connection)
@@ -294,11 +302,6 @@ impl Backend {
             Ok(()) => EngineResponse::Ack,
             Err(_) => failure(error_code::INTERNAL),
         }
-    }
-
-    /// Returns the live key mappings for the server's out-of-queue classifier.
-    pub fn key_mappings(&self) -> &[ConfigKeyMapping] {
-        &self.options.key_mappings
     }
 
     pub(crate) fn prepare_apply(

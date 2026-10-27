@@ -98,6 +98,33 @@ pub(super) fn layout_character(virtual_key: u16, scan_code: u16, extended: bool)
     char::decode_utf16(output[..usize::try_from(count).ok()?].iter().copied()).find_map(Result::ok)
 }
 
+fn key_candidate_context(
+    view: Option<&yivacy_ipc::engine::SessionView>,
+    viewport: Option<&yivacy_ipc::CandidateViewport>,
+    navigation: &super::super::bridge::CandidateNavigation,
+    custom_ui: bool,
+) -> (Option<yivacy_ipc::engine::KeyCandidateViewport>, bool) {
+    // Retained rows belong to an older input. The engine resolves a candidate-
+    // dependent key after refreshing, so neither their IDs nor their navigation
+    // wait describe the result that key will use.
+    if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
+        return (None, false);
+    }
+    let pending = navigation.pending() || (custom_ui && viewport.is_none());
+    let viewport = if navigation.pending() {
+        viewport
+    } else {
+        navigation.current_viewport(viewport)
+    };
+    (
+        viewport.map(|viewport| yivacy_ipc::engine::KeyCandidateViewport {
+            visible_ids: viewport.visible_ids.clone(),
+            selected_id: viewport.selected_id,
+        }),
+        pending,
+    )
+}
+
 impl SharedState {
     pub(super) fn apply_engine_key(
         &self,
@@ -116,24 +143,12 @@ impl SharedState {
             .as_ref()
             .filter(|state| state.key == key)
             .map(|state| {
-                let navigation_pending = state.navigation.pending()
-                    || state.view.as_ref().is_some_and(|view| {
-                        view.composing
-                            && (!view.candidates_selectable
-                                || (custom_candidate_ui && state.viewport.is_none()))
-                    });
-                if state.navigation.pending() {
-                    // This is still the last viewport the UI acknowledged.
-                    (state.viewport.clone(), navigation_pending)
-                } else {
-                    (
-                        state
-                            .navigation
-                            .current_viewport(state.viewport.as_ref())
-                            .cloned(),
-                        navigation_pending,
-                    )
-                }
+                key_candidate_context(
+                    state.view.as_ref(),
+                    state.viewport.as_ref(),
+                    &state.navigation,
+                    custom_candidate_ui,
+                )
             })
             .unwrap_or((None, false));
         let input_mode = match self.mode.mode() {
@@ -171,7 +186,7 @@ impl SharedState {
             .engine
             .borrow()
             .as_ref()
-            .map(|client| client.route_key(&request));
+            .map(|client| client.request_until(&request, self.key_request_deadline()));
         match response {
             Some(Ok(EngineResponse::KeyDecision(decision))) => {
                 self.apply_key_decision(key, decision)
@@ -230,7 +245,6 @@ impl SharedState {
             }
         }
         match decision.effect {
-            Some(yivacy_ipc::engine::KeyEffect::AwaitViewport) => {}
             Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode) => {
                 if let Err(error) = self.mode.toggle() {
                     tsf_error("engine input mode toggle", &error);
@@ -278,7 +292,9 @@ impl SharedState {
             KeyEventPhase::Down => self.fail_key_to_host(key, reason),
             KeyEventPhase::Up => {
                 if let Some(client) = self.engine.borrow().as_ref() {
-                    match client.request_key_path(&EngineRequest::ResetKeyState) {
+                    match client
+                        .request_until(&EngineRequest::ResetKeyState, self.key_request_deadline())
+                    {
                         Ok(EngineResponse::Ack) => {}
                         Ok(EngineResponse::Error(error)) => {
                             tsf_debug(&format!("key state reset rejected ({})", error.code))
@@ -290,4 +306,10 @@ impl SharedState {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(key_routing);
 }

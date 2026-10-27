@@ -35,7 +35,7 @@ macro_rules! yivacy_tests {
             letter_from_virtual_key, literal_commit_view, CandidateRefresh,
             CandidateNavigation, CandidateVisibility,
         };
-        use yivacy_ipc::engine::SessionView;
+        use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
         use yivacy_ipc::{CandidateItem, CandidateViewport, ScreenRect};
 
         fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
@@ -59,6 +59,7 @@ macro_rules! yivacy_tests {
                 preedit_utf16,
                 commit_utf16: None,
                 end_composition: !composing,
+                candidate_update: CandidateUpdateKind::Replace,
                 candidates_selectable: true,
                 candidates,
             }
@@ -252,9 +253,9 @@ macro_rules! yivacy_tests {
         use std::time::Instant;
         use yivacy_ipc::engine::{
             decode_engine_request, encode_engine_response, EngineStatus, HelloResponse,
-            InputInterruptRequest, InputInterruptResponse, InputMode, KeyContext,
-            KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyRouteRequest, KeyStrokeView,
-            SessionView, StatusResponse, UpdateResponse,
+            CandidateUpdateKind, InputMode, KeyContext, KeyDecisionResponse, KeyDisposition,
+            KeyEventPhase, KeyRouteRequest, KeyStrokeView, SessionView, StatusResponse,
+            UpdateResponse,
         };
 
         #[test]
@@ -337,7 +338,7 @@ macro_rules! yivacy_tests {
                     .map(|id| CandidateItem {
                         id,
                         ordinal: (id % u32::from(u16::MAX)) as u16,
-                        text: format!("候选词条{id:05}内容扩展"),
+                        text: format!("候选词条{id:05}{}", "内容扩展".repeat(40)),
                         annotation: Some("shufupack".to_owned()),
                     })
                     .collect();
@@ -348,6 +349,7 @@ macro_rules! yivacy_tests {
                         cursor_utf16: 3,
                         commit_utf16: None,
                         end_composition: false,
+                        candidate_update: CandidateUpdateKind::Replace,
                         candidates_selectable: true,
                         candidates: candidates.clone(),
                     },
@@ -375,6 +377,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 3,
                             commit_utf16: None,
                             end_composition: false,
+                            candidate_update: CandidateUpdateKind::Replace,
                             candidates_selectable: true,
                             candidates: candidates[tail_start..].to_vec(),
                         },
@@ -398,7 +401,10 @@ macro_rules! yivacy_tests {
             assert_eq!(update.view.candidates.len(), 5_422);
             assert_eq!(update.view.candidates[0].id, 1);
             assert_eq!(update.view.candidates[5_421].id, 5_422);
-            assert_eq!(update.view.candidates[2_000].text, "候选词条02001内容扩展");
+            assert_eq!(
+                update.view.candidates[2_000].text,
+                format!("候选词条02001{}", "内容扩展".repeat(40))
+            );
             drop(client);
             server.join().unwrap();
         }
@@ -441,6 +447,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 0,
                             commit_utf16: None,
                             end_composition: true,
+                            candidate_update: CandidateUpdateKind::Replace,
                             candidates_selectable: true,
                             candidates: Vec::new(),
                         },
@@ -612,6 +619,7 @@ macro_rules! yivacy_tests {
                         cursor_utf16: 0,
                         commit_utf16: Some(vec![20320]),
                         end_composition: true,
+                        candidate_update: CandidateUpdateKind::Replace,
                         candidates_selectable: true,
                         candidates: Vec::new(),
                     }),
@@ -690,22 +698,94 @@ macro_rules! yivacy_tests {
                     id, ordinal: id as u16, text: id.to_string(), annotation: None,
                 }).collect::<Vec<_>>();
                 let mut view = SessionView { composing: true, preedit_utf16: vec![110], cursor_utf16: 1,
-                    commit_utf16: None, end_composition: false, candidates_selectable: true,
+                    commit_utf16: None, end_composition: false,
+                    candidate_update: CandidateUpdateKind::Replace, candidates_selectable: true,
                     candidates: candidates[..64].to_vec(),
                 };
                 write_response(&mut query, &EngineResponse::CandidatePreview(UpdateResponse {view:view.clone()}));
                 preview_rx.recv_timeout(Duration::from_secs(1)).unwrap();
                 view.candidates = candidates[64..].to_vec();
+                view.candidate_update = CandidateUpdateKind::Append;
                 write_response(&mut query, &EngineResponse::Update(UpdateResponse {view}));
             });
             let client = EngineClient::start_on_pipe("preview-test", Duration::from_secs(2), name).unwrap();
             assert!(client.wait_connected(Duration::from_secs(2)));
             let response = client.request_handle().query_candidates_with_preview(1, |view| {
+                assert_eq!(view.candidate_update, CandidateUpdateKind::Replace);
                 assert_eq!(view.candidates.len(),64);
                 assert_eq!(view.candidates[0].id,1);
                 preview_tx.send(()).unwrap();
             }).unwrap();
-            assert!(matches!(response,EngineResponse::Update(update) if update.view.candidates.len()==128));
+            assert!(matches!(response,EngineResponse::Update(update)
+                if update.view.candidate_update == CandidateUpdateKind::Append
+                    && update.view.candidates.len() == 64
+                    && update.view.candidates[0].id == 65));
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn preview_query_returns_an_empty_append_when_the_terminal_tail_is_empty() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (preview_tx, preview_rx) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut main = accept(&server_name, true);
+                greet(&mut main);
+                let mut query = accept(&server_name, false);
+                assert!(matches!(read_request(&mut query), EngineRequest::QueryCandidates { .. }));
+                write_response(
+                    &mut query,
+                    &EngineResponse::CandidatePreview(UpdateResponse {
+                        view: SessionView {
+                            composing: true,
+                            preedit_utf16: vec![110],
+                            cursor_utf16: 1,
+                            commit_utf16: None,
+                            end_composition: false,
+                            candidate_update: CandidateUpdateKind::Replace,
+                            candidates_selectable: true,
+                            candidates: vec![yivacy_ipc::CandidateItem {
+                                id: 1,
+                                ordinal: 1,
+                                text: "你".to_owned(),
+                                annotation: None,
+                            }],
+                        },
+                    }),
+                );
+                preview_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                write_response(
+                    &mut query,
+                    &EngineResponse::Update(UpdateResponse {
+                        view: SessionView {
+                            composing: true,
+                            preedit_utf16: vec![110],
+                            cursor_utf16: 1,
+                            commit_utf16: None,
+                            end_composition: false,
+                            candidate_update: CandidateUpdateKind::Append,
+                            candidates_selectable: true,
+                            candidates: Vec::new(),
+                        },
+                    }),
+                );
+            });
+
+            let client = EngineClient::start_on_pipe("empty-preview-tail", Duration::from_secs(2), name)
+                .expect("start engine client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let response = client
+                .request_handle()
+                .query_candidates_with_preview(2, |view| {
+                    assert_eq!(view.candidate_update, CandidateUpdateKind::Replace);
+                    assert_eq!(view.candidates.len(), 1);
+                    preview_tx.send(()).unwrap();
+                })
+                .expect("terminal response is an empty append");
+            assert!(matches!(response, EngineResponse::Update(update)
+                if update.view.candidate_update == CandidateUpdateKind::Append
+                    && update.view.candidates.is_empty()));
             drop(client);
             server.join().unwrap();
         }
@@ -724,7 +804,7 @@ macro_rules! yivacy_tests {
                 assert!(matches!(read_request(&mut query), EngineRequest::QueryCandidates { .. }));
                 write_response(&mut query, &EngineResponse::CandidatePreview(UpdateResponse {view:SessionView {
                     composing:true,preedit_utf16:vec![110],cursor_utf16:1,commit_utf16:None,
-                    end_composition:false,candidates_selectable:true,
+                    end_composition:false,candidate_update:CandidateUpdateKind::Replace,candidates_selectable:true,
                     candidates:vec![yivacy_ipc::CandidateItem {id:1,ordinal:1,text:"你".into(),annotation:None}],
                 }}));
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -759,7 +839,8 @@ macro_rules! yivacy_tests {
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
                 write_response(&mut query, &EngineResponse::Update(UpdateResponse { view: SessionView {
                     composing: true, preedit_utf16: vec![110], cursor_utf16: 1, commit_utf16: None,
-                    end_composition: false, candidates_selectable: true, candidates: Vec::new(),
+                    end_composition: false, candidate_update: CandidateUpdateKind::Replace,
+                    candidates_selectable: true, candidates: Vec::new(),
                 } }));
             });
             let client = EngineClient::start_on_pipe("independent-query-test", Duration::from_secs(2), name).unwrap();
@@ -775,91 +856,8 @@ macro_rules! yivacy_tests {
             assert!(matches!(result, EngineResponse::KeyDecision(_)));
             assert!(!query.is_finished(), "query is still deliberately held by the server");
             release_tx.send(()).unwrap();
-            assert!(matches!(query.join().unwrap(), Ok(EngineResponse::Update(_))));
-            drop(client);
-            server.join().unwrap();
-        }
-
-        #[test]
-        fn sideband_interrupt_runs_while_a_refresh_owns_the_main_connection() {
-            let name = pipe_name();
-            let server_name = name.clone();
-            let server = thread::spawn(move || {
-                let mut main = accept(&server_name, true);
-                greet(&mut main);
-                assert!(matches!(
-                    read_request(&mut main),
-                    EngineRequest::RefreshCandidates { refresh_id: 9 }
-                ));
-
-                let mut sideband = accept(&server_name, false);
-                assert_eq!(
-                    read_request(&mut sideband),
-                    EngineRequest::InputInterrupt(InputInterruptRequest {
-                        composing: true,
-                        client_id: "sideband-test".to_owned(),
-                        refresh_id: 9,
-                        stroke: KeyStrokeView {
-                            virtual_key: u16::from(b'A'),
-                            unicode: Some('a'),
-                            ..KeyStrokeView::default()
-                        },
-                        input_mode: InputMode::Chinese,
-                        phase: KeyEventPhase::Down,
-                    })
-                );
-                write_response(
-                    &mut sideband,
-                    &EngineResponse::InputInterrupt(InputInterruptResponse {
-                        invalidates_refresh: true,
-                        cancellation_requested: true,
-                    }),
-                );
-                write_response(
-                    &mut main,
-                    &EngineResponse::Update(UpdateResponse {
-                        view: SessionView {
-                            composing: true,
-                            preedit_utf16: "shu".encode_utf16().collect(),
-                            cursor_utf16: 3,
-                            commit_utf16: None,
-                            end_composition: false,
-                            candidates_selectable: false,
-                            candidates: Vec::new(),
-                        },
-                    }),
-                );
-            });
-
-            let client = EngineClient::start_on_pipe(
-                "sideband-test",
-                Duration::from_secs(2),
-                name,
-            )
-            .expect("start client");
-            assert!(client.wait_connected(Duration::from_secs(2)));
-            let handle = client.request_handle();
-            let refresh = thread::spawn(move || {
-                handle.request(&EngineRequest::RefreshCandidates { refresh_id: 9 })
-            });
-
-            let interrupted = client
-                .interrupt_input(
-                    9,
-                    KeyStrokeView {
-                        virtual_key: u16::from(b'A'),
-                        unicode: Some('a'),
-                        ..KeyStrokeView::default()
-                    },
-                    InputMode::Chinese,
-                    KeyEventPhase::Down,
-                    true,
-                )
-                .expect("sideband request should bypass the refresh lock");
-            assert!(interrupted.invalidates_refresh);
-            assert!(interrupted.cancellation_requested);
-            assert!(matches!(refresh.join().unwrap(), Ok(EngineResponse::Update(_))));
-
+            assert!(matches!(query.join().unwrap(), Ok(EngineResponse::Update(update))
+                if update.view.candidate_update == CandidateUpdateKind::Replace));
             drop(client);
             server.join().unwrap();
         }
@@ -913,6 +911,79 @@ macro_rules! yivacy_tests {
             assert!(!client.health().connected);
 
             release_tx.send(()).unwrap();
+            drop(client);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn all_engine_requests_share_the_callers_absolute_deadline() {
+            let name = pipe_name();
+            let server_name = name.clone();
+            let (route_seen_tx, route_seen_rx) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut stream = accept(&server_name, true);
+                greet(&mut stream);
+                assert!(matches!(read_request(&mut stream), EngineRequest::Attach(_)));
+                thread::sleep(Duration::from_millis(150));
+                write_response(
+                    &mut stream,
+                    &EngineResponse::Update(UpdateResponse {
+                        view: SessionView {
+                            composing: false,
+                            preedit_utf16: Vec::new(),
+                            cursor_utf16: 0,
+                            commit_utf16: None,
+                            end_composition: true,
+                            candidate_update: CandidateUpdateKind::Replace,
+                            candidates_selectable: true,
+                            candidates: Vec::new(),
+                        },
+                    }),
+                );
+                assert!(matches!(read_request(&mut stream), EngineRequest::RouteKeyEvent(_)));
+                route_seen_tx.send(()).unwrap();
+                let closed = read_frame_timeout(&mut stream, Duration::from_secs(1));
+                assert!(matches!(closed, Ok(None)) || closed.is_err());
+            });
+
+            let client = EngineClient::start_on_pipe("shared-deadline-test", Duration::from_secs(2), name)
+                .expect("start engine client");
+            assert!(client.wait_connected(Duration::from_secs(2)));
+            let deadline = Instant::now() + Duration::from_millis(600);
+            let started = Instant::now();
+            assert!(matches!(
+                client.request_until(
+                    &EngineRequest::Attach(yivacy_ipc::engine::AttachRequest {}),
+                    deadline,
+                ),
+                Ok(EngineResponse::Update(_))
+            ));
+            assert!(started.elapsed() >= Duration::from_millis(100));
+
+            let route = EngineRequest::RouteKeyEvent(KeyRouteRequest {
+                stroke: KeyStrokeView {
+                    virtual_key: u16::from(b'A'),
+                    unicode: Some('a'),
+                    ..KeyStrokeView::default()
+                },
+                phase: KeyEventPhase::Down,
+                context: KeyContext {
+                    input_mode: InputMode::Chinese,
+                    viewport: None,
+                    navigation_pending: false,
+                },
+            });
+            let second_started = Instant::now();
+            assert!(matches!(
+                client.request_until(&route, deadline),
+                Err(EngineClientError::Timeout)
+            ));
+            let second_elapsed = second_started.elapsed();
+            assert!(second_elapsed >= Duration::from_millis(350));
+            assert!(second_elapsed < Duration::from_millis(700));
+            route_seen_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(!client.health().connected, "timeout releases the backend owner");
+
             drop(client);
             server.join().unwrap();
         }
@@ -1132,7 +1203,8 @@ macro_rules! yivacy_tests {
         use std::time::{Duration, Instant};
         use yivacy_ipc::{
             decode_ui_message, encode_ui_message, CandidateAction, CandidateIntent, CandidateMessage,
-            CandidateNav, CandidateSnapshot, CandidateViewport, ScreenRect, UiMessage,
+            CandidateNav, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, ScreenRect,
+            UiMessage,
         };
         use yivacy_winpipe::{read_frame, write_frame, PipeError, PipeStream};
 
@@ -1295,7 +1367,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn long_candidates_are_split_by_ui_frame_bytes_for_snapshots_and_appends() {
+        fn larger_candidate_frames_are_sent_as_count_limited_pages() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());
             let (transport, _) = CandidateTransport::start_at(&name).unwrap();
@@ -1309,8 +1381,13 @@ macro_rules! yivacy_tests {
             }).collect();
             assert!(transport.send_snapshot(state.clone()));
             let CandidateMessage::Snapshot { snapshot: first } = ui.receive() else { panic!("first batch"); };
-            assert!(!first.candidates.is_empty());
-            assert!(first.candidates.len() < yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+            assert_eq!(first.candidates.len(), yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE);
+            let encoded = encode_ui_message(&UiMessage::Candidate(CandidateMessage::Snapshot {
+                snapshot: first.clone(),
+            }))
+            .unwrap();
+            assert!(encoded.len() > 64 * 1024);
+            assert!(encoded.len() < yivacy_ipc::MAX_REQUEST_BYTES);
             let mut received = first.candidates;
             while received.len() < state.candidates.len() {
                 let CandidateMessage::CandidatePage { candidates } = ui.receive() else { panic!("snapshot append batch"); };
@@ -1404,7 +1481,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn reconnect_replays_the_latest_snapshot_after_the_ui_disconnects() {
+        fn reconnect_replays_latest_snapshot_and_discards_old_inbound_messages() {
             let name = pipe_name();
             let listener = UiListener::start(name.clone());
             let (transport, _) = CandidateTransport::start_at(&name).expect("client starts");
@@ -1418,9 +1495,35 @@ macro_rules! yivacy_tests {
             let anchor = ScreenRect { left: 50, top: 60, right: 70, bottom: 80 };
             assert!(transport.send_anchor(anchor));
             assert_eq!(first.receive(), CandidateMessage::Anchor { anchor });
+
+            let stale_action = CandidateAction::Cancel;
+            first
+                .send(CandidateMessage::Action {
+                    action: stale_action,
+                })
+                .unwrap();
+            let stale_viewport = CandidateViewport {
+                page_starts: vec![0],
+                navigation_id: 0,
+                page_index: 0,
+                page_count: 1,
+                visible_ids: vec![4],
+                selected_id: Some(4),
+            };
+            first
+                .send(CandidateMessage::Viewport {
+                    viewport: stale_viewport,
+                })
+                .unwrap();
+            wait_until(Duration::from_secs(2), || {
+                transport.shared.actions.lock().unwrap().len() == 1
+                    && transport.shared.viewports.lock().unwrap().len() == 1
+            });
+
             let first_client_id = first.client_id.clone();
             let disconnected_at = Instant::now();
             drop(first);
+            wait_until(Duration::from_secs(2), || !transport.is_connected());
 
             let mut second = listener.accept();
             assert!(disconnected_at.elapsed() >= Duration::from_millis(100));
@@ -1429,6 +1532,78 @@ macro_rules! yivacy_tests {
                 second.receive(),
                 CandidateMessage::Snapshot { snapshot } if snapshot.visible && snapshot.anchor == anchor
             ));
+            assert!(transport.drain_actions().is_empty());
+            assert!(transport.drain_viewports().is_empty());
+
+            let fresh_action = CandidateAction::Select { candidate_id: 4 };
+            second
+                .send(CandidateMessage::Action {
+                    action: fresh_action.clone(),
+                })
+                .unwrap();
+            wait_until(Duration::from_secs(2), || {
+                transport.shared.actions.lock().unwrap().len() == 1
+            });
+            assert_eq!(transport.drain_actions(), vec![fresh_action]);
+
+            let fresh_viewport = CandidateViewport {
+                page_starts: vec![0],
+                navigation_id: 0,
+                page_index: 0,
+                page_count: 1,
+                visible_ids: vec![4],
+                selected_id: Some(4),
+            };
+            second
+                .send(CandidateMessage::Viewport {
+                    viewport: fresh_viewport.clone(),
+                })
+                .unwrap();
+            wait_until(Duration::from_secs(2), || {
+                transport.shared.viewports.lock().unwrap().len() == 1
+            });
+            assert_eq!(transport.drain_viewports(), vec![fresh_viewport]);
+        }
+
+        #[test]
+        fn state_updates_preserve_candidate_content_and_replay_metadata_on_reconnect() {
+            let name = pipe_name();
+            let listener = UiListener::start(name.clone());
+            let (transport, _) = CandidateTransport::start_at(&name).expect("client starts");
+            let mut first = listener.accept();
+            let initial = snapshot();
+            assert!(transport.send_snapshot(initial.clone()));
+            assert_eq!(
+                first.receive(),
+                CandidateMessage::Snapshot {
+                    snapshot: initial.clone()
+                }
+            );
+
+            let state = CandidateStateUpdate {
+                visible: true,
+                selectable: false,
+                anchor: ScreenRect {
+                    left: 90,
+                    top: 100,
+                    right: 110,
+                    bottom: 120,
+                },
+            };
+            assert!(transport.send_state(state));
+            assert_eq!(first.receive(), CandidateMessage::State { state });
+            assert!(transport.send_state(state), "identical state is accepted as a no-op");
+            assert!(transport.shared.outbound.state.lock().unwrap().messages.is_empty());
+
+            drop(first);
+            let mut second = listener.accept();
+            let CandidateMessage::Snapshot { snapshot: replay } = second.receive() else {
+                panic!("reconnect replays a full snapshot");
+            };
+            assert_eq!(replay.candidates, initial.candidates);
+            assert_eq!(replay.visible, state.visible);
+            assert_eq!(replay.selectable, state.selectable);
+            assert_eq!(replay.anchor, state.anchor);
         }
 
         #[test]
@@ -1576,17 +1751,16 @@ macro_rules! yivacy_tests {
             );
 
             let stop = AtomicBool::new(false);
-            let disconnected = AtomicBool::new(false);
             assert!(matches!(
-                queue.pop(&stop, &disconnected),
+                queue.pop(&stop),
                 Some(OutboundMessage::Snapshot(value)) if *value == first
             ));
             assert!(matches!(
-                queue.pop(&stop, &disconnected),
+                queue.pop(&stop),
                 Some(OutboundMessage::Intent(value)) if value == intent
             ));
             assert!(matches!(
-                queue.pop(&stop, &disconnected),
+                queue.pop(&stop),
                 Some(OutboundMessage::Snapshot(value)) if *value == geometry_update
             ));
 
@@ -1608,17 +1782,79 @@ macro_rules! yivacy_tests {
                 QueuePush::Accepted
             );
             assert!(matches!(
-                queue.pop(&stop, &disconnected),
+                queue.pop(&stop),
                 Some(OutboundMessage::Snapshot(value)) if value.visible
             ));
             assert!(matches!(
-                queue.pop(&stop, &disconnected),
+                queue.pop(&stop),
                 Some(OutboundMessage::Snapshot(value)) if *value == hidden
             ));
             assert!(matches!(
-                queue.pop(&stop, &disconnected),
+                queue.pop(&stop),
                 Some(OutboundMessage::Snapshot(value)) if *value == resumed
             ));
+        }
+
+        #[test]
+        fn state_coalescing_preserves_visibility_transitions() {
+            let queue = OutboundQueue::new();
+            let anchor = ScreenRect {
+                left: 1,
+                top: 2,
+                right: 3,
+                bottom: 4,
+            };
+            let first = CandidateStateUpdate {
+                visible: true,
+                selectable: false,
+                anchor,
+            };
+            let latest = CandidateStateUpdate {
+                selectable: true,
+                ..first
+            };
+            let hidden = CandidateStateUpdate {
+                visible: false,
+                ..latest
+            };
+            assert_eq!(
+                queue.push(OutboundMessage::State(first)),
+                QueuePush::Accepted
+            );
+            assert_eq!(
+                queue.push(OutboundMessage::State(latest)),
+                QueuePush::Accepted
+            );
+            assert_eq!(
+                queue.push(OutboundMessage::State(hidden)),
+                QueuePush::Accepted
+            );
+            let stop = AtomicBool::new(false);
+            assert!(matches!(
+                queue.pop(&stop),
+                Some(OutboundMessage::State(state)) if state == latest
+            ));
+            assert!(matches!(
+                queue.pop(&stop),
+                Some(OutboundMessage::State(state)) if state == hidden
+            ));
+        }
+
+        #[test]
+        fn disconnect_wakes_an_outbound_writer_waiting_for_a_message() {
+            let queue = Arc::new(OutboundQueue::new());
+            let stop = Arc::new(AtomicBool::new(false));
+            let (started_tx, started_rx) = mpsc::channel();
+            let worker_queue = Arc::clone(&queue);
+            let worker_stop = Arc::clone(&stop);
+            let worker = thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                worker_queue.pop(&worker_stop)
+            });
+            started_rx.recv().unwrap();
+            thread::sleep(Duration::from_millis(20));
+            queue.disconnect_current();
+            assert!(worker.join().unwrap().is_none());
         }
 
         #[test]
@@ -1645,9 +1881,7 @@ macro_rules! yivacy_tests {
                 .messages
                 .iter()
                 .all(|message| matches!(message, OutboundMessage::Intent(_))));
-            assert!(queue
-                .pop(&AtomicBool::new(false), &AtomicBool::new(false))
-                .is_none());
+            assert!(queue.pop(&AtomicBool::new(false)).is_none());
         }
 
     };

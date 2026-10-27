@@ -12,6 +12,7 @@ use yivacy_ipc::CandidateAction;
 use yivacy_ipc::CandidateIntent;
 use yivacy_ipc::CandidateNav;
 use yivacy_ipc::CandidateSnapshot;
+use yivacy_ipc::CandidateStateUpdate;
 use yivacy_ipc::CandidateViewport;
 use yivacy_ipc::ScreenRect;
 
@@ -24,6 +25,15 @@ impl SharedState {
     pub(super) fn send_candidate_snapshot_raw(&self, snapshot: CandidateSnapshot) {
         if let Some(transport) = self.transport.borrow().as_ref() {
             let _ = transport.send_snapshot(snapshot);
+        }
+    }
+
+    /// Publishes composition presentation changes without copying or resending
+    /// the candidate rows already held by both candidate surfaces.
+    pub(super) fn send_candidate_state_update(&self, state: CandidateStateUpdate) {
+        self.update_candidate_ui_state(state);
+        if let Some(transport) = self.transport.borrow().as_ref() {
+            let _ = transport.send_state(state);
         }
     }
 
@@ -156,7 +166,7 @@ impl SharedState {
         let _busy = self.enter_callback();
         self.reconcile();
         if !self.allow_input_context(self.focused_context().as_ref()) {
-            let _ = self.take_refresh_completion();
+            self.discard_refresh_completions();
             return;
         }
         self.apply_pending_candidate_actions();
@@ -201,9 +211,10 @@ impl SharedState {
             let Some(client) = engine.as_ref() else {
                 return;
             };
-            client.request_key_path(&EngineRequest::Input(InputRequest {
+            let request = EngineRequest::Input(InputRequest {
                 action: engine_action,
-            }))
+            });
+            client.request_until(&request, self.key_request_deadline())
         };
         match response {
             Ok(EngineResponse::Update(update)) => {

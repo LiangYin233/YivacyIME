@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use yivacy_ipc::engine::ENGINE_PIPE_NAME;
@@ -18,10 +18,10 @@ pub(crate) mod engine_host;
 
 use engine_host::ConnectionId;
 pub use engine_host::{Backend, BackendError, BackendOptions};
-use yivacy_engine::ConfigKeyMapping;
 use yivacy_ipc::engine::{
     decode_engine_request, encode_engine_response, error_code, CandidatePageResponse,
-    EngineRequest, EngineResponse, InputInterruptRequest, InputInterruptResponse,
+    CandidateUpdateKind, EngineRequest, EngineResponse, KeyDecisionResponse, KeyDisposition,
+    KeyRouteRequest,
 };
 use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
 use yivacy_winpipe::{read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream};
@@ -29,17 +29,9 @@ use yivacy_winpipe::{read_frame_after_idle, read_frame_timeout, write_frame_time
 #[derive(Default)]
 pub(super) struct RefreshControl {
     active: Mutex<std::collections::HashMap<String, (u64, Arc<AtomicBool>)>>,
-    mappings: RwLock<Vec<ConfigKeyMapping>>,
 }
 
 impl RefreshControl {
-    pub(super) fn new(mappings: Vec<ConfigKeyMapping>) -> Self {
-        Self {
-            active: Mutex::new(std::collections::HashMap::new()),
-            mappings: RwLock::new(mappings),
-        }
-    }
-
     pub(super) fn register(&self, client_id: &str, refresh_id: u64) -> Arc<AtomicBool> {
         let mut active = self
             .active
@@ -61,52 +53,6 @@ impl RefreshControl {
             previous.store(true, Ordering::Release);
         }
         token
-    }
-
-    pub(super) fn interrupt(&self, request: InputInterruptRequest) -> InputInterruptResponse {
-        let mappings = self
-            .mappings
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let invalidates_refresh = engine_host::input_invalidates_refresh(
-            &mappings,
-            request.stroke,
-            request.input_mode,
-            request.phase,
-            request.composing,
-        );
-        drop(mappings);
-        let cancellation_requested = if invalidates_refresh {
-            let mut active = self
-                .active
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let current = active
-                .get(&request.client_id)
-                .map(|(current_id, token)| (*current_id, Arc::clone(token)));
-            match current {
-                Some((current_id, token)) if current_id == request.refresh_id => {
-                    token.store(true, Ordering::Release);
-                    true
-                }
-                Some((current_id, _)) if current_id > request.refresh_id => false,
-                _ => {
-                    let token = Arc::new(AtomicBool::new(true));
-                    if let Some((_, previous)) =
-                        active.insert(request.client_id, (request.refresh_id, token))
-                    {
-                        previous.store(true, Ordering::Release);
-                    }
-                    true
-                }
-            }
-        } else {
-            false
-        };
-        InputInterruptResponse {
-            invalidates_refresh,
-            cancellation_requested,
-        }
     }
 
     fn finish(&self, client_id: &str, refresh_id: u64) {
@@ -131,12 +77,21 @@ impl RefreshControl {
             token.store(true, Ordering::Release);
         }
     }
+}
 
-    fn set_mappings(&self, mappings: Vec<ConfigKeyMapping>) {
-        *self
-            .mappings
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = mappings;
+#[derive(Clone)]
+struct HostReply {
+    sender: Sender<EngineResponse>,
+    stream: PipeStream,
+}
+
+impl HostReply {
+    fn send(&self, response: EngineResponse) -> Result<(), mpsc::SendError<EngineResponse>> {
+        self.sender.send(response)
+    }
+
+    fn is_connected(&self) -> bool {
+        self.stream.is_connected()
     }
 }
 
@@ -240,18 +195,19 @@ enum HostMessage {
     ApplyComplete {
         result: Result<engine_host::PreparedConfig, EngineResponse>,
         log_level: String,
-        reply: Sender<EngineResponse>,
+        reply: HostReply,
     },
     QueryComplete {
         client_id: String,
         result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
-        reply: Option<Sender<EngineResponse>>,
+        reply: Option<HostReply>,
+        resume_key: Option<PendingKeyRoute>,
     },
     Request {
         connection: ConnectionId,
         request: EngineRequest,
         refresh_cancellation: Option<Arc<AtomicBool>>,
-        reply: Sender<EngineResponse>,
+        reply: HostReply,
         shutdown_written: Option<Receiver<()>>,
     },
     Disconnect {
@@ -260,7 +216,7 @@ enum HostMessage {
 }
 
 pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError> {
-    let refresh_control = Arc::new(RefreshControl::new(backend.key_mappings().to_vec()));
+    let refresh_control = Arc::new(RefreshControl::default());
     let logger = Logger::new(options.log_path, &options.log_level);
     let pipe_name = if options.pipe_name.is_empty() {
         ENGINE_PIPE_NAME.to_owned()
@@ -275,7 +231,6 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
     let (host_tx, host_rx) = mpsc::channel::<HostMessage>();
     let (done_tx, done_rx) = mpsc::channel::<bool>();
     let host_logger = logger.clone();
-    let host_refresh_control = Arc::clone(&refresh_control);
     let completion_tx = host_tx.clone();
     let host_parameters = options.parameters.clone();
     thread::Builder::new()
@@ -286,7 +241,6 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
                 backend,
                 host_rx,
                 host_logger,
-                host_refresh_control,
                 completion_tx,
             );
             let _ = done_tx.send(clean);
@@ -400,35 +354,6 @@ fn serve_connection(
                 break;
             }
         };
-        if let EngineRequest::InputInterrupt(interrupt) = &request {
-            let response =
-                EngineResponse::InputInterrupt(refresh_control.interrupt(interrupt.clone()));
-            let payload = match encode_engine_response(&response) {
-                Ok(payload) => payload,
-                Err(error) => {
-                    logger.log(
-                        LogSeverity::Warn,
-                        &format!(
-                            "connection {connection} interrupt response rejected ({})",
-                            error.as_u32()
-                        ),
-                    );
-                    break;
-                }
-            };
-            if let Err(error) = write_frame_timeout(
-                &mut stream,
-                &payload,
-                Duration::from_millis(parameters.write_timeout_ms),
-            ) {
-                logger.log(
-                    LogSeverity::Warn,
-                    &format!("connection {connection} interrupt response write failed ({error})"),
-                );
-                break;
-            }
-            continue;
-        }
         let greeted_client = match &request {
             EngineRequest::Hello(hello) => Some(hello.client_id.clone()),
             _ => None,
@@ -446,6 +371,7 @@ fn serve_connection(
             .as_deref()
             .zip(refresh_id)
             .map(|(client_id, refresh_id)| refresh_control.register(client_id, refresh_id));
+        let query_cancellation = refresh_cancellation.clone();
         let shutdown = matches!(request, EngineRequest::Shutdown);
         let (written_tx, written_rx) = if shutdown {
             let (tx, rx) = mpsc::channel();
@@ -454,34 +380,47 @@ fn serve_connection(
             (None, None)
         };
         let (reply_tx, reply_rx) = mpsc::channel();
-        if tx
-            .send(HostMessage::Request {
-                connection,
-                request,
-                refresh_cancellation,
-                reply: reply_tx,
-                shutdown_written: written_rx,
-            })
-            .is_err()
-        {
+        let sent = tx.send(HostMessage::Request {
+            connection,
+            request,
+            refresh_cancellation,
+            reply: HostReply {
+                sender: reply_tx,
+                stream: stream.clone(),
+            },
+            shutdown_written: written_rx,
+        });
+        if sent.is_err() {
+            if let (Some(client_id), Some(refresh_id)) = (query_client.as_deref(), refresh_id) {
+                if let Some(cancellation) = query_cancellation.as_ref() {
+                    cancellation.store(true, Ordering::Release);
+                }
+                refresh_control.finish(client_id, refresh_id);
+            }
             break;
         }
         let response =
-            match reply_rx.recv_timeout(Duration::from_millis(parameters.host_reply_timeout_ms)) {
-                Ok(response) => response,
-                Err(_) => {
-                    logger.log(
-                        LogSeverity::Warn,
-                        &format!("connection {connection} timed out"),
-                    );
-                    break;
+            reply_rx.recv_timeout(Duration::from_millis(parameters.host_reply_timeout_ms));
+        if let (Some(client_id), Some(refresh_id)) = (query_client.as_deref(), refresh_id) {
+            if response.is_err() {
+                if let Some(cancellation) = query_cancellation.as_ref() {
+                    cancellation.store(true, Ordering::Release);
                 }
-            };
+            }
+            refresh_control.finish(client_id, refresh_id);
+        }
+        let response = match response {
+            Ok(response) => response,
+            Err(_) => {
+                logger.log(
+                    LogSeverity::Warn,
+                    &format!("connection {connection} timed out"),
+                );
+                break;
+            }
+        };
         if let Some(greeted_client) = greeted_client {
             client_id = Some(greeted_client);
-        }
-        if let (Some(client_id), Some(refresh_id)) = (query_client.as_deref(), refresh_id) {
-            refresh_control.finish(client_id, refresh_id);
         }
         let close_after_response = matches!(
             &response,
@@ -515,6 +454,7 @@ fn serve_connection(
     if let Some(client_id) = client_id.as_deref() {
         refresh_control.disconnect(client_id);
     }
+    stream.shutdown();
     let _ = tx.send(HostMessage::Disconnect { connection });
 }
 
@@ -523,42 +463,25 @@ fn encode_response_frames(
 ) -> impl Iterator<Item = Result<Vec<u8>, yivacy_ipc::ProtocolErrorCode>> {
     let mut rows = Vec::new().into_iter();
     let mut preview = None;
-    let page = EngineResponse::CandidatePage(CandidatePageResponse {
-        candidates: Vec::new(),
-    });
-    let mut error = (|| {
-        response.validate()?;
-        rows = match &mut response {
-            EngineResponse::Update(update) => Some(&mut update.view.candidates),
-            EngineResponse::KeyDecision(decision) => {
-                decision.view.as_mut().map(|view| &mut view.candidates)
-            }
-            _ => None,
-        }
-        .map(std::mem::take)
-        .unwrap_or_default()
-        .into_iter();
-        let terminal_capacity = candidate_frame_capacity(&response, rows.as_slice())?;
-        for row in rows.as_slice() {
-            if candidate_frame_capacity(&page, std::slice::from_ref(row))? == 0 {
-                return Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge);
+    let mut error = response.validate().err();
+    if error.is_none() {
+        let selectable_preview = matches!(
+            &response,
+            EngineResponse::Update(update)
+                if update.view.candidates_selectable && update.view.commit_utf16.is_none()
+        );
+        if let Some(view) = response_view_mut(&mut response).filter(|view| {
+            view.candidate_update == CandidateUpdateKind::Replace
+                && view.candidates.len() > CANDIDATES_PER_TRANSFER_PAGE
+        }) {
+            rows = std::mem::take(&mut view.candidates).into_iter();
+            if selectable_preview {
+                let first_page = view.clone();
+                preview = Some(yivacy_ipc::engine::UpdateResponse { view: first_page });
+                view.candidate_update = CandidateUpdateKind::Append;
             }
         }
-        if let EngineResponse::Update(update) = &response {
-            if update.view.candidates_selectable
-                && update.view.commit_utf16.is_none()
-                && rows.len() > terminal_capacity
-            {
-                let frame = EngineResponse::CandidatePreview(update.clone());
-                let count = candidate_frame_capacity(&frame, rows.as_slice())?;
-                if count > 0 {
-                    preview = Some((frame, count));
-                }
-            }
-        }
-        Ok::<_, yivacy_ipc::ProtocolErrorCode>(())
-    })()
-    .err();
+    }
     let mut response = Some(response);
     std::iter::from_fn(move || {
         if let Some(error) = error.take() {
@@ -566,22 +489,20 @@ fn encode_response_frames(
             return Some(Err(error));
         }
         response.as_ref()?;
-        let result = (|| {
-            if let Some((mut frame, count)) = preview.take() {
-                set_response_candidates(&mut frame, rows.by_ref().take(count).collect());
-                return encode_engine_response(&frame);
-            }
-            let count = candidate_frame_capacity(response.as_ref().unwrap(), rows.as_slice())?;
-            if count == rows.len() {
-                let mut frame = response.take().unwrap();
-                set_response_candidates(&mut frame, rows.by_ref().collect());
-                return encode_engine_response(&frame);
-            }
-            let count = candidate_frame_capacity(&page, rows.as_slice())?;
+        let result = if let Some(mut first_page) = preview.take() {
+            first_page.view.candidates = rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect();
+            encode_engine_response(&EngineResponse::CandidatePreview(first_page))
+        } else if rows.len() > CANDIDATES_PER_TRANSFER_PAGE {
             encode_engine_response(&EngineResponse::CandidatePage(CandidatePageResponse {
-                candidates: rows.by_ref().take(count).collect(),
+                candidates: rows.by_ref().take(CANDIDATES_PER_TRANSFER_PAGE).collect(),
             }))
-        })();
+        } else {
+            let mut terminal = response.take().unwrap();
+            if rows.len() > 0 {
+                response_view_mut(&mut terminal).unwrap().candidates = rows.by_ref().collect();
+            }
+            encode_engine_response(&terminal)
+        };
         if result.is_err() {
             response = None;
         }
@@ -589,61 +510,36 @@ fn encode_response_frames(
     })
 }
 
-fn set_response_candidates(
+fn response_view_mut(
     response: &mut EngineResponse,
-    candidates: Vec<yivacy_ipc::CandidateItem>,
-) {
+) -> Option<&mut yivacy_ipc::engine::SessionView> {
     match response {
-        EngineResponse::Update(update) | EngineResponse::CandidatePreview(update) => {
-            update.view.candidates = candidates
-        }
-        EngineResponse::KeyDecision(decision) => {
-            if let Some(view) = &mut decision.view {
-                view.candidates = candidates;
-            }
-        }
-        _ => {}
+        EngineResponse::Update(update) => Some(&mut update.view),
+        EngineResponse::KeyDecision(decision) => decision.view.as_mut(),
+        _ => None,
     }
-}
-
-fn candidate_frame_capacity(
-    empty_response: &EngineResponse,
-    candidates: &[yivacy_ipc::CandidateItem],
-) -> Result<usize, yivacy_ipc::ProtocolErrorCode> {
-    let empty_frame = serde_json::to_vec(empty_response)
-        .map_err(|_| yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage)?;
-    if empty_frame.len() > yivacy_ipc::MAX_REQUEST_BYTES {
-        return Err(yivacy_ipc::ProtocolErrorCode::RequestTooLarge);
-    }
-    let mut frame_bytes = empty_frame.len();
-    let mut count = 0;
-    for candidate in candidates.iter().take(CANDIDATES_PER_TRANSFER_PAGE) {
-        let candidate_bytes = serde_json::to_vec(candidate)
-            .map_err(|_| yivacy_ipc::ProtocolErrorCode::InvalidEngineMessage)?
-            .len();
-        let added_bytes = candidate_bytes + usize::from(count != 0);
-        if frame_bytes.saturating_add(added_bytes) > yivacy_ipc::MAX_REQUEST_BYTES {
-            break;
-        }
-        frame_bytes += added_bytes;
-        count += 1;
-    }
-    Ok(count)
 }
 
 type PendingTextReply = (
     String,
     ConnectionId,
     yivacy_ipc::engine::KeyDecisionResponse,
-    Sender<EngineResponse>,
+    HostReply,
 );
+
+struct PendingKeyRoute {
+    connection: ConnectionId,
+    route: KeyRouteRequest,
+    reply: HostReply,
+}
 
 fn start_candidate_query(
     backend: &mut Backend,
     client_id: &str,
     cancellation: Arc<AtomicBool>,
     completion_tx: &Sender<HostMessage>,
-    reply: Option<Sender<EngineResponse>>,
+    reply: Option<HostReply>,
+    resume_key: Option<PendingKeyRoute>,
 ) -> Result<(), EngineResponse> {
     let query = backend.prepare_query(client_id, cancellation)?;
     let client_id = client_id.to_owned();
@@ -656,6 +552,7 @@ fn start_candidate_query(
                 client_id,
                 result,
                 reply,
+                resume_key,
             });
         })
         .map(|_| ())
@@ -670,7 +567,7 @@ fn defer_pending_text(
     backend: &mut Backend,
     connection: ConnectionId,
     response: &EngineResponse,
-    reply: &Sender<EngineResponse>,
+    reply: &HostReply,
     completion_tx: &Sender<HostMessage>,
     pending: &mut Vec<PendingTextReply>,
 ) -> bool {
@@ -680,7 +577,7 @@ fn defer_pending_text(
         return false;
     };
     let token = Arc::new(AtomicBool::new(false));
-    match start_candidate_query(backend, &client_id, token, completion_tx, None) {
+    match start_candidate_query(backend, &client_id, token, completion_tx, None, None) {
         Ok(()) => {
             pending.push((client_id, connection, decision.clone(), reply.clone()));
         }
@@ -691,12 +588,27 @@ fn defer_pending_text(
     true
 }
 
+fn disconnect_closed_query_owners(
+    backend: &mut Backend,
+    client_id: &str,
+    pending_text_replies: &[PendingTextReply],
+    resume_key: Option<&PendingKeyRoute>,
+) {
+    for (pending_client, connection, _, reply) in pending_text_replies {
+        if pending_client == client_id && !reply.is_connected() {
+            backend.disconnect(*connection);
+        }
+    }
+    if let Some(pending_key) = resume_key.filter(|pending_key| !pending_key.reply.is_connected()) {
+        backend.disconnect(pending_key.connection);
+    }
+}
+
 fn run_backend(
     parameters: yivacy_host::ServerParameters,
     mut backend: Backend,
     rx: Receiver<HostMessage>,
     logger: Logger,
-    refresh_control: Arc<RefreshControl>,
     completion_tx: Sender<HostMessage>,
 ) -> bool {
     let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
@@ -730,7 +642,6 @@ fn run_backend(
                     Err(response) => response,
                 };
                 if matches!(response, EngineResponse::Applied { .. }) {
-                    refresh_control.set_mappings(backend.key_mappings().to_vec());
                     logger.set_level(&log_level);
                     for (_, _, _, response_tx) in pending_text_replies.drain(..) {
                         let _ = response_tx.send(EngineResponse::Error(
@@ -747,7 +658,14 @@ fn run_backend(
                 client_id,
                 result,
                 reply,
+                resume_key,
             } => {
+                disconnect_closed_query_owners(
+                    &mut backend,
+                    &client_id,
+                    &pending_text_replies,
+                    resume_key.as_ref(),
+                );
                 let response = backend.finish_query(&client_id, result);
                 let failed = matches!(response, EngineResponse::Error(_)).then(|| response.clone());
                 for (pending_client, connection, mut decision, response_tx) in
@@ -778,6 +696,32 @@ fn run_backend(
                         response => response.clone(),
                     };
                     let _ = response_tx.send(completed);
+                }
+                if let Some(pending_key) = resume_key {
+                    let key_response = match &response {
+                        EngineResponse::Update(update)
+                            if update.view.candidate_update == CandidateUpdateKind::Replace
+                                && update.view.candidates_selectable =>
+                        {
+                            backend.handle_with_refresh_cancellation(
+                                pending_key.connection,
+                                EngineRequest::RouteKeyEvent(pending_key.route),
+                                None,
+                            )
+                        }
+                        EngineResponse::Error(_) => response.clone(),
+                        _ => stale_key_response(),
+                    };
+                    if !defer_pending_text(
+                        &mut backend,
+                        pending_key.connection,
+                        &key_response,
+                        &pending_key.reply,
+                        &completion_tx,
+                        &mut pending_text_replies,
+                    ) {
+                        let _ = pending_key.reply.send(key_response);
+                    }
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(response);
@@ -841,6 +785,40 @@ fn run_backend(
                     }
                     continue;
                 }
+                let pending_key = match &request {
+                    EngineRequest::RouteKeyEvent(route)
+                        if !route.context.navigation_pending
+                            && backend.key_requires_candidates(connection, route) =>
+                    {
+                        Some(route.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(route) = pending_key {
+                    let client_id = match backend.refresh_client(connection) {
+                        Ok(client_id) => client_id,
+                        Err(response) => {
+                            let _ = reply.send(response);
+                            continue;
+                        }
+                    };
+                    let resume_key = PendingKeyRoute {
+                        connection,
+                        route,
+                        reply: reply.clone(),
+                    };
+                    if let Err(response) = start_candidate_query(
+                        &mut backend,
+                        &client_id,
+                        Arc::new(AtomicBool::new(false)),
+                        &completion_tx,
+                        None,
+                        Some(resume_key),
+                    ) {
+                        let _ = reply.send(response);
+                    }
+                    continue;
+                }
                 let query_client = match &request {
                     EngineRequest::QueryCandidates { client_id, .. } => Some(Ok(client_id.clone())),
                     EngineRequest::RefreshCandidates { .. } => {
@@ -864,6 +842,7 @@ fn run_backend(
                         cancellation,
                         &completion_tx,
                         Some(reply.clone()),
+                        None,
                     ) {
                         let _ = reply.send(response);
                     }
@@ -905,6 +884,14 @@ fn run_backend(
             }
         }
     }
+}
+
+fn stale_key_response() -> EngineResponse {
+    EngineResponse::KeyDecision(KeyDecisionResponse {
+        disposition: KeyDisposition::Consume,
+        effect: None,
+        view: None,
+    })
 }
 
 #[cfg(test)]

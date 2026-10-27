@@ -4,7 +4,8 @@ use std::time::Duration;
 use windows_pipe::InstantDeadline;
 
 pub const FRAME_HEADER_BYTES: usize = 4;
-pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const MAX_FRAME_BYTES: usize = yivacy_ipc::MAX_REQUEST_BYTES;
+const PIPE_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
 pub enum PipeError {
@@ -35,8 +36,10 @@ impl From<io::Error> for PipeError {
 
 pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), PipeError> {
     let length = frame_length_for_write(payload)?;
-    writer.write_all(&length.to_be_bytes())?;
-    writer.write_all(payload)?;
+    let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
+    frame.extend_from_slice(&length.to_be_bytes());
+    frame.extend_from_slice(payload);
+    writer.write_all(&frame)?;
     writer.flush()?;
     Ok(())
 }
@@ -68,10 +71,10 @@ pub fn write_frame_timeout(
     #[cfg(windows)]
     {
         let deadline = InstantDeadline::after(timeout);
-        let header = length.to_be_bytes();
-        let result = writer
-            .write_all_until(&header, deadline)
-            .and_then(|()| writer.write_all_until(payload, deadline));
+        let mut frame = Vec::with_capacity(FRAME_HEADER_BYTES + payload.len());
+        frame.extend_from_slice(&length.to_be_bytes());
+        frame.extend_from_slice(payload);
+        let result = writer.write_all_until(&frame, deadline);
         if result.is_err() {
             writer.shutdown();
         }
@@ -79,7 +82,7 @@ pub fn write_frame_timeout(
     }
     #[cfg(not(windows))]
     {
-        let _ = (writer, timeout);
+        let _ = (writer, timeout, length);
         Err(PipeError::Unsupported)
     }
 }
@@ -358,8 +361,8 @@ mod windows_pipe {
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
     };
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, PeekNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
@@ -500,6 +503,13 @@ mod windows_pipe {
     }
 
     impl PipeStream {
+        /// Returns whether the peer still has this pipe connected.
+        pub fn is_connected(&self) -> bool {
+            !self.handle.closed.load(Ordering::Acquire)
+                && unsafe { PeekNamedPipe(raw_handle(&self.handle.raw), None, 0, None, None, None) }
+                    .is_ok()
+        }
+
         pub fn connect(name: &str, timeout: Duration) -> Result<Self, PipeError> {
             let wide = session_scoped_name(name)?;
             let deadline = Instant::now().checked_add(timeout);
@@ -601,8 +611,8 @@ mod windows_pipe {
                     open_mode,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                     PIPE_UNLIMITED_INSTANCES,
-                    super::MAX_FRAME_BYTES as u32 + 4,
-                    super::MAX_FRAME_BYTES as u32 + 4,
+                    super::PIPE_BUFFER_BYTES as u32,
+                    super::PIPE_BUFFER_BYTES as u32,
                     0,
                     security
                         .as_ref()
@@ -705,7 +715,7 @@ mod windows_pipe {
                         return Err(PipeError::Io(io::Error::new(
                             io::ErrorKind::WriteZero,
                             "named pipe accepted no bytes",
-                        )))
+                        )));
                     }
                     Ok(count) => written += count,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -1033,11 +1043,27 @@ mod tests {
         #[test]
         fn named_pipe_disconnect_unblocks_reader() {
             let (mut server, client) = pipe_pair();
+            assert!(server.is_connected());
             drop(client);
             let started = Instant::now();
             let result = read_frame_timeout(&mut server, Duration::from_secs(2));
             assert!(started.elapsed() < Duration::from_secs(1));
             assert!(result.unwrap().is_none(), "a peer close is EOF");
+            assert!(!server.is_connected());
+        }
+
+        #[test]
+        fn peek_detects_disconnect_without_consuming_pending_data() {
+            let (mut server, mut client) = pipe_pair();
+            assert!(server.is_connected());
+            write_frame_timeout(&mut client, b"pending frame", Duration::from_secs(1)).unwrap();
+            assert!(server.is_connected());
+            assert_eq!(
+                read_frame_timeout(&mut server, Duration::from_secs(1)).unwrap(),
+                Some(b"pending frame".to_vec())
+            );
+            drop(client);
+            assert!(!server.is_connected());
         }
 
         #[test]
@@ -1069,6 +1095,7 @@ mod tests {
             });
             thread::sleep(Duration::from_millis(40));
             server.shutdown();
+            assert!(!server.is_connected());
             let result = done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
             assert!(matches!(
                 result,

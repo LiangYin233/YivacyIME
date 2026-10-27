@@ -114,13 +114,28 @@ impl EngineHost {
             // Configuration assembly is owned by Backend.
             EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
             EngineRequest::Probe { .. }
-            | EngineRequest::InputInterrupt(_)
             | EngineRequest::QueryCandidates { .. }
             | EngineRequest::UserDictionaryPage(_)
             | EngineRequest::UserDictionaryDelete(_)
             | EngineRequest::UserDictionaryClear(_)
             | EngineRequest::UserDataExport(_) => error(error_code::INVALID_INPUT),
         }
+    }
+
+    pub(super) fn key_requires_candidates(
+        &self,
+        connection: ConnectionId,
+        route: &KeyRouteRequest,
+    ) -> bool {
+        let Some(active) = self
+            .session
+            .as_ref()
+            .filter(|active| active.owner == connection)
+        else {
+            return false;
+        };
+        let (event, context) = key_routing_input(route);
+        active.session.key_requires_candidates(event, &context)
     }
 
     /// Releases the active session when its owning pipe connection closes.
@@ -266,13 +281,11 @@ impl EngineHost {
             Err(failure) => Err(failure),
         };
         match applied {
-            Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(
-                    result
-                        .as_ref()
-                        .map_or(session.snapshot(), |result| &result.snapshot),
-                    session.candidates_current(),
-                ),
+            Ok(Some(result)) => EngineResponse::Update(UpdateResponse {
+                view: view::session_view(&result.snapshot, session.candidates_current()),
+            }),
+            Ok(None) => EngineResponse::Update(UpdateResponse {
+                view: view::retained_session_view(session.snapshot(), session.candidates_current()),
             }),
             Err(failure) => error(failure.code().as_u32()),
         }
@@ -307,7 +320,11 @@ impl EngineHost {
         let action = view::edit_action(edit.action);
         match session.edit(action) {
             Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, session.candidates_current()),
+                view: if result.snapshot.preedit.is_empty() {
+                    view::session_view(&result.snapshot, session.candidates_current())
+                } else {
+                    view::retained_session_view(&result.snapshot, session.candidates_current())
+                },
             }),
             Err(failure) => error(failure.code().as_u32()),
         }
@@ -317,18 +334,7 @@ impl EngineHost {
         let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
-        let event = KeyInputEvent {
-            phase: view::to_engine_key_event_phase(route.phase),
-            stroke: view::to_engine_physical_key_stroke(route.stroke),
-        };
-        let context = KeyRoutingContext {
-            input_mode: view::to_engine_input_mode(route.context.input_mode),
-            viewport: route.context.viewport.map(|viewport| KeyCandidateViewport {
-                visible_ids: viewport.visible_ids,
-                selected_id: viewport.selected_id,
-            }),
-            navigation_pending: route.context.navigation_pending,
-        };
+        let (event, context) = key_routing_input(&route);
         match session.route_key_event(event, &context) {
             Ok(decision) => {
                 let disposition = match decision.disposition {
@@ -342,10 +348,13 @@ impl EngineHost {
                 EngineResponse::KeyDecision(KeyDecisionResponse {
                     disposition,
                     effect,
-                    view: decision
-                        .snapshot
-                        .as_ref()
-                        .map(|snapshot| view::session_view(snapshot, decision.candidates_current)),
+                    view: decision.snapshot.as_ref().map(|snapshot| {
+                        if decision.candidates_changed {
+                            view::session_view(snapshot, decision.candidates_current)
+                        } else {
+                            view::retained_session_view(snapshot, decision.candidates_current)
+                        }
+                    }),
                 })
             }
             Err(failure) => error(failure.code().as_u32()),
@@ -375,10 +384,31 @@ impl EngineHost {
                 view: view::session_view(&result.snapshot, session.candidates_current()),
             }),
             None => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(session.snapshot(), false),
+                view: view::retained_session_view(session.snapshot(), false),
             }),
         }
     }
+}
+
+fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingContext) {
+    (
+        KeyInputEvent {
+            phase: view::to_engine_key_event_phase(route.phase),
+            stroke: view::to_engine_physical_key_stroke(route.stroke.clone()),
+        },
+        KeyRoutingContext {
+            input_mode: view::to_engine_input_mode(route.context.input_mode),
+            viewport: route
+                .context
+                .viewport
+                .as_ref()
+                .map(|viewport| KeyCandidateViewport {
+                    visible_ids: viewport.visible_ids.clone(),
+                    selected_id: viewport.selected_id,
+                }),
+            navigation_pending: route.context.navigation_pending,
+        },
+    )
 }
 
 fn error(code: u32) -> EngineResponse {

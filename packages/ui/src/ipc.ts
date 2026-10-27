@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   CandidateIntent,
   CandidateSnapshot,
+  CandidateStateUpdate,
   CandidateViewport,
   CandidateWindowLimits,
   ScreenRect,
@@ -183,6 +184,10 @@ export function subscribeCandidateAnchor(handler: (anchor: ScreenRect, revision:
 
 export function subscribeCandidateAppend(handler: (payload: {candidates: import("./types").CandidateItem[]; native_revision: number}) => void): () => void {
   return subscribeEvent("candidate-append", handler);
+}
+
+export function subscribeCandidateState(handler: (payload: {state: CandidateStateUpdate; native_revision: number}) => void): () => void {
+  return subscribeEvent("candidate-state", handler);
 }
 
 /** Finish only the native hide transition that produced this event. */

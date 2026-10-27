@@ -825,7 +825,12 @@ fn edit_retains_disabled_candidates_until_current_input_refreshes() {
         stale_rows.preedit_utf16,
         "shu".encode_utf16().collect::<Vec<_>>()
     );
-    assert_eq!(stale_rows.candidates, ranked.candidates);
+    assert!(!ranked.candidates.is_empty());
+    assert_eq!(
+        stale_rows.candidate_update,
+        yivacy_ipc::engine::CandidateUpdateKind::Keep
+    );
+    assert!(stale_rows.candidates.is_empty());
     assert!(!stale_rows.candidates_selectable);
     assert_eq!(
         code_of(host.handle(1, input(EngineAction::Commit))),
@@ -1244,7 +1249,7 @@ fn routed_key(
     virtual_key: u16,
     unicode: Option<char>,
     modifiers: KeyModifiers,
-    viewport: Option<yivacy_ipc::CandidateViewport>,
+    viewport: Option<yivacy_ipc::engine::KeyCandidateViewport>,
 ) -> EngineRequest {
     routed_key_phase(
         virtual_key,
@@ -1259,7 +1264,7 @@ fn routed_key_phase(
     virtual_key: u16,
     unicode: Option<char>,
     modifiers: KeyModifiers,
-    viewport: Option<yivacy_ipc::CandidateViewport>,
+    viewport: Option<yivacy_ipc::engine::KeyCandidateViewport>,
     phase: KeyEventPhase,
 ) -> EngineRequest {
     EngineRequest::RouteKeyEvent(KeyRouteRequest {
@@ -1308,7 +1313,7 @@ fn routed_key_while_navigation_pending(
     virtual_key: u16,
     unicode: Option<char>,
     modifiers: KeyModifiers,
-    viewport: Option<yivacy_ipc::CandidateViewport>,
+    viewport: Option<yivacy_ipc::engine::KeyCandidateViewport>,
 ) -> EngineRequest {
     let EngineRequest::RouteKeyEvent(mut request) =
         routed_key(virtual_key, unicode, modifiers, viewport)
@@ -1394,11 +1399,7 @@ fn candidate_selection_is_consumed_while_its_viewport_is_pending() {
     assert_eq!(released.disposition, KeyDisposition::Consume);
     assert!(released.view.is_none());
     let candidate = view.candidates.first().unwrap();
-    let viewport = yivacy_ipc::CandidateViewport {
-        page_starts: vec![0],
-        navigation_id: 1,
-        page_index: 0,
-        page_count: 1,
+    let viewport = yivacy_ipc::engine::KeyCandidateViewport {
         visible_ids: vec![candidate.id],
         selected_id: Some(candidate.id),
     };
@@ -1466,11 +1467,7 @@ fn mapped_digit_selects_its_ordinal_from_the_reported_page() {
         view = Some(update.view);
     }
     let candidate = &view.as_ref().unwrap().candidates[1];
-    let viewport = yivacy_ipc::CandidateViewport {
-        navigation_id: 0,
-        page_index: 1,
-        page_count: 2,
-        page_starts: vec![0, 1],
+    let viewport = yivacy_ipc::engine::KeyCandidateViewport {
         visible_ids: vec![candidate.id],
         selected_id: Some(candidate.id),
     };
@@ -2190,11 +2187,7 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
         routed_key(u16::from(b'U'), Some('u'), KeyModifiers(0), None),
     );
     let _ = backend.handle(1, refresh());
-    let viewport = yivacy_ipc::CandidateViewport {
-        page_starts: vec![0, 1],
-        navigation_id: 4,
-        page_index: 1,
-        page_count: 2,
+    let viewport = yivacy_ipc::engine::KeyCandidateViewport {
         visible_ids: vec![2],
         selected_id: Some(2),
     };
@@ -2602,4 +2595,61 @@ fn wire_actions_map_onto_internal_actions() {
         }
         other => panic!("unexpected action {other:?}"),
     }
+}
+
+#[test]
+fn edits_publish_metadata_without_retransmitting_retained_candidates() {
+    use yivacy_ipc::engine::CandidateUpdateKind;
+    let mut host = host();
+    host.handle(1, hello());
+    let initial = update(host.handle(1, attach()));
+    assert_eq!(initial.candidate_update, CandidateUpdateKind::Replace);
+    for ch in "shu".chars() {
+        let decision = key_decision(host.handle(
+            1,
+            routed_key(
+                ch.to_ascii_uppercase() as u16,
+                Some(ch),
+                KeyModifiers(0),
+                None,
+            ),
+        ));
+        let view = decision.view.unwrap();
+        assert_eq!(view.candidate_update, CandidateUpdateKind::Keep);
+        assert!(view.candidates.is_empty());
+    }
+    let candidates = update(host.handle(1, refresh()));
+    assert_eq!(candidates.candidate_update, CandidateUpdateKind::Replace);
+    assert!(!candidates.candidates.is_empty());
+    let edited = key_decision(host.handle(1, routed_key(0x49, Some('i'), KeyModifiers(0), None)))
+        .view
+        .unwrap();
+    assert_eq!(edited.candidate_update, CandidateUpdateKind::Keep);
+    assert!(!edited.candidates_selectable);
+    assert!(edited.candidates.is_empty());
+    let cancelled = key_decision(host.handle(1, routed_key(0x1b, None, KeyModifiers(0), None)))
+        .view
+        .unwrap();
+    assert_eq!(cancelled.candidate_update, CandidateUpdateKind::Replace);
+    assert!(!cancelled.composing);
+    assert!(cancelled.candidates.is_empty());
+}
+
+#[test]
+fn candidate_dependent_keys_wait_until_the_view_matches_the_current_edit() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+    for ch in "shu".chars() {
+        host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
+    }
+    let EngineRequest::RouteKeyEvent(route) = routed_key(32, Some(' '), KeyModifiers(0), None)
+    else {
+        unreachable!();
+    };
+
+    assert!(host.key_requires_candidates(1, &route));
+    let refreshed = update(host.handle(1, refresh()));
+    assert!(refreshed.candidates_selectable);
+    assert!(!host.key_requires_candidates(1, &route));
 }

@@ -22,6 +22,12 @@ export type CandidateSnapshot = {
   candidates: CandidateItem[];
 };
 
+export type CandidateStateUpdate = {
+  visible: boolean;
+  selectable: boolean;
+  anchor: ScreenRect;
+};
+
 /** Maximum candidate window dimensions allowed by the anchor display's work area. */
 export type CandidateWindowLimits = {
   displayBounds?: ScreenRect;

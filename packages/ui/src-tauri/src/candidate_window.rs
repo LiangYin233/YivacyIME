@@ -16,7 +16,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use yivacy_ipc::UI_PIPE_NAME;
 use yivacy_ipc::{
-    CandidateAction, CandidateMessage, CandidateSnapshot, CandidateViewport, ScreenRect,
+    CandidateAction, CandidateMessage, CandidateSnapshot, CandidateStateUpdate, CandidateViewport,
+    ScreenRect,
 };
 
 #[derive(Clone, Default)]
@@ -36,6 +37,12 @@ pub(crate) struct CandidateView<T> {
 #[derive(serde::Serialize, Clone)]
 struct CandidateAnchorUpdate {
     anchor: ScreenRect,
+    native_revision: u64,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct CandidateStateEvent {
+    state: CandidateStateUpdate,
     native_revision: u64,
 }
 
@@ -223,9 +230,8 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     .lock()
                     .map(|mut routing| {
                         routing
-                            .apply_snapshot(&peer, snapshot)
-                            .then(|| routing.snapshot().cloned())
-                            .flatten()
+                            .apply_snapshot(&peer, &snapshot)
+                            .then_some(snapshot)
                     });
                 match result {
                     Ok(Some(snapshot)) => {
@@ -235,6 +241,36 @@ fn route_candidate_event(app: &AppHandle, state: &CandidateState, event: Candida
                     }
                     Ok(None) => {}
                     Err(error) => ui_debug(&format!("snapshot routing lock failed: {error}")),
+                }
+            }
+            CandidateMessage::State { state } => {
+                let revision = current
+                    .routing
+                    .lock()
+                    .ok()
+                    .and_then(|mut routing| routing.apply_state(&peer, state));
+                if let Some(native_revision) = revision {
+                    if state.visible {
+                        current.visibility_generation.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let _ = target.emit(
+                        "candidate-state",
+                        CandidateStateEvent {
+                            state,
+                            native_revision,
+                        },
+                    );
+                    let empty_selectable = current
+                        .routing
+                        .lock()
+                        .ok()
+                        .and_then(|routing| routing.snapshot().map(|snapshot| {
+                            snapshot.selectable && snapshot.candidates.is_empty()
+                        }))
+                        .unwrap_or(false);
+                    if !state.visible || empty_selectable {
+                        schedule_candidate_window_hide(&target, &current);
+                    }
                 }
             }
             CandidateMessage::Anchor { anchor } => {

@@ -364,6 +364,27 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn metadata_updates_preserve_candidate_rows_layout_and_selection() {
+            let mut model = model();
+            model.set_pages(&[0, 3, 8]).unwrap();
+            model.select(9).unwrap();
+            let candidates = model.snapshot.candidates.clone();
+            let pages = model.pages.clone();
+            assert!(model.measured);
+
+            assert!(model.update_state(yivacy_ipc::CandidateStateUpdate {
+                visible: false,
+                selectable: false,
+                anchor: ScreenRect { left: 1, top: 2, right: 3, bottom: 4 },
+            }));
+
+            assert_eq!(model.snapshot.candidates, candidates);
+            assert_eq!(model.pages, pages);
+            assert_eq!((model.page, model.selection), (2, Some(9)));
+            assert!(model.measured);
+        }
+
+        #[test]
         fn host_pagination_uses_absolute_indices_and_stable_candidate_ids() {
             let mut model = model();
             assert_eq!(model.pages, [0, 7, 14]);
@@ -611,6 +632,41 @@ macro_rules! yivacy_tests {
             assert!(destroyed.load(Ordering::SeqCst));
         }
     };
+    (key_routing) => {
+        use super::*;
+
+        #[test]
+        fn stale_candidates_do_not_forward_old_ids_or_block_confirmation_on_ui_navigation() {
+            let mut view = crate::bridge::ended_view();
+            view.composing = true;
+            view.end_composition = false;
+            view.preedit_utf16 = vec![110, 105];
+            view.cursor_utf16 = 2;
+            view.candidates_selectable = false;
+            let viewport = yivacy_ipc::CandidateViewport {
+                page_starts: vec![0],
+                navigation_id: 2,
+                page_index: 0,
+                page_count: 1,
+                visible_ids: vec![99],
+                selected_id: Some(99),
+            };
+            let mut navigation = crate::bridge::CandidateNavigation::default();
+            navigation.begin(2);
+            navigation.acknowledge(2);
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation, true), (None, false));
+            navigation.begin(3);
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation, true), (None, false));
+
+            view.candidates_selectable = true;
+            let (shown, pending) = key_candidate_context(Some(&view), Some(&viewport), &navigation, true);
+            assert!(pending);
+            assert_eq!(shown.unwrap().selected_id, Some(99));
+            navigation.acknowledge(3);
+            assert_eq!(key_candidate_context(Some(&view), None, &navigation, true), (None, true));
+            assert_eq!(key_candidate_context(Some(&view), None, &navigation, false), (None, false));
+        }
+    };
     (windows_tsf) => {
         use super::candidate_refresh::{
             publish_refresh_completion, refresh_result_is_current, RefreshCompletion, RefreshTarget,
@@ -769,7 +825,7 @@ macro_rules! yivacy_tests {
             pump_until(|| runs.get() >= 1);
             assert_eq!(runs.get(), 1);
             assert_eq!(old_runs.get(), 0);
-            state.refresh_mailbox.lock().unwrap().completion.take();
+            state.refresh_mailbox.lock().unwrap().completions.clear();
             // A worker finishing after reactivation also wakes the new window.
             let mailbox = Arc::clone(&state.refresh_mailbox);
             std::thread::spawn(move || {
@@ -795,6 +851,41 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn refresh_mailbox_keeps_preview_and_terminal_tail_in_order() {
+            let mailbox = Mutex::new(RefreshMailbox::default());
+            let refresh = RefreshTarget {
+                id: 7,
+                preedit_utf16: vec![115],
+                cursor_utf16: 1,
+            };
+            publish_refresh_completion(
+                &mailbox,
+                RefreshCompletion {
+                    key: 11,
+                    refresh: refresh.clone(),
+                    result: None,
+                    finished: false,
+                },
+            );
+            publish_refresh_completion(
+                &mailbox,
+                RefreshCompletion {
+                    key: 12,
+                    refresh,
+                    result: None,
+                    finished: true,
+                },
+            );
+
+            let mut mailbox = mailbox.lock().unwrap();
+            assert_eq!(mailbox.completions.len(), 2);
+            let preview = mailbox.completions.pop_front().unwrap();
+            let terminal = mailbox.completions.pop_front().unwrap();
+            assert_eq!((preview.key, preview.finished), (11, false));
+            assert_eq!((terminal.key, terminal.finished), (12, true));
+        }
+
+        #[test]
         fn a_detached_context_completion_releases_the_worker_for_the_latest_target() {
             let state = SharedState::new("refresh-test".into());
             let mut scheduler = CandidateRefresh::default();
@@ -803,7 +894,7 @@ macro_rules! yivacy_tests {
             scheduler.cancel();
             scheduler.schedule();
             state.candidate_refresh.set(scheduler);
-            state.refresh_mailbox.lock().unwrap().completion = Some(RefreshCompletion {
+            state.refresh_mailbox.lock().unwrap().completions.push_back(RefreshCompletion {
                         finished: true,
                 key: 1,
                 refresh: RefreshTarget {
@@ -874,6 +965,52 @@ macro_rules! yivacy_tests {
             assert!(should_skip_edit_without_composition(true, false));
             assert!(!should_skip_edit_without_composition(true, true));
             assert!(!should_skip_edit_without_composition(false, false));
+        }
+
+        #[test]
+        fn candidate_tail_updates_retain_the_active_navigation_epoch() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let (_apartment, _thread_manager, context) = create_tsf_context().unwrap();
+            let state = SharedState::new("append-navigation".into());
+            let key = 0xfeed;
+            let row = |id| yivacy_ipc::CandidateItem {
+                id, ordinal: (id - 99) as u16, text: format!("候选{id}"), annotation: None,
+            };
+            let mut view = ended_view();
+            view.composing = true;
+            view.end_composition = false;
+            view.preedit_utf16 = vec![110, 105];
+            view.cursor_utf16 = 2;
+            view.candidates_selectable = true;
+            view.candidates = vec![row(100)];
+            let mut navigation = CandidateNavigation::default();
+            navigation.begin(7);
+            state.active_context.borrow_mut().replace(ContextState {
+                key,
+                layout_source: context.cast().unwrap(),
+                _context: context,
+                document_manager: None,
+                attached: true,
+                view: Some(view.clone()),
+                viewport: Some(CandidateViewport {
+                    navigation_id: 7, page_starts: vec![0], page_index: 0,
+                    page_count: 1, visible_ids: vec![100], selected_id: Some(100),
+                }),
+                navigation,
+                composition: Rc::new(RefCell::new(CompositionSlot::default())),
+                anchor: Rc::new(RefCell::new(RECT::default())),
+                cursor_utf16: Rc::new(Cell::new(2)),
+                layout_sink_cookie: 0,
+            });
+            view.candidate_update = yivacy_ipc::engine::CandidateUpdateKind::Append;
+            view.candidates = vec![row(101)];
+            assert_eq!(state.store_view(key, view), Some(vec![row(101)]));
+            let active = state.active_context.borrow();
+            let active = active.as_ref().unwrap();
+            assert_eq!(active.navigation.navigation_id, 7);
+            assert!(!active.navigation.pending());
+            assert!(active.viewport.is_none());
+            assert_eq!(active.view.as_ref().unwrap().candidates, vec![row(100), row(101)]);
         }
 
         #[test]
@@ -953,6 +1090,7 @@ macro_rules! yivacy_tests {
                     commit_utf16: None,
                     end_composition: false,
                     candidates_selectable: false,
+                    candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
                     candidates: Vec::new(),
                 }),
                 viewport: None,
@@ -1040,6 +1178,7 @@ macro_rules! yivacy_tests {
                 commit_utf16: None,
                 end_composition: false,
                 candidates_selectable: false,
+                candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
                 candidates: Vec::new(),
             };
             assert!(refresh_result_is_current(

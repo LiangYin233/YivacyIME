@@ -24,7 +24,7 @@ pub const MAX_CLIENT_ID_BYTES: usize = 64;
 pub const MAX_PREEDIT_UTF16: usize = 256;
 /// Maximum UTF-16 length of one committed string.
 pub const MAX_COMMIT_UTF16: usize = 1024;
-/// Leaves ample room in the 64 KiB engine frame for routing/config metadata.
+/// Maximum encoded key mappings carried in a runtime configuration.
 pub const MAX_KEY_MAPPINGS_JSON_BYTES: usize = 32 * 1024;
 /// Maximum entries returned by one user-dictionary page, keeping responses
 /// comfortably below the engine frame limit.
@@ -122,7 +122,7 @@ pub enum EditAction {
 pub struct KeyContext {
     pub input_mode: InputMode,
     #[serde(default)]
-    pub viewport: Option<crate::CandidateViewport>,
+    pub viewport: Option<KeyCandidateViewport>,
     pub navigation_pending: bool,
 }
 
@@ -145,20 +145,24 @@ pub struct KeyRouteRequest {
     pub context: KeyContext,
 }
 
-/// A sideband notification that one key may invalidate an active candidate refresh.
-///
-/// The server classifies the key with the current runtime mappings and only
-/// interrupts the matching refresh when this key performs an edit independent
-/// of the current candidate result.
+/// Only the shown candidate identities are needed by engine key routing.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct InputInterruptRequest {
-    pub client_id: String,
-    pub refresh_id: u64,
-    pub stroke: KeyStrokeView,
-    pub phase: KeyEventPhase,
-    pub input_mode: InputMode,
-    /// Composition state in the TSF view before routing this key.
-    pub composing: bool,
+pub struct KeyCandidateViewport {
+    pub visible_ids: Vec<u32>,
+    pub selected_id: Option<u32>,
+}
+
+impl KeyCandidateViewport {
+    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
+        if self.visible_ids.len() > crate::MAX_CANDIDATES
+            || self
+                .selected_id
+                .is_some_and(|id| !self.visible_ids.contains(&id))
+        {
+            return Err(ProtocolErrorCode::InvalidCandidateViewport);
+        }
+        Ok(())
+    }
 }
 
 /// One independently managed layer of the user's dictionary.
@@ -231,7 +235,6 @@ pub enum EngineRequest {
         client_id: String,
         refresh_id: u64,
     },
-    InputInterrupt(InputInterruptRequest),
     /// Returns a bounded page and the current total for one dictionary layer.
     UserDictionaryPage(UserDictionaryPageRequest),
     /// Deletes one word from one dictionary layer.
@@ -304,7 +307,7 @@ pub struct EditRequest {
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum EngineResponse {
     Hello(HelloResponse),
-    /// First selectable candidate batch; the complete Update follows.
+    /// First selectable candidate batch; the terminal Update follows.
     CandidatePreview(UpdateResponse),
     /// One page of candidates preceding the terminal response for a session
     /// view. The client reads pages while holding the request connection lock.
@@ -318,8 +321,6 @@ pub enum EngineResponse {
     },
     /// The request changed backend state without producing a session view.
     Ack,
-    /// Result of a sideband input-interrupt request.
-    InputInterrupt(InputInterruptResponse),
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
     Shutdown,
@@ -349,13 +350,6 @@ pub struct CandidatePageResponse {
     pub candidates: Vec<CandidateItem>,
 }
 
-/// Whether a key can invalidate the current refresh and whether it interrupted it.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct InputInterruptResponse {
-    pub invalidates_refresh: bool,
-    pub cancellation_requested: bool,
-}
-
 /// Whether the host key should be eaten after applying the optional engine view.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -368,7 +362,6 @@ pub enum KeyDisposition {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KeyEffect {
-    AwaitViewport,
     ToggleInputMode,
     Navigate { nav: crate::CandidateNav },
 }
@@ -405,12 +398,16 @@ pub struct StatusResponse {
     pub status: EngineStatus,
 }
 
-/// Immutable projection of the current backend session state.
-///
-/// The bridge consumes this directly: it supplies the UTF-16 composition units
-/// for the TSF edit session and the candidate page for the candidate window, so
-/// the bridge never computes lengths or re-derives candidates from internal
-/// state.
+/// How a session update changes the receiver's candidate contents.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateUpdateKind {
+    Keep,
+    Replace,
+    Append,
+}
+
+/// Backend composition metadata and an explicit candidate-content update.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SessionView {
     /// True while the session holds an uncommitted code buffer.
@@ -426,6 +423,8 @@ pub struct SessionView {
     pub end_composition: bool,
     /// False while candidates describe an earlier composition state.
     pub candidates_selectable: bool,
+    /// How this message changes the receiver's candidate contents.
+    pub candidate_update: CandidateUpdateKind,
     /// Ordered result set; CandidatePreview carries its first transfer batch.
     pub candidates: Vec<CandidateItem>,
 }
@@ -532,17 +531,6 @@ impl EngineRequest {
                 } else {
                     Ok(())
                 }
-            }
-            Self::InputInterrupt(interrupt) => {
-                if !validate_client_id(&interrupt.client_id)
-                    || interrupt.refresh_id == 0
-                    || !interrupt.stroke.modifiers.is_valid()
-                    || interrupt.stroke.virtual_key > 0xff
-                    || interrupt.stroke.scan_code > 0xff
-                {
-                    return Err(ProtocolErrorCode::InvalidEngineMessage);
-                }
-                Ok(())
             }
             Self::UserDictionaryPage(page) => {
                 if page.page_size == 0 || page.page_size > MAX_USER_DICTIONARY_PAGE_SIZE {

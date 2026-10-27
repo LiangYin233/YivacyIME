@@ -78,27 +78,28 @@ test("empty and hidden snapshots never produce a candidate surface", () => {
     { ...snapshot, candidates: [] },
     { ...snapshot, visible: false },
   ]) {
-    assert.equal(candidatePresentation(pending, { snapshot: pending, limits, starts: [0, 1] }, limits, initial), null);
+    assert.equal(candidatePresentation(pending, { candidates: pending.candidates, limits, candidatesPerPage: 7, starts: [0, 1] }, limits, initial), null);
   }
 });
 
 test("a nonempty surface waits for pagination of the current snapshot and limits", () => {
-  const layout = { snapshot, limits, starts: [0, 7, 14, 20] };
+  const layout = { candidates: snapshot.candidates, limits, candidatesPerPage: 7, starts: [0, 7, 14, 20] };
   assert.equal(candidatePresentation(snapshot, null, limits, initial), null);
   assert.equal(candidatePresentation(snapshot, { ...layout, starts: [] }, limits, initial), null);
-  assert.equal(candidatePresentation({ ...snapshot }, layout, limits, initial), null);
+  assert.notEqual(candidatePresentation({ ...snapshot, selectable: false }, layout, limits, initial), null);
+  assert.equal(candidatePresentation({ ...snapshot, candidates: [...snapshot.candidates] }, layout, limits, initial), null);
   assert.equal(candidatePresentation(snapshot, layout, { ...limits }, initial), null);
-  assert.deepEqual(candidatePresentation(snapshot, layout, limits, initial), { ...layout, navigation: initial });
+  assert.deepEqual(candidatePresentation(snapshot, layout, limits, initial), { ...layout, snapshot, navigation: initial });
 });
 
 test("a complete presentation retains the current page and highlight for exit", () => {
   const navigation = { pageIndex: 1, selectedId: 12, navigationId: 3 };
-  const layout = { snapshot, limits, starts: [0, 7, 14, 20] };
+  const layout = { candidates: snapshot.candidates, limits, candidatesPerPage: 7, starts: [0, 7, 14, 20] };
   const presented = candidatePresentation(snapshot, layout, limits, navigation);
   assert.deepEqual(presented.navigation, navigation);
   assert.deepEqual(presented.snapshot.candidates.slice(...pageRange(presented.starts, presented.navigation.pageIndex)), items.slice(7, 14));
   const retained = { ...snapshot, selectable: false };
-  assert.equal(candidatePresentation(retained, { ...layout, snapshot: retained }, limits, initial).snapshot.selectable, false);
+  assert.equal(candidatePresentation(retained, layout, limits, initial).snapshot.selectable, false);
 });
 
 test("consecutive navigation is applied in order before the viewport is reported", () => {

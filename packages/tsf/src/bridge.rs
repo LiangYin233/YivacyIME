@@ -10,7 +10,7 @@
 //! and a TSF host restart.
 
 use serde::{Deserialize, Serialize};
-use yivacy_ipc::engine::{KeyEventPhase, KeyModifiers, SessionView};
+use yivacy_ipc::engine::{CandidateUpdateKind, KeyEventPhase, KeyModifiers, SessionView};
 use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
 
 /// Coalesces refresh targets while retaining ownership of a running worker.
@@ -260,6 +260,7 @@ pub fn literal_commit_view(preedit_utf16: Vec<u16>, cursor_utf16: u32) -> Sessio
         preedit_utf16,
         end_composition: true,
         candidates_selectable: false,
+        candidate_update: CandidateUpdateKind::Replace,
         candidates: Vec::new(),
     }
 }
@@ -278,6 +279,7 @@ pub fn ended_view() -> SessionView {
         commit_utf16: None,
         end_composition: true,
         candidates_selectable: false,
+        candidate_update: CandidateUpdateKind::Replace,
         candidates: Vec::new(),
     }
 }

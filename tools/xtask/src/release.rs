@@ -108,8 +108,7 @@ pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
-    // Verification already installed the locked frontend dependencies.
-    let code = package(root, false, false)?;
+    let code = package(root, false)?;
     if code != 0 {
         return Ok(code);
     }

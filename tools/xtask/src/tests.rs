@@ -303,6 +303,59 @@ fn entry(part: &str, name: &str) -> ArtifactEntry {
 }
 
 #[test]
+fn build_branches_overlap() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (native_started, wait_for_native) = mpsc::channel();
+    let (frontend_started, wait_for_frontend) = mpsc::channel();
+    let result = super::run_build_branches(
+        move || {
+            native_started.send(()).unwrap();
+            wait_for_frontend
+                .recv_timeout(Duration::from_secs(5))
+                .expect("frontend must start while the native branch is running");
+            Ok(0)
+        },
+        move || {
+            frontend_started.send(()).unwrap();
+            wait_for_native
+                .recv_timeout(Duration::from_secs(5))
+                .expect("native must start while the frontend branch is running");
+            Ok(0)
+        },
+    );
+    assert_eq!(result, Ok(0));
+}
+
+#[test]
+fn build_branches_finish_before_reporting_exit_codes_or_spawn_errors() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    for (native, frontend, expected) in [
+        (Ok(0), Ok(0), Ok(0)),
+        (Ok(17), Ok(0), Ok(17)),
+        (Ok(0), Ok(19), Ok(19)),
+        (Err("native spawn failed".to_owned()), Ok(0), Err("native spawn failed".to_owned())),
+        (Ok(0), Err("frontend spawn failed".to_owned()), Err("frontend spawn failed".to_owned())),
+    ] {
+        let finished = AtomicU8::new(0);
+        let result = super::run_build_branches(
+            || {
+                finished.fetch_or(1, Ordering::Relaxed);
+                native
+            },
+            || {
+                finished.fetch_or(2, Ordering::Relaxed);
+                frontend
+            },
+        );
+        assert_eq!(finished.load(Ordering::Relaxed), 3);
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
 fn manifest_records_profile_and_files_without_protocol_versions() {
     let entries = [
         entry("server", "yivacy-server.exe"),

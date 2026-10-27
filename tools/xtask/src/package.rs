@@ -1,6 +1,6 @@
 use super::{
-    install_frontend_dependencies, run_cargo_for_manifest, run_in, APP_MANIFEST, ENGINE_MANIFEST,
-    ENGINE_TARGET_DIR, FRONTEND_DIR, FRONTEND_MANIFEST,
+    run_cargo_for_manifest, run_in, APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_DIR,
+    FRONTEND_MANIFEST,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,7 +33,8 @@ fn stop_on_failure(code: i32) -> Option<i32> {
 ///
 /// The frontend is always built for production (`custom-protocol`), so the
 /// staged window embeds its page and never needs the Vite dev server.
-pub(super) fn package(root: &Path, debug: bool, install_frontend: bool) -> Result<i32, String> {
+/// Install frontend dependencies separately with `cargo xtask setup-frontend`.
+pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let versions = super::versions::check(root)?;
     if !cfg!(windows) {
         return Err(
@@ -43,52 +44,7 @@ pub(super) fn package(root: &Path, debug: bool, install_frontend: bool) -> Resul
     }
     ensure_default_dictionary_payload(root)?;
     let profile = if debug { "debug" } else { "release" };
-    let frontend = root.join(FRONTEND_DIR);
-    if install_frontend {
-        if let Some(code) = stop_on_failure(install_frontend_dependencies(root)?) {
-            return Ok(code);
-        }
-    }
-
-    for (manifest, packages) in [
-        (ENGINE_MANIFEST, &["yivacy-server"][..]),
-        (APP_MANIFEST, &["yivacy-cli", "yivacy-tsf"][..]),
-    ] {
-        let mut arguments = vec!["build", "--locked", "--offline"];
-        if !debug {
-            arguments.push("--release");
-        }
-        for &package in packages {
-            arguments.extend(["-p", package]);
-        }
-        if let Some(code) = stop_on_failure(run_cargo_for_manifest(root, manifest, &arguments)?) {
-            return Ok(code);
-        }
-    }
-
-    // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
-    // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
-    let code = run_in(&frontend, "npm.cmd", &["run", "build"]).map_err(|error| {
-        format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
-    })?;
-    if let Some(code) = stop_on_failure(code) {
-        return Ok(code);
-    }
-    let mut window_args = vec![
-        "build",
-        "--locked",
-        "--offline",
-        "--features",
-        "custom-protocol",
-    ];
-    if !debug {
-        window_args.push("--release");
-    }
-    if let Some(code) = stop_on_failure(run_cargo_for_manifest(
-        root,
-        FRONTEND_MANIFEST,
-        &window_args,
-    )?) {
+    if let Some(code) = stop_on_failure(build_components(root, debug)?) {
         return Ok(code);
     }
 
@@ -186,6 +142,80 @@ pub(super) fn package(root: &Path, debug: bool, install_frontend: bool) -> Resul
     .map_err(|error| format!("could not write {}: {error}", manifest_path.display()))?;
     println!("wrote {}", manifest_path.display());
     Ok(0)
+}
+
+fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
+    let parallelism = std::thread::available_parallelism()
+        .map_err(|error| format!("could not determine Cargo build parallelism: {error}"))?
+        .get();
+    let native_jobs = (parallelism / 2).max(1);
+    let frontend_jobs = (parallelism - native_jobs).max(1);
+    println!(
+        "building ENGINE/APP and UI in parallel ({native_jobs} and {frontend_jobs} Cargo jobs)"
+    );
+    run_build_branches(
+        || build_native(root, debug, &native_jobs.to_string()),
+        || build_frontend(root, debug, &frontend_jobs.to_string()),
+    )
+}
+
+fn run_build_branches(
+    native: impl FnOnce() -> Result<i32, String> + Send,
+    frontend: impl FnOnce() -> Result<i32, String>,
+) -> Result<i32, String> {
+    std::thread::scope(|scope| {
+        let native = scope.spawn(native);
+        let frontend = frontend();
+        // Both branches must finish before returning or staging any artifacts.
+        let native = native.join().expect("ENGINE/APP build worker panicked")?;
+        if native != 0 {
+            return Ok(native);
+        }
+        frontend
+    })
+}
+
+fn build_native(root: &Path, debug: bool, jobs: &str) -> Result<i32, String> {
+    for (manifest, packages) in [
+        (ENGINE_MANIFEST, &["yivacy-server"][..]),
+        (APP_MANIFEST, &["yivacy-cli", "yivacy-tsf"][..]),
+    ] {
+        let mut arguments = vec!["build", "--locked", "--offline", "--jobs", jobs];
+        if !debug {
+            arguments.push("--release");
+        }
+        for &package in packages {
+            arguments.extend(["-p", package]);
+        }
+        if let Some(code) = stop_on_failure(run_cargo_for_manifest(root, manifest, &arguments)?) {
+            return Ok(code);
+        }
+    }
+    Ok(0)
+}
+
+fn build_frontend(root: &Path, debug: bool, jobs: &str) -> Result<i32, String> {
+    // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
+    // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
+    let code = run_in(&root.join(FRONTEND_DIR), "npm.cmd", &["run", "build"]).map_err(|error| {
+        format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
+    })?;
+    if let Some(code) = stop_on_failure(code) {
+        return Ok(code);
+    }
+    let mut arguments = vec![
+        "build",
+        "--locked",
+        "--offline",
+        "--jobs",
+        jobs,
+        "--features",
+        "custom-protocol",
+    ];
+    if !debug {
+        arguments.push("--release");
+    }
+    run_cargo_for_manifest(root, FRONTEND_MANIFEST, &arguments)
 }
 
 fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {

@@ -40,8 +40,8 @@ impl Default for CandidateUiConfig {
         Self {
             candidates_per_page: 7,
             theme: "green".into(),
-            enter_ms: 280,
-            exit_ms: 280,
+            enter_ms: 100,
+            exit_ms: 100,
             highlight_ms: 140,
         }
     }

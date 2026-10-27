@@ -201,7 +201,145 @@ fn read_exact_with(
 }
 
 #[cfg(windows)]
+mod pipe_security {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenLogonSid, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        TOKEN_GROUPS, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    pub struct PipeSecurity {
+        descriptor: PSECURITY_DESCRIPTOR,
+        attributes: SECURITY_ATTRIBUTES,
+    }
+
+    impl PipeSecurity {
+        pub fn for_current_logon() -> io::Result<Self> {
+            let mut token = windows::Win32::Foundation::HANDLE::default();
+            // SAFETY: GetCurrentProcess returns a pseudo handle valid for this call,
+            // and `token` is a writable handle output.
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
+                .map_err(io_error)?;
+            // SAFETY: OpenProcessToken returned a new owned token handle.
+            let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+
+            let mut groups_bytes = 0;
+            // The first call obtains the variable-size TokenLogonSid buffer length.
+            // SAFETY: a null output buffer with length zero is the documented size query.
+            let _ = unsafe {
+                GetTokenInformation(
+                    windows::Win32::Foundation::HANDLE(token.as_raw_handle()),
+                    TokenLogonSid,
+                    None,
+                    0,
+                    &mut groups_bytes,
+                )
+            };
+            let group_bytes = groups_bytes as usize;
+            let word_count = group_bytes.div_ceil(std::mem::size_of::<usize>());
+            let mut groups = vec![0usize; word_count];
+            // SAFETY: `groups` is allocated to the required byte size and its usize
+            // elements provide alignment for the TOKEN_GROUPS buffer.
+            unsafe {
+                GetTokenInformation(
+                    windows::Win32::Foundation::HANDLE(token.as_raw_handle()),
+                    TokenLogonSid,
+                    Some(groups.as_mut_ptr().cast::<u8>().cast()),
+                    group_bytes as u32,
+                    &mut groups_bytes,
+                )
+            }
+            .map_err(io_error)?;
+
+            if group_bytes < std::mem::size_of::<TOKEN_GROUPS>() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the current logon SID is unavailable",
+                ));
+            }
+            // SAFETY: the successful TokenLogonSid query populated a TOKEN_GROUPS
+            // containing the logon SID at the beginning of the aligned buffer.
+            let groups = unsafe { &*groups.as_ptr().cast::<TOKEN_GROUPS>() };
+            if groups.GroupCount != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the current logon SID is unavailable",
+                ));
+            }
+            let mut sid_text = PWSTR::null();
+            // TokenLogonSid returns the logon SID in its first group.
+            // SAFETY: the successful token query keeps this SID valid while `groups`
+            // remains alive, and the output pointer is writable.
+            unsafe { ConvertSidToStringSidW(groups.Groups[0].Sid, &mut sid_text) }
+                .map_err(io_error)?;
+            // SAFETY: ConvertSidToStringSidW returned a NUL-terminated string.
+            let sid = String::from_utf16_lossy(unsafe { sid_text.as_wide() });
+            // SAFETY: ConvertSidToStringSidW allocates this string with LocalAlloc.
+            unsafe { LocalFree(Some(HLOCAL(sid_text.0.cast()))) };
+
+            let descriptor_text: Vec<u16> =
+                format!("D:P(A;;GA;;;{sid})\0").encode_utf16().collect();
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            // SAFETY: the SDDL input is NUL-terminated and the output pointer is writable.
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(descriptor_text.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    None,
+                )
+            }
+            .map_err(io_error)?;
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: false.into(),
+            };
+            Ok(Self {
+                descriptor,
+                attributes,
+            })
+        }
+
+        pub fn attributes(&self) -> &SECURITY_ATTRIBUTES {
+            &self.attributes
+        }
+    }
+
+    impl Drop for PipeSecurity {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor was allocated by the SDDL conversion API.
+            unsafe { LocalFree(Some(HLOCAL(self.descriptor.0))) };
+        }
+    }
+
+    fn io_error(error: windows::core::Error) -> io::Error {
+        io::Error::from_raw_os_error((error.code().0 as u32 & 0xffff) as i32)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::PipeSecurity;
+
+        #[test]
+        fn current_logon_sid_builds_pipe_security_attributes() {
+            let security = PipeSecurity::for_current_logon().unwrap();
+            assert!(!security.attributes().lpSecurityDescriptor.is_null());
+        }
+    }
+}
+
+#[cfg(windows)]
 mod windows_pipe {
+    use super::pipe_security::PipeSecurity;
     use super::PipeError;
     use std::ffi::OsStr;
     use std::io;
@@ -223,7 +361,10 @@ mod windows_pipe {
         ConnectNamedPipe, CreateNamedPipeW, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
         PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcessId, WaitForSingleObject, INFINITE,
+    };
     use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
     struct PipeHandle {
@@ -360,7 +501,7 @@ mod windows_pipe {
 
     impl PipeStream {
         pub fn connect(name: &str, timeout: Duration) -> Result<Self, PipeError> {
-            let wide = wide(name);
+            let wide = session_scoped_name(name)?;
             let deadline = Instant::now().checked_add(timeout);
             loop {
                 let handle = unsafe {
@@ -444,7 +585,12 @@ mod windows_pipe {
             first_instance: bool,
             deadline: InstantDeadline,
         ) -> Result<Self, PipeError> {
-            let wide = wide(name);
+            let wide = session_scoped_name(name)?;
+            let security = if is_product_pipe(name) {
+                Some(PipeSecurity::for_current_logon().map_err(PipeError::Io)?)
+            } else {
+                None
+            };
             let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
             if first_instance {
                 open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
@@ -458,7 +604,9 @@ mod windows_pipe {
                     super::MAX_FRAME_BYTES as u32 + 4,
                     super::MAX_FRAME_BYTES as u32 + 4,
                     0,
-                    None,
+                    security
+                        .as_ref()
+                        .map(|security| security.attributes() as *const _),
                 )
             };
             if handle == INVALID_HANDLE_VALUE {
@@ -586,6 +734,55 @@ mod windows_pipe {
 
     fn wide(value: &str) -> Vec<u16> {
         OsStr::new(value).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn is_product_pipe(name: &str) -> bool {
+        name == yivacy_ipc::engine::ENGINE_PIPE_NAME || name == yivacy_ipc::UI_PIPE_NAME
+    }
+
+    pub(super) fn session_scoped_name(name: &str) -> Result<Vec<u16>, PipeError> {
+        if !is_product_pipe(name) {
+            return Ok(wide(name));
+        }
+        let mut session_id = 0;
+        // SAFETY: the current process ID is valid and the output pointer is writable.
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id) }
+            .map_err(|error| PipeError::Io(io_error(error)))?;
+        Ok(wide(&format!("{name}.session-{session_id}")))
+    }
+
+    #[cfg(test)]
+    mod session_name_tests {
+        use super::session_scoped_name;
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+
+        fn as_string(name: &str) -> String {
+            let mut encoded = session_scoped_name(name).unwrap();
+            encoded.pop();
+            OsString::from_wide(&encoded).to_string_lossy().into_owned()
+        }
+
+        #[test]
+        fn default_product_pipes_are_named_per_terminal_session() {
+            let mut session_id = 0;
+            // SAFETY: the current process ID is valid and the output pointer is writable.
+            unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id).unwrap() };
+            for name in [
+                yivacy_ipc::engine::ENGINE_PIPE_NAME,
+                yivacy_ipc::UI_PIPE_NAME,
+            ] {
+                assert_eq!(as_string(name), format!("{name}.session-{session_id}"));
+            }
+        }
+
+        #[test]
+        fn custom_pipe_names_keep_their_existing_endpoint() {
+            let name = r"\\.\pipe\YivacyIme.Custom";
+            assert_eq!(as_string(name), name);
+        }
     }
 }
 

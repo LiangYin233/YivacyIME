@@ -1,6 +1,6 @@
 use super::{
-    run_cargo_for_manifest, run_in, APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR,
-    FRONTEND_MANIFEST,
+    install_frontend_dependencies, run_cargo_for_manifest, run_in, APP_MANIFEST, ENGINE_MANIFEST,
+    ENGINE_TARGET_DIR, FRONTEND_DIR, FRONTEND_MANIFEST,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,8 +9,6 @@ use std::process::Command;
 /// the registered bridge DLL, the server process, and the window all run from
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
-/// Frontend root (Tauri project plus Vite sources).
-const FRONTEND_DIR: &str = "packages/ui";
 /// Register/install/run script copied into the packaged folder.
 const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
 /// Name the install script gets inside the packaged folder.
@@ -35,7 +33,7 @@ fn stop_on_failure(code: i32) -> Option<i32> {
 ///
 /// The frontend is always built for production (`custom-protocol`), so the
 /// staged window embeds its page and never needs the Vite dev server.
-pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
+pub(super) fn package(root: &Path, debug: bool, install_frontend: bool) -> Result<i32, String> {
     let versions = super::versions::check(root)?;
     if !cfg!(windows) {
         return Err(
@@ -46,10 +44,10 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     ensure_default_dictionary_payload(root)?;
     let profile = if debug { "debug" } else { "release" };
     let frontend = root.join(FRONTEND_DIR);
-    if !frontend.join("node_modules").is_dir() {
-        return Err(format!(
-            "{FRONTEND_DIR}/node_modules is missing; run `npm install` in {FRONTEND_DIR}/ first"
-        ));
+    if install_frontend {
+        if let Some(code) = stop_on_failure(install_frontend_dependencies(root)?) {
+            return Ok(code);
+        }
     }
 
     for (manifest, packages) in [

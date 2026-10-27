@@ -36,7 +36,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BSTR, GUID, HRESULT};
@@ -113,11 +112,6 @@ static SERVER_LOCKS: AtomicU32 = AtomicU32::new(0);
 static CLIENT_SERIAL: AtomicU32 = AtomicU32::new(1);
 #[cfg(test)]
 static COM_TEST_LOCK: Mutex<()> = Mutex::new(());
-/// Keeps the cross-process runtime supervisor mutex alive after the first
-/// activation, preventing concurrent TSF hosts from starting duplicate
-/// engine and UI processes.
-static RUNTIME_MUTEX: OnceLock<isize> = OnceLock::new();
-
 struct ObjectLifetime;
 
 impl ObjectLifetime {

@@ -142,6 +142,26 @@ test("moving the highlight across a page boundary reports the new page", () => {
     intent(1, { move: { delta: 1 } })), { pageIndex: 1, selectedId: 8, navigationId: 1 });
 });
 
+test("multi-step moves retain the full distance across page boundaries", () => {
+  const starts = [0, 7, 14, 20];
+  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 7 }, starts, items,
+    intent(1, { move: { delta: 2 } })), { pageIndex: 1, selectedId: 9, navigationId: 1 });
+  assert.deepEqual(applyCandidateIntent({ ...initial, pageIndex: 1, selectedId: 8 }, starts, items,
+    intent(1, { move: { delta: -2 } })), { pageIndex: 0, selectedId: 6, navigationId: 1 });
+  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 2 }, starts, items,
+    intent(1, { move: { delta: 15 } })), { pageIndex: 2, selectedId: 17, navigationId: 1 });
+  assert.deepEqual(applyCandidateIntent({ ...initial, pageIndex: 2, selectedId: 19 }, starts, items,
+    intent(1, { move: { delta: -16 } })), { pageIndex: 0, selectedId: 3, navigationId: 1 });
+});
+
+test("multi-step moves clamp to the candidate list ends", () => {
+  const starts = [0, 7, 14, 20];
+  assert.deepEqual(applyCandidateIntent({ ...initial, selectedId: 2 }, starts, items,
+    intent(1, { move: { delta: -5 } })), { pageIndex: 0, selectedId: 1, navigationId: 1 });
+  assert.deepEqual(applyCandidateIntent({ ...initial, pageIndex: 2, selectedId: 19 }, starts, items,
+    intent(1, { move: { delta: 5 } })), { pageIndex: 2, selectedId: 20, navigationId: 1 });
+});
+
 test("short candidates are split into pages of at most seven rows", () => {
   const starts = computePageStarts(Array.from({ length: 20 }, () => 20), 10_000);
 

@@ -79,7 +79,8 @@ function Stop-ProductRuntime {
 
 function Test-NamedPipe {
     param([string]$Name)
-    return Test-Path ("\\.\pipe\{0}" -f $Name)
+    $sessionId = (Get-Process -Id $PID).SessionId
+    return Test-Path ("\\.\pipe\{0}.session-{1}" -f $Name, $sessionId)
 }
 
 function Write-RuntimeDiagnostic {

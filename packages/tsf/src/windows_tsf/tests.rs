@@ -697,6 +697,7 @@ macro_rules! yivacy_tests {
         };
         use super::edit_session::should_skip_edit_without_composition;
         use super::registration::guid_registry_text;
+        use super::runtime::try_acquire_mutex;
         use super::*;
         use crate::TsfKeyEvent;
         use std::time::{Duration, Instant};
@@ -1172,6 +1173,26 @@ macro_rules! yivacy_tests {
                 &refresh_state,
                 Some(&view)
             ));
+        }
+
+        #[test]
+        fn runtime_supervisor_mutex_is_released_for_later_recovery_attempts() {
+            let suffix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let name = format!(
+                "Local\\YivacyIME-RuntimeTest-{}-{suffix}",
+                std::process::id()
+            );
+
+            let first = try_acquire_mutex(&name).unwrap().expect("first acquisition");
+            let contender_name = name.clone();
+            assert!(std::thread::spawn(move || try_acquire_mutex(&contender_name).unwrap().is_none())
+                .join()
+                .unwrap());
+            drop(first);
+            assert!(try_acquire_mutex(&name).unwrap().is_some());
         }
     };
     (com_server) => {

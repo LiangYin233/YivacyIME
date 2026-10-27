@@ -1,5 +1,8 @@
 use super::versions::{self, Group};
-use super::{check_workspace, package, run_cargo, run_in, run_workspace_cargo, FRONTEND_MANIFEST};
+use super::{
+    check_workspace, install_frontend_dependencies, package, run_cargo, run_in,
+    run_workspace_cargo, FRONTEND_DIR, FRONTEND_MANIFEST,
+};
 use std::path::Path;
 use std::process::Command;
 
@@ -45,8 +48,12 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
         }
     }
     let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let code = install_frontend_dependencies(root)?;
+    if code != 0 {
+        return Ok(code);
+    }
     for task in ["typecheck", "test", "build"] {
-        let code = run_in(&root.join("packages/ui"), npm, &["run", task])?;
+        let code = run_in(&root.join(FRONTEND_DIR), npm, &["run", task])?;
         if code != 0 {
             return Ok(code);
         }
@@ -101,7 +108,8 @@ pub(super) fn release(root: &Path, group: Group) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
-    let code = package(root, false)?;
+    // Verification already installed the locked frontend dependencies.
+    let code = package(root, false, false)?;
     if code != 0 {
         return Ok(code);
     }

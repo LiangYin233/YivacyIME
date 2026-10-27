@@ -16,6 +16,7 @@ const ENGINE_MANIFEST: &str = "packages/engine/Cargo.toml";
 const ENGINE_TARGET_DIR: &str = "packages/engine/target";
 /// Frontend manifest checked by the dependency boundary guard.
 const FRONTEND_MANIFEST: &str = "packages/ui/src-tauri/Cargo.toml";
+const FRONTEND_DIR: &str = "packages/ui";
 /// Cargo workspaces covered by repository-wide Rust checks.
 const WORKSPACE_MANIFESTS: &[&str] = &[APP_MANIFEST, ENGINE_MANIFEST];
 
@@ -134,8 +135,8 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 sizes,
             ])
         }
-        [command] if command == "package" => package(&root, false),
-        [command, flag] if command == "package" && flag == "--debug" => package(&root, true),
+        [command] if command == "package" => package(&root, false, true),
+        [command, flag] if command == "package" && flag == "--debug" => package(&root, true, true),
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
@@ -206,6 +207,15 @@ fn workspace_root() -> Result<PathBuf, String> {
 
 fn run_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
     run_in(root, "cargo", arguments)
+}
+
+fn install_frontend_dependencies(root: &Path) -> Result<i32, String> {
+    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    run_in(
+        &root.join(FRONTEND_DIR),
+        npm,
+        &["ci", "--no-audit", "--no-fund"],
+    )
 }
 
 fn run_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<i32, String> {

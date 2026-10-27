@@ -149,6 +149,51 @@ fn candidate_ui_running() -> bool {
     exists
 }
 
+pub(super) struct RuntimeSupervisorMutex(windows::Win32::Foundation::HANDLE);
+
+impl Drop for RuntimeSupervisorMutex {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::ReleaseMutex;
+
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+pub(super) fn try_acquire_mutex(
+    name: &str,
+) -> windows::core::Result<Option<RuntimeSupervisorMutex>> {
+    use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    let mutex_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mutex = unsafe { CreateMutexW(None, false, windows::core::PCWSTR(mutex_name.as_ptr())) };
+    let mutex = mutex?;
+
+    let wait = unsafe { WaitForSingleObject(mutex, 0) };
+    if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+        return Ok(Some(RuntimeSupervisorMutex(mutex)));
+    }
+
+    let error = if wait == windows::Win32::Foundation::WAIT_TIMEOUT {
+        None
+    } else {
+        let code = unsafe { GetLastError() };
+        Some(windows::core::Error::from_hresult(
+            windows::core::HRESULT::from_win32(code.0),
+        ))
+    };
+    unsafe {
+        let _ = CloseHandle(mutex);
+    }
+    match error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn ensure_runtime_processes() {
     let Some(module_path) = current_module_path() else {
         runtime_log("launch skipped: module path unavailable");
@@ -165,23 +210,20 @@ pub(super) fn ensure_runtime_processes() {
         module_path.display(),
         directory.display()
     ));
-    let mutex_name: Vec<u16> = "Local\\YivacyIME-Runtime\0".encode_utf16().collect();
-    let mutex = unsafe { CreateMutexW(None, true, windows::core::PCWSTR(mutex_name.as_ptr())) };
-    let Ok(mutex) = mutex else {
-        runtime_log("launch skipped: mutex creation failed");
-        tsf_debug("runtime launch skipped: mutex creation failed");
-        return;
-    };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        runtime_log("launch skipped: another runtime supervisor is active");
-        unsafe {
-            let _ = CloseHandle(mutex);
+    let _runtime_supervisor = match try_acquire_mutex("Local\\YivacyIME-Runtime") {
+        Ok(Some(mutex)) => mutex,
+        Ok(None) => {
+            runtime_log("launch skipped: another runtime supervisor is active");
+            return;
         }
-        return;
-    }
-    // Keep the kernel mutex alive for this host process so later activations
-    // cannot start a second server and candidate window.
-    let _ = RUNTIME_MUTEX.set(mutex.0 as isize);
+        Err(error) => {
+            runtime_log(&format!(
+                "launch skipped: mutex acquisition failed ({error})"
+            ));
+            tsf_debug("runtime launch skipped: mutex acquisition failed");
+            return;
+        }
+    };
 
     let logs_dir = crate::data::root();
     let _ = crate::data::ensure_layout(&logs_dir);

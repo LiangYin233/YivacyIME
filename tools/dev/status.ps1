@@ -95,8 +95,9 @@ $pipes = @(
     @{ Label = "engine"; Name = "YivacyIme.Engine" },
     @{ Label = "ui"; Name = "YivacyIme.Ui" }
 )
+$sessionId = (Get-Process -Id $PID).SessionId
 foreach ($pipe in $pipes) {
-    $path = "\\.\pipe\$($pipe.Name)"
+    $path = "\\.\pipe\$($pipe.Name).session-$sessionId"
     Write-Output ("{0,-9} {1}  {2}" -f $pipe.Label, $path, $(if (Test-Path $path) { "listening" } else { "closed" }))
 }
 

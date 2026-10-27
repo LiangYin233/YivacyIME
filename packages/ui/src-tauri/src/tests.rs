@@ -235,6 +235,44 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn tail_appends_keep_the_layout_generation_that_measured_the_current_page() {
+            let (owner_sender, _owner_receiver) = mpsc::sync_channel(1);
+            let owner = PeerSender {
+                connection: 7,
+                client_id: "owner".into(),
+                sender: Arc::new(Mutex::new(Some(owner_sender))),
+            };
+            let mut routing = CandidateRouting::default();
+            routing.connected(&owner);
+            let original = snapshot(11, true);
+            assert!(routing.apply_snapshot(&owner, &original));
+            let published = routing.revision();
+            assert_eq!(routing.layout_revision(), published);
+
+            let tail = CandidateItem { id: 12, ordinal: 2, text: "追加".into(), annotation: None };
+            assert_eq!(
+                routing.append_candidates(&owner, std::slice::from_ref(&tail)),
+                Some(published + 1)
+            );
+            assert_eq!(routing.layout_revision(), published);
+
+            let anchor = ScreenRect { left: 100, top: 200, right: 100, bottom: 220 };
+            assert!(routing.apply_anchor(&owner, anchor));
+            assert_eq!(routing.layout_revision(), routing.revision());
+
+            let state = CandidateStateUpdate { visible: true, selectable: false, anchor };
+            let before_state = routing.revision();
+            assert_eq!(routing.apply_state(&owner, state), Some(before_state + 1));
+            assert_eq!(routing.layout_revision(), before_state + 1);
+
+            assert!(routing.apply_snapshot(&owner, &snapshot(21, true)));
+            assert_eq!(routing.layout_revision(), routing.revision());
+
+            assert!(routing.disconnected(owner.connection, "owner"));
+            assert_eq!(routing.layout_revision(), routing.revision());
+        }
+
+        #[test]
         fn two_hosts_route_in_arrival_order_to_the_current_connection_owner() {
             let name = pipe_name();
             let (event_tx, event_rx) = mpsc::channel();
@@ -808,7 +846,7 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::{CandidateItem, CandidateSnapshot, ScreenRect};
 
         #[test]
-        fn content_size_only_opens_the_current_nonempty_visible_snapshot() {
+        fn content_size_opens_a_page_measured_in_the_current_layout_generation() {
             let measured = CandidateSnapshot {
                 selected_id: None,
                 visible: true,
@@ -821,30 +859,36 @@ macro_rules! yivacy_tests {
                     annotation: None,
                 }],
             };
-            assert!(candidate_content_size_is_current(Some(&measured), 1, 1));
-            assert!(!candidate_content_size_is_current(None, 1, 1));
+            assert!(candidate_content_size_is_current(Some(&measured), 1, 1, 1));
+            assert!(!candidate_content_size_is_current(None, 1, 1, 1));
 
+            // Tail appends advance the revision without replacing the measured
+            // page, so the first page can open while the tail is still arriving.
+            assert!(candidate_content_size_is_current(Some(&measured), 1, 4, 1));
+            assert!(candidate_content_size_is_current(Some(&measured), 1, 4, 4));
+
+            // The caret can stay in place across several edits. A report from a
+            // replaced candidate list belongs to a closed generation.
             let mut current = measured.clone();
+            current.candidates[0].text = "新候选".to_owned();
+            assert!(!candidate_content_size_is_current(Some(&current), 6, 6, 5));
+
             current.candidates.clear();
-            assert!(!candidate_content_size_is_current(Some(&current), 2, 2));
-            assert!(!candidate_content_size_is_current(Some(&current), 2, 1));
+            assert!(!candidate_content_size_is_current(Some(&current), 7, 7, 7));
+
             current = measured.clone();
             current.visible = false;
-            assert!(!candidate_content_size_is_current(Some(&current), 3, 1));
-            assert!(!candidate_content_size_is_current(Some(&current), 3, 3));
+            assert!(!candidate_content_size_is_current(Some(&current), 8, 8, 8));
 
-            // The caret can stay in place across several edits. Matching only
-            // the anchor would accept these reports from a previous input.
-            current = measured.clone();
-            current.candidates[0].text = "新候选".to_owned();
-            assert!(!candidate_content_size_is_current(Some(&current), 4, 1));
-            current = measured.clone();
-            current.selectable = false;
-            assert!(!candidate_content_size_is_current(Some(&current), 5, 1));
-            assert!(candidate_content_size_is_current(Some(&current), 5, 5));
             current = measured.clone();
             current.anchor.left = 100;
-            assert!(!candidate_content_size_is_current(Some(&current), 6, 1));
+            assert!(!candidate_content_size_is_current(Some(&current), 9, 9, 8));
+            assert!(candidate_content_size_is_current(Some(&current), 9, 9, 9));
+
+            current = measured.clone();
+            current.selectable = false;
+            assert!(!candidate_content_size_is_current(Some(&current), 10, 10, 9));
+            assert!(candidate_content_size_is_current(Some(&current), 10, 10, 10));
         }
 
         #[test]

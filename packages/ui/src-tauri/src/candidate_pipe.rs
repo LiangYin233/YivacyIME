@@ -24,6 +24,7 @@ pub struct PeerSender {
 #[derive(Default)]
 pub struct CandidateRouting {
     revision: u64,
+    layout_revision: u64,
     snapshot: Option<CandidateSnapshot>,
     snapshot_owner: Option<u64>,
     active_peer: Option<PeerSender>,
@@ -54,11 +55,22 @@ impl CandidateRouting {
             .as_mut()?
             .candidates
             .extend_from_slice(candidates);
+        // A tail append extends the list without replacing the pages the
+        // window already measured, so it keeps the layout generation open.
         self.revision += 1;
         Some(self.revision)
     }
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Returns the revision that opened the current layout generation.
+    ///
+    /// A size report measured at or after this revision still describes the
+    /// page the window shows; anything older measured a page that no longer
+    /// exists.
+    pub fn layout_revision(&self) -> u64 {
+        self.layout_revision
     }
     pub fn snapshot(&self) -> Option<&CandidateSnapshot> {
         self.snapshot.as_ref()
@@ -71,8 +83,19 @@ impl CandidateRouting {
         snapshot
     }
 
-    fn publish_snapshot(&mut self, snapshot: &CandidateSnapshot) {
+    /// Advances the revision and opens a new layout generation.
+    ///
+    /// Every change that can invalidate a measured page goes through here: a
+    /// replaced candidate list, presentation metadata, the anchor, and the
+    /// owner. Appending tail rows only advances the revision so the page the
+    /// window already measured stays current while the bridge keeps streaming.
+    fn publish_layout_change(&mut self) {
         self.revision += 1;
+        self.layout_revision = self.revision;
+    }
+
+    fn publish_snapshot(&mut self, snapshot: &CandidateSnapshot) {
+        self.publish_layout_change();
         self.snapshot = Some(snapshot.clone());
     }
 
@@ -85,7 +108,7 @@ impl CandidateRouting {
         if previous.is_some_and(|previous| previous != peer.connection)
             && previous == self.snapshot_owner
         {
-            self.revision += 1;
+            self.publish_layout_change();
             self.snapshot = None;
             self.snapshot_owner = None;
             self.active_peer = None;
@@ -139,7 +162,7 @@ impl CandidateRouting {
         snapshot.visible = state.visible;
         snapshot.selectable = state.selectable;
         snapshot.anchor = state.anchor;
-        self.revision += 1;
+        self.publish_layout_change();
         if state.visible {
             self.active_peer = Some(peer.clone());
         } else {
@@ -161,7 +184,7 @@ impl CandidateRouting {
             return false;
         }
         snapshot.anchor = anchor;
-        self.revision += 1;
+        self.publish_layout_change();
         true
     }
 
@@ -249,7 +272,7 @@ impl CandidateRouting {
             .as_ref()
             .is_some_and(|active| current_connection && active.connection == connection);
         if owns_snapshot || owns_route {
-            self.revision += 1;
+            self.publish_layout_change();
             self.snapshot = None;
             self.snapshot_owner = None;
             self.active_peer = None;

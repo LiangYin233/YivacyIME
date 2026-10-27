@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   applyCandidateIntent,
+  CandidateRowWidths,
   candidateNavigationForLayout,
   candidateListBudget,
   candidateLimitsContainAnchor,
   candidatePresentation,
   computePageStarts,
+  extendPageStarts,
   initialCandidateNavigation,
   pageRange,
   sameCandidateWindowGeometry,
@@ -253,4 +255,39 @@ test("identical candidate geometry is deduplicated while anchor or limits change
     ...geometry,
     limits: { ...geometry.limits, maxWindowWidth: 900 },
   }), false);
+});
+
+test("recent row widths survive the next candidate list and leave by capacity", () => {
+  const widths = new CandidateRowWidths(3);
+  widths.set("甲", 10);
+  widths.set("乙", 20);
+  widths.set("丙", 30);
+  assert.equal(widths.get("甲"), 10, "a measured row is reused by a later list");
+  // Reading 甲 makes it the most recent entry, so 乙 is now the oldest.
+  widths.set("丁", 40);
+  assert.equal(widths.has("乙"), false, "the least recently used row leaves first");
+  assert.equal(widths.get("甲"), 10);
+  assert.equal(widths.get("丙"), 30);
+  assert.equal(widths.get("丁"), 40);
+  widths.clear();
+  assert.equal(widths.get("甲"), undefined, "clearing drops every cached row");
+});
+
+test("appending rows keeps the page breaks the earlier list already measured", () => {
+  const rows = (count, seed) => Array.from({ length: count }, (_, index) => 20 + ((index * 37 + seed) % 5) * 20);
+  for (const budget of [180, 300, 10_000]) {
+    for (const candidatesPerPage of [1, 3, 7]) {
+      const all = rows(40, budget + candidatesPerPage);
+      for (const measured of [1, 5, 13, 27, 39, 40]) {
+        assert.deepEqual(
+          extendPageStarts(computePageStarts(all.slice(0, measured), budget, candidatesPerPage),
+            all, budget, candidatesPerPage),
+          computePageStarts(all, budget, candidatesPerPage),
+          `budget=${budget} perPage=${candidatesPerPage} measured=${measured}`,
+        );
+      }
+    }
+  }
+  assert.deepEqual(extendPageStarts([], [30, 30], 100, 7), computePageStarts([30, 30], 100, 7));
+  assert.deepEqual(extendPageStarts([0], [30, 30], 100, 7), computePageStarts([30, 30], 100, 7));
 });

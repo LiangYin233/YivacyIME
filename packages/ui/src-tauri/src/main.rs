@@ -38,6 +38,8 @@ fn main() {
             candidate_window::get_candidate_snapshot,
             candidate_window::candidate_window_limits,
             candidate_window::candidate_content_size,
+            candidate_window::candidate_timing_enabled,
+            candidate_window::candidate_timing_mark,
             candidate_window::candidate_action,
             candidate_window::candidate_viewport,
             settings::commands::settings_get_state,

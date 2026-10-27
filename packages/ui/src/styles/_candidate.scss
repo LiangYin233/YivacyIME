@@ -67,7 +67,9 @@
 .ordinal { color: var(--candidate-muted, #84958d); font-size: 11px; font-variant-numeric: tabular-nums; }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }
 .annotation { color: var(--candidate-muted, #89a096); font-size: 10px; }
-.page-indicator { display: flex; align-items: center; flex: 0 0 auto; padding: 0 1px; color: var(--candidate-muted, #8aa095); font-size: 11px; white-space: nowrap; }
+/* Reserve the width `INDICATOR_RESERVE` in layout.ts budgets for, so a growing
+   page count cannot widen the surface and resize the window. */
+.page-indicator { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; min-width: 46px; padding: 0 1px; color: var(--candidate-muted, #8aa095); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Off-screen row measurement. The rows carry the real candidate classes so the
    measured widths match what the surface renders; the page-break computation
    adds the inter-row gap itself, so the measure rows keep no margin. */

@@ -97,6 +97,52 @@ export function candidateRowKey(item: CandidateItem): string {
   return JSON.stringify([item.text, item.annotation ?? ""]);
 }
 
+/** Recently measured rows kept across candidate lists. */
+const ROW_WIDTH_CACHE_CAPACITY = 8192;
+
+/**
+ * Keeps measured row widths across candidate lists.
+ *
+ * The key ignores ids, ordinals and selection because none of them change a
+ * row's width, so the same text reuses its width in a later composition.
+ * Insertion order doubles as recency: a hit moves its key to the back and the
+ * least recently used key leaves once the cache is full.
+ */
+export class CandidateRowWidths {
+  private readonly widths = new Map<string, number>();
+  private readonly capacity: number;
+
+  constructor(capacity: number = ROW_WIDTH_CACHE_CAPACITY) {
+    this.capacity = capacity;
+  }
+
+  get(key: string): number | undefined {
+    const width = this.widths.get(key);
+    if (width === undefined) return undefined;
+    this.widths.delete(key);
+    this.widths.set(key, width);
+    return width;
+  }
+
+  has(key: string): boolean {
+    return this.widths.has(key);
+  }
+
+  set(key: string, width: number): void {
+    this.widths.delete(key);
+    this.widths.set(key, width);
+    while (this.widths.size > this.capacity) {
+      const oldest = this.widths.keys().next();
+      if (oldest.done) return;
+      this.widths.delete(oldest.value);
+    }
+  }
+
+  clear(): void {
+    this.widths.clear();
+  }
+}
+
 export type CandidateNavigationState = {
   pageIndex: number;
   selectedId: number | null;
@@ -188,27 +234,28 @@ export const DEFAULT_WINDOW_MAX_WIDTH = DEFAULT_SURFACE_MAX_WIDTH + CANDIDATE_FR
 const LIST_BUDGET = candidateListBudget(DEFAULT_WINDOW_MAX_WIDTH);
 
 /**
- * Greedy page breaks over measured row widths.
+ * Breaks rows into pages of at most `candidatesPerPage` and `budget` width,
+ * continuing the supplied breaks from `pageStart`.
  *
  * Returns the start index of every page plus a final sentinel equal to the row
  * count, so `starts[i]..starts[i + 1]` is page `i` and the page count is
- * `starts.length - 1`. A page always holds at least one row. Returns `[]` for an
- * empty list.
+ * `starts.length - 1`. A page always holds at least one row.
  */
-export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET, candidatesPerPage = 7): number[] {
-  if (rowWidths.length === 0) return [];
-  const starts = [0];
+function breakPages(
+  rowWidths: number[],
+  budget: number,
+  candidatesPerPage: number,
+  pageStart: number,
+  starts: number[],
+): number[] {
+  let start = pageStart;
   let width = 0;
-  let pageStart = 0;
-  for (let index = 0; index < rowWidths.length; index += 1) {
+  for (let index = pageStart; index < rowWidths.length; index += 1) {
     const rowWidth = rowWidths[index];
     const withGap = width === 0 ? rowWidth : width + ROW_GAP + rowWidth;
-    if (
-      index - pageStart >= candidatesPerPage
-      || (width > 0 && withGap > budget)
-    ) {
+    if (index - start >= candidatesPerPage || (width > 0 && withGap > budget)) {
       starts.push(index);
-      pageStart = index;
+      start = index;
       width = rowWidth;
     } else {
       width = withGap;
@@ -218,11 +265,41 @@ export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET, can
   return starts;
 }
 
+/** Greedy page breaks over every measured row width. Empty input has no pages. */
+export function computePageStarts(rowWidths: number[], budget = LIST_BUDGET, candidatesPerPage = 7): number[] {
+  if (rowWidths.length === 0) return [];
+  return breakPages(rowWidths, budget, candidatesPerPage, 0, [0]);
+}
+
 /** Reads the widths of the hidden measurement rows, in order. */
 export function measureRowWidths(container: HTMLElement | null): number[] {
   if (!container) return [];
   return Array.from(container.children, (child) =>
     Math.ceil(child.getBoundingClientRect().width),
+  );
+}
+
+/**
+ * Re-breaks pages after rows were appended to the list `previousStarts` covers.
+ *
+ * Only the final page can absorb new rows, so the earlier breaks stay valid and
+ * the scan restarts at that page's first row. The result equals
+ * `computePageStarts` over the extended list whenever the previous starts were
+ * produced by that function for a prefix of the same rows.
+ */
+export function extendPageStarts(
+  previousStarts: number[],
+  rowWidths: number[],
+  budget = LIST_BUDGET,
+  candidatesPerPage = 7,
+): number[] {
+  if (previousStarts.length < 2) return computePageStarts(rowWidths, budget, candidatesPerPage);
+  return breakPages(
+    rowWidths,
+    budget,
+    candidatesPerPage,
+    previousStarts[previousStarts.length - 2],
+    previousStarts.slice(0, -1),
   );
 }
 

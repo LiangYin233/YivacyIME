@@ -124,6 +124,24 @@ export function syncCandidateContentSize(
     });
 }
 
+/** Whether the saved log level asked for window timing marks. */
+let timingEnabled = false;
+
+/** Starts the one-time query that gates the timing marks sent from this window. */
+export function watchCandidateTiming() {
+  if (!hasTauri) return;
+  void invoke<boolean>("candidate_timing_enabled")
+    .then((enabled) => { timingEnabled = enabled; })
+    .catch((error) => uiDebug(`candidate timing query failed: ${String(error)}`));
+}
+
+/** Records one window timing mark beside the native log lines of that revision. */
+export function sendCandidateTimingMark(mark: string, revision: number | undefined) {
+  if (!timingEnabled || revision === undefined) return;
+  void invoke("candidate_timing_mark", { mark, nativeRevision: revision })
+    .catch((error) => uiDebug(`candidate timing mark failed: ${String(error)}`));
+}
+
 /**
  * Subscribes to candidate snapshots: the Tauri event plus the initial fetch
  * inside the window, or the `window.message` channel used by the browser

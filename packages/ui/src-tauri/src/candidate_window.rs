@@ -93,7 +93,12 @@ pub(crate) fn candidate_content_size(
         .routing
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
-    if !candidate_content_size_is_current(routing.snapshot(), routing.revision(), revision) {
+    if !candidate_content_size_is_current(
+        routing.snapshot(),
+        routing.layout_revision(),
+        routing.revision(),
+        revision,
+    ) {
         return Ok(false);
     }
     let anchor = routing.snapshot().expect("current visible snapshot").anchor;
@@ -116,13 +121,37 @@ pub(crate) fn candidate_content_size(
     Ok(true)
 }
 
+/// Reports whether a size report still measures the page the window shows.
+///
+/// A report stays current for as long as its revision falls inside the open
+/// layout generation. Replacing the candidates, changing presentation metadata
+/// or the anchor, and switching owners all open a new generation, so a report
+/// from a previous input is rejected. A tail append only extends the list, so
+/// the page measured before the tail arrived keeps its validity and the window
+/// opens while the bridge is still streaming the remaining rows.
 pub(crate) fn candidate_content_size_is_current(
     current: Option<&CandidateSnapshot>,
+    layout_revision: u64,
     current_revision: u64,
     measured_revision: u64,
 ) -> bool {
-    current_revision == measured_revision
+    layout_revision <= measured_revision
+        && measured_revision <= current_revision
         && current.is_some_and(|snapshot| snapshot.visible && !snapshot.candidates.is_empty())
+}
+
+/// Reports whether the window should send timing marks for a host comparison.
+#[tauri::command]
+pub(crate) fn candidate_timing_enabled() -> bool {
+    crate::diagnostics::ui_debug_enabled()
+}
+
+/// Records one window timing mark beside the native lines that share its revision.
+#[tauri::command]
+pub(crate) fn candidate_timing_mark(mark: String, native_revision: u64) {
+    ui_debug(&format!(
+        "candidate timing mark={mark} native_revision={native_revision}"
+    ));
 }
 
 #[tauri::command]

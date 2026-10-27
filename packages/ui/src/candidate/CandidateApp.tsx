@@ -7,7 +7,9 @@ import {
   finishCandidateExit,
   getCandidateWindowLimits,
   sendCandidate,
+  sendCandidateTimingMark,
   sendViewport,
+  watchCandidateTiming,
   subscribeCandidate,
   subscribeCandidateAnchor,
   subscribeCandidateDisplayChanged,
@@ -22,11 +24,13 @@ import {
   candidateNavigationForLayout,
   candidateListBudget,
   candidateLimitsContainAnchor,
+  CandidateRowWidths,
   candidateRowKey,
   candidatePresentation,
   CANDIDATE_FRAME_PADDING_X,
   computePageStarts,
   DEFAULT_WINDOW_MAX_WIDTH,
+  extendPageStarts,
   measureRowWidths,
   pageRange,
   sameCandidateWindowGeometry,
@@ -37,7 +41,7 @@ import {
   type CandidatePresentation,
   type CandidateWindowGeometry,
 } from "./layout";
-import type { CandidateUiConfig, CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, CandidateWindowLimits } from "../types";
+import type { CandidateItem, CandidateUiConfig, CandidateIntent, CandidateSnapshot, CandidateStateUpdate, CandidateViewport, CandidateWindowLimits } from "../types";
 
 // `visible` permits presentation. The native window opens only after this
 // surface has measured a nonempty page and synchronized its content size.
@@ -144,6 +148,7 @@ export function CandidateApp() {
     }).catch((error) => console.error("候选框外观订阅失败", error));
     return () => { disposed = true; unlisten?.(); };
   }, []);
+  useEffect(() => watchCandidateTiming(), []);
   const [snapshot, setSnapshot] = useState<CandidateSnapshot>(INITIAL_SNAPSHOT);
   const [exiting, setExiting] = useState(false);
   const [activePresentation, setActivePresentation] = useState<CandidatePresentation | null>(null);
@@ -164,12 +169,23 @@ export function CandidateApp() {
   const [intentEpoch, setIntentEpoch] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
-  const rowWidths = useRef(new Map<string, number>());
+  const rowWidths = useRef(new CandidateRowWidths());
   const [measurementEpoch, setMeasurementEpoch] = useState(0);
   const measurementRows = useMemo(() => {
     const unique = new Map(snapshot.candidates.map((item) => [candidateRowKey(item), item]));
     return [...unique].filter(([key]) => !rowWidths.current.has(key));
   }, [snapshot.candidates, measurementEpoch]);
+  /** Row widths of the list the last pagination covered, aligned by index. */
+  const layoutWidths = useRef<{
+    candidates: CandidateSnapshot["candidates"] | null;
+    widths: number[];
+  }>({ candidates: null, widths: [] });
+  /**
+   * The list the current pagination was measured from, while appends only add
+   * rows after it. A replacement leaves this behind, so the next layout
+   * re-measures instead of extending a list that no longer matches.
+   */
+  const appendedFrom = useRef<CandidateSnapshot["candidates"] | null>(null);
   const latestLimitsRequest = useRef(0);
   const visibilityTransition = useRef(0);
   const exitTimer = useRef<number | null>(null);
@@ -177,6 +193,7 @@ export function CandidateApp() {
   const exitActiveRef = useRef(false);
   const preservedNavigationSnapshot = useRef<CandidateSnapshot | null>(null);
   const hideGeneration = useRef<number | null>(null);
+  const appendFlush = useRef<number | null>(null);
   const geometrySync = useRef<{
     version: number;
     pending: CandidateWindowGeometry | null;
@@ -192,9 +209,13 @@ export function CandidateApp() {
   const displayedSelectable = surfaceShown && !exiting && activePresentation === presentation && snapshot.selectable;
   const showActivePresentation = activePresentation !== null && (snapshot.visible || exiting);
 
-  // The latest view state for the intent listener, which is subscribed once.
+  // The latest view state for the intent listeners, which are subscribed once.
+  // A render never rewinds it: rows merged from a tail batch outrank the older
+  // snapshot the render started from.
   const snapshotRef = useRef(snapshot);
-  snapshotRef.current = snapshot;
+  if ((snapshotRef.current.native_revision ?? 0) <= (snapshot.native_revision ?? 0)) {
+    snapshotRef.current = snapshot;
+  }
 
   const clearExitTimer = () => {
     if (exitTimer.current !== null) {
@@ -203,12 +224,37 @@ export function CandidateApp() {
     }
   };
 
+  /** Whether a snapshot leaves something on screen, either rows or a fade-out. */
+  const showsSurface = (candidate: CandidateSnapshot) =>
+    candidate.visible
+    && (candidate.candidates.length > 0 || (!candidate.selectable && shownRef.current));
+
+  /**
+   * Drops the size report in flight and, unless the window still shows that
+   * geometry, the geometry it applied.
+   *
+   * Only a tail append leaves a report in place, so a pending report always
+   * measured the current layout generation.
+   */
+  const invalidateGeometry = (keepApplied: boolean) => {
+    const geometry = geometrySync.current;
+    geometrySync.current = {
+      version: geometry.version + 1,
+      pending: null,
+      pendingPresentation: null,
+      applied: keepApplied ? geometry.applied : null,
+    };
+  };
+
   const finishExit = () => {
     if (!exitActiveRef.current) return;
     clearExitTimer();
     ++visibilityTransition.current;
     exitActiveRef.current = false;
     shownRef.current = false;
+    // A hidden window no longer carries any applied geometry: the next shown
+    // page must report its size again even when it measures identically.
+    invalidateGeometry(false);
     setExiting(false);
     setActivePresentation(null);
     setSurfaceShown(false);
@@ -241,9 +287,10 @@ export function CandidateApp() {
       pendingIntents.current = [];
       setAnimatedHighlightNavigationId(null);
       setNavigation((current) => ({ ...current, navigationId: 0 }));
-      const hasContent = next.visible
-        && (next.candidates.length > 0 || (!next.selectable && shownRef.current));
+      const hasContent = showsSurface(next);
       lastViewport.current = null;
+      // The replaced list ends any append chain and every report in flight.
+      appendedFrom.current = null;
       if (hasContent && next.candidates.length > 0 && !next.selectable && shownRef.current) {
         preservedNavigationSnapshot.current = next;
       }
@@ -253,13 +300,7 @@ export function CandidateApp() {
         exitActiveRef.current = false;
         setExiting(false);
       }
-      const currentGeometry = geometrySync.current;
-      geometrySync.current = {
-        version: currentGeometry.version + 1,
-        pending: null,
-        pendingPresentation: null,
-        applied: hasContent ? currentGeometry.applied : null,
-      };
+      invalidateGeometry(hasContent);
       if (!hasContent) {
         if (shownRef.current) {
           clearExitTimer();
@@ -275,6 +316,7 @@ export function CandidateApp() {
       }
       snapshotRef.current = next;
       setSnapshot(next);
+      sendCandidateTimingMark("snapshot", next.native_revision);
     };
 
     const applyState = (state: CandidateStateUpdate, nativeRevision: number) => {
@@ -292,8 +334,10 @@ export function CandidateApp() {
       if (preservedNavigationSnapshot.current?.candidates === current.candidates) {
         preservedNavigationSnapshot.current = next;
       }
-      const hasContent = next.visible
-        && (next.candidates.length > 0 || (!next.selectable && shownRef.current));
+      const hasContent = showsSurface(next);
+      // Metadata and anchor changes close the layout generation, so a report
+      // measured before them can no longer describe the page.
+      invalidateGeometry(hasContent);
       if (hasContent) {
         clearExitTimer();
         ++visibilityTransition.current;
@@ -301,13 +345,6 @@ export function CandidateApp() {
         hideGeneration.current = null;
         setExiting(false);
       } else {
-        const geometry = geometrySync.current;
-        geometrySync.current = {
-          version: geometry.version + 1,
-          pending: null,
-          pendingPresentation: null,
-          applied: null,
-        };
         if (shownRef.current) {
           clearExitTimer();
           const transition = ++visibilityTransition.current;
@@ -324,6 +361,12 @@ export function CandidateApp() {
       setSnapshot(next);
     };
 
+    /** Renders the rows merged by consecutive tail batches in one pass. */
+    const flushAppends = () => {
+      appendFlush.current = null;
+      setSnapshot(snapshotRef.current);
+    };
+
     const unsubscribeSnapshot = subscribeCandidate(applySnapshot);
     const unsubscribeAppend = subscribeCandidateAppend(({candidates, native_revision}) => {
       const current = snapshotRef.current;
@@ -334,11 +377,15 @@ export function CandidateApp() {
       }
       const next = {...current, native_revision, candidates: [...current.candidates, ...candidates]};
       lastViewport.current = null;
-      const geometry = geometrySync.current;
-      geometrySync.current = {...geometry, version: geometry.version + 1, pending: null, pendingPresentation: null};
+      // The appended rows extend the list the current pages were measured from,
+      // so pagination can reuse those breaks instead of re-measuring the list.
+      if (layoutWidths.current.candidates === current.candidates) {
+        appendedFrom.current = current.candidates;
+      }
       preservedNavigationSnapshot.current = next;
       snapshotRef.current = next;
-      setSnapshot(next);
+      sendCandidateTimingMark("snapshot", native_revision);
+      if (appendFlush.current === null) appendFlush.current = window.setTimeout(flushAppends, 0);
     });
     const unsubscribeState = subscribeCandidateState(({state, native_revision}) => {
       applyState(state, native_revision);
@@ -352,6 +399,7 @@ export function CandidateApp() {
       setAnimatedHighlightNavigationId(null);
       preservedNavigationSnapshot.current = next;
       snapshotRef.current = next;
+      invalidateGeometry(true);
       setSnapshot(next);
     });
     const unsubscribeHide = subscribeCandidateHide((generation, nativeRevision) => {
@@ -368,6 +416,10 @@ export function CandidateApp() {
       unsubscribeAnchor();
       unsubscribeHide();
       clearExitTimer();
+      if (appendFlush.current !== null) {
+        window.clearTimeout(appendFlush.current);
+        appendFlush.current = null;
+      }
     };
   }, []);
 
@@ -387,10 +439,14 @@ export function CandidateApp() {
     if (!hasTauri) return;
     return subscribeCandidateDisplayChanged(() => {
       latestLimitsRequest.current += 1;
+      // Scale factor and monitor geometry change the rendered row widths, so
+      // every cached measurement and the size the window applied are void.
       rowWidths.current.clear();
+      layoutWidths.current = { candidates: null, widths: [] };
       setMeasurementEpoch((epoch) => epoch + 1);
       setWindowLimits((current) => ({ ...current, displayBounds: undefined }));
       setLimitsAnchor(null);
+      invalidateGeometry(false);
       const current = snapshotRef.current;
       if (current.visible) {
         const next = { ...current };
@@ -403,30 +459,50 @@ export function CandidateApp() {
   // Measure every row and break pages to fit the anchor display's work area.
   useLayoutEffect(() => {
     setAnimatedHighlightNavigationId(null);
-    if (snapshot.candidates.length === 0) {
+    const candidates = snapshot.candidates;
+    if (candidates.length === 0) {
       setPageLayout(null);
       preservedNavigationSnapshot.current = null;
+      layoutWidths.current = { candidates: null, widths: [] };
       setNavigation({ pageIndex: 0, selectedId: null, navigationId: 0 });
       return;
     }
     if (!limitsReady) return;
-    if (pageLayout?.candidates === snapshot.candidates
+    const candidatesPerPage = appearance.candidates_per_page;
+    if (pageLayout?.candidates === candidates
         && pageLayout.limits === windowLimits
-        && pageLayout.candidatesPerPage === appearance.candidates_per_page) return;
+        && pageLayout.candidatesPerPage === candidatesPerPage) return;
     const preserveNavigation = preservedNavigationSnapshot.current === snapshot
-      || pageLayout?.candidates === snapshot.candidates;
+      || pageLayout?.candidates === candidates;
     if (preserveNavigation) preservedNavigationSnapshot.current = null;
-    const widths = measureRowWidths(measureRef.current);
-    measurementRows.forEach(([key], index) => rowWidths.current.set(key, widths[index]));
-    const used = new Set(snapshot.candidates.map(candidateRowKey));
-    for (const key of rowWidths.current.keys()) if (!used.has(key)) rowWidths.current.delete(key);
-    if (measurementRows.length > 0) setMeasurementEpoch((epoch) => epoch + 1);
-    const starts = computePageStarts(
-      snapshot.candidates.map((item) => rowWidths.current.get(candidateRowKey(item))!),
-      candidateListBudget(windowLimits.maxWindowWidth),
-      appearance.candidates_per_page,
-    );
-    setPageLayout({ candidates: snapshot.candidates, limits: windowLimits, candidatesPerPage: appearance.candidates_per_page, starts });
+
+    // Only rows no earlier composition measured need a hidden measurement row.
+    const fresh = new Map<string, number>();
+    const measured = measureRowWidths(measureRef.current);
+    measurementRows.forEach(([key], index) => fresh.set(key, measured[index] ?? 0));
+    const widthOf = (item: CandidateItem) => {
+      const key = candidateRowKey(item);
+      return fresh.get(key) ?? rowWidths.current.get(key) ?? 0;
+    };
+
+    const previous = layoutWidths.current;
+    const extendsPrevious = appendedFrom.current !== null
+      && previous.candidates === appendedFrom.current
+      && pageLayout?.candidates === appendedFrom.current
+      && pageLayout.candidatesPerPage === candidatesPerPage;
+    const kept = extendsPrevious ? previous.widths : [];
+    const widths = kept.concat(candidates.slice(kept.length).map(widthOf));
+    layoutWidths.current = { candidates, widths };
+    // Store the measurements after the widths are read, so filling the cache
+    // can never shorten the page it is about to paginate.
+    for (const [key, width] of fresh) rowWidths.current.set(key, width);
+    if (fresh.size > 0) setMeasurementEpoch((epoch) => epoch + 1);
+
+    const budget = candidateListBudget(windowLimits.maxWindowWidth);
+    const starts = extendsPrevious && pageLayout && pageLayout.limits === windowLimits
+      ? extendPageStarts(pageLayout.starts, widths, budget, candidatesPerPage)
+      : computePageStarts(widths, budget, candidatesPerPage);
+    setPageLayout({ candidates, limits: windowLimits, candidatesPerPage, starts });
     const nextNavigation = candidateNavigationForLayout(snapshot, starts, navigation, preserveNavigation);
     setNavigation(nextNavigation);
   }, [snapshot.candidates, snapshot.visible, snapshot.selected_id, windowLimits, limitsReady, appearance.candidates_per_page]);
@@ -445,26 +521,30 @@ export function CandidateApp() {
         limits: windowLimits,
       };
       const current = geometrySync.current;
-      if (sameCandidateWindowGeometry(current.applied, geometry)) {
+      if (current.pending === null && sameCandidateWindowGeometry(current.applied, geometry)) {
         setActivePresentation(presentation);
         return;
       }
-      if (sameCandidateWindowGeometry(current.pending, geometry)) {
-        const pendingSnapshot = current.pendingPresentation?.snapshot;
-        if (pendingSnapshot?.native_revision === snapshot.native_revision) {
-          geometrySync.current = { ...current, pendingPresentation: presentation };
-          return;
-        }
+      if (current.pending !== null && sameCandidateWindowGeometry(current.pending, geometry)) {
+        // Only a tail append leaves a report in flight, and it re-paginates
+        // without moving the rows this page shows.
+        geometrySync.current = { ...current, pendingPresentation: presentation };
+        return;
       }
 
       const version = current.version + 1;
-      geometrySync.current = { ...current, version, pending: geometry, pendingPresentation: presentation };
+      geometrySync.current = {
+        ...current,
+        version,
+        pending: geometry,
+        pendingPresentation: presentation,
+      };
       const result = hasTauri
         ? syncCandidateContentSize(geometry.width, geometry.height, snapshot)
         : Promise.resolve(true);
       void result.then((applied) => {
         const latest = geometrySync.current;
-        if (latest.version !== version || snapshotRef.current !== snapshot) return;
+        if (latest.version !== version) return;
         const nextPresentation = latest.pendingPresentation ?? presentation;
         geometrySync.current = {
           version,
@@ -484,6 +564,10 @@ export function CandidateApp() {
             setExiting(false);
             setSurfaceShown(true);
             setEntering(true);
+            // Two frames are the earliest point the WebView can have painted.
+            const revision = nextPresentation.snapshot.native_revision;
+            window.requestAnimationFrame(() =>
+              window.requestAnimationFrame(() => sendCandidateTimingMark("first_frame", revision)));
           }
         }
       });
@@ -571,7 +655,10 @@ export function CandidateApp() {
           data-candidate-theme={appearance.theme}
           className={`candidate-frame${surfaceShown && entering ? " candidate-entering" : ""}${exiting ? " candidate-exiting" : ""}`}
           onAnimationEnd={(event) => {
-            if (event.animationName === "candidate-frame-enter") setEntering(false);
+            if (event.animationName === "candidate-frame-enter") {
+              setEntering(false);
+              sendCandidateTimingMark("enter_end", activePresentation?.snapshot.native_revision);
+            }
             if (event.animationName === "candidate-frame-exit") finishExit();
           }}
         >

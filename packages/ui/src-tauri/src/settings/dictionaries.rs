@@ -3,7 +3,7 @@
 use crate::error::UiError;
 use crate::settings::catalog::imported_dictionary_is_valid;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
-use crate::settings::persistence::settings_with_resources_from_runtime_config;
+use crate::settings::persistence::{settings_from_runtime_config, SettingsResources};
 use crate::settings::{DictionaryMetadata, SettingsState};
 use std::io::Read;
 use std::path::Path;
@@ -71,23 +71,15 @@ pub(crate) fn import_dictionary_from_path(
         return Err(UiError::new("dictionary_limit_reached"));
     }
 
-    let mut serial = 1u64;
-    let (id, target) = loop {
-        let candidate_id = format!("import-{serial}");
-        let candidate_target = root
-            .dictionary_pack(&candidate_id)
-            .map_err(|_| UiError::new("invalid_dictionary_id"))?;
-        let directory_exists = candidate_target
-            .parent()
-            .is_some_and(|directory| directory.exists());
-        if !directory_exists && !runtime_config.dictionary_ids.contains(&candidate_id) {
-            break (candidate_id, candidate_target);
-        }
-        serial = serial.saturating_add(1);
-        if serial > 1_000_000 {
-            return Err(UiError::new("dictionary_limit_reached"));
-        }
-    };
+    let id = host_file::next_import_id(
+        &root.dictionaries_dir(),
+        &runtime_config.dictionary_ids,
+        1_000_000,
+    )
+    .map_err(|_| UiError::new("dictionary_limit_reached"))?;
+    let target = root
+        .dictionary_pack(&id)
+        .map_err(|_| UiError::new("invalid_dictionary_id"))?;
 
     host_file::write_atomic(&target, &contents)
         .map_err(|_| UiError::new("dictionary_write_failed"))?;
@@ -105,7 +97,8 @@ pub(crate) fn import_dictionary_from_path(
     let persist_result = (|| {
         yivacy_host::atomic_write_json(&metadata_path, &metadata)
             .map_err(|_| UiError::new("dictionary_metadata_write_failed"))?;
-        let updated = settings_with_resources_from_runtime_config(root, &runtime_config)?;
+        let updated =
+            settings_from_runtime_config(root, &runtime_config, SettingsResources::Dictionaries)?;
         root.write_runtime_config(&runtime_config)
             .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
         Ok(updated)
@@ -153,7 +146,7 @@ pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsSta
     let mut runtime_config = root
         .read_or_create_runtime_config()
         .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
-    super::persistence::settings_from_runtime_config(root, &runtime_config)?;
+    settings_from_runtime_config(root, &runtime_config, SettingsResources::None)?;
     let original_config = runtime_config.clone();
     runtime_config
         .dictionary_ids
@@ -170,7 +163,7 @@ pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsSta
         return Err(UiError::new("dictionary_remove_failed"));
     }
 
-    super::persistence::settings_for_root(root)
+    settings_from_runtime_config(root, &runtime_config, SettingsResources::Dictionaries)
 }
 
 pub(crate) fn set_dictionary_enabled(
@@ -178,7 +171,7 @@ pub(crate) fn set_dictionary_enabled(
     id: &str,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime_with_resources(|config, _| {
+    settings.update_runtime_with_resources(SettingsResources::Dictionaries, |config, _| {
         let pack = settings
             .root()
             .dictionary_pack(id)

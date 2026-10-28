@@ -86,9 +86,9 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         None
     };
 
-    let id = match next_octagram_import_id(&root) {
+    let id = match yivacy_host::files::next_import_id(&root.octagram_models_dir(), &[], u64::MAX) {
         Ok(id) => id,
-        Err(()) => {
+        Err(_) => {
             eprintln!("no available imported Octagram model id");
             return 4;
         }
@@ -115,25 +115,6 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         if enable { " and enabled it" } else { "" }
     );
     0
-}
-
-fn next_octagram_import_id(root: &DataRoot) -> Result<String, ()> {
-    let entries = std::fs::read_dir(root.octagram_models_dir()).map_err(|_| ())?;
-    let used: std::collections::BTreeSet<_> = entries
-        .map(|entry| {
-            entry
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .map_err(|_| ())
-        })
-        .collect::<Result<_, _>>()?;
-    let mut serial = 1u64;
-    loop {
-        let id = format!("import-{serial}");
-        if !used.contains(&id) {
-            return Ok(id);
-        }
-        serial = serial.checked_add(1).ok_or(())?;
-    }
 }
 
 #[cfg(test)]

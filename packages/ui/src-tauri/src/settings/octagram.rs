@@ -3,9 +3,7 @@
 use crate::error::UiError;
 use crate::settings::catalog::validate_octagram_file;
 use crate::settings::lifecycle::{with_engine_paused, ENGINE_LIFECYCLE_LOCK};
-use crate::settings::persistence::{
-    settings_for_root, settings_with_resources_from_runtime_config,
-};
+use crate::settings::persistence::{settings_from_runtime_config, SettingsResources};
 use crate::settings::{OctagramMetadata, SettingsState, SettingsStateStore};
 use std::path::Path;
 use tauri::State;
@@ -30,7 +28,7 @@ pub(crate) fn set_octagram_model_enabled_at(
     id: &str,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime_with_resources(|config, _| {
+    settings.update_runtime_with_resources(SettingsResources::Octagram, |config, _| {
         let model_path = settings
             .root()
             .octagram_model(id)
@@ -111,24 +109,15 @@ pub(crate) fn import_octagram_model_from_path(
         }
     };
 
-    let mut serial = 1u64;
-    let (id, target) = loop {
-        let candidate_id = format!("import-{serial}");
-        let candidate_target = root
-            .octagram_model(&candidate_id)
-            .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
-        if !candidate_target
-            .parent()
-            .is_some_and(|directory| directory.exists())
-            && runtime_config.octagram_model_id.as_deref() != Some(candidate_id.as_str())
-        {
-            break (candidate_id, candidate_target);
-        }
-        serial = serial.saturating_add(1);
-        if serial > 1_000_000 {
-            return Err(UiError::new("octagram_model_limit_reached"));
-        }
-    };
+    let id = host_file::next_import_id(
+        &root.octagram_models_dir(),
+        runtime_config.octagram_model_id.as_slice(),
+        1_000_000,
+    )
+    .map_err(|_| UiError::new("octagram_model_limit_reached"))?;
+    let target = root
+        .octagram_model(&id)
+        .map_err(|_| UiError::new("invalid_octagram_model_id"))?;
 
     let mut copied_model = false;
     let install_result = (|| {
@@ -147,7 +136,8 @@ pub(crate) fn import_octagram_model_from_path(
             .map_err(|_| UiError::new("octagram_metadata_failed"))?;
 
         runtime_config.octagram_model_id = Some(id.clone());
-        let updated = settings_with_resources_from_runtime_config(root, &runtime_config)?;
+        let updated =
+            settings_from_runtime_config(root, &runtime_config, SettingsResources::Octagram)?;
         root.write_runtime_config(&runtime_config)
             .map_err(|_| UiError::new("octagram_config_write_failed"))?;
 
@@ -213,7 +203,7 @@ fn remove_octagram_model_paused(root: &DataRoot, id: &str) -> Result<SettingsSta
         }
         return Err(UiError::new("octagram_remove_failed"));
     }
-    settings_for_root(root)
+    settings_from_runtime_config(root, &runtime_config, SettingsResources::Octagram)
 }
 
 #[cfg(test)]

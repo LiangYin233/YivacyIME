@@ -2386,6 +2386,71 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
 }
 
 #[test]
+#[cfg(windows)]
+fn failed_runtime_write_restores_engine_parameters_and_live_sessions() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    for existing_engine_file in [false, true] {
+        let root = DataRoot::from_path(temp_root("apply-write-failure")).unwrap();
+        root.write_runtime_config(&StoredConfig::default()).unwrap();
+        let engine_bytes = serde_json::to_vec(&test_parameters()).unwrap();
+        if existing_engine_file {
+            std::fs::write(root.engine_parameters_path(), &engine_bytes).unwrap();
+        }
+        let config_bytes = std::fs::read(root.desired_config_path()).unwrap();
+        let mut backend = Backend::open(BackendOptions {
+            parameters: test_parameters().into(),
+            ..BackendOptions::new(root.path().to_owned())
+        })
+        .unwrap();
+        backend.handle(1, hello());
+        update(backend.handle(1, attach()));
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(root.desired_config_path())
+            .unwrap();
+        let mut config = runtime_config(&[]);
+        config.max_correction_edits = 2;
+
+        assert_eq!(
+            code_of(backend.handle(1, EngineRequest::Apply(config.clone()))),
+            error_code::INTERNAL
+        );
+        assert_eq!(
+            std::fs::read(root.desired_config_path()).unwrap(),
+            config_bytes
+        );
+        if existing_engine_file {
+            assert_eq!(
+                std::fs::read(root.engine_parameters_path()).unwrap(),
+                engine_bytes
+            );
+        } else {
+            assert!(!root.engine_parameters_path().exists());
+        }
+        assert_eq!(backend.status().config_generation, 0);
+        assert_eq!(backend.status().session_count, 1);
+        assert!(
+            update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s'))))).composing
+        );
+        drop(locked);
+        assert_eq!(
+            backend.handle(1, EngineRequest::Apply(config)),
+            EngineResponse::Applied { generation: 1 }
+        );
+        assert_eq!(
+            root.read_engine_parameters()
+                .unwrap()
+                .unwrap()
+                .pinyin
+                .max_correction_edits,
+            2
+        );
+    }
+}
+
+#[test]
 fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),

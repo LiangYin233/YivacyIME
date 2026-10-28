@@ -394,7 +394,7 @@ fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingConte
     (
         KeyInputEvent {
             phase: view::to_engine_key_event_phase(route.phase),
-            stroke: view::to_engine_physical_key_stroke(route.stroke.clone()),
+            stroke: view::to_engine_physical_key_stroke(route.stroke),
         },
         KeyRoutingContext {
             input_mode: view::to_engine_input_mode(route.context.input_mode),

@@ -13,9 +13,6 @@ pub use yivacy_rules::decoder::SPELLING_ABBREVIATION_PENALTY_Q16;
 /// Maximum number of letters in one built-in pinyin syllable.
 pub const MAX_PINYIN_SYLLABLE_LENGTH: usize = ENGINE_RULES.pinyin.max_syllable_length;
 
-/// Maximum adjacent-key corrections accepted by the engine.
-pub const MAX_CORRECTION_EDITS: u8 = ENGINE_RULES.pinyin.max_correction_edits;
-
 /// Returns whether a complete dictionary spelling is erased from pinyin lookup.
 #[doc(hidden)]
 pub fn is_erased_spelling(spelling: &str) -> bool {

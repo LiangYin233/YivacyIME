@@ -36,10 +36,7 @@ pub(crate) fn discover_imported_dictionaries(
         };
         let (entries, hash) = match std::fs::read(&pack) {
             Ok(contents) => {
-                let hash = Sha256::digest(&contents)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
+                let hash = format!("{:x}", Sha256::digest(&contents));
                 match yivacy_dict::pack::decode(&contents) {
                     Ok(dictionary) => (
                         u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
@@ -139,11 +136,7 @@ pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {
         }
         hasher.update(&buffer[..count]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(not(test))]

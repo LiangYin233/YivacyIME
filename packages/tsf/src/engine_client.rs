@@ -231,16 +231,6 @@ impl EngineClient {
 }
 
 impl EngineRequestHandle {
-    /// Uses a separate connection so candidate transfer never owns the key pipe.
-    pub fn query_candidates(&self, refresh_id: u64) -> Result<EngineResponse, EngineClientError> {
-        let mut first_batch = Vec::new();
-        let mut response = self.query_candidates_with_preview(refresh_id, |view| {
-            first_batch = view.candidates;
-        })?;
-        merge_query_preview(&mut response, &mut first_batch)?;
-        Ok(response)
-    }
-
     pub fn query_candidates_with_preview(
         &self,
         refresh_id: u64,

@@ -3,7 +3,7 @@
 use crate::{
     config_file,
     files::{atomic_copy_if_absent, atomic_write_json},
-    ConfigError, DataError, RuntimeConfig,
+    ConfigError, DataError, EngineParameters, RuntimeConfig,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -117,6 +117,41 @@ impl DataRoot {
 
     pub fn write_runtime_config(&self, config: &RuntimeConfig) -> Result<(), ConfigError> {
         config_file::write(&self.desired_config_path(), config)
+    }
+
+    /// Saves both settings documents, restoring engine parameters if the runtime write fails.
+    pub fn write_runtime_settings(
+        &self,
+        config: &RuntimeConfig,
+        parameters: &EngineParameters,
+    ) -> Result<(), ConfigError> {
+        let engine_path = self.engine_parameters_path();
+        config_file::validate(&self.desired_config_path(), config)?;
+        config_file::validate(&engine_path, parameters)?;
+        let previous = self.read_engine_parameters()?;
+        if previous.as_ref() == Some(parameters) {
+            return self.write_runtime_config(config);
+        }
+        let backup = previous
+            .map(|_| std::fs::read(&engine_path))
+            .transpose()
+            .map_err(|error| ConfigError::new(&engine_path, DataError::Io, error))?;
+        self.write_engine_parameters(parameters)?;
+        if let Err(error) = self.write_runtime_config(config) {
+            match backup {
+                Some(bytes) => crate::files::write_atomic(&engine_path, &bytes),
+                None => std::fs::remove_file(&engine_path),
+            }
+            .map_err(|rollback| {
+                ConfigError::new(
+                    &engine_path,
+                    DataError::Io,
+                    format!("engine_config_rollback_failed: {rollback}"),
+                )
+            })?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn read_runtime_config(&self) -> Result<Option<RuntimeConfig>, ConfigError> {

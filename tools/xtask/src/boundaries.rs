@@ -1,6 +1,7 @@
 use super::{APP_MANIFEST, ENGINE_MANIFEST, ENGINE_TARGET_DIR, FRONTEND_MANIFEST};
 use std::path::Path;
 use std::process::Command;
+use toml_edit::{Document, Table};
 
 /// Windows engine server manifest: engine, IPC, shared host services, and JSON.
 const SERVER_MANIFEST: &str = "packages/server/Cargo.toml";
@@ -132,22 +133,14 @@ pub(super) fn check_boundaries_inner(root: &Path) -> Result<(), String> {
     // is needed for dictionary import; engine execution stays in the server.
     // Its manifest also carries non-yivacy dependencies, so only the `yivacy-`
     // entries can be checked against the allowlist here.
-    let frontend = std::fs::read_to_string(root.join(FRONTEND_MANIFEST))
-        .map_err(|error| format!("could not read the candidate window manifest: {error}"))?;
+    let frontend = read_manifest(root, FRONTEND_MANIFEST)?;
     const FRONTEND_ALLOWED: &[&str] =
         &["yivacy-host", "yivacy-ipc", "yivacy-dict", "yivacy-winpipe"];
-    for line in frontend.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        if let Some((name, _)) = line.split_once('=') {
-            let name = name.trim();
-            if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name) {
-                return Err(format!(
-                    "the candidate window may only depend on {FRONTEND_ALLOWED:?}, found {name}"
-                ));
-            }
+    for (_, name) in manifest_dependencies(&frontend) {
+        if name.starts_with("yivacy-") && !FRONTEND_ALLOWED.contains(&name.as_str()) {
+            return Err(format!(
+                "the candidate window may only depend on {FRONTEND_ALLOWED:?}, found {name}"
+            ));
         }
     }
     Ok(())
@@ -236,15 +229,18 @@ fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
                 ));
             }
             if is_manifest {
+                let manifest: Document = source
+                    .parse()
+                    .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
                 if let Some(section) =
-                    manifest_sections(&source).find(|section| section.starts_with("target."))
+                    manifest_sections(&manifest).find(|section| section.starts_with("target."))
                 {
                     return Err(format!(
                         "engine crates must stay platform-neutral: {} contains [{section}]",
                         path.strip_prefix(root).unwrap_or(&path).display()
                     ));
                 }
-                if let Some((section, dependency)) = manifest_dependencies(&source)
+                if let Some((section, dependency)) = manifest_dependencies(&manifest)
                     .into_iter()
                     .find(|(_, dependency)| {
                         matches!(dependency.as_str(), "windows" | "windows-sys" | "winapi")
@@ -284,7 +280,7 @@ fn engine_platform_marker(source: &str) -> Option<&'static str> {
 /// Test-only sections are skipped: a `[dev-dependencies]` entry never reaches
 /// the packaged artifact.
 fn check_manifest_dependencies(
-    manifest: &str,
+    manifest: &Document,
     allowed: &[&str],
     subject: &str,
 ) -> Result<(), String> {
@@ -301,51 +297,48 @@ fn check_manifest_dependencies(
     Ok(())
 }
 
-fn read_manifest(root: &Path, manifest: &str) -> Result<String, String> {
+fn read_manifest(root: &Path, manifest: &str) -> Result<Document, String> {
     std::fs::read_to_string(root.join(manifest))
-        .map_err(|error| format!("could not read {manifest}: {error}"))
+        .map_err(|error| format!("could not read {manifest}: {error}"))?
+        .parse()
+        .map_err(|error| format!("could not parse {manifest}: {error}"))
 }
 
-/// Section headers a manifest declares, in file order.
-fn manifest_sections(manifest: &str) -> impl Iterator<Item = String> + '_ {
-    manifest.lines().filter_map(|line| {
-        line.trim()
-            .strip_prefix('[')
-            .and_then(|line| line.strip_suffix(']'))
-            .map(|section| section.trim().to_owned())
-    })
-}
-
-/// Every dependency a manifest declares, as `(section, crate)`.
-///
-/// A key may carry an inline table (`yivacy-ipc.workspace = true`), so only the
-/// text before the first dot is the crate name.
-fn manifest_dependencies(manifest: &str) -> Vec<(String, String)> {
-    let mut section = String::new();
-    let mut dependencies = Vec::new();
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(header) = line
-            .strip_prefix('[')
-            .and_then(|line| line.strip_suffix(']'))
-        {
-            section = header.trim().to_owned();
-            continue;
-        }
-        if !section.ends_with("dependencies") || section == "workspace.dependencies" {
-            continue;
-        }
-        if let Some((key, _)) = line.split_once('=') {
-            let crate_name = key.trim().split('.').next().unwrap_or_default().trim();
-            if !crate_name.is_empty() {
-                dependencies.push((section.clone(), crate_name.to_owned()));
+fn manifest_tables(manifest: &Document) -> Vec<(String, &Table)> {
+    fn collect<'a>(table: &'a Table, prefix: &str, output: &mut Vec<(String, &'a Table)>) {
+        for (name, item) in table.iter() {
+            if let Some(table) = item.as_table() {
+                let section = if prefix.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{prefix}.{name}")
+                };
+                output.push((section.clone(), table));
+                collect(table, &section, output);
             }
         }
     }
-    dependencies
+    let mut tables = Vec::new();
+    collect(manifest.as_table(), "", &mut tables);
+    tables
+}
+
+fn manifest_sections(manifest: &Document) -> impl Iterator<Item = String> + '_ {
+    manifest_tables(manifest).into_iter().map(|(name, _)| name)
+}
+
+fn manifest_dependencies(manifest: &Document) -> Vec<(String, String)> {
+    manifest_tables(manifest)
+        .into_iter()
+        .filter(|(section, _)| {
+            section.ends_with("dependencies") && section != "workspace.dependencies"
+        })
+        .flat_map(|(section, table)| {
+            table
+                .iter()
+                .map(move |(name, _)| (section.clone(), name.to_owned()))
+        })
+        .collect()
 }
 
 fn dependency_tree(root: &Path, manifest: &str, package: &str) -> Result<Vec<String>, String> {

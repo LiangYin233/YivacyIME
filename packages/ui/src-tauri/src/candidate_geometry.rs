@@ -56,7 +56,7 @@ fn candidate_window_width(width: u32, max_width: u32) -> u32 {
 }
 
 fn candidate_window_height(height: u32, max_height: u32) -> u32 {
-    let max_height = max_height.min(CANDIDATE_WINDOW_MAX_HEIGHT_PX).max(1);
+    let max_height = max_height.clamp(1, CANDIDATE_WINDOW_MAX_HEIGHT_PX);
     height.clamp(CANDIDATE_WINDOW_MIN_HEIGHT_PX.min(max_height), max_height)
 }
 

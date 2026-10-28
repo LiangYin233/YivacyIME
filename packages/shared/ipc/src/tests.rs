@@ -1,6 +1,22 @@
 macro_rules! yivacy_tests {
     (candidate) => {
         use super::*;
+        use crate::{decode_ui_message, encode_ui_message, UiMessage};
+
+        fn encode(message: &CandidateMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
+            encode_ui_message(&UiMessage::Candidate(message.clone()))
+        }
+
+        fn decode(bytes: &[u8]) -> Result<CandidateMessage, ProtocolErrorCode> {
+            let UiMessage::Candidate(message) = decode_ui_message(bytes)? else {
+                panic!("expected a candidate frame");
+            };
+            Ok(message)
+        }
+
+        fn decode_json(message: &serde_json::Value) -> Result<CandidateMessage, ProtocolErrorCode> {
+            decode(&serde_json::to_vec(&serde_json::json!({"channel": "candidate", "payload": message})).unwrap())
+        }
 
         fn snapshot() -> CandidateSnapshot {
             CandidateSnapshot {
@@ -27,11 +43,11 @@ macro_rules! yivacy_tests {
             let message = CandidateMessage::State { state: CandidateStateUpdate {
                 visible: true, selectable: false, anchor: snapshot().anchor,
             }};
-            let encoded = encode_candidate_message(&message).unwrap();
+            let encoded = encode(&message).unwrap();
             let value: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-            assert!(value["state"].get("candidates").is_none());
-            assert!(value["state"].get("selected_id").is_none());
-            assert_eq!(decode_candidate_message(&encoded).unwrap(), message);
+            assert!(value["payload"]["state"].get("candidates").is_none());
+            assert!(value["payload"]["state"].get("selected_id").is_none());
+            assert_eq!(decode(&encoded).unwrap(), message);
         }
 
         #[test]
@@ -39,14 +55,14 @@ macro_rules! yivacy_tests {
             let mut waiting = snapshot();
             waiting.selectable = false;
             let waiting = CandidateMessage::Snapshot { snapshot: waiting };
-            let encoded = encode_candidate_message(&waiting).expect("stale rows should encode");
-            assert_eq!(decode_candidate_message(&encoded).unwrap(), waiting);
+            let encoded = encode(&waiting).expect("stale rows should encode");
+            assert_eq!(decode(&encoded).unwrap(), waiting);
 
             let action = CandidateMessage::Action {
                 action: CandidateAction::Select { candidate_id: 42 },
             };
-            let encoded = encode_candidate_message(&action).expect("action should encode");
-            assert_eq!(decode_candidate_message(&encoded).unwrap(), action);
+            let encoded = encode(&action).expect("action should encode");
+            assert_eq!(decode(&encoded).unwrap(), action);
 
             let mut unrestricted = snapshot();
             unrestricted.candidates = vec![
@@ -87,10 +103,10 @@ macro_rules! yivacy_tests {
             let message = CandidateMessage::Snapshot {
                 snapshot: unrestricted,
             };
-            let encoded = encode_candidate_message(&message).expect("message should encode");
-            assert_eq!(decode_candidate_message(&encoded).unwrap(), message);
+            let encoded = encode(&message).expect("message should encode");
+            assert_eq!(decode(&encoded).unwrap(), message);
             assert_eq!(
-                decode_candidate_message(b"{}"),
+                decode(b"{}"),
                 Err(ProtocolErrorCode::InvalidJson)
             );
 
@@ -220,12 +236,12 @@ macro_rules! yivacy_tests {
         fn candidate_encoder_checks_the_complete_one_mib_payload() {
             let mut state = snapshot();
             state.candidates[0].text.clear();
-            let overhead = serde_json::to_vec(&CandidateMessage::Snapshot { snapshot: state.clone() }).unwrap().len();
+            let overhead = encode(&CandidateMessage::Snapshot { snapshot: state.clone() }).unwrap().len();
             state.candidates[0].text = "x".repeat(crate::MAX_REQUEST_BYTES - overhead);
             let message = CandidateMessage::Snapshot { snapshot: state.clone() };
-            assert_eq!(encode_candidate_message(&message).unwrap().len(), crate::MAX_REQUEST_BYTES);
+            assert_eq!(encode(&message).unwrap().len(), crate::MAX_REQUEST_BYTES);
             state.candidates[0].text.push('x');
-            assert_eq!(encode_candidate_message(&CandidateMessage::Snapshot { snapshot: state }), Err(ProtocolErrorCode::CandidatePayloadTooLarge));
+            assert_eq!(encode(&CandidateMessage::Snapshot { snapshot: state }), Err(ProtocolErrorCode::RequestTooLarge));
         }
 
         #[test]
@@ -234,7 +250,7 @@ macro_rules! yivacy_tests {
             assert!(value["selected_id"].is_null());
             value.as_object_mut().unwrap().remove("selected_id");
             let message = serde_json::json!({"type": "snapshot", "snapshot": value});
-            assert!(decode_candidate_message(&serde_json::to_vec(&message).unwrap()).is_err());
+            assert!(decode_json(&message).is_err());
 
             let mut value = serde_json::json!({
                 "type": "viewport", "viewport": {
@@ -243,12 +259,12 @@ macro_rules! yivacy_tests {
                     "visible_ids": [42], "selected_id": null
                 }
             });
-            assert!(decode_candidate_message(&serde_json::to_vec(&value).unwrap()).is_ok());
+            assert!(decode_json(&value).is_ok());
             value["viewport"]
                 .as_object_mut()
                 .unwrap()
                 .remove("page_starts");
-            assert!(decode_candidate_message(&serde_json::to_vec(&value).unwrap()).is_err());
+            assert!(decode_json(&value).is_err());
         }
 
         #[test]
@@ -328,8 +344,8 @@ macro_rules! yivacy_tests {
                 },
             ];
             for message in &messages {
-                let encoded = encode_candidate_message(message).expect("message should encode");
-                assert_eq!(decode_candidate_message(&encoded).unwrap(), *message);
+                let encoded = encode(message).expect("message should encode");
+                assert_eq!(decode(&encoded).unwrap(), *message);
             }
         }
 

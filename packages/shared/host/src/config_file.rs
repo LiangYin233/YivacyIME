@@ -14,7 +14,7 @@ pub struct ConfigError {
 }
 
 impl ConfigError {
-    fn new(path: &Path, kind: DataError, message: impl fmt::Display) -> Self {
+    pub(crate) fn new(path: &Path, kind: DataError, message: impl fmt::Display) -> Self {
         Self {
             path: path.to_owned(),
             kind,

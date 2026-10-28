@@ -9,6 +9,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+/// Finds the first unused `import-*` name, including ids reserved by configuration.
+pub fn next_import_id(
+    directory: &Path,
+    reserved: &[String],
+    limit: u64,
+) -> Result<String, DataError> {
+    let mut used: std::collections::BTreeSet<_> = reserved.iter().map(OsString::from).collect();
+    for entry in std::fs::read_dir(directory).map_err(|_| DataError::Io)? {
+        used.insert(entry.map_err(|_| DataError::Io)?.file_name());
+    }
+    (1..=limit)
+        .map(|serial| format!("import-{serial}"))
+        .find(|id| !used.contains(std::ffi::OsStr::new(id)))
+        .ok_or(DataError::InvalidIdentifier)
+}
+
 /// Atomically writes pretty JSON, for any file in the data directory.
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), DataError> {
     let parent = path.parent().ok_or(DataError::InvalidPath)?;

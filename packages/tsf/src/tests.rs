@@ -816,7 +816,7 @@ macro_rules! yivacy_tests {
             let client = EngineClient::start_on_pipe("independent-query-test", Duration::from_secs(2), name).unwrap();
             assert!(client.wait_connected(Duration::from_secs(2)));
             let handle = client.request_handle();
-            let query = thread::spawn(move || handle.query_candidates(17));
+            let query = thread::spawn(move || handle.query_candidates_with_preview(17, |_| {}));
             started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             let result = client.route_key(&EngineRequest::RouteKeyEvent(KeyRouteRequest {
                 stroke: KeyStrokeView { virtual_key: 78, unicode: Some('n'), ..KeyStrokeView::default() },

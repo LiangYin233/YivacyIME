@@ -166,16 +166,7 @@ struct EditSession {
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
         tsf_debug("DoEditSession entered");
-        apply_update(
-            &self.context,
-            ec,
-            &self.update,
-            &self.composition,
-            self.require_existing_composition,
-            &self.anchor,
-            self.state.clone(),
-            self.context_key,
-        )
+        apply_update(ec, self)
     }
 }
 
@@ -288,18 +279,19 @@ fn preedit_cursor_offset(cursor_utf16: u32, preedit_utf16: &[u16]) -> i32 {
     cursor_utf16.min(preedit_utf16.len() as u32) as i32
 }
 
-fn apply_update(
-    context: &ITfContext,
-    ec: u32,
-    update: &SessionView,
-    composition: &Rc<RefCell<CompositionSlot>>,
-    require_existing_composition: bool,
-    anchor: &Rc<RefCell<RECT>>,
-    state: Weak<SharedState>,
-    context_key: usize,
-) -> windows::core::Result<()> {
+fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
+    let EditSession {
+        context,
+        update,
+        composition,
+        require_existing_composition,
+        anchor,
+        state,
+        context_key,
+        ..
+    } = session;
     let existing = composition.borrow().composition.clone();
-    if should_skip_edit_without_composition(require_existing_composition, existing.is_some()) {
+    if should_skip_edit_without_composition(*require_existing_composition, existing.is_some()) {
         return Ok(());
     }
     let current = if let Some(current) = existing {
@@ -326,8 +318,8 @@ fn apply_update(
         let composition_context: ITfContextComposition = context.cast()?;
         let sink: windows::Win32::UI::TextServices::ITfCompositionSink = CompositionSink {
             composition: Rc::downgrade(composition),
-            state,
-            context_key,
+            state: state.clone(),
+            context_key: *context_key,
             _lifetime: ObjectLifetime::new(),
         }
         .into();

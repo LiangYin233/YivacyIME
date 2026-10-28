@@ -416,12 +416,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     let bytes = std::fs::read(path)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    let digest = Sha256::digest(&bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        hex.push_str(&format!("{byte:02x}"));
-    }
-    Ok(hex)
+    Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
 
 fn git_state(root: &Path) -> (Option<String>, bool) {

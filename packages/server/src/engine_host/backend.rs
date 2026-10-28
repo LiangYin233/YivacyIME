@@ -585,10 +585,7 @@ impl ConfigTask {
         parameters.learning.enabled = options.parameters.learning.enabled;
         parameters.pinyin.max_correction_edits = options.parameters.pinyin.max_correction_edits;
         self.root
-            .write_engine_parameters(&parameters)
-            .map_err(|_| failure(error_code::INTERNAL))?;
-        self.root
-            .write_runtime_config(&stored)
+            .write_runtime_settings(&stored, &parameters)
             .map_err(|_| failure(error_code::INTERNAL))?;
         Ok(PreparedConfig {
             options,

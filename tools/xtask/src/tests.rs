@@ -573,11 +573,11 @@ fn source_paths_stay_inside_the_owning_crate() {
 #[test]
 fn shared_host_services_do_not_link_engine_implementation() {
     let root = workspace_root().expect("repository root is discoverable");
-    let manifest = std::fs::read_to_string(root.join(super::HOST_MANIFEST)).unwrap();
+    let manifest = super::read_manifest(&root, super::HOST_MANIFEST).unwrap();
     super::check_manifest_dependencies(&manifest, super::HOST_ALLOWED, "shared host services")
         .expect("host configuration and file operations are independent of the engine");
     let invalid = "[dependencies]\nyivacy-model.workspace = true\n";
-    assert!(super::check_manifest_dependencies(invalid, super::HOST_ALLOWED, "shared host services").is_err());
+    assert!(super::check_manifest_dependencies(&invalid.parse().unwrap(), super::HOST_ALLOWED, "shared host services").is_err());
 }
 
 /// The manifests the boundary guard reads are the repository's own, so the
@@ -585,7 +585,7 @@ fn shared_host_services_do_not_link_engine_implementation() {
 #[test]
 fn the_server_manifest_links_only_the_engine_ipc_and_host_facades() {
     let root = workspace_root().expect("repository root is discoverable");
-    let manifest = std::fs::read_to_string(root.join(super::SERVER_MANIFEST))
+    let manifest = super::read_manifest(&root, super::SERVER_MANIFEST)
         .expect("the server manifest is tracked");
     assert!(
         !super::manifest_sections(&manifest).any(|section| section == "lib"),
@@ -602,7 +602,7 @@ fn the_server_manifest_links_only_the_engine_ipc_and_host_facades() {
 #[test]
 fn the_engine_facade_manifest_has_no_platform_section() {
     let root = workspace_root().expect("repository root is discoverable");
-    let manifest = std::fs::read_to_string(root.join(super::ENGINE_MANIFEST))
+    let manifest = super::read_manifest(&root, super::ENGINE_MANIFEST)
         .expect("the engine facade manifest is tracked");
     assert!(
         !super::manifest_sections(&manifest).any(|section| section.starts_with("target.")),
@@ -653,14 +653,11 @@ fn engine_platform_guard_checks_sources_and_skips_build_output() {
 #[test]
 fn the_candidate_window_dependencies_match_its_shared_surface() {
     let root = workspace_root().expect("repository root is discoverable");
-    let manifest = std::fs::read_to_string(root.join(super::FRONTEND_MANIFEST))
+    let manifest = super::read_manifest(&root, super::FRONTEND_MANIFEST)
         .expect("the candidate window manifest is tracked");
-    let mut declared = manifest
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
-        .filter_map(|line| line.split_once('='))
-        .map(|(name, _)| name.trim())
+    let mut declared = super::manifest_dependencies(&manifest)
+        .into_iter()
+        .map(|(_, name)| name)
         .filter(|name| name.starts_with("yivacy-"))
         .collect::<Vec<_>>();
     declared.sort_unstable();
@@ -688,7 +685,7 @@ yivacy-dict = { path = "../engine/src/yivacy-dict" }
 yivacy-model = { path = "src/yivacy-model" }
 "#;
     assert_eq!(
-        super::manifest_dependencies(manifest),
+        super::manifest_dependencies(&manifest.parse().unwrap()),
         vec![
             ("dependencies".to_owned(), "yivacy-ipc".to_owned()),
             ("dependencies".to_owned(), "yivacy-engine".to_owned()),
@@ -697,7 +694,7 @@ yivacy-model = { path = "src/yivacy-model" }
     );
     // Test-only entries never reach the packaged artifact, so they are allowed
     // even when the shipped allowlist would reject them.
-    super::check_manifest_dependencies(manifest, super::SERVER_ALLOWED, "the engine server")
+    super::check_manifest_dependencies(&manifest.parse().unwrap(), super::SERVER_ALLOWED, "the engine server")
         .expect("only shipped dependencies are checked");
 }
 
@@ -705,18 +702,18 @@ yivacy-model = { path = "src/yivacy-model" }
 fn a_shipped_dependency_outside_the_allowlist_is_rejected() {
     let manifest = "[dependencies]\nyivacy-ipc.workspace = true\nyivacy-model.workspace = true";
     let error =
-        super::check_manifest_dependencies(manifest, super::SERVER_ALLOWED, "the engine server")
+        super::check_manifest_dependencies(&manifest.parse().unwrap(), super::SERVER_ALLOWED, "the engine server")
             .expect_err("an unrelated engine crate must not be a server dependency");
     assert!(error.contains("yivacy-model"), "{error}");
 
     let library = "[dependencies]\nyivacy-runtime.workspace = true\n\n[target.'cfg(windows)'.dependencies]\nwindows.workspace = true\n";
     assert!(
-        super::check_manifest_dependencies(library, super::CORE_ALLOWED, "the algorithm library")
+        super::check_manifest_dependencies(&library.parse().unwrap(), super::CORE_ALLOWED, "the algorithm library")
             .is_err(),
         "a platform crate must not be an algorithm library dependency"
     );
     assert!(
-        super::manifest_sections(library).any(|section| section.starts_with("target.")),
+        super::manifest_sections(&library.parse().unwrap()).any(|section| section.starts_with("target.")),
         "the target section is visible to the platform-neutral guard"
     );
 }

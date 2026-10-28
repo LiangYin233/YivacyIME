@@ -189,12 +189,15 @@ pub(crate) fn settings_set_log_level(
 }
 
 #[tauri::command]
-pub(crate) fn settings_set_dictionary_enabled(
+pub(crate) async fn settings_set_dictionary_enabled(
     settings: State<'_, SettingsStateStore>,
     id: String,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    set_dictionary_enabled(settings.inner(), &id, enabled)
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || set_dictionary_enabled(&settings, &id, enabled))
+        .await
+        .map_err(|_| UiError::new("dictionary_enable_task_failed"))?
 }
 
 #[tauri::command]

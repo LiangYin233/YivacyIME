@@ -4,6 +4,7 @@ use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
 use crate::settings::paging_shortcut::PagingShortcut;
+use crate::settings::persistence::SettingsResources;
 use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
@@ -118,25 +119,18 @@ impl SettingsStateStore {
         &self,
         update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime_with_resources_policy(update, false)
+        self.update_runtime_with_resources(SettingsResources::None, update)
     }
 
     pub(crate) fn update_runtime_with_resources(
         &self,
+        resources: SettingsResources,
         update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
-    ) -> Result<SettingsState, UiError> {
-        self.update_runtime_with_resources_policy(update, true)
-    }
-
-    fn update_runtime_with_resources_policy(
-        &self,
-        update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
-        include_resources: bool,
     ) -> Result<SettingsState, UiError> {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
-        persistence::update_runtime(&self.root, update, include_resources)
+        persistence::update_runtime(&self.root, update, resources)
     }
 
     pub(crate) fn update_ui_preferences(
@@ -159,7 +153,7 @@ impl SettingsStateStore {
             .read_runtime_config()
             .map_err(|_| UiError::new("runtime_config_read_failed"))?
             .unwrap_or_default();
-        persistence::settings_from_runtime_config(&self.root, &config)
+        persistence::settings_from_runtime_config(&self.root, &config, SettingsResources::None)
     }
 
     pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {

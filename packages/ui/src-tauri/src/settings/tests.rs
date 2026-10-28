@@ -81,6 +81,7 @@ macro_rules! yivacy_tests {
                 .expect("valid pack should import");
 
             assert_eq!(updated.dictionaries.as_ref().unwrap().len(), 1);
+            assert!(updated.octagram_models.is_none());
             assert!(updated.dictionaries.as_ref().unwrap()[0].enabled);
             assert_eq!(updated.dictionaries.as_ref().unwrap()[0].id, "import-1");
             let installed = std::fs::read(
@@ -431,6 +432,7 @@ macro_rules! yivacy_tests {
                 .expect("valid grammar should import");
 
             assert_eq!(updated.octagram_models.as_ref().unwrap().len(), 1);
+            assert!(updated.dictionaries.is_none());
             let model = &updated.octagram_models.as_ref().unwrap()[0];
             assert_eq!(model.id, "import-1");
             assert_eq!(model.name, "sample");
@@ -1206,7 +1208,7 @@ macro_rules! yivacy_tests {
                 Ok(())
             }).unwrap();
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
-            let reloaded = super::persistence::settings_from_runtime_config(&temporary.root, &config).unwrap();
+            let reloaded = super::persistence::settings_from_runtime_config(&temporary.root, &config, super::persistence::SettingsResources::None).unwrap();
             assert!(reloaded.first_letter_abbreviation);
             assert!(reloaded.retroflex_abbreviation);
             let enabled = temporary.root.read_engine_parameters().unwrap().unwrap();

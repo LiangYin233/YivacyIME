@@ -209,27 +209,6 @@ impl CandidateMessage {
     }
 }
 
-/// Serializes and validates one frame payload.
-pub fn encode_candidate_message(message: &CandidateMessage) -> Result<Vec<u8>, ProtocolErrorCode> {
-    message.validate()?;
-    let bytes = serde_json::to_vec(message).map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    Ok(bytes)
-}
-
-/// Parses and validates one frame payload.
-pub fn decode_candidate_message(bytes: &[u8]) -> Result<CandidateMessage, ProtocolErrorCode> {
-    if bytes.len() > crate::MAX_REQUEST_BYTES {
-        return Err(ProtocolErrorCode::CandidatePayloadTooLarge);
-    }
-    let message: CandidateMessage =
-        serde_json::from_slice(bytes).map_err(|_| ProtocolErrorCode::InvalidJson)?;
-    message.validate()?;
-    Ok(message)
-}
-
 #[cfg(test)]
 mod tests {
     include!("tests.rs");

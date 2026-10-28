@@ -1,3 +1,5 @@
+macro_rules! tests {
+    (server) => {
 use super::{encode_response_frames, log_level_value, LogSeverity, Logger};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -26,6 +28,7 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
             cursor_utf16: 3,
             commit_utf16: None,
             end_composition: false,
+            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
             candidates_selectable: true,
             candidate_update: CandidateUpdateKind::Replace,
             candidates,
@@ -77,6 +80,7 @@ fn engine_response_frames_page_by_item_count_and_reassemble_in_order() {
         cursor_utf16: 3,
         commit_utf16: None,
         end_composition: false,
+        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
         candidates_selectable: true,
         candidate_update: CandidateUpdateKind::Replace,
         candidates: candidates.clone(),
@@ -135,6 +139,7 @@ fn nonpreview_key_decision_pages_keep_replace_on_the_terminal_view() {
             cursor_utf16: 3,
             commit_utf16: None,
             end_composition: false,
+            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
             candidates_selectable: false,
             candidate_update: CandidateUpdateKind::Replace,
             candidates,
@@ -164,6 +169,7 @@ fn a_single_response_over_the_frame_limit_is_rejected() {
             cursor_utf16: 3,
             commit_utf16: None,
             end_composition: false,
+            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
             candidates_selectable: true,
             candidate_update: CandidateUpdateKind::Replace,
             candidates: vec![CandidateItem {
@@ -676,6 +682,7 @@ mod connection_read_tests {
             max_correction_edits: 1,
             log_level: "info".to_owned(),
             key_mappings: Vec::new(),
+            extensions: yivacy_ipc::engine::ExtensionConfig::default(),
         };
         host_tx
             .send(HostMessage::Request {
@@ -802,4 +809,96 @@ fn standalone_engine_configuration_validation_is_read_only() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     let _ = std::fs::remove_file(path);
+}
+    };
+    (main) => {
+        use super::{
+            load_extension_resources, packaged_default_dictionary_path,
+            validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE,
+        };
+        use std::path::PathBuf;
+        use std::process::ExitCode;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_GRAM: AtomicU64 = AtomicU64::new(1);
+
+        #[test]
+        fn packaged_default_dictionary_is_optional_in_the_runtime_directory() {
+            let root = std::env::temp_dir().join(format!(
+                "yivacy-server-default-dictionary-{}-{}",
+                std::process::id(),
+                NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).expect("temporary directory should be created");
+            let pack = root.join("yivacyime.yvp");
+
+            assert_eq!(packaged_default_dictionary_path(&root), None);
+            std::fs::write(&pack, []).expect("pack marker should be written");
+            assert_eq!(packaged_default_dictionary_path(&root), Some(PathBuf::from(&pack)));
+
+            std::fs::remove_dir_all(root).expect("temporary directory should be removed");
+        }
+
+        #[test]
+        fn extension_resource_loading_uses_builtin_data_and_rejects_invalid_user_data() {
+            let root = std::env::temp_dir().join(format!(
+                "yivacy-server-emoji-load-{}-{}",
+                std::process::id(),
+                NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let builtin = root.join("builtin.json");
+            let user = root.join("user.json");
+            std::fs::write(
+                &builtin,
+                serde_json::json!([{"words":["开心","開心"],"emoji":"😊","label":"开心"}]).to_string(),
+            )
+            .unwrap();
+
+            let resources = load_extension_resources(&builtin, &user)
+                .expect("a missing override should leave the built-in table active");
+            assert_eq!(
+                resources.emoji_table.lookup("开心").map(|value| value.emoji.as_str()),
+                Some("😊"),
+            );
+
+            std::fs::write(
+                &user,
+                serde_json::json!([{"words":["开心"],"emoji":"🥹","label":"自定义"}]).to_string(),
+            )
+            .unwrap();
+            let overridden = load_extension_resources(&builtin, &user).unwrap();
+            assert_eq!(
+                overridden.emoji_table.lookup("开心").map(|value| value.emoji.as_str()),
+                Some("🥹"),
+            );
+
+            std::fs::write(&user, "not json").unwrap();
+            assert!(load_extension_resources(&builtin, &user).is_err());
+            assert!(load_extension_resources(&root.join("missing.json"), &user).is_err());
+
+            std::fs::remove_dir_all(root).unwrap();
+        }
+
+        #[test]
+        fn octagram_validation_mode_uses_engine_facade_and_rejects_bad_files() {
+            let path = std::env::temp_dir().join(format!(
+                "yivacy-server-validation-{}-{}.gram",
+                std::process::id(),
+                NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut valid = vec![0u8; 52];
+            const FORMAT: &[u8] = b"Rime::Grammar/1.0";
+            valid[..FORMAT.len()].copy_from_slice(FORMAT);
+            valid[36..40].copy_from_slice(&2u32.to_le_bytes());
+            valid[40..44].copy_from_slice(&4i32.to_le_bytes());
+            valid[48..52].copy_from_slice(&1u32.to_le_bytes());
+            std::fs::write(&path, valid).expect("valid fixture should be written");
+
+            assert_eq!(validate_octagram_arguments(&[path.to_string_lossy().into_owned()]), ExitCode::SUCCESS);
+            std::fs::write(&path, b"invalid grammar").expect("invalid fixture should be written");
+            assert_eq!(validate_octagram_arguments(&[path.to_string_lossy().into_owned()]), ExitCode::from(EXIT_OCTAGRAM));
+            assert_eq!(validate_octagram_arguments(&[]), ExitCode::from(EXIT_USAGE));
+            let _ = std::fs::remove_file(path);
+        }
+    };
 }

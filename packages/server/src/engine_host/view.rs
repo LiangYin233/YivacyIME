@@ -13,8 +13,12 @@ use yivacy_ipc::engine::{
 };
 
 /// Immutable view of one internal snapshot.
-pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
-    let mut view = retained_session_view(snapshot, candidates_selectable);
+pub fn session_view(
+    snapshot: &Snapshot,
+    candidates_selectable: bool,
+    teardown_policy: yivacy_engine::TeardownPolicy,
+) -> SessionView {
+    let mut view = retained_session_view(snapshot, candidates_selectable, teardown_policy);
     view.candidate_update = CandidateUpdateKind::Replace;
     view.candidates = snapshot
         .candidates
@@ -26,7 +30,11 @@ pub fn session_view(snapshot: &Snapshot, candidates_selectable: bool) -> Session
 }
 
 /// A composition edit that retains the already-published candidate contents.
-pub fn retained_session_view(snapshot: &Snapshot, candidates_selectable: bool) -> SessionView {
+pub fn retained_session_view(
+    snapshot: &Snapshot,
+    candidates_selectable: bool,
+    teardown_policy: yivacy_engine::TeardownPolicy,
+) -> SessionView {
     SessionView {
         composing: !snapshot.preedit.is_empty(),
         preedit_utf16: snapshot.preedit.encode_utf16().collect(),
@@ -36,6 +44,7 @@ pub fn retained_session_view(snapshot: &Snapshot, candidates_selectable: bool) -
             .as_ref()
             .map(|commit| commit.text.encode_utf16().collect()),
         end_composition: matches!(snapshot.status, SnapshotStatus::Idle),
+        teardown_policy,
         candidates_selectable,
         candidate_update: CandidateUpdateKind::Keep,
         candidates: Vec::new(),

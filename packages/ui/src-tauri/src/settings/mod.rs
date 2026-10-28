@@ -9,7 +9,8 @@ use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
 use yivacy_host::{
-    default_runtime_config, DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig,
+    default_runtime_config, DataRoot, EngineParameters, ExtensionConfig,
+    RuntimeConfig as StoredRuntimeConfig,
 };
 
 pub(crate) mod abbreviations;
@@ -62,6 +63,7 @@ pub(crate) struct UserDictionaryCounts {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
+    extensions: ExtensionConfig,
     learning_enabled: bool,
     default_dictionary_enabled: bool,
     max_correction_edits: u8,
@@ -120,6 +122,16 @@ impl SettingsStateStore {
         update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
     ) -> Result<SettingsState, UiError> {
         self.update_runtime_with_resources(SettingsResources::None, update)
+    }
+
+    pub(crate) fn set_extensions(
+        &self,
+        extensions: ExtensionConfig,
+    ) -> Result<SettingsState, UiError> {
+        self.update_runtime(|config, _| {
+            config.extensions = extensions;
+            Ok(())
+        })
     }
 
     pub(crate) fn update_runtime_with_resources(

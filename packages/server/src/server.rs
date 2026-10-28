@@ -895,5 +895,7 @@ fn stale_key_response() -> EngineResponse {
 }
 
 #[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
+mod tests {
+    include!("tests.rs");
+    tests!(server);
+}

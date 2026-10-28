@@ -120,6 +120,29 @@ fn accepted_commits_are_reloaded_from_sqlite() {
 }
 
 #[test]
+fn generated_candidate_source_roundtrips_through_the_existing_sqlite_integer_column() {
+    let path = path("generated-source");
+    let store = LearningStore::open(&path).expect("store should open");
+    let mut generated = event();
+    generated.source = CandidateSource::Generated;
+    assert!(store.record(generated));
+    store.flush().expect("generated source should persist");
+    let exported: UserDataExport =
+        serde_json::from_slice(&store.export_json().expect("export should work"))
+            .expect("export should parse");
+    assert_eq!(exported.entries[0].source, Some(CandidateSource::Generated));
+    drop(store);
+
+    let reopened = LearningStore::open(&path).expect("store should reopen");
+    let exported: UserDataExport =
+        serde_json::from_slice(&reopened.export_json().expect("export should work"))
+            .expect("export should parse");
+    assert_eq!(exported.entries[0].source, Some(CandidateSource::Generated));
+    drop(reopened);
+    remove_database(&path);
+}
+
+#[test]
 fn changed_default_selection_uses_stronger_effective_weight_and_round_trips() {
     let database_path = path("selection-weight");
     let store = LearningStore::open(&database_path).expect("store should open");

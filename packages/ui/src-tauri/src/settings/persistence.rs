@@ -41,6 +41,7 @@ pub(crate) fn settings_from_runtime_config(
         toggle_input_shortcuts: selection.presets,
         custom_toggle_keys: selection.custom,
         candidate_ui: ui_preferences::load(root).candidate_ui,
+        extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
         default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: engine.pinyin.max_correction_edits,

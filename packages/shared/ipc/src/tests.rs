@@ -432,6 +432,7 @@ macro_rules! yivacy_tests {
                 cursor_utf16: 3,
                 commit_utf16: None,
                 end_composition: false,
+                teardown_policy: crate::engine::TeardownPolicy::CommitPreedit,
                 candidates_selectable: true,
                 candidate_update: CandidateUpdateKind::Replace,
                 candidates: vec![CandidateItem {
@@ -462,6 +463,36 @@ macro_rules! yivacy_tests {
                 let encoded = encode_engine_response(&response).unwrap();
                 assert_eq!(decode_engine_response(&encoded).unwrap(), response);
             }
+        }
+
+        #[test]
+        fn generated_label_size_uses_the_engine_frame_limit() {
+            let response = EngineResponse::CandidatePage(CandidatePageResponse {
+                candidates: vec![CandidateItem {
+                    id: 1,
+                    ordinal: 1,
+                    text: "😊".to_owned(),
+                    annotation: Some("label".repeat(MAX_ENGINE_FRAME_BYTES)),
+                }],
+            });
+            assert_eq!(
+                encode_engine_response(&response),
+                Err(ProtocolErrorCode::RequestTooLarge)
+            );
+        }
+
+        #[test]
+        fn session_view_carries_teardown_policy() {
+            let mut response = EngineResponse::Update(UpdateResponse { view: view() });
+            let EngineResponse::Update(update) = &mut response else {
+                unreachable!();
+            };
+            update.view.teardown_policy = crate::engine::TeardownPolicy::CancelComposition;
+            let encoded = encode_engine_response(&response).unwrap();
+            assert!(std::str::from_utf8(&encoded)
+                .unwrap()
+                .contains("\"teardown_policy\":\"cancel_composition\""));
+            assert_eq!(decode_engine_response(&encoded).unwrap(), response);
         }
 
         #[test]
@@ -540,6 +571,7 @@ macro_rules! yivacy_tests {
                 max_correction_edits: 2,
                 log_level: "warn".into(),
                 key_mappings: Vec::new(),
+                extensions: yivacy_rules::ExtensionConfig::default(),
             };
             let request = EngineRequest::Apply(config.clone());
             assert_eq!(
@@ -554,6 +586,24 @@ macro_rules! yivacy_tests {
             let mut invalid = config;
             invalid.dictionary_ids = vec!["../outside".into()];
             assert!(encode_engine_request(&EngineRequest::Apply(invalid)).is_err());
+        }
+
+        #[test]
+        fn older_runtime_config_without_extensions_uses_extension_defaults() {
+            let mut value = serde_json::to_value(RuntimeConfig {
+                dictionary_ids: Vec::new(),
+                default_dictionary_enabled: true,
+                learning_enabled: true,
+                max_correction_edits: 0,
+                log_level: "warn".into(),
+                key_mappings: Vec::new(),
+                extensions: yivacy_rules::ExtensionConfig::default(),
+            })
+            .unwrap();
+            value.as_object_mut().unwrap().remove("extensions");
+
+            let config: RuntimeConfig = serde_json::from_value(value).unwrap();
+            assert_eq!(config.extensions, yivacy_rules::ExtensionConfig::default());
         }
 
         #[test]
@@ -687,6 +737,7 @@ macro_rules! yivacy_tests {
                 max_correction_edits: 3,
                 log_level: "warn".into(),
                 key_mappings: Vec::new(),
+                extensions: yivacy_rules::ExtensionConfig::default(),
             };
             assert!(encode_engine_request(&EngineRequest::Apply(config)).is_err());
         }
@@ -700,6 +751,7 @@ macro_rules! yivacy_tests {
                 max_correction_edits: 0,
                 log_level: "debug".into(),
                 key_mappings: Vec::new(),
+                extensions: yivacy_rules::ExtensionConfig::default(),
             };
             assert!(encode_engine_request(&EngineRequest::Apply(config)).is_ok());
         }

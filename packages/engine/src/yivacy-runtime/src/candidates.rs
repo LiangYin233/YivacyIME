@@ -5,6 +5,7 @@ use super::candidate_merge::{
     merge_candidates, merge_decoded_beam_results,
 };
 use super::engine::CandidateStageTimings;
+use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
 use super::selection::{selected_token_context, CandidateReadingCache};
 use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
 use std::collections::btree_map::Entry;
@@ -26,7 +27,7 @@ pub(super) struct RankedCandidates {
     pub(super) segments: Vec<Segment>,
     pub(super) candidates: Vec<Candidate>,
     pub(super) next_candidate_id: u32,
-    pub(super) candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
+    pub(super) candidate_paths: BTreeMap<u32, CandidateMetadata>,
 }
 
 pub(super) struct CandidateRankingContext<'a> {
@@ -151,13 +152,104 @@ pub(super) fn candidate_has_learning_preference(
 }
 
 impl Session {
+    pub(super) fn rank_extension_candidates(
+        &self,
+        mode: &ModeMatch<'_>,
+        code: &str,
+        next_candidate_id: u32,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<RankedCandidates>, YivacyError> {
+        let uncancelled = AtomicBool::new(false);
+        let cancellation = cancellation.unwrap_or(&uncancelled);
+        let results = self
+            .extension_resources
+            .mode_registry
+            .query(mode, cancellation)?;
+        if is_cancelled(Some(cancellation)) {
+            return Ok(None);
+        }
+        let consumed_code_len = u16::try_from(code.chars().count())
+            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?;
+        let mut seen = BTreeSet::new();
+        let mut candidates = Vec::new();
+        let mut candidate_paths = BTreeMap::new();
+        let mut next_candidate_id = next_candidate_id;
+        for result in results {
+            if is_cancelled(Some(cancellation)) {
+                return Ok(None);
+            }
+            if result.text.is_empty()
+                || result.text.encode_utf16().count() > MAX_COMMIT_UTF16
+                || !seen.insert(result.text.clone())
+            {
+                continue;
+            }
+            let candidate = Candidate {
+                id: next_candidate_id,
+                text: result.text.clone(),
+                consumed_code_len,
+                code: code.to_owned(),
+                source: CandidateSource::Generated,
+                score_q16: 0,
+                annotation: result.annotation,
+            };
+            candidate_paths.insert(
+                next_candidate_id,
+                CandidateMetadata {
+                    canonical_text: result.text,
+                    token_path: Vec::new(),
+                    learning_policy: LearningPolicy::Skip,
+                },
+            );
+            candidates.push(candidate);
+            next_candidate_id = next_candidate_id
+                .checked_add(1)
+                .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+        }
+        Ok(Some(RankedCandidates {
+            #[cfg(feature = "benchmark-timings")]
+            timings: CandidateStageTimings::default(),
+            segments: Vec::new(),
+            candidates,
+            next_candidate_id,
+            candidate_paths,
+        }))
+    }
+
     pub(super) fn rank_candidates(
         &self,
         code: &str,
         next_candidate_id: u32,
         prior_selections: &[PartialSelection],
         previous_analysis: Option<&yivacy_model::SegmentationAnalysis>,
-    ) -> Result<(RankedCandidates, yivacy_model::SegmentationAnalysis), YivacyError> {
+    ) -> Result<(RankedCandidates, Option<yivacy_model::SegmentationAnalysis>), YivacyError> {
+        self.rank_candidates_with_cancellation(
+            code,
+            next_candidate_id,
+            prior_selections,
+            previous_analysis,
+            None,
+        )?
+        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+    }
+
+    pub(super) fn rank_candidates_with_cancellation(
+        &self,
+        code: &str,
+        next_candidate_id: u32,
+        prior_selections: &[PartialSelection],
+        previous_analysis: Option<&yivacy_model::SegmentationAnalysis>,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<(RankedCandidates, Option<yivacy_model::SegmentationAnalysis>)>, YivacyError>
+    {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        if let Some(mode) = self.extension_resources.mode_registry.resolve(code) {
+            return Ok(self
+                .rank_extension_candidates(&mode, code, next_candidate_id, cancellation)?
+                .map(|ranked| (ranked, None)));
+        }
         let canonical_code = canonicalize_code(code);
         let correction_edits = if is_single_final_query(code, &canonical_code) {
             0
@@ -166,25 +258,41 @@ impl Session {
         };
         #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
         let mut timings = CandidateStageTimings::default();
-        let analysis = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
-            yivacy_model::SegmentationAnalysis::new_incremental(
-                &self.dictionary,
-                code,
-                correction_edits,
-                previous_analysis,
-            )
-        });
-        let ranked = self
-            .rank_candidates_inner(
-                code,
-                next_candidate_id,
-                prior_selections,
-                &analysis,
-                None,
-                timings,
-            )?
-            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
-        Ok((ranked, analysis))
+        let analysis = if let Some(cancellation) = cancellation {
+            yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
+                yivacy_model::SegmentationAnalysis::new_incremental_cancellable(
+                    &self.dictionary,
+                    code,
+                    correction_edits,
+                    previous_analysis,
+                    cancellation,
+                )
+            })
+        } else {
+            Some(yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
+                yivacy_model::SegmentationAnalysis::new_incremental(
+                    &self.dictionary,
+                    code,
+                    correction_edits,
+                    previous_analysis,
+                )
+            }))
+        };
+        let Some(analysis) = analysis else {
+            return Ok(None);
+        };
+        let Some(ranked) = self.rank_candidates_inner(
+            code,
+            next_candidate_id,
+            prior_selections,
+            &analysis,
+            cancellation,
+            timings,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((ranked, Some(analysis))))
     }
 
     pub(super) fn rank_candidates_inner(
@@ -535,25 +643,6 @@ impl Session {
             let mut all_candidates = exact_candidates;
             all_candidates.extend(supplemental_candidates);
             all_candidates.extend(partial_candidates);
-            let selected_utf16: usize = prior_selections
-                .iter()
-                .map(|selection| selection.text.encode_utf16().count())
-                .sum();
-            all_candidates.retain(|candidate| {
-                let text_utf16 = selected_utf16 + candidate.text.encode_utf16().count();
-                let consumed = usize::from(candidate.consumed_code_len);
-                if consumed == input_code_len {
-                    text_utf16 <= MAX_COMMIT_UTF16
-                } else {
-                    text_utf16
-                        + code
-                            .chars()
-                            .skip(consumed)
-                            .map(char::len_utf16)
-                            .sum::<usize>()
-                        <= MAX_PREEDIT_UTF16
-                }
-            });
             let (ranked_corrections, regular_candidates): (Vec<_>, Vec<_>) =
                 all_candidates.into_iter().partition(|candidate| {
                     has_annotation(
@@ -581,41 +670,134 @@ impl Session {
                 self.dictionary.parameters(),
             )
         });
-        let candidate_paths = yivacy_rules::measure_stage!(&mut timings, learning_paths_ns, {
-            let mut candidate_paths = BTreeMap::new();
-            for candidate in &mut ranked {
-                if is_cancelled(cancellation) {
-                    return Ok(None);
-                }
-                candidate.id = next_candidate_id;
-                if !has_annotation(
-                    candidate.annotation.as_deref(),
-                    ENGINE_RULES.runtime.correction_annotation,
-                ) && candidate.source == CandidateSource::Dictionary
-                {
-                    let token_path = match decoded_paths.get(&candidate_path_key(candidate)) {
-                        Some(path) => path.clone(),
-                        None => {
-                            let Some(path) = reading_cache.path(candidate, cancellation) else {
-                                return Ok(None);
-                            };
-                            path
-                        }
-                    };
-                    if !token_path.is_empty() {
-                        candidate_paths.insert(candidate.id, token_path);
+        let (candidate_paths, ranked) =
+            yivacy_rules::measure_stage!(&mut timings, learning_paths_ns, {
+                let selected_utf16: usize = prior_selections
+                    .iter()
+                    .map(|selection| selection.rendered_text.encode_utf16().count())
+                    .sum();
+                let mut final_candidates = Vec::with_capacity(ranked.len() + 1);
+                let mut displayed = BTreeSet::new();
+                let mut emoji_to_insert = None;
+                for mut candidate in ranked.drain(..) {
+                    if is_cancelled(cancellation) {
+                        return Ok(None);
                     }
+                    let canonical_text = candidate.text.clone();
+                    let mut token_path = Vec::new();
+                    if !has_annotation(
+                        candidate.annotation.as_deref(),
+                        ENGINE_RULES.runtime.correction_annotation,
+                    ) && candidate.source == CandidateSource::Dictionary
+                    {
+                        token_path = match decoded_paths
+                            .get(&(candidate.consumed_code_len, canonical_text.clone()))
+                        {
+                            Some(path) => path.clone(),
+                            None => {
+                                let Some(path) = reading_cache.path(&candidate, cancellation)
+                                else {
+                                    return Ok(None);
+                                };
+                                path
+                            }
+                        };
+                    }
+                    if candidate.source == CandidateSource::Dictionary {
+                        self.extension_resources
+                            .text_converter
+                            .convert(&mut candidate.text, self.extension_config.opencc_profile);
+                    }
+                    let consumed = usize::from(candidate.consumed_code_len);
+                    let display_utf16 = selected_utf16 + candidate.text.encode_utf16().count();
+                    let within_limit = if consumed == input_code_len {
+                        display_utf16 <= MAX_COMMIT_UTF16
+                    } else {
+                        display_utf16
+                            + code
+                                .chars()
+                                .skip(consumed)
+                                .map(char::len_utf16)
+                                .sum::<usize>()
+                            <= MAX_PREEDIT_UTF16
+                    };
+                    if !within_limit
+                        || !displayed.insert((candidate.consumed_code_len, candidate.text.clone()))
+                    {
+                        continue;
+                    }
+                    if self.extension_config.emoji_enabled
+                        && emoji_to_insert.is_none()
+                        && prior_selections.is_empty()
+                        && self.selected_text.is_empty()
+                        && self.selected_code.is_empty()
+                        && candidate.source == CandidateSource::Dictionary
+                        && usize::from(candidate.consumed_code_len) == input_code_len
+                    {
+                        if let Some(value) =
+                            self.extension_resources.emoji_table.lookup(&canonical_text)
+                        {
+                            emoji_to_insert = Some((
+                                value.emoji.clone(),
+                                value.label.clone(),
+                                candidate.score_q16,
+                                canonical_text.clone(),
+                            ));
+                        }
+                    }
+                    final_candidates.push((
+                        candidate,
+                        CandidateMetadata {
+                            canonical_text,
+                            token_path,
+                            learning_policy: LearningPolicy::Learn,
+                        },
+                    ));
                 }
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-            }
-            candidate_paths
-        });
+                if let Some((emoji, label, score_q16, canonical_text)) = emoji_to_insert {
+                    final_candidates.retain(|(candidate, _)| {
+                        !(usize::from(candidate.consumed_code_len) == input_code_len
+                            && candidate.text == emoji)
+                    });
+                    let candidate = Candidate {
+                        id: 0,
+                        text: emoji,
+                        consumed_code_len: u16::try_from(input_code_len)
+                            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?,
+                        code: code.to_owned(),
+                        source: CandidateSource::Generated,
+                        score_q16,
+                        annotation: label,
+                    };
+                    let position = final_candidates.len().min(2);
+                    final_candidates.insert(
+                        position,
+                        (
+                            candidate,
+                            CandidateMetadata {
+                                canonical_text,
+                                token_path: Vec::new(),
+                                learning_policy: LearningPolicy::Skip,
+                            },
+                        ),
+                    );
+                }
+                let mut candidate_paths = BTreeMap::new();
+                ranked.reserve(final_candidates.len());
+                for (mut candidate, metadata) in final_candidates {
+                    candidate.id = next_candidate_id;
+                    candidate_paths.insert(candidate.id, metadata);
+                    next_candidate_id = next_candidate_id
+                        .checked_add(1)
+                        .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                    ranked.push(candidate);
+                }
+                (candidate_paths, ranked)
+            });
         let segment_offset = u16::try_from(
             prior_selections
                 .iter()
-                .map(|selection| selection.text.chars().count())
+                .map(|selection| selection.rendered_text.chars().count())
                 .sum::<usize>(),
         )
         .unwrap_or(u16::MAX);

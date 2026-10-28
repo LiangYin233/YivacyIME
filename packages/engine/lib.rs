@@ -12,7 +12,9 @@ pub use yivacy_dict::pack::load_file as load_dictionary_pack;
 pub use yivacy_dict::{built_in_entries, DictionaryEntry, DictionaryEntryView, MemoryDictionary};
 pub use yivacy_model::{validate_octagram_file, OctagramModel};
 pub use yivacy_runtime::{
-    CandidateQuery, CandidateQueryResult, CandidateStageTimings, Engine, EngineParameters, Session,
+    CandidateQuery, CandidateQueryResult, CandidateStageTimings, EmojiTable, EmojiValue, Engine,
+    EngineParameters, ExtensionConfig, ExtensionResources, ModeCandidate, ModeProvider,
+    ModeRegistry, OpenCcProfile, Session, TeardownPolicy,
 };
 pub use yivacy_types::{
     Action, Candidate, CandidateNav as ConfigCandidateNav, CandidateSource, CommitResult,

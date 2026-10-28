@@ -356,6 +356,7 @@ macro_rules! yivacy_tests {
                     default_dictionary_enabled: true,
                     log_level: "warn".to_owned(),
                     key_mappings: Vec::new(),
+                    extensions: yivacy_host::ExtensionConfig::default(),
                 })
                 .expect("full runtime config should be valid");
 
@@ -1502,6 +1503,24 @@ macro_rules! yivacy_tests {
             assert_eq!(refreshed.toggle_input_shortcuts, [RIGHT_SHIFT]);
             assert_eq!(refreshed.custom_toggle_keys, ["Ctrl + ."]);
             assert!(refreshed.key_mapping_json.contains("toggle_input_mode"));
+        }
+
+        #[test]
+        fn extension_preferences_are_saved_and_projected_back_to_settings() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            let extensions = yivacy_host::ExtensionConfig {
+                emoji_enabled: false,
+                opencc_profile: yivacy_host::OpenCcProfile::S2t,
+            };
+
+            let updated = settings.set_extensions(extensions).unwrap();
+            let stored = temporary.root.read_runtime_config().unwrap().unwrap();
+            let refreshed = settings.get().unwrap();
+
+            assert_eq!(stored.extensions, extensions);
+            assert_eq!(serde_json::to_value(updated).unwrap()["extensions"]["emoji_enabled"], false);
+            assert_eq!(serde_json::to_value(refreshed).unwrap()["extensions"]["opencc_profile"], "s2t");
         }
     };
 }

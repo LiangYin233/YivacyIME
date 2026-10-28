@@ -107,6 +107,7 @@ const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
 
 const defaultSettings: SettingsState = {
   candidate_ui: DEFAULT_CANDIDATE_UI,
+  extensions: { emoji_enabled: true, opencc_profile: "unchanged" },
   learning_enabled: true,
   default_dictionary_enabled: true,
   max_correction_edits: 1,

@@ -7,12 +7,39 @@ use super::edit_session;
 use super::{tsf_debug, tsf_error, ContextState, SharedState, ViewApplyResult};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
+use yivacy_ipc::engine::{CandidateUpdateKind, SessionView, TeardownPolicy};
 use yivacy_ipc::ScreenRect;
 
+fn teardown_update(view: &SessionView) -> SessionView {
+    match view.teardown_policy {
+        TeardownPolicy::CommitPreedit => {
+            literal_commit_view(view.preedit_utf16.clone(), view.cursor_utf16)
+        }
+        TeardownPolicy::CancelComposition => ended_view(),
+    }
+}
+
+/// Chooses the composition text to preserve if applying an engine view fails.
+/// A committing update is authoritative; otherwise the incoming view describes
+/// the live composition, while an ended update falls back to the cached one.
+pub(super) fn failed_update_teardown(
+    previous: Option<&SessionView>,
+    mut incoming: SessionView,
+) -> Option<SessionView> {
+    if let Some(commit_utf16) = incoming.commit_utf16.take() {
+        return Some(literal_commit_view(commit_utf16, incoming.cursor_utf16));
+    }
+    let view = if incoming.composing {
+        &incoming
+    } else {
+        previous?
+    };
+    Some(teardown_update(view))
+}
+
 impl SharedState {
-    /// Ends every live composition with its current pre-edit text and forgets
-    /// the backend sessions, so the next key starts from a clean session.
+    /// Ends every live composition according to the last engine view and
+    /// forgets the backend sessions, so the next key starts cleanly.
     pub(super) fn degrade_all(&self, reason: &'static str, clear_context: bool) {
         let (key, attached, composing, preedit_utf16_len, refresh_id) = self
             .active_context
@@ -35,9 +62,7 @@ impl SharedState {
             "composition degraded reason={reason} context={key:?} attached={attached} composing={composing} preedit_utf16_len={preedit_utf16_len} refresh_id={refresh_id:?} clear_context={clear_context}"
         ));
         if let Some(key) = key {
-            if self.composing(key) {
-                self.commit_preedit_literally(key, reason);
-            }
+            self.teardown_cached_composition(key, reason);
             self.publish_ended_view(key, reason);
             self.detach_context(key);
             if clear_context {
@@ -49,51 +74,63 @@ impl SharedState {
         self.candidate_visibility.set(visibility);
     }
 
-    /// Ends one TSF-owned composition by inserting its pending pre-edit verbatim.
-    ///
-    /// The edit session must reuse the existing composition. If the host has
-    /// already terminated it, replaying the cached pre-edit at the caret can
-    /// insert the same text a second time.
-    pub(super) fn commit_preedit_literally(&self, key: usize, reason: &'static str) {
-        let prepared = {
-            let mut active = self.active_context.borrow_mut();
-            let Some(state) = active.as_mut().filter(|state| state.key == key) else {
-                return;
-            };
-            let Some(view) = state.view.as_ref() else {
+    /// Ends the active host composition using its view's teardown policy.
+    pub(super) fn teardown_cached_composition(&self, key: usize, reason: &'static str) {
+        let update = {
+            let active = self.active_context.borrow();
+            let Some(view) = active
+                .as_ref()
+                .filter(|state| state.key == key)
+                .and_then(|state| state.view.as_ref())
+            else {
                 return;
             };
             if !view.composing {
                 return;
             }
-            let preedit = view.preedit_utf16.clone();
+            teardown_update(view)
+        };
+        self.request_teardown_update(key, reason, update);
+    }
+
+    /// Requests one write-locked teardown for cached, failed, and focus-loss
+    /// paths. Requiring the existing composition prevents replay after TSF has
+    /// already ended it during a partially successful edit session.
+    fn request_teardown_update(&self, key: usize, reason: &'static str, update: SessionView) {
+        let prepared = {
+            let active = self.active_context.borrow();
+            let Some(state) = active.as_ref().filter(|state| state.key == key) else {
+                return;
+            };
             (
                 state._context.clone(),
                 Rc::clone(&state.composition),
                 Rc::clone(&state.anchor),
                 Rc::clone(&state.cursor_utf16),
-                preedit,
-                view.cursor_utf16,
             )
         };
-        let (context, composition, anchor, caret, preedit, cursor) = prepared;
+        let (context, composition, anchor, cursor) = prepared;
+        let action = if update.commit_utf16.is_some() {
+            "literal preedit commit"
+        } else {
+            "composition cancellation"
+        };
         tsf_debug(&format!(
-            "literal preedit commit reason={reason} context={key:#x} preedit_utf16_len={}",
-            preedit.len()
+            "{action} reason={reason} context={key:#x} preedit_utf16_len={}",
+            update.preedit_utf16.len()
         ));
-        let update = literal_commit_view(preedit, cursor);
         if let Err(error) = edit_session::request_update(
             &context,
             self.thread_id.get(),
             &update,
             composition,
             anchor,
-            caret,
+            cursor,
             true,
             self.self_weak.clone(),
             key,
         ) {
-            tsf_error("degradation edit session", &error);
+            tsf_error("composition teardown edit session", &error);
         }
     }
 
@@ -227,8 +264,17 @@ impl SharedState {
                     view.candidates.len(),
                     view.preedit_utf16.len()
                 ));
-                let _ = self.store_view(key, view);
-                self.commit_preedit_literally(key, "request_edit_session_failed");
+                let teardown = {
+                    let active = self.active_context.borrow();
+                    let previous = active
+                        .as_ref()
+                        .filter(|state| state.key == key)
+                        .and_then(|state| state.view.as_ref());
+                    failed_update_teardown(previous, view)
+                };
+                if let Some(teardown) = teardown {
+                    self.request_teardown_update(key, "request_edit_session_failed", teardown);
+                }
                 self.publish_ended_view(key, "request_edit_session_failed");
                 self.detach_context_for_key(key);
                 return ViewApplyResult::RequestEditSessionFailed;

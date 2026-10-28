@@ -46,17 +46,24 @@ fn run() -> Result<(), (i32, String)> {
 }
 
 fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
-    let usage = "usage: yivacy-harness --evaluate <cases.json> --pack <dictionary.yvp> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental]";
+    let usage = "usage: yivacy-harness --evaluate <cases.json> --pack <dictionary.yvp> [--gram <model.gram>] [--report <report.json>] [--trace <refreshes.jsonl>] [--incremental] [--no-extensions]";
     let mut pack = None;
     let mut gram = None;
     let mut report_path = None;
     let mut trace_path = None;
     let mut incremental = false;
+    let mut extensions = yivacy_engine::ExtensionConfig::default();
     let mut index = 2;
     while index < args.len() {
         let flag = args[index].as_str();
         if flag == "--incremental" {
             incremental = true;
+            index += 1;
+            continue;
+        }
+        if flag == "--no-extensions" {
+            extensions.emoji_enabled = false;
+            extensions.opencc_profile = yivacy_engine::OpenCcProfile::Unchanged;
             index += 1;
             continue;
         }
@@ -78,6 +85,7 @@ fn evaluate(args: &[String]) -> Result<(), (i32, String)> {
         std::path::Path::new(cases),
         incremental,
         trace_path.as_deref(),
+        extensions,
     )
     .map_err(|error| (3, format!("evaluation failed: {error}")))?;
     let json = serde_json::to_string_pretty(&report)

@@ -111,12 +111,20 @@ export type CandidateUiConfig = {
   highlight_ms: number;
 };
 
+export type OpenCcProfile = "unchanged" | "s2t" | "t2s";
+
+export type ExtensionConfig = {
+  emoji_enabled: boolean;
+  opencc_profile: OpenCcProfile;
+};
+
 export type ToggleShortcutKeyId = "left_shift" | "right_shift" | "ctrl_space";
 export type PagingShortcutId = "page_up_down" | "minus_equals";
 export type AbbreviationPresetId = "first_letter" | "retroflex";
 
 export type SettingsState = {
   candidate_ui: CandidateUiConfig;
+  extensions: ExtensionConfig;
   learning_enabled: boolean;
   default_dictionary_enabled: boolean;
   max_correction_edits: number;

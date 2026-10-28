@@ -10,8 +10,8 @@ use std::time::Instant;
 use yivacy_engine::CandidateStageTimings;
 use yivacy_engine::{
     load_dictionary_pack, Action, Candidate, CandidateSource, ContextScoreSnapshot, Engine,
-    LearningEvent, LearningSelectionSignal, LearningSink, LearningToken, OctagramModel,
-    UserOverlay,
+    ExtensionConfig, LearningEvent, LearningSelectionSignal, LearningSink, LearningToken,
+    OctagramModel, UserOverlay,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -85,6 +85,7 @@ pub struct EvaluationReport {
     pub grammar_load_ms: f64,
     pub grammar_enabled: bool,
     pub incremental: bool,
+    pub extensions: ExtensionConfig,
     pub total: usize,
     pub top1: usize,
     pub top3: usize,
@@ -283,6 +284,7 @@ pub fn evaluate_file_with_trace(
     cases: &Path,
     incremental: bool,
     trace_path: Option<&Path>,
+    extensions: ExtensionConfig,
 ) -> Result<EvaluationReport, Box<dyn std::error::Error>> {
     let cases: Vec<EvaluationCase> = serde_json::from_slice(&std::fs::read(cases)?)?;
     let start = Instant::now();
@@ -290,7 +292,7 @@ pub fn evaluate_file_with_trace(
     let pack_read_ms = start.elapsed().as_secs_f64() * 1000.0;
     let index_build_ms = 0.0;
     let start = Instant::now();
-    let mut engine = Engine::with_dictionary(dictionary);
+    let mut engine = Engine::with_dictionary(dictionary).with_extension_config(extensions);
     if let Some(path) = grammar {
         engine = engine.with_octagram_model(Arc::new(OctagramModel::open(path)?));
     }
@@ -477,6 +479,7 @@ fn evaluate_engine_inner(
         grammar_load_ms: 0.0,
         grammar_enabled: false,
         incremental,
+        extensions: engine.extension_config(),
         total: results.len(),
         top1: top(1),
         top3: top(3),

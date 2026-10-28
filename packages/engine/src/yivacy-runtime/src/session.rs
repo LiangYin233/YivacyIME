@@ -1,10 +1,12 @@
 //! Thread-owned composition state and foreground input edits.
 
 use super::candidate_merge::has_annotation;
+#[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
+use super::extensions::{CandidateMetadata, ExtensionResources, LearningPolicy, TeardownPolicy};
 use super::input::InputBuffer;
 use super::selection::{
-    candidate_learning_path, candidate_selection_signal, default_commit_candidate,
+    candidate_selection_signal, default_commit_candidate, record_candidate_learning,
 };
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -12,10 +14,11 @@ use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
 use yivacy_dict::MemoryDictionary;
-use yivacy_pinyin::{canonicalize_code, is_single_vowel_syllable, split_pinyin};
+use yivacy_pinyin::{is_single_vowel_syllable, split_pinyin};
+use yivacy_rules::ExtensionConfig;
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
-    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
+    Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
     LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
     MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
@@ -37,6 +40,8 @@ pub struct Session {
     pub(super) revision: u64,
     pub(super) refresh_cancellation: Option<Arc<AtomicBool>>,
     pub(super) dictionary: Arc<MemoryDictionary>,
+    pub(super) extension_resources: Arc<ExtensionResources>,
+    pub(super) extension_config: ExtensionConfig,
     pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
     pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
     pub(super) max_correction_edits: u8,
@@ -47,7 +52,7 @@ pub struct Session {
     pub(super) selected_text: String,
     pub(super) selected_code: String,
     pub(super) selection_history: Vec<PartialSelection>,
-    pub(super) candidate_paths: BTreeMap<u32, Vec<LearningToken>>,
+    pub(super) candidate_paths: BTreeMap<u32, CandidateMetadata>,
     pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
     pub(super) next_candidate_id: u32,
     pub(super) candidates_current: bool,
@@ -58,11 +63,13 @@ pub struct Session {
 
 #[derive(Clone, Debug)]
 pub(super) struct PartialSelection {
-    pub(super) text: String,
+    pub(super) canonical_text: String,
+    pub(super) rendered_text: String,
     pub(super) code: String,
     pub(super) source: CandidateSource,
     pub(super) candidate_id: u32,
     pub(super) token_path: Vec<LearningToken>,
+    pub(super) learning_policy: LearningPolicy,
     pub(super) selection_signal: LearningSelectionSignal,
     pub(super) is_correction: bool,
 }
@@ -87,6 +94,62 @@ pub(super) fn make_snapshot(
 }
 
 impl Session {
+    /// Returns whether the raw preedit belongs to a registered extension.
+    pub fn is_extension_mode(&self) -> bool {
+        self.extension_resources
+            .mode_registry
+            .resolve(&self.input.as_string())
+            .is_some()
+    }
+
+    /// Returns whether the current ordinary input is an eligible extension trigger.
+    pub fn can_enter_extension_mode(&self) -> bool {
+        self.selected_text.is_empty()
+            && self.selected_code.is_empty()
+            && self.selection_history.is_empty()
+            && self.input.cursor() == self.input.len()
+            && self
+                .extension_resources
+                .mode_registry
+                .contains_command(&self.input.as_string())
+    }
+
+    /// Appends the mode separator once and invalidates the old ordinary query.
+    pub fn enter_extension_mode(&mut self) -> Result<HandleResult, YivacyError> {
+        self.ensure_owner_thread()?;
+        if !self.can_enter_extension_mode() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        let mut input = self.input.clone();
+        input.apply(&Action::Key(yivacy_types::KeyStroke::text('\\')))?;
+        let snapshot = make_snapshot(
+            &self.selected_text,
+            &input,
+            Vec::new(),
+            Vec::new(),
+            SnapshotStatus::Composing,
+            None,
+        );
+        self.input = input;
+        self.candidate_paths.clear();
+        self.analysis_cache = None;
+        self.candidates_current = false;
+        self.input_changed();
+        self.snapshot = snapshot.clone();
+        Ok(HandleResult {
+            snapshot,
+            committed: None,
+        })
+    }
+
+    pub fn teardown_policy(&self) -> TeardownPolicy {
+        if self.is_extension_mode() {
+            TeardownPolicy::CancelComposition
+        } else {
+            TeardownPolicy::CommitPreedit
+        }
+    }
+
     pub(super) fn input_changed(&mut self) {
         self.revision += 1;
         self.cancel_candidate_query();
@@ -130,7 +193,11 @@ impl Session {
     pub fn edit(&mut self, action: Action) -> Result<HandleResult, YivacyError> {
         if !matches!(
             action,
-            Action::Key(_) | Action::InsertText(_) | Action::Backspace | Action::Delete
+            Action::Key(_)
+                | Action::InsertText(_)
+                | Action::Backspace
+                | Action::Delete
+                | Action::MoveCursor { .. }
         ) {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
@@ -174,38 +241,17 @@ impl Session {
                 BTreeMap::new(),
             )
         } else {
-            let canonical_code = canonicalize_code(&code);
-            let single_final_query = is_single_final_query(&code, &canonical_code);
-            let correction_edits = if single_final_query {
-                0
-            } else {
-                self.max_correction_edits
-            };
-            #[cfg_attr(not(feature = "benchmark-timings"), allow(unused_mut))]
-            let mut timings = CandidateStageTimings::default();
-            let Some(analysis) = yivacy_rules::measure_stage!(&mut timings, analysis_ns, {
-                yivacy_model::SegmentationAnalysis::new_incremental_cancellable(
-                    &self.dictionary,
-                    &code,
-                    correction_edits,
-                    self.analysis_cache.as_deref(),
-                    cancellation,
-                )
-            }) else {
-                return Ok(None);
-            };
-            let Some(ranked) = self.rank_candidates_inner(
+            let Some((ranked, analysis)) = self.rank_candidates_with_cancellation(
                 &code,
                 self.next_candidate_id,
                 &self.selection_history,
-                &analysis,
+                self.analysis_cache.as_deref(),
                 Some(cancellation),
-                timings,
             )?
             else {
                 return Ok(None);
             };
-            analysis_update = Some(analysis);
+            analysis_update = analysis;
             #[cfg(feature = "benchmark-timings")]
             {
                 self.last_candidate_timings = ranked.timings;
@@ -226,6 +272,8 @@ impl Session {
             } else {
                 SnapshotStatus::Composing
             }
+        } else if candidates.is_empty() {
+            SnapshotStatus::Composing
         } else {
             SnapshotStatus::CandidateVisible
         };
@@ -240,11 +288,7 @@ impl Session {
             );
             self.next_candidate_id = next_candidate_id;
             self.candidate_paths = candidate_paths;
-            if let Some(analysis) = analysis_update {
-                self.analysis_cache = Some(Arc::new(analysis));
-            } else if code.is_empty() {
-                self.analysis_cache = None;
-            }
+            self.analysis_cache = analysis_update.map(Arc::new);
             self.candidates_current = true;
             self.snapshot = snapshot.clone();
             HandleResult {
@@ -258,12 +302,56 @@ impl Session {
     /// Applies a candidate commit as one state transition.
     fn handle_with_candidate(
         &mut self,
-        action: Action,
+        mut action: Action,
         refresh_candidates: bool,
         commit_suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
         self.ensure_owner_thread()?;
+        let mut exits_extension_mode = false;
+        let raw_input = self.input.as_string();
+        let mode = self.extension_resources.mode_registry.resolve(&raw_input);
+        if let Some(mode) = &mode {
+            let query_start = mode.command.chars().count() + 1;
+            match &action {
+                Action::MoveCursor { delta } => {
+                    let current = self.input.cursor();
+                    let requested = (current as i64 + i64::from(*delta))
+                        .clamp(query_start as i64, self.input.len() as i64)
+                        as usize;
+                    action = Action::MoveCursor {
+                        delta: requested as i32 - current as i32,
+                    };
+                }
+                Action::Backspace if mode.query.is_empty() => {
+                    if self.input.cursor() != query_start {
+                        return Err(YivacyError::new(ErrorCode::InvalidInput));
+                    }
+                    exits_extension_mode = true;
+                }
+                Action::Backspace if self.input.cursor() <= query_start => {
+                    return Ok(HandleResult {
+                        snapshot: self.snapshot.clone(),
+                        committed: None,
+                    });
+                }
+                Action::Delete if self.input.cursor() < query_start => {
+                    action = Action::MoveCursor {
+                        delta: query_start as i32 - self.input.cursor() as i32,
+                    };
+                }
+                _ => {}
+            }
+        }
         let cursor_only = matches!(&action, Action::MoveCursor { .. });
+        if matches!(&action, Action::Commit)
+            && mode.is_some()
+            && (!self.candidates_current || self.snapshot.candidates.is_empty())
+        {
+            return Ok(HandleResult {
+                snapshot: self.snapshot.clone(),
+                committed: None,
+            });
+        }
         if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
@@ -279,6 +367,8 @@ impl Session {
         let mut committed_is_correction = false;
         let mut permanent_learning = false;
         let mut learning_token_path = Vec::new();
+        let mut skip_learning = false;
+        let mut canonical_learning_text = String::new();
 
         match action {
             Action::Key(stroke) => {
@@ -290,11 +380,14 @@ impl Session {
             Action::Backspace => {
                 if draft_input.cursor() == 0 && !selection_history.is_empty() {
                     if let Some(selection) = selection_history.pop() {
-                        if selected_text.ends_with(&selection.text)
+                        if selected_text.ends_with(&selection.rendered_text)
                             && selected_code.ends_with(&selection.code)
                         {
-                            selected_text
-                                .truncate(selected_text.len().saturating_sub(selection.text.len()));
+                            selected_text.truncate(
+                                selected_text
+                                    .len()
+                                    .saturating_sub(selection.rendered_text.len()),
+                            );
                             selected_code
                                 .truncate(selected_code.len().saturating_sub(selection.code.len()));
                             draft_input.prepend(&selection.code)?;
@@ -323,11 +416,21 @@ impl Session {
                         .map(|selection| selection.selection_signal),
                 );
                 permanent_learning = !selection_history.is_empty();
+                skip_learning = selection_history
+                    .iter()
+                    .any(|selection| selection.learning_policy == LearningPolicy::Skip);
+                canonical_learning_text = selection_history
+                    .iter()
+                    .map(|selection| selection.canonical_text.as_str())
+                    .collect();
                 let input_code = draft_input.as_string();
-                // Enter picks the first non-correction candidate that consumes
-                // all remaining input, including a single-character candidate.
-                let selected =
-                    default_commit_candidate(&self.snapshot.candidates, draft_input.len());
+                // Provider results consume the full query. Ordinary input uses
+                // the first complete, non-correction candidate.
+                let selected = if mode.is_some() {
+                    self.snapshot.candidates.first()
+                } else {
+                    default_commit_candidate(&self.snapshot.candidates, draft_input.len())
+                };
                 if let Some(selected) = selected {
                     learning_selection_signals.push(
                         candidate_selection_signal(
@@ -337,27 +440,24 @@ impl Session {
                         )
                         .expect("default candidate is in the current candidate list"),
                     );
-                    committed_is_correction = has_annotation(
-                        selected.annotation.as_deref(),
-                        ENGINE_RULES.runtime.correction_annotation,
-                    );
+                    committed_is_correction = selected.source == CandidateSource::Dictionary
+                        && has_annotation(
+                            selected.annotation.as_deref(),
+                            ENGINE_RULES.runtime.correction_annotation,
+                        );
                     committed_is_correction |= selection_history
                         .iter()
                         .any(|selection| selection.is_correction);
+                    let metadata = self.candidate_metadata(selected.id)?;
+                    skip_learning |= metadata.learning_policy == LearningPolicy::Skip;
+                    canonical_learning_text.push_str(&metadata.canonical_text);
                     if !committed_is_correction {
                         learning_token_path.extend(
                             selection_history
                                 .iter()
                                 .flat_map(|selection| selection.token_path.clone()),
                         );
-                        learning_token_path.extend(
-                            self.candidate_paths
-                                .get(&selected.id)
-                                .cloned()
-                                .unwrap_or_else(|| {
-                                    candidate_learning_path(selected, &self.dictionary)
-                                }),
-                        );
+                        learning_token_path.extend(metadata.token_path.clone());
                     }
                     committed = Some(CommitResult {
                         text: format!("{}{}", selected_text, selected.text),
@@ -389,6 +489,7 @@ impl Session {
                         source: CandidateSource::Fallback,
                         candidate_id: next_candidate_id,
                     });
+                    canonical_learning_text.push_str(&input_code);
                     next_candidate_id = next_candidate_id
                         .checked_add(1)
                         .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
@@ -440,7 +541,9 @@ impl Session {
         }
         let composing = !code.is_empty() || !selected_text.is_empty();
         let mut analysis_update = None;
-        let (segments, candidates, candidates_current, candidate_paths) = if !composing {
+        let (segments, candidates, candidates_current, candidate_paths) = if exits_extension_mode {
+            (Vec::new(), Vec::new(), false, Some(BTreeMap::new()))
+        } else if !composing {
             (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
         } else if cursor_only {
             (
@@ -456,7 +559,7 @@ impl Session {
             (Vec::new(), self.snapshot.candidates.clone(), false, None)
         } else if code.is_empty() {
             (Vec::new(), Vec::new(), true, Some(BTreeMap::new()))
-        } else if code == self.input.as_string()
+        } else if code == raw_input
             && selected_text == self.selected_text
             && self.candidates_current
         {
@@ -469,7 +572,7 @@ impl Session {
                 &selection_history,
                 self.analysis_cache.as_deref(),
             )?;
-            analysis_update = Some(analysis);
+            analysis_update = analysis;
             #[cfg(feature = "benchmark-timings")]
             {
                 self.last_candidate_timings = ranked.timings;
@@ -484,7 +587,7 @@ impl Session {
         };
         let status = if !composing {
             SnapshotStatus::Idle
-        } else if code.is_empty() {
+        } else if code.is_empty() || candidates.is_empty() {
             SnapshotStatus::Composing
         } else {
             SnapshotStatus::CandidateVisible
@@ -497,15 +600,12 @@ impl Session {
             status,
             committed.clone(),
         );
-        let code_before_action = if should_learn_commit
-            && !committed_is_correction
-            && committed.is_some()
-            && self.learning_sink.is_some()
-        {
-            Some(format!("{}{}", self.selected_code, self.input.as_string()))
-        } else {
-            None
-        };
+        let code_before_action =
+            if should_learn_commit && committed.is_some() && self.learning_sink.is_some() {
+                Some(format!("{}{}", self.selected_code, raw_input))
+            } else {
+                None
+            };
 
         self.input = draft_input;
         self.selected_text = selected_text;
@@ -516,30 +616,41 @@ impl Session {
         if let Some(candidate_paths) = candidate_paths {
             self.candidate_paths = candidate_paths;
         }
-        if refresh_candidates {
+        if exits_extension_mode {
+            self.analysis_cache = None;
+        } else if refresh_candidates {
             if let Some(analysis) = analysis_update {
                 self.analysis_cache = Some(Arc::new(analysis));
-            } else if code.is_empty() {
+            } else if code.is_empty()
+                || self
+                    .extension_resources
+                    .mode_registry
+                    .resolve(&code)
+                    .is_some()
+            {
                 self.analysis_cache = None;
             }
         }
         self.input_changed();
         self.snapshot = snapshot.clone();
 
-        if let (Some(sink), Some(commit), Some(code_before_action)) =
-            (&self.learning_sink, &committed, code_before_action)
-        {
-            let mut event = LearningEvent::from_commit_with_tokens(
-                code_before_action,
-                commit,
-                learning_token_path,
-            );
-            // Mapped punctuation belongs to the host commit, not the learned phrase.
-            event.text.truncate(event.text.len() - commit_suffix.len());
-            event.selection_signals = learning_selection_signals;
-            event.permanent = permanent_learning && !committed_is_correction;
-            let _ = sink.record(event);
-        }
+        record_candidate_learning(
+            self.learning_sink.as_deref(),
+            code_before_action,
+            committed.as_ref(),
+            CandidateMetadata {
+                canonical_text: canonical_learning_text,
+                token_path: learning_token_path,
+                learning_policy: if skip_learning {
+                    LearningPolicy::Skip
+                } else {
+                    LearningPolicy::Learn
+                },
+            },
+            learning_selection_signals,
+            permanent_learning,
+            committed_is_correction,
+        );
 
         Ok(HandleResult {
             snapshot,

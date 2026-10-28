@@ -190,7 +190,11 @@ impl EngineHost {
             Err(failure) => return error(failure.code().as_u32()),
         };
         let session = EngineSession::new(session, self.key_mappings.clone());
-        let view = view::session_view(session.snapshot(), session.candidates_current());
+        let view = view::session_view(
+            session.snapshot(),
+            session.candidates_current(),
+            session.teardown_policy(),
+        );
         self.session = Some(ActiveSession {
             owner: connection,
             session,
@@ -282,10 +286,18 @@ impl EngineHost {
         };
         match applied {
             Ok(Some(result)) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, session.candidates_current()),
+                view: view::session_view(
+                    &result.snapshot,
+                    session.candidates_current(),
+                    session.teardown_policy(),
+                ),
             }),
             Ok(None) => EngineResponse::Update(UpdateResponse {
-                view: view::retained_session_view(session.snapshot(), session.candidates_current()),
+                view: view::retained_session_view(
+                    session.snapshot(),
+                    session.candidates_current(),
+                    session.teardown_policy(),
+                ),
             }),
             Err(failure) => error(failure.code().as_u32()),
         }
@@ -307,7 +319,11 @@ impl EngineHost {
         };
         match result {
             Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, session.candidates_current()),
+                view: view::session_view(
+                    &result.snapshot,
+                    session.candidates_current(),
+                    session.teardown_policy(),
+                ),
             }),
             Err(failure) => error(failure.code().as_u32()),
         }
@@ -317,15 +333,27 @@ impl EngineHost {
         let Some(session) = self.active_session(connection) else {
             return error(error_code::NO_ACTIVE_SESSION);
         };
+        let was_extension_mode = session.is_extension_mode();
         let action = view::edit_action(edit.action);
         match session.edit(action) {
-            Ok(result) => EngineResponse::Update(UpdateResponse {
-                view: if result.snapshot.preedit.is_empty() {
-                    view::session_view(&result.snapshot, session.candidates_current())
-                } else {
-                    view::retained_session_view(&result.snapshot, session.candidates_current())
-                },
-            }),
+            Ok(result) => {
+                let extension_mode_changed = was_extension_mode != session.is_extension_mode();
+                EngineResponse::Update(UpdateResponse {
+                    view: if result.snapshot.preedit.is_empty() || extension_mode_changed {
+                        view::session_view(
+                            &result.snapshot,
+                            session.candidates_current(),
+                            session.teardown_policy(),
+                        )
+                    } else {
+                        view::retained_session_view(
+                            &result.snapshot,
+                            session.candidates_current(),
+                            session.teardown_policy(),
+                        )
+                    },
+                })
+            }
             Err(failure) => error(failure.code().as_u32()),
         }
     }
@@ -350,9 +378,17 @@ impl EngineHost {
                     effect,
                     view: decision.snapshot.as_ref().map(|snapshot| {
                         if decision.candidates_changed {
-                            view::session_view(snapshot, decision.candidates_current)
+                            view::session_view(
+                                snapshot,
+                                decision.candidates_current,
+                                session.teardown_policy(),
+                            )
                         } else {
-                            view::retained_session_view(snapshot, decision.candidates_current)
+                            view::retained_session_view(
+                                snapshot,
+                                decision.candidates_current,
+                                session.teardown_policy(),
+                            )
                         }
                     }),
                 })
@@ -381,10 +417,18 @@ impl EngineHost {
         };
         match refreshed {
             Some(result) => EngineResponse::Update(UpdateResponse {
-                view: view::session_view(&result.snapshot, session.candidates_current()),
+                view: view::session_view(
+                    &result.snapshot,
+                    session.candidates_current(),
+                    session.teardown_policy(),
+                ),
             }),
             None => EngineResponse::Update(UpdateResponse {
-                view: view::retained_session_view(session.snapshot(), false),
+                view: view::retained_session_view(
+                    session.snapshot(),
+                    false,
+                    session.teardown_policy(),
+                ),
             }),
         }
     }

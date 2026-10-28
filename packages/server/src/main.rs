@@ -19,6 +19,7 @@ mod server;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 #[cfg(windows)]
 use yivacy_host::DataRoot;
@@ -229,11 +230,20 @@ fn run(options: Options) -> ExitCode {
     let data_dir = options
         .data_dir
         .unwrap_or_else(yivacy_host::default_data_dir);
+    let executable = match std::env::current_exe() {
+        Ok(executable) => executable,
+        Err(error) => return runtime_settings_error(error),
+    };
+    let runtime_dir = executable
+        .parent()
+        .expect("the current executable path has a runtime directory");
+    let root = match DataRoot::from_path(&data_dir) {
+        Ok(root) => root,
+        Err(error) => return runtime_settings_error(error),
+    };
     let mut backend_options = BackendOptions {
         pack: options.pack,
-        default_pack: std::env::current_exe()
-            .ok()
-            .and_then(|path| packaged_default_dictionary_path(&path)),
+        default_pack: packaged_default_dictionary_path(runtime_dir),
         dictionary_ids: options.dictionary_ids,
         config_generation: options.config_generation,
         ..BackendOptions::new(data_dir.clone())
@@ -243,10 +253,6 @@ fn run(options: Options) -> ExitCode {
         && backend_options.dictionary_ids.is_empty()
         && backend_options.config_generation == 0
     {
-        let root = match DataRoot::from_path(&data_dir) {
-            Ok(root) => root,
-            Err(error) => return runtime_settings_error(error),
-        };
         match root.read_or_create_runtime_config() {
             Ok(config) => {
                 server_options.log_level = config.log_level.clone();
@@ -255,14 +261,20 @@ fn run(options: Options) -> ExitCode {
                 backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.config_generation = config.generation;
                 backend_options.key_mappings = config.key_mappings;
+                backend_options.extensions = config.extensions;
             }
             Err(error) => return runtime_settings_error(error),
         }
     }
-    let root = match DataRoot::from_path(&data_dir) {
-        Ok(root) => root,
-        Err(error) => return runtime_settings_error(error),
-    };
+    if let Err(error) = root.ensure_layout() {
+        return runtime_settings_error(error);
+    }
+    let builtin_emoji_path = runtime_dir.join(BUILTIN_EMOJI_RESOURCE);
+    backend_options.extension_resources =
+        match load_extension_resources(&builtin_emoji_path, &root.emoji_overrides_path()) {
+            Ok(resources) => resources,
+            Err(error) => return runtime_settings_error(error),
+        };
     let parameters = match root.read_or_create_engine_parameters() {
         Ok(parameters) => parameters,
         Err(error) => return runtime_settings_error(error),
@@ -313,9 +325,37 @@ fn run(options: Options) -> ExitCode {
 }
 
 const DEFAULT_DICTIONARY_PACK: &str = "yivacyime.yvp";
+const BUILTIN_EMOJI_RESOURCE: &str = "assets/extensions/emoji.json";
 
-fn packaged_default_dictionary_path(executable: &Path) -> Option<PathBuf> {
-    let path = executable.parent()?.join(DEFAULT_DICTIONARY_PACK);
+fn load_extension_resources(
+    builtin_path: &Path,
+    user_path: &Path,
+) -> Result<Arc<yivacy_engine::ExtensionResources>, String> {
+    let builtin_json = std::fs::read_to_string(builtin_path)
+        .map_err(|error| format!("{}: {error}", builtin_path.display()))?;
+    let user_json = match std::fs::read_to_string(user_path) {
+        Ok(contents) => Some(contents),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("{}: {error}", user_path.display())),
+    };
+    let table = yivacy_engine::EmojiTable::from_json(&builtin_json, user_json.as_deref()).map_err(
+        |error| {
+            format!(
+                "{} / {}: {}",
+                builtin_path.display(),
+                user_path.display(),
+                error.code().as_u32()
+            )
+        },
+    )?;
+    Ok(Arc::new(yivacy_engine::ExtensionResources::new(
+        table,
+        yivacy_engine::ModeRegistry::default(),
+    )))
+}
+
+fn packaged_default_dictionary_path(runtime_dir: &Path) -> Option<PathBuf> {
+    let path = runtime_dir.join(DEFAULT_DICTIONARY_PACK);
     path.is_file().then_some(path)
 }
 
@@ -334,63 +374,6 @@ mod build_metadata;
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        packaged_default_dictionary_path, validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE,
-    };
-    use std::path::PathBuf;
-    use std::process::ExitCode;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_GRAM: AtomicU64 = AtomicU64::new(1);
-
-    #[test]
-    fn packaged_default_dictionary_is_found_next_to_the_server() {
-        let root = std::env::temp_dir().join(format!(
-            "yivacy-server-default-dictionary-{}-{}",
-            std::process::id(),
-            NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&root).expect("temporary directory should be created");
-        let executable = root.join("yivacy-server.exe");
-        std::fs::write(&executable, []).expect("server marker should be written");
-        let pack = root.join("yivacyime.yvp");
-
-        assert_eq!(packaged_default_dictionary_path(&executable), None);
-        std::fs::write(&pack, []).expect("pack marker should be written");
-        assert_eq!(
-            packaged_default_dictionary_path(&executable),
-            Some(PathBuf::from(&pack))
-        );
-
-        std::fs::remove_dir_all(root).expect("temporary directory should be removed");
-    }
-
-    #[test]
-    fn octagram_validation_mode_uses_engine_facade_and_rejects_bad_files() {
-        let path = std::env::temp_dir().join(format!(
-            "yivacy-server-validation-{}-{}.gram",
-            std::process::id(),
-            NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut valid = vec![0u8; 52];
-        const FORMAT: &[u8] = b"Rime::Grammar/1.0";
-        valid[..FORMAT.len()].copy_from_slice(FORMAT);
-        valid[36..40].copy_from_slice(&2u32.to_le_bytes());
-        valid[40..44].copy_from_slice(&4i32.to_le_bytes());
-        valid[48..52].copy_from_slice(&1u32.to_le_bytes());
-        std::fs::write(&path, valid).expect("valid fixture should be written");
-
-        assert_eq!(
-            validate_octagram_arguments(&[path.to_string_lossy().into_owned()]),
-            ExitCode::SUCCESS
-        );
-
-        std::fs::write(&path, b"invalid grammar").expect("invalid fixture should be written");
-        assert_eq!(
-            validate_octagram_arguments(&[path.to_string_lossy().into_owned()]),
-            ExitCode::from(EXIT_OCTAGRAM)
-        );
-        assert_eq!(validate_octagram_arguments(&[]), ExitCode::from(EXIT_USAGE));
-        let _ = std::fs::remove_file(path);
-    }
+    include!("tests.rs");
+    tests!(main);
 }

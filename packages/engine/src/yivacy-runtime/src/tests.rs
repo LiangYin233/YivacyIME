@@ -2,12 +2,15 @@ use crate::candidate_merge::{
     append_correction_candidates, candidate_order, has_annotation, merge_candidates,
 };
 use crate::engine::{Engine, EngineParameters};
+use crate::extensions::{CandidateTextConverter, LearningPolicy};
 use crate::input::InputBuffer;
+use crate::{EmojiTable, ExtensionResources, ModeCandidate, ModeProvider, ModeRegistry};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_rules::ENGINE_RULES;
+use yivacy_rules::{ExtensionConfig, OpenCcProfile};
 use yivacy_types::{
     Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
     LearningSink, LearningToken, Modifiers, SnapshotStatus,
@@ -404,6 +407,59 @@ fn type_code(session: &mut crate::session::Session, code: &str) {
             .handle(Action::Key(KeyStroke::text(key)))
             .expect("key should be accepted");
     }
+}
+
+fn configured_engine(dictionary: MemoryDictionary, config: ExtensionConfig) -> Engine {
+    Engine::with_dictionary(dictionary).with_extension_config(config)
+}
+
+fn engine_with_emoji_json(
+    dictionary: MemoryDictionary,
+    emoji_json: &str,
+    config: ExtensionConfig,
+) -> Engine {
+    let table = EmojiTable::from_json(emoji_json, None).unwrap();
+    let resources = ExtensionResources::new(table, ModeRegistry::new());
+    Engine::with_dictionary(dictionary).with_extension_resources(Arc::new(resources), config)
+}
+
+fn emoji_candidate(session: &crate::session::Session) -> Option<&Candidate> {
+    session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.source == CandidateSource::Generated)
+}
+
+struct FixedModeProvider;
+
+impl ModeProvider for FixedModeProvider {
+    fn query(
+        &self,
+        query: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<ModeCandidate>, yivacy_types::YivacyError> {
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
+        if query == "none" {
+            return Ok(Vec::new());
+        }
+        Ok(vec![ModeCandidate {
+            text: format!("provider:{query}"),
+            annotation: Some(ENGINE_RULES.runtime.correction_annotation.to_owned()),
+        }])
+    }
+}
+
+fn mode_test_engine() -> Engine {
+    let mut registry = ModeRegistry::new();
+    registry
+        .register("time", Arc::new(FixedModeProvider))
+        .expect("test provider command should register");
+    let resources = ExtensionResources::new(EmojiTable::builtin(), registry);
+    Engine::with_dictionary(MemoryDictionary::new([]))
+        .with_extension_resources(Arc::new(resources), ExtensionConfig::default())
 }
 
 fn assert_incremental_refresh_matches_cold(
@@ -4126,4 +4182,649 @@ fn prepend_rejects_restoration_past_the_input_limit() {
         ErrorCode::InputTooLong
     );
     assert_eq!(input.as_string().chars().count(), 64);
+}
+
+#[test]
+fn emoji_resource_overrides_aliases_and_rejects_invalid_entries() {
+    let builtin = r#"[
+        {"words":["开心","開心"],"emoji":"😊","label":"开心"},
+        {"words":["满意"],"emoji":"🙂"}
+    ]"#;
+    let user = r#"[
+        {"words":["开心","高兴"],"emoji":"🥳","label":"用户词条"}
+    ]"#;
+    let table = EmojiTable::from_json(builtin, Some(user)).unwrap();
+    assert_eq!(table.lookup("开心").unwrap().emoji, "🥳");
+    assert_eq!(
+        table.lookup("开心").unwrap().label.as_deref(),
+        Some("用户词条")
+    );
+    assert_eq!(table.lookup("開心").unwrap().emoji, "😊");
+    assert_eq!(
+        table.words().map(|(word, _)| word).collect::<Vec<_>>(),
+        ["开心", "開心", "满意", "高兴"]
+    );
+
+    for invalid in [
+        r#"[{"words":["甲"],"emoji":"🙂"},{"words":["甲"],"emoji":"😄"}]"#,
+        r#"[{"words":["甲","甲"],"emoji":"🙂"}]"#,
+        r#"[{"words":[],"emoji":"🙂"}]"#,
+        r#"[{"words":["甲"],"emoji":""}]"#,
+        &format!(r#"[{{"words":["甲"],"emoji":"{}"}}]"#, "🙂".repeat(513)),
+    ] {
+        assert_eq!(
+            EmojiTable::from_json(invalid, None).unwrap_err().code(),
+            ErrorCode::Parse
+        );
+    }
+}
+
+#[test]
+fn opencc_uses_one_complete_candidate_conversion_and_reuses_embedded_dictionary() {
+    let converter = CandidateTextConverter::new();
+    for (input, profile, expected) in [
+        ("头发", OpenCcProfile::S2t, "頭髮"),
+        ("頭髮", OpenCcProfile::T2s, "头发"),
+        ("头发", OpenCcProfile::Unchanged, "头发"),
+    ] {
+        let mut text = input.to_owned();
+        converter.convert(&mut text, profile);
+        assert_eq!(text, expected, "{profile:?}");
+    }
+}
+
+#[test]
+fn emoji_eligibility_uses_full_dictionary_candidates_across_decoder_kinds() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
+        DictionaryEntry::from_syllables("开新", ["kai", "xin"], 9_000),
+        DictionaryEntry::from_syllables("开", ["kai"], 8_000),
+        DictionaryEntry::from_syllables("心", ["xin"], 8_000),
+    ]);
+    for input in ["kaixin", "kx", "kaix"] {
+        let mut session = Engine::with_dictionary(dictionary.clone())
+            .new_session()
+            .unwrap();
+        type_code(&mut session, input);
+        let target = session.snapshot().candidates.iter().find(|candidate| {
+            candidate.source == CandidateSource::Dictionary
+                && candidate.text == "开心"
+                && usize::from(candidate.consumed_code_len) == input.chars().count()
+        });
+        assert!(
+            target.is_some(),
+            "{input} must have a complete 开心 dictionary candidate"
+        );
+        let generated = emoji_candidate(&session).expect("a complete canonical word should match");
+        assert_eq!(generated.text, "😊");
+        assert_eq!(
+            usize::from(generated.consumed_code_len),
+            input.chars().count()
+        );
+        let normal = Engine::with_dictionary(dictionary.clone())
+            .with_extension_config(ExtensionConfig {
+                emoji_enabled: false,
+                ..ExtensionConfig::default()
+            })
+            .new_session()
+            .unwrap();
+        let mut normal = normal;
+        type_code(&mut normal, input);
+        let normal_count = normal.snapshot().candidates.len();
+        let actual_position = session
+            .snapshot()
+            .candidates
+            .iter()
+            .position(|candidate| candidate.id == generated.id)
+            .unwrap();
+        assert_eq!(actual_position, normal_count.min(2));
+        for candidate in &session.snapshot().candidates {
+            assert!(session.candidate_paths.contains_key(&candidate.id));
+        }
+    }
+}
+
+#[test]
+fn emoji_match_is_decided_after_opencc_collision_filtering() {
+    let table = r#"[{"words":["开心"],"emoji":"😊"}]"#;
+    let collision = engine_with_emoji_json(
+        MemoryDictionary::new([
+            DictionaryEntry::from_syllables("開心", ["kai", "xin"], 100_000),
+            DictionaryEntry::from_syllables("开心", ["kai", "xin"], 1_000),
+        ]),
+        table,
+        ExtensionConfig {
+            emoji_enabled: true,
+            opencc_profile: OpenCcProfile::S2t,
+        },
+    );
+    let mut session = collision.new_session().unwrap();
+    type_code(&mut session, "kaixin");
+    assert!(emoji_candidate(&session).is_none());
+    assert_eq!(
+        session
+            .snapshot()
+            .candidates
+            .iter()
+            .filter(|candidate| { candidate.text == "開心" && candidate.consumed_code_len == 6 })
+            .count(),
+        1
+    );
+    let canonical = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "開心" && candidate.consumed_code_len == 6)
+        .and_then(|candidate| session.candidate_paths.get(&candidate.id))
+        .unwrap();
+    assert_eq!(canonical.canonical_text, "開心");
+}
+
+#[test]
+fn existing_emoji_output_is_replaced_once_by_a_generated_skip_candidate_after_final_ids() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("😊", ["ni"], 10_000),
+        DictionaryEntry::from_syllables("泥", ["ni"], 8_000),
+    ]);
+    let table = r#"[{"words":["😊"],"emoji":"😊","label":"联想"}]"#;
+    let engine = engine_with_emoji_json(dictionary.clone(), table, ExtensionConfig::default());
+    let mut session = engine.new_session().unwrap();
+    type_code(&mut session, "ni");
+    let visible_emoji = session
+        .snapshot()
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.text == "😊")
+        .collect::<Vec<_>>();
+    assert_eq!(visible_emoji.len(), 1);
+    assert_eq!(visible_emoji[0].source, CandidateSource::Generated);
+    let generated_index = session
+        .snapshot()
+        .candidates
+        .iter()
+        .position(|candidate| candidate.id == visible_emoji[0].id)
+        .unwrap();
+    let ordinary = configured_engine(
+        dictionary,
+        ExtensionConfig {
+            emoji_enabled: false,
+            ..ExtensionConfig::default()
+        },
+    );
+    let mut ordinary = ordinary.new_session().unwrap();
+    type_code(&mut ordinary, "ni");
+    assert_eq!(
+        session.snapshot().candidates.len(),
+        ordinary.snapshot().candidates.len()
+    );
+    assert_eq!(
+        generated_index,
+        ordinary
+            .snapshot()
+            .candidates
+            .len()
+            .saturating_sub(1)
+            .min(2)
+    );
+    let unique_ids = session
+        .snapshot()
+        .candidates
+        .iter()
+        .map(|candidate| candidate.id)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(unique_ids.len(), session.snapshot().candidates.len());
+    for candidate in &session.snapshot().candidates {
+        assert!(session.candidate_paths.contains_key(&candidate.id));
+    }
+    assert_eq!(
+        session
+            .candidate_metadata(visible_emoji[0].id)
+            .unwrap()
+            .learning_policy,
+        LearningPolicy::Skip
+    );
+}
+
+#[test]
+fn multi_scalar_emoji_is_kept_as_one_generated_candidate_and_commits_whole() {
+    let table = r#"[{"words":["开心"],"emoji":"👩‍💻"}]"#;
+    let engine = engine_with_emoji_json(
+        MemoryDictionary::new([DictionaryEntry::from_syllables(
+            "开心",
+            ["kai", "xin"],
+            10_000,
+        )]),
+        table,
+        ExtensionConfig::default(),
+    );
+    let mut session = engine.new_session().unwrap();
+    type_code(&mut session, "kaixin");
+    let emoji = emoji_candidate(&session).unwrap();
+    assert_eq!(emoji.text, "👩‍💻");
+    assert_eq!(emoji.text.chars().count(), 3);
+    assert_eq!(
+        session
+            .commit_candidate(emoji.id)
+            .unwrap()
+            .committed
+            .unwrap()
+            .text,
+        "👩‍💻"
+    );
+}
+
+#[test]
+fn emoji_requires_exact_whole_input_and_no_prior_partial_selection() {
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
+        DictionaryEntry::from_syllables("我很开心呀", ["wo", "hen", "kai", "xin", "ya"], 9_000),
+        DictionaryEntry::from_syllables("我", ["wo"], 8_000),
+        DictionaryEntry::from_syllables("很", ["hen"], 8_000),
+        DictionaryEntry::from_syllables("呀", ["ya"], 8_000),
+    ]);
+    let mut sentence = Engine::with_dictionary(dictionary.clone())
+        .new_session()
+        .unwrap();
+    type_code(&mut sentence, "wohenkaixinya");
+    assert!(emoji_candidate(&sentence).is_none());
+
+    let mut partial = Engine::with_dictionary(dictionary).new_session().unwrap();
+    type_code(&mut partial, "wokaixin");
+    let prefix_id = partial
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "我" && candidate.consumed_code_len == 2)
+        .unwrap()
+        .id;
+    partial.commit_candidate(prefix_id).unwrap();
+    assert!(emoji_candidate(&partial).is_none());
+}
+
+#[test]
+fn emoji_default_commit_skips_generated_candidates_but_explicit_id_commits_them_without_learning() {
+    let sink = Arc::new(RecordingSink::default());
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
+        DictionaryEntry::from_syllables("开新", ["kai", "xin"], 9_000),
+        DictionaryEntry::from_syllables("开", ["kai"], 8_000),
+        DictionaryEntry::from_syllables("心", ["xin"], 8_000),
+    ]);
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
+    let mut implicit = engine.new_session().unwrap();
+    type_code(&mut implicit, "kaixin");
+    assert_eq!(
+        crate::selection::default_commit_candidate(&implicit.snapshot().candidates, 6)
+            .unwrap()
+            .source,
+        CandidateSource::Dictionary
+    );
+    assert_eq!(
+        implicit
+            .handle(Action::Commit)
+            .unwrap()
+            .committed
+            .unwrap()
+            .text,
+        "开心"
+    );
+    sink.0.lock().unwrap().clear();
+
+    let mut explicit = engine.new_session().unwrap();
+    type_code(&mut explicit, "kaixin");
+    let emoji_id = emoji_candidate(&explicit).unwrap().id;
+    assert_eq!(
+        explicit
+            .candidate_metadata(emoji_id)
+            .unwrap()
+            .canonical_text,
+        "开心"
+    );
+    assert_eq!(
+        explicit
+            .commit_candidate(emoji_id)
+            .unwrap()
+            .committed
+            .unwrap()
+            .text,
+        "😊"
+    );
+    assert!(sink.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn canonical_text_and_token_paths_survive_opencc_rendering_and_output_collisions() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = configured_engine(
+        MemoryDictionary::new([
+            DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
+            DictionaryEntry::from_syllables("开新", ["kai", "xin"], 9_000),
+        ]),
+        ExtensionConfig {
+            emoji_enabled: false,
+            opencc_profile: OpenCcProfile::S2t,
+        },
+    )
+    .with_learning_sink(Arc::clone(&sink));
+    let mut session = engine.new_session().unwrap();
+    type_code(&mut session, "kaixin");
+    let candidate = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "開心")
+        .unwrap();
+    let metadata = session.candidate_paths.get(&candidate.id).unwrap();
+    assert_eq!(metadata.canonical_text, "开心");
+    assert_eq!(metadata.token_path[0].text, "开心");
+    session.commit_candidate(candidate.id).unwrap();
+    let event = sink.0.lock().unwrap().pop().unwrap();
+    assert_eq!(event.text, "开心");
+    assert_eq!(event.token_path[0].text, "开心");
+
+    let collision = configured_engine(
+        MemoryDictionary::new([
+            DictionaryEntry::from_syllables("台", ["shu"], 10_000),
+            DictionaryEntry::from_syllables("臺", ["shu"], 9_000),
+        ]),
+        ExtensionConfig {
+            emoji_enabled: false,
+            opencc_profile: OpenCcProfile::S2t,
+        },
+    );
+    let mut session = collision.new_session().unwrap();
+    type_code(&mut session, "shu");
+    let rendered = session
+        .snapshot()
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.text == "臺")
+        .collect::<Vec<_>>();
+    assert_eq!(rendered.len(), 1);
+    let metadata = session.candidate_paths.get(&rendered[0].id).unwrap();
+    assert_eq!(metadata.canonical_text, "台");
+    assert_eq!(metadata.token_path[0].text, "台");
+}
+
+#[test]
+fn partial_selection_keeps_confirmed_opencc_glyphs_and_skip_policy_propagates() {
+    let sink = Arc::new(RecordingSink::default());
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("头", ["tou"], 10_000),
+        DictionaryEntry::from_syllables("发", ["fa"], 10_000),
+        DictionaryEntry::from_syllables("好", ["hao"], 10_000),
+        DictionaryEntry::from_syllables("头发好", ["tou", "fa", "hao"], 9_000),
+    ]);
+    let mut session = configured_engine(
+        dictionary.clone(),
+        ExtensionConfig {
+            emoji_enabled: false,
+            opencc_profile: OpenCcProfile::S2t,
+        },
+    )
+    .with_learning_sink(Arc::clone(&sink))
+    .new_session()
+    .unwrap();
+    type_code(&mut session, "toufahao");
+    let head_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "頭" && candidate.consumed_code_len == 3)
+        .unwrap()
+        .id;
+    session.commit_candidate(head_id).unwrap();
+    assert!(session.snapshot().preedit.starts_with("頭"));
+    let hair_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "發" && candidate.consumed_code_len == 2)
+        .unwrap()
+        .id;
+    session.commit_candidate(hair_id).unwrap();
+    assert!(session.snapshot().preedit.starts_with("頭發"));
+    let result = session.handle(Action::Commit).unwrap();
+    assert_eq!(result.committed.unwrap().text, "頭發好");
+    let event = sink.0.lock().unwrap().pop().unwrap();
+    assert_eq!(event.text, "头发好");
+    assert_eq!(
+        event
+            .token_path
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect::<Vec<_>>(),
+        ["头", "发", "好"]
+    );
+
+    let sink = Arc::new(RecordingSink::default());
+    let mut session = Engine::with_dictionary(dictionary)
+        .with_learning_sink(Arc::clone(&sink))
+        .new_session()
+        .unwrap();
+    type_code(&mut session, "toufahao");
+    let head_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "头" && candidate.consumed_code_len == 3)
+        .unwrap()
+        .id;
+    session
+        .candidate_paths
+        .get_mut(&head_id)
+        .unwrap()
+        .learning_policy = LearningPolicy::Skip;
+    session.commit_candidate(head_id).unwrap();
+    let hair_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "发" && candidate.consumed_code_len == 2)
+        .unwrap()
+        .id;
+    session.commit_candidate(hair_id).unwrap();
+    session.handle(Action::Commit).unwrap();
+    assert!(sink.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_semantics() {
+    let sink = Arc::new(RecordingSink::default());
+    let mut session = mode_test_engine()
+        .with_learning_sink(Arc::clone(&sink))
+        .new_session()
+        .unwrap();
+    type_code(&mut session, "time");
+    assert!(session.can_enter_extension_mode());
+    assert_eq!(
+        session.teardown_policy(),
+        crate::TeardownPolicy::CommitPreedit
+    );
+    session.enter_extension_mode().unwrap();
+    assert_eq!(session.snapshot().preedit, "time\\");
+    assert!(session.snapshot().candidates.is_empty());
+    assert!(session.candidate_paths.is_empty());
+    assert!(session.analysis_cache.is_none());
+    assert!(!session.candidates_current());
+    assert_eq!(
+        session.teardown_policy(),
+        crate::TeardownPolicy::CancelComposition
+    );
+    let mode = session
+        .extension_resources
+        .mode_registry
+        .resolve(&session.snapshot().preedit)
+        .unwrap();
+    assert_eq!(mode.command, "time");
+    assert!(mode.query.is_empty());
+
+    session.refresh_candidates().unwrap();
+    assert_eq!(session.snapshot().candidates[0].text, "provider:");
+    assert_eq!(
+        session.snapshot().candidates[0].source,
+        CandidateSource::Generated
+    );
+    let candidate_id = session.snapshot().candidates[0].id;
+    assert_eq!(
+        session.candidate_paths[&candidate_id].learning_policy,
+        LearningPolicy::Skip
+    );
+    let commit = session.handle(Action::Commit).unwrap().committed.unwrap();
+    assert_eq!(commit.text, "provider:");
+    assert!(sink.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn extension_query_edits_stay_after_the_command_and_backspace_exits_cleanly() {
+    let mut session = mode_test_engine().new_session().unwrap();
+    type_code(&mut session, "time");
+    session.enter_extension_mode().unwrap();
+    session.handle(Action::Key(KeyStroke::text('🙂'))).unwrap();
+    assert_eq!(session.snapshot().preedit, "time\\🙂");
+    let candidate = &session.snapshot().candidates[0];
+    assert_eq!(candidate.text, "provider:🙂");
+    assert_eq!(
+        usize::from(candidate.consumed_code_len),
+        "time\\🙂".chars().count()
+    );
+
+    session.handle(Action::MoveCursor { delta: -1 }).unwrap();
+    let before = session.snapshot().preedit.clone();
+    let revision = session.revision;
+    session.handle(Action::Backspace).unwrap();
+    assert_eq!(session.snapshot().preedit, before);
+    assert_eq!(session.revision, revision);
+    session.handle(Action::MoveCursor { delta: 1 }).unwrap();
+    session.handle(Action::Backspace).unwrap();
+    assert_eq!(session.snapshot().preedit, "time\\");
+    session.handle(Action::Backspace).unwrap();
+    assert_eq!(session.snapshot().preedit, "time");
+    assert!(session.snapshot().candidates.is_empty());
+    assert!(session.candidate_paths.is_empty());
+    assert!(session.analysis_cache.is_none());
+    assert!(!session.candidates_current());
+    assert_eq!(
+        session.teardown_policy(),
+        crate::TeardownPolicy::CommitPreedit
+    );
+}
+
+#[test]
+fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep_input() {
+    let raw = "time\\go";
+    let mut synchronous = mode_test_engine().new_session().unwrap();
+    let sync_snapshot = synchronous
+        .handle(Action::InsertText(raw.to_owned()))
+        .unwrap()
+        .snapshot;
+    assert_eq!(sync_snapshot.candidates[0].text, "provider:go");
+
+    let mut asynchronous = mode_test_engine().new_session().unwrap();
+    asynchronous
+        .edit(Action::InsertText(raw.to_owned()))
+        .unwrap();
+    let query = asynchronous
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = query.run().unwrap().unwrap();
+    let async_snapshot = asynchronous
+        .apply_candidate_query(result)
+        .unwrap()
+        .unwrap()
+        .snapshot;
+    assert_eq!(async_snapshot, sync_snapshot);
+    assert_eq!(asynchronous.candidate_paths, synchronous.candidate_paths);
+
+    let mut no_results = mode_test_engine().new_session().unwrap();
+    let result = no_results
+        .handle(Action::InsertText("time\\none".to_owned()))
+        .unwrap();
+    assert!(result.snapshot.candidates.is_empty());
+    assert!(result.committed.is_none());
+    let result = no_results.handle(Action::Commit).unwrap();
+    assert!(result.committed.is_none());
+    assert_eq!(result.snapshot.preedit, "time\\none");
+}
+
+#[test]
+fn direct_handle_refreshes_extension_queries_and_pending_commit_is_a_noop() {
+    let mut pending = mode_test_engine().new_session().unwrap();
+    type_code(&mut pending, "time");
+    pending.enter_extension_mode().unwrap();
+    assert!(!pending.candidates_current());
+
+    let result = pending.handle(Action::Commit).unwrap();
+    assert!(result.committed.is_none());
+    assert_eq!(result.snapshot.preedit, "time\\");
+    assert!(!pending.candidates_current());
+
+    let mut session = mode_test_engine().new_session().unwrap();
+    type_code(&mut session, "time");
+    session.enter_extension_mode().unwrap();
+    let result = session.handle(Action::InsertText("go".to_owned())).unwrap();
+    assert!(session.candidates_current());
+    assert_eq!(result.snapshot.candidates[0].text, "provider:go");
+
+    let mut no_results = mode_test_engine().new_session().unwrap();
+    type_code(&mut no_results, "time");
+    no_results.enter_extension_mode().unwrap();
+    let result = no_results
+        .handle(Action::InsertText("none".to_owned()))
+        .unwrap();
+    assert!(no_results.candidates_current());
+    assert!(result.snapshot.candidates.is_empty());
+    let committed = no_results.handle(Action::Commit).unwrap();
+    assert!(committed.committed.is_none());
+    assert_eq!(committed.snapshot.preedit, "time\\none");
+}
+
+#[test]
+fn deferred_edit_accepts_cursor_moves_and_keeps_extension_boundaries() {
+    let mut session = mode_test_engine().new_session().unwrap();
+    type_code(&mut session, "time");
+    session.edit(Action::MoveCursor { delta: -1 }).unwrap();
+    assert_eq!(session.snapshot().cursor_utf16, 3);
+    session.edit(Action::MoveCursor { delta: 1 }).unwrap();
+    assert_eq!(session.snapshot().cursor_utf16, 4);
+
+    session.enter_extension_mode().unwrap();
+    session.edit(Action::MoveCursor { delta: -99 }).unwrap();
+    assert_eq!(
+        session.snapshot().cursor_utf16,
+        "time\\".encode_utf16().count() as u32
+    );
+    session.edit(Action::Backspace).unwrap();
+    assert_eq!(session.snapshot().preedit, "time");
+    assert!(session.snapshot().candidates.is_empty());
+    assert!(session.candidate_paths.is_empty());
+    assert!(session.analysis_cache.is_none());
+    assert!(!session.candidates_current());
+}
+
+#[test]
+fn stale_extension_provider_results_cannot_replace_newer_query_metadata_or_ids() {
+    let mut session = mode_test_engine().new_session().unwrap();
+    type_code(&mut session, "time");
+    session.enter_extension_mode().unwrap();
+    session.edit(Action::Key(KeyStroke::text('a'))).unwrap();
+    let expected_next_id = session.next_candidate_id;
+    let query = session
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let stale = query.run().unwrap().unwrap();
+
+    session.edit(Action::Key(KeyStroke::text('b'))).unwrap();
+    assert!(session.apply_candidate_query(stale).unwrap().is_none());
+    assert!(session.snapshot().candidates.is_empty());
+    session.refresh_candidates().unwrap();
+    assert_eq!(session.snapshot().candidates[0].id, expected_next_id);
+    assert_eq!(session.snapshot().candidates[0].text, "provider:ab");
+    assert_eq!(
+        session
+            .candidate_metadata(expected_next_id)
+            .unwrap()
+            .canonical_text,
+        "provider:ab"
+    );
 }

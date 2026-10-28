@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use yivacy_engine::{
     built_in_entries, load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode,
-    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel, UserDictionaryClearScope,
-    UserDictionaryLayer, YivacyError,
+    ExtensionResources, LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
+    UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, KeyRouteRequest,
@@ -27,10 +27,12 @@ use yivacy_ipc::engine::{
 };
 
 use super::host::{ConnectionId, EngineHost};
-use yivacy_host::{DataRoot, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION};
+use yivacy_host::{
+    DataRoot, ExtensionConfig, RuntimeConfig as StoredConfig, RUNTIME_CONFIG_VERSION,
+};
 
 /// Everything a backend needs before it can answer a request.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct BackendOptions {
     /// Verified pack explicitly selected for this server; replaces all other dictionaries.
     pub pack: Option<PathBuf>,
@@ -49,6 +51,10 @@ pub struct BackendOptions {
     pub parameters: Arc<yivacy_engine::EngineParameters>,
     /// Validated expert mappings loaded from the user runtime JSON.
     pub key_mappings: Vec<ConfigKeyMapping>,
+    /// Persisted options for candidate extensions.
+    pub extensions: ExtensionConfig,
+    /// Immutable extension data shared across the live engine and config applies.
+    pub extension_resources: Arc<ExtensionResources>,
     /// Git commit embedded when the engine server was built.
     pub engine_commit: String,
 }
@@ -66,6 +72,8 @@ impl BackendOptions {
             config_generation: 0,
             parameters: Arc::new(yivacy_engine::EngineParameters::default()),
             key_mappings: Vec::new(),
+            extensions: ExtensionConfig::default(),
+            extension_resources: Arc::new(ExtensionResources::default()),
             engine_commit: env!("YIVACY_ENGINE_COMMIT").to_owned(),
         }
     }
@@ -328,6 +336,8 @@ impl Backend {
             config_generation: generation,
             parameters: Arc::new(parameters),
             key_mappings: config.key_mappings.clone(),
+            extensions: config.extensions,
+            extension_resources: Arc::clone(&self.options.extension_resources),
             engine_commit: self.options.engine_commit.clone(),
         };
         Ok(ConfigTask {
@@ -421,6 +431,8 @@ fn build_engine(
     learning: Option<&Arc<LearningSinkAdapter>>,
 ) -> Result<Engine, YivacyError> {
     let mut engine = Engine::from_parameters(dictionary, (*options.parameters).clone())?;
+    engine = engine
+        .with_extension_resources(Arc::clone(&options.extension_resources), options.extensions);
     if let Some(model) = octagram_model {
         engine = engine.with_octagram_model(Arc::new(model));
     }
@@ -576,6 +588,7 @@ impl ConfigTask {
             octagram_model_id: options.octagram_model_id.clone(),
             log_level: self.config.log_level,
             key_mappings: self.config.key_mappings,
+            extensions: self.config.extensions,
         };
         let mut parameters = self
             .root

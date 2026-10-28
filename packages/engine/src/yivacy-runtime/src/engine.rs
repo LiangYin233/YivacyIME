@@ -1,5 +1,6 @@
 //! Immutable engine resources, configuration, and session creation.
 
+use super::extensions::ExtensionResources;
 use super::input::InputBuffer;
 use super::session::Session;
 use std::collections::BTreeMap;
@@ -7,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use yivacy_dict::{built_in_entries, MemoryDictionary};
 pub use yivacy_rules::EngineParameters;
-use yivacy_rules::ENGINE_RULES;
+use yivacy_rules::{ExtensionConfig, ENGINE_RULES};
 use yivacy_types::{ErrorCode, LearningSink, Snapshot, SnapshotStatus, YivacyError};
 
 /// Per-refresh phase timings, populated only with the `benchmark-timings` feature.
@@ -62,6 +63,8 @@ pub struct Engine {
     max_correction_edits: u8,
     user_context_weight_percent: u8,
     boundary_penalty_units: u8,
+    extension_resources: Arc<ExtensionResources>,
+    extension_config: ExtensionConfig,
 }
 
 impl Engine {
@@ -79,6 +82,8 @@ impl Engine {
             max_correction_edits: ENGINE_RULES.pinyin.default_correction_edits,
             user_context_weight_percent: ENGINE_RULES.decoder.default_user_context_weight_percent,
             boundary_penalty_units: ENGINE_RULES.decoder.default_segment_boundary_penalty_units,
+            extension_resources: Arc::new(ExtensionResources::default()),
+            extension_config: ExtensionConfig::default(),
         }
     }
 
@@ -99,6 +104,8 @@ impl Engine {
             max_correction_edits,
             user_context_weight_percent,
             boundary_penalty_units,
+            extension_resources: Arc::new(ExtensionResources::default()),
+            extension_config: ExtensionConfig::default(),
         })
     }
 
@@ -106,6 +113,23 @@ impl Engine {
     pub fn with_max_correction_edits(mut self, max_correction_edits: u8) -> Self {
         self.max_correction_edits =
             max_correction_edits.min(self.dictionary.parameters().pinyin.correction_edit_limit);
+        self
+    }
+
+    /// Attaches shared immutable extension resources and their runtime options.
+    pub fn with_extension_resources(
+        mut self,
+        resources: Arc<ExtensionResources>,
+        config: ExtensionConfig,
+    ) -> Self {
+        self.extension_resources = resources;
+        self.extension_config = config;
+        self
+    }
+
+    /// Changes extension options while retaining the engine's shared resources.
+    pub fn with_extension_config(mut self, config: ExtensionConfig) -> Self {
+        self.extension_config = config;
         self
     }
 
@@ -137,6 +161,8 @@ impl Engine {
             revision: 0,
             refresh_cancellation: None,
             dictionary: Arc::clone(&self.dictionary),
+            extension_resources: Arc::clone(&self.extension_resources),
+            extension_config: self.extension_config,
             octagram_model: self.octagram_model.clone(),
             learning_sink: self.learning_sink.clone(),
             max_correction_edits: self.max_correction_edits,
@@ -167,6 +193,10 @@ impl Engine {
     /// Returns the number of distinct built-in candidate rows.
     pub fn dictionary_size(&self) -> usize {
         self.dictionary.candidate_count()
+    }
+
+    pub fn extension_config(&self) -> ExtensionConfig {
+        self.extension_config
     }
 }
 

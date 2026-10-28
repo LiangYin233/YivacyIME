@@ -134,7 +134,8 @@ macro_rules! tests {
             let root = DataRoot::from_path(&path).unwrap();
             root.ensure_layout().unwrap();
             assert_eq!(root.desired_config_path(), path.join("config.json"));
-            for name in ["dictionaries", "octagram", "logs", "tmp"] {
+            assert_eq!(root.emoji_overrides_path(), path.join("extensions/emoji.json"));
+            for name in ["dictionaries", "octagram", "extensions", "logs", "tmp"] {
                 assert!(path.join(name).is_dir());
             }
             assert_eq!(root.user_db(), path.join("user.db"));
@@ -314,6 +315,7 @@ macro_rules! tests {
             let defaults = RuntimeConfig::default();
             assert_eq!(default_runtime_config().unwrap(), defaults);
             assert_eq!(defaults.protocol_version, 1);
+            assert_eq!(defaults.extensions, ExtensionConfig::default());
             assert_eq!(crate::EngineParameters::default().ranking.user_context_weight_percent, 20);
             assert_eq!(crate::EngineParameters::default().ranking.boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
@@ -330,6 +332,18 @@ macro_rules! tests {
                 ..defaults.clone()
             };
             assert_eq!(debug_logging.validate(), Ok(()));
+        }
+
+        #[test]
+        fn older_runtime_config_without_extensions_uses_extension_defaults() {
+            let mut value = serde_json::to_value(RuntimeConfig::default()).unwrap();
+            value.as_object_mut().unwrap().remove("extensions");
+
+            let loaded: RuntimeConfig = serde_json::from_value(value).unwrap();
+
+            assert_eq!(loaded.extensions, ExtensionConfig::default());
+            assert!(loaded.extensions.emoji_enabled);
+            assert_eq!(loaded.extensions.opencc_profile, OpenCcProfile::Unchanged);
         }
 
         #[test]

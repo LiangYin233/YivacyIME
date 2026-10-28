@@ -10,9 +10,11 @@ use std::sync::Arc;
 
 use yivacy_engine::{
     built_in_entries, Action, Candidate, CandidateSource, ConfigInputMode, ConfigKeyMapping,
-    ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DictionaryEntry, Engine, ErrorCode,
-    KeyStroke, LearningEvent, LearningStore, LearningToken, MemoryDictionary, Modifiers, Snapshot,
-    SnapshotStatus, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DictionaryEntry, EmojiTable,
+    Engine, ErrorCode, ExtensionConfig, ExtensionResources, KeyStroke, LearningEvent,
+    LearningStore, LearningToken, MemoryDictionary, ModeCandidate, ModeProvider, ModeRegistry,
+    Modifiers, OpenCcProfile, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredConfig};
 use yivacy_ipc::engine::{
@@ -78,6 +80,33 @@ fn write_pack_with_entries(
     let dictionary = MemoryDictionary::new(entries);
     std::fs::write(path, yivacy_dict::pack::encode(&dictionary))
         .expect("fixture pack should write");
+}
+
+struct AcceptanceModeProvider;
+
+impl ModeProvider for AcceptanceModeProvider {
+    fn query(
+        &self,
+        query: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<ModeCandidate>, YivacyError> {
+        if cancelled.load(Ordering::Acquire) {
+            return Ok(Vec::new());
+        }
+        Ok(vec![ModeCandidate {
+            text: format!("provider:{query}"),
+            annotation: Some("test".to_owned()),
+        }])
+    }
+}
+
+fn acceptance_extension_resources(emoji_json: &str) -> Arc<ExtensionResources> {
+    let emoji = EmojiTable::from_json(emoji_json, None).unwrap();
+    let mut modes = ModeRegistry::new();
+    modes
+        .register("time", Arc::new(AcceptanceModeProvider))
+        .unwrap();
+    Arc::new(ExtensionResources::new(emoji, modes))
 }
 
 fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
@@ -1242,6 +1271,7 @@ fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
         max_correction_edits: 1,
         log_level: "warn".to_owned(),
         key_mappings: Vec::new(),
+        extensions: ExtensionConfig::default(),
     }
 }
 
@@ -2285,10 +2315,15 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     backend.handle(2, hello());
     update(backend.handle(1, attach()));
     update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s')))));
-    let config = yivacy_ipc::engine::RuntimeConfig {
+    let mut config = yivacy_ipc::engine::RuntimeConfig {
         max_correction_edits: 2,
         ..runtime_config(&["custom"])
     };
+    config.extensions = ExtensionConfig {
+        emoji_enabled: false,
+        opencc_profile: OpenCcProfile::S2t,
+    };
+    let expected_extensions = config.extensions;
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(config)),
         EngineResponse::Applied { generation: 1 }
@@ -2305,6 +2340,7 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
     assert_eq!(stored.generation, 1);
+    assert_eq!(stored.extensions, expected_extensions);
     assert!(
         !root
             .read_engine_parameters()
@@ -2348,6 +2384,109 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
         std::fs::read(root.ui_preferences_path()).unwrap(),
         ui_preferences
     );
+}
+
+#[test]
+fn apply_preserves_extension_resources_and_persists_extension_options() {
+    let path = temp_root("extension-apply");
+    let root = DataRoot::from_path(&path).unwrap();
+    root.ensure_layout().unwrap();
+    write_pack_with_entries(
+        &root.dictionary_pack("extensions").unwrap(),
+        [DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100)],
+    );
+    let resources =
+        acceptance_extension_resources(r#"[{"words":["开心"],"emoji":"😁","label":"开心"}]"#);
+    let mut options = BackendOptions::new(path);
+    options.parameters = test_parameters().into();
+    options.extension_resources = Arc::clone(&resources);
+    let mut backend = Backend::open(options).expect("backend should load the test resources");
+    backend.handle(1, hello());
+
+    let mut simplified_output = runtime_config(&["extensions"]);
+    simplified_output.key_mappings = default_engine_key_mappings();
+    simplified_output.extensions = ExtensionConfig {
+        emoji_enabled: false,
+        opencc_profile: OpenCcProfile::S2t,
+    };
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(simplified_output)),
+        EngineResponse::Applied { generation: 1 }
+    );
+    backend.handle(1, hello());
+    let stored = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(
+        stored.extensions,
+        ExtensionConfig {
+            emoji_enabled: false,
+            opencc_profile: OpenCcProfile::S2t,
+        }
+    );
+
+    update(backend.handle(1, attach()));
+    for character in "kaixin".chars() {
+        update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
+    }
+    let simplified = update(backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 1 }));
+    assert!(simplified
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "開心"));
+    assert!(!simplified
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "😁"));
+
+    let mut original_output = runtime_config(&["extensions"]);
+    original_output.key_mappings = default_engine_key_mappings();
+    original_output.extensions = ExtensionConfig {
+        emoji_enabled: true,
+        opencc_profile: OpenCcProfile::Unchanged,
+    };
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(original_output)),
+        EngineResponse::Applied { generation: 2 }
+    );
+    backend.handle(1, hello());
+    assert_eq!(
+        root.read_runtime_config().unwrap().unwrap().extensions,
+        ExtensionConfig::default()
+    );
+
+    update(backend.handle(1, attach()));
+    for character in "kaixin".chars() {
+        update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
+    }
+    let candidates = update(backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 2 }));
+    assert!(candidates
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "开心"));
+    assert!(candidates
+        .candidates
+        .iter()
+        .any(|candidate| candidate.text == "😁"));
+
+    backend.handle(
+        1,
+        EngineRequest::Input(InputRequest {
+            action: EngineAction::Cancel,
+        }),
+    );
+    for character in "time".chars() {
+        update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
+    }
+    let EngineResponse::KeyDecision(entry) =
+        backend.handle(1, routed_key(0xdc, Some('\\'), KeyModifiers(0), None))
+    else {
+        panic!("extension separator should be routed");
+    };
+    assert_eq!(
+        entry.view.unwrap().teardown_policy,
+        yivacy_ipc::engine::TeardownPolicy::CancelComposition
+    );
+    let provider = update(backend.handle(1, EngineRequest::RefreshCandidates { refresh_id: 3 }));
+    assert_eq!(provider.candidates[0].text, "provider:");
 }
 
 #[test]
@@ -2515,7 +2654,11 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
             .handle(Action::Key(KeyStroke::text(ch)))
             .expect("key should be accepted");
     }
-    let view = session_view(session.snapshot(), session.candidates_current());
+    let view = session_view(
+        session.snapshot(),
+        session.candidates_current(),
+        yivacy_engine::TeardownPolicy::CommitPreedit,
+    );
     assert!(view.validate().is_ok());
     assert!(view.composing);
     assert_eq!(view.preedit_utf16, "shu".encode_utf16().collect::<Vec<_>>());
@@ -2523,6 +2666,140 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
     assert!(!view.end_composition);
     assert!(!view.candidates.is_empty());
     assert_eq!(view.candidates[0].ordinal, 1);
+}
+
+#[test]
+fn extension_teardown_policy_is_projected_to_the_session_view() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
+        .with_extension_resources(
+            acceptance_extension_resources("[]"),
+            ExtensionConfig::default(),
+        );
+    let mut host =
+        EngineHost::new(engine, None, "abcdef0").with_key_mappings(default_engine_key_mappings());
+    host.handle(1, hello());
+    update(host.handle(1, attach()));
+    for character in "time".chars() {
+        update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
+    }
+
+    let EngineResponse::KeyDecision(entered) =
+        host.handle(1, routed_key(0xdc, Some('\\'), KeyModifiers(0), None))
+    else {
+        panic!("extension entry should be routed as a key decision");
+    };
+    let entry_view = entered.view.unwrap();
+    assert_eq!(
+        entry_view.preedit_utf16,
+        "time\\".encode_utf16().collect::<Vec<_>>()
+    );
+    assert!(entry_view.candidates.is_empty());
+    assert!(!entry_view.candidates_selectable);
+    assert_eq!(
+        entry_view.candidate_update,
+        yivacy_ipc::engine::CandidateUpdateKind::Replace
+    );
+    assert_eq!(
+        entry_view.teardown_policy,
+        yivacy_ipc::engine::TeardownPolicy::CancelComposition
+    );
+
+    let EngineResponse::KeyDecision(edited) =
+        host.handle(1, routed_key(0x41, Some('a'), KeyModifiers(0), None))
+    else {
+        panic!("extension query edit should be routed as a key decision");
+    };
+    let edit_view = edited.view.unwrap();
+    assert_eq!(
+        edit_view.preedit_utf16,
+        "time\\a".encode_utf16().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        edit_view.candidate_update,
+        yivacy_ipc::engine::CandidateUpdateKind::Keep
+    );
+    assert_eq!(
+        edit_view.teardown_policy,
+        yivacy_ipc::engine::TeardownPolicy::CancelComposition
+    );
+
+    let EngineResponse::KeyDecision(query_cleared) =
+        host.handle(1, routed_key(0x08, None, KeyModifiers(0), None))
+    else {
+        panic!("query backspace should be routed as a key decision");
+    };
+    let query_view = query_cleared.view.unwrap();
+    assert_eq!(
+        query_view.preedit_utf16,
+        "time\\".encode_utf16().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        query_view.candidate_update,
+        yivacy_ipc::engine::CandidateUpdateKind::Keep
+    );
+    assert_eq!(
+        query_view.teardown_policy,
+        yivacy_ipc::engine::TeardownPolicy::CancelComposition
+    );
+    let EngineResponse::KeyDecision(exited) =
+        host.handle(1, routed_key(0x08, None, KeyModifiers(0), None))
+    else {
+        panic!("empty-query backspace should be routed as a key decision");
+    };
+    let exit_view = exited.view.unwrap();
+    assert_eq!(
+        exit_view.preedit_utf16,
+        "time".encode_utf16().collect::<Vec<_>>()
+    );
+    assert!(exit_view.candidates.is_empty());
+    assert!(!exit_view.candidates_selectable);
+    assert_eq!(
+        exit_view.candidate_update,
+        yivacy_ipc::engine::CandidateUpdateKind::Replace
+    );
+    assert_eq!(
+        exit_view.teardown_policy,
+        yivacy_ipc::engine::TeardownPolicy::CommitPreedit
+    );
+}
+
+#[test]
+fn edit_backspace_exiting_an_empty_extension_query_replaces_provider_candidates() {
+    let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
+        .with_extension_resources(
+            acceptance_extension_resources("[]"),
+            ExtensionConfig::default(),
+        );
+    let mut host =
+        EngineHost::new(engine, None, "abcdef0").with_key_mappings(default_engine_key_mappings());
+    host.handle(1, hello());
+    update(host.handle(1, attach()));
+    for character in "time".chars() {
+        update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
+    }
+    let EngineResponse::KeyDecision(entered) =
+        host.handle(1, routed_key(0xdc, Some('\\'), KeyModifiers(0), None))
+    else {
+        panic!("extension separator should be routed");
+    };
+    assert!(entered.view.unwrap().candidates.is_empty());
+
+    let candidates = update(host.handle(1, refresh()));
+    assert!(!candidates.candidates.is_empty());
+    assert!(candidates.candidates_selectable);
+
+    let exited = update(host.handle(1, edit(EditAction::Backspace)));
+
+    assert_eq!(
+        exited.candidate_update,
+        yivacy_ipc::engine::CandidateUpdateKind::Replace
+    );
+    assert!(exited.candidates.is_empty());
+    assert!(!exited.candidates_selectable);
+    assert_eq!(
+        exited.teardown_policy,
+        yivacy_ipc::engine::TeardownPolicy::CommitPreedit
+    );
 }
 
 #[test]
@@ -2548,7 +2825,11 @@ fn candidate_items_project_without_engine_kind_metadata() {
         status: SnapshotStatus::CandidateVisible,
         committed: None,
     };
-    let view = session_view(&snapshot, true);
+    let view = session_view(
+        &snapshot,
+        true,
+        yivacy_engine::TeardownPolicy::CommitPreedit,
+    );
     assert_eq!(
         view.candidates,
         vec![
@@ -2599,7 +2880,11 @@ fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
         .iter()
         .map(|candidate| candidate.text.as_str())
         .collect::<Vec<_>>();
-    let view = session_view(snapshot, session.candidates_current());
+    let view = session_view(
+        snapshot,
+        session.candidates_current(),
+        yivacy_engine::TeardownPolicy::CommitPreedit,
+    );
     assert_eq!(
         view.candidates
             .iter()
@@ -2622,7 +2907,11 @@ fn commit_projects_utf16_and_ends_the_composition() {
     let result = session
         .handle(Action::Commit)
         .expect("commit should be accepted");
-    let view = session_view(&result.snapshot, session.candidates_current());
+    let view = session_view(
+        &result.snapshot,
+        session.candidates_current(),
+        yivacy_engine::TeardownPolicy::CommitPreedit,
+    );
     assert!(view.validate().is_ok());
     assert!(!view.composing);
     assert!(view.end_composition);
@@ -2640,7 +2929,11 @@ fn emoji_preedit_uses_utf16_code_units() {
     session
         .handle(Action::Key(KeyStroke::text('😀')))
         .expect("emoji should be accepted");
-    let view = session_view(session.snapshot(), session.candidates_current());
+    let view = session_view(
+        session.snapshot(),
+        session.candidates_current(),
+        yivacy_engine::TeardownPolicy::CommitPreedit,
+    );
     assert_eq!(view.preedit_utf16, vec![0xd83d, 0xde00]);
     assert_eq!(view.cursor_utf16, 2);
     assert!(view.validate().is_ok());

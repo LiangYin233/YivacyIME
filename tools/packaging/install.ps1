@@ -21,9 +21,11 @@ $dictionaryLicensesName = "LICENSES"
 $logoIconName = "assets\logo.ico"
 $zhIconName = "assets\yivacy-zh.ico"
 $enIconName = "assets\yivacy-en.ico"
+$emojiTableName = "assets\extensions\emoji.json"
+$extensionLicensesName = "assets\extensions\LICENSES"
 $uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
-$packageFiles = @($serverName, $dllName, $windowName, $cliName, $dictionaryName, $dictionaryLicensesName, $logoIconName, $zhIconName, $enIconName, $uninstallName)
+$packageFiles = @($serverName, $dllName, $windowName, $cliName, $dictionaryName, $dictionaryLicensesName, $logoIconName, $zhIconName, $enIconName, $emojiTableName, $extensionLicensesName, $uninstallName)
 
 function Test-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

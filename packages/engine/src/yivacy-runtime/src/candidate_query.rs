@@ -58,6 +58,8 @@ impl Session {
                 revision: self.revision,
                 refresh_cancellation: None,
                 dictionary: Arc::clone(&self.dictionary),
+                extension_resources: Arc::clone(&self.extension_resources),
+                extension_config: self.extension_config,
                 octagram_model: self.octagram_model.clone(),
                 learning_sink: self.learning_sink.clone(),
                 max_correction_edits: self.max_correction_edits,

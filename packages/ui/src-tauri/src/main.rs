@@ -54,6 +54,7 @@ fn main() {
             settings::commands::candidate_get_ui_config,
             settings::commands::settings_set_candidate_ui,
             settings::commands::settings_set_learning,
+            settings::commands::settings_set_extensions,
             settings::commands::settings_set_max_correction_edits,
             settings::commands::settings_set_log_level,
             settings::commands::settings_set_dictionary_enabled,

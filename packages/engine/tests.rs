@@ -1,16 +1,31 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 
 use super::{
     Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
-    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, Engine, EngineSession, ErrorCode,
-    KeyCandidateViewport, KeyDisposition, KeyEffect, KeyEventPhase, KeyInputEvent,
-    KeyRoutingContext, KeyStroke, LearningEvent, LearningSelectionSignal, LearningSink,
-    LearningSinkAdapter, LearningStore, LearningToken, PhysicalKeyStroke, UserDictionaryLayer,
+    ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, EmojiTable, Engine, EngineSession,
+    ErrorCode, ExtensionConfig, ExtensionResources, KeyCandidateViewport, KeyDisposition,
+    KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent,
+    LearningSelectionSignal, LearningSink, LearningSinkAdapter, LearningStore, LearningToken,
+    ModeCandidate, ModeProvider, ModeRegistry, PhysicalKeyStroke, UserDictionaryLayer, YivacyError,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
+
+fn learning_database_path(label: &str) -> std::path::PathBuf {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("learning test clock should follow the Unix epoch")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "yivacy-engine-{label}-{}-{timestamp}-{}.db",
+        std::process::id(),
+        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::File::create_new(&path).expect("learning test database should be fresh");
+    path
+}
 
 #[derive(Default)]
 struct SignalRecordingSink(Mutex<Vec<LearningEvent>>);
@@ -27,11 +42,7 @@ impl LearningSink for SignalRecordingSink {
 
 #[test]
 fn persisted_user_bigram_ranking_follows_commit_order() {
-    let db_path = std::env::temp_dir().join(format!(
-        "yivacy-engine-context-{}-{}.db",
-        std::process::id(),
-        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let db_path = learning_database_path("context");
     let store = LearningStore::open(&db_path).expect("user learning store should open");
     let train = |token_path: Vec<LearningToken>| LearningEvent {
         code: "nihao".to_owned(),
@@ -81,11 +92,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
 
 #[test]
 fn permanent_dictionary_rows_are_recalled_by_the_engine() {
-    let db_path = std::env::temp_dir().join(format!(
-        "yivacy-engine-permanent-{}-{}.db",
-        std::process::id(),
-        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let db_path = learning_database_path("permanent");
     let store = LearningStore::open(&db_path).expect("user dictionary should open");
     let event = LearningEvent {
         code: "nihao".to_owned(),
@@ -134,11 +141,7 @@ fn permanent_dictionary_rows_are_recalled_by_the_engine() {
 #[test]
 fn long_decoded_paths_keep_complete_readings_after_restart() {
     for token_count in [32, 33, 64] {
-        let db_path = std::env::temp_dir().join(format!(
-            "yivacy-engine-long-path-{}-{}.db",
-            std::process::id(),
-            NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
-        ));
+        let db_path = learning_database_path("long-path");
         let dictionary =
             || MemoryDictionary::new([DictionaryEntry::from_syllables("啊", ["a"], 100)]);
         let code = "a".repeat(token_count);
@@ -427,11 +430,7 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
 
 #[test]
 fn standalone_symbol_does_not_enter_frequency_learning() {
-    let db_path = std::env::temp_dir().join(format!(
-        "yivacy-engine-symbol-{}-{}.db",
-        std::process::id(),
-        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let db_path = learning_database_path("symbol");
     let learning = LearningSinkAdapter::new(
         LearningStore::open(&db_path).expect("learning store should open"),
     );
@@ -1117,6 +1116,280 @@ fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
     EngineSession::new(engine.new_session().unwrap(), mappings)
 }
 
+struct FixedModeProvider;
+
+impl ModeProvider for FixedModeProvider {
+    fn query(
+        &self,
+        query: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<Vec<ModeCandidate>, YivacyError> {
+        if cancelled.load(Ordering::Acquire) || query == "none" {
+            return Ok(Vec::new());
+        }
+        Ok(vec![ModeCandidate {
+            text: format!("测试结果:{query}"),
+            annotation: Some("测试".to_owned()),
+        }])
+    }
+}
+
+fn extension_separator_mapping() -> ConfigKeyMapping {
+    key_mapping(
+        0xdc,
+        ConfigKeyMappingTrigger::Down,
+        ConfigKeyOutput::CommitTextAfterComposition {
+            text: "、".to_owned(),
+        },
+    )
+}
+
+fn routed_extension_session() -> EngineSession {
+    let mut registry = ModeRegistry::new();
+    registry
+        .register("time", Arc::new(FixedModeProvider))
+        .unwrap();
+    let resources = ExtensionResources::new(EmojiTable::default(), registry);
+    let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
+        .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
+    let mut mappings = test_default_key_mappings();
+    mappings.push(extension_separator_mapping());
+    EngineSession::new(engine.new_session().unwrap(), mappings)
+}
+
+#[test]
+fn extension_entry_is_synchronous_and_the_provider_result_is_selectable() {
+    let mut session = routed_extension_session();
+    session
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    let context = routing_context();
+    let separator = key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0);
+
+    assert!(!session.key_requires_candidates(separator, &context));
+    let entry = session.route_key_event(separator, &context).unwrap();
+    assert_eq!(entry.disposition, KeyDisposition::Consume);
+    assert!(entry.candidates_changed);
+    assert!(!entry.candidates_current);
+    assert_eq!(entry.snapshot.unwrap().preedit, "time\\");
+    assert_eq!(
+        session.teardown_policy(),
+        super::TeardownPolicy::CancelComposition
+    );
+
+    session.refresh_candidates().unwrap();
+    assert_eq!(session.snapshot().candidates[0].text, "测试结果:");
+    let selected = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
+        .unwrap();
+    assert_eq!(
+        selected.snapshot.unwrap().committed.unwrap().text,
+        "测试结果:"
+    );
+}
+
+#[test]
+fn extension_query_edits_stay_after_the_separator_and_empty_backspace_exits() {
+    let mut session = routed_extension_session();
+    session
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    let context = routing_context();
+    session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0),
+            &context,
+        )
+        .unwrap();
+
+    let inserted = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x41, Some('a'), 0), &context)
+        .unwrap();
+    assert_eq!(inserted.snapshot.unwrap().preedit, "time\\a");
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+        .unwrap();
+    let at_query_start = session.snapshot().clone();
+    let backspace = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .unwrap();
+    assert_eq!(backspace.snapshot.unwrap(), at_query_start);
+    assert!(session.is_extension_mode());
+
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &context)
+        .unwrap();
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .unwrap();
+    assert_eq!(session.snapshot().preedit, "time\\");
+    session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .unwrap();
+    assert_eq!(session.snapshot().preedit, "time");
+    assert!(session.snapshot().candidates.is_empty());
+    assert_eq!(
+        session.teardown_policy(),
+        super::TeardownPolicy::CommitPreedit
+    );
+}
+
+#[test]
+fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
+    let mut session = routed_extension_session();
+    session
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    let context = routing_context();
+    session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0),
+            &context,
+        )
+        .unwrap();
+    for letter in "none".chars() {
+        session
+            .route_key_event(
+                key_event(
+                    KeyEventPhase::Down,
+                    u16::from(letter.to_ascii_uppercase() as u8),
+                    Some(letter),
+                    0,
+                ),
+                &context,
+            )
+            .unwrap();
+    }
+    session.refresh_candidates().unwrap();
+    assert!(session.snapshot().candidates.is_empty());
+
+    let confirm = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(confirm.disposition, KeyDisposition::Consume);
+    assert!(confirm.snapshot.is_none());
+    assert!(session.is_extension_mode());
+
+    let pass = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+        .unwrap();
+    assert_eq!(pass.disposition, KeyDisposition::PassThrough);
+    assert_eq!(pass.snapshot.unwrap().preedit, "");
+    assert!(!session.is_extension_mode());
+}
+
+#[test]
+fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
+    let mut mappings = test_default_key_mappings();
+    let mut custom = extension_separator_mapping();
+    custom.output = ConfigKeyOutput::InsertCode {
+        text: "!".to_owned(),
+    };
+    mappings.push(custom);
+    let mut session = {
+        let mut registry = ModeRegistry::new();
+        registry
+            .register("time", Arc::new(FixedModeProvider))
+            .unwrap();
+        let resources = ExtensionResources::new(EmojiTable::default(), registry);
+        let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
+            .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
+        EngineSession::new(engine.new_session().unwrap(), mappings)
+    };
+    session
+        .handle(Action::InsertText("time".to_owned()))
+        .unwrap();
+    let result = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0),
+            &routing_context(),
+        )
+        .unwrap();
+    assert_eq!(result.snapshot.unwrap().preedit, "time!");
+    assert!(!session.is_extension_mode());
+}
+
+#[test]
+fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
+    let dictionary =
+        MemoryDictionary::new([DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100)]);
+    let table = EmojiTable::from_json(r#"[{"words":["开心"],"emoji":"开心"}]"#, None).unwrap();
+    let resources = ExtensionResources::new(table, ModeRegistry::new());
+    let engine = Engine::with_dictionary(dictionary)
+        .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
+    let mappings = test_default_key_mappings();
+    let mut default_session = EngineSession::new(engine.new_session().unwrap(), mappings.clone());
+    default_session
+        .handle(Action::InsertText("kaixin".to_owned()))
+        .unwrap();
+    assert!(default_session
+        .snapshot()
+        .candidates
+        .iter()
+        .any(|candidate| candidate.source == CandidateSource::Generated));
+    let implicit = default_session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            &routing_context(),
+        )
+        .unwrap();
+    let implicit_snapshot = implicit
+        .snapshot
+        .expect("implicit confirmation updates the view");
+    assert!(implicit_snapshot.committed.is_none());
+    assert!(implicit_snapshot.preedit.starts_with("开心"));
+
+    let mut explicit_session = EngineSession::new(engine.new_session().unwrap(), mappings);
+    explicit_session
+        .handle(Action::InsertText("kaixin".to_owned()))
+        .unwrap();
+    let generated_id = explicit_session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.source == CandidateSource::Generated)
+        .unwrap()
+        .id;
+    let context = KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: vec![generated_id],
+            selected_id: Some(generated_id),
+        }),
+        ..routing_context()
+    };
+    let selected = explicit_session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
+        .unwrap();
+    assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "开心");
+}
+
+#[test]
+fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
+    let mut session = EngineSession::new(
+        Engine::with_dictionary(dictionary).new_session().unwrap(),
+        test_default_key_mappings(),
+    );
+    session
+        .handle(Action::InsertText("shuv".to_owned()))
+        .unwrap();
+    assert_eq!(session.snapshot().candidates[0].text, "书");
+    assert_eq!(session.snapshot().candidates[0].consumed_code_len, 3);
+
+    let decision = session
+        .route_key_event(
+            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            &routing_context(),
+        )
+        .unwrap();
+    let snapshot = decision.snapshot.unwrap();
+    assert!(snapshot.committed.is_none());
+    assert_eq!(snapshot.preedit, "书v");
+}
+
 #[test]
 fn mapped_separator_does_not_advance_single_quote_alternation() {
     let mut session = routed_session(test_default_key_mappings());
@@ -1453,11 +1726,7 @@ fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers
 
 #[test]
 fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay() {
-    let db_path = std::env::temp_dir().join(format!(
-        "yivacy-engine-learning-eval-{}-{}.db",
-        std::process::id(),
-        NEXT_LEARNING_FILE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let db_path = learning_database_path("learning-eval");
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 100),
         DictionaryEntry::from_syllables("我", ["ni"], 100),
@@ -1645,6 +1914,8 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
     );
     let decayed_candidates = query(&engine, "ni");
 
+    drop(active_session);
+    drop(misselection_session);
     drop(engine);
     drop(learning);
     let reopened = LearningSinkAdapter::new(
@@ -1657,7 +1928,7 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
 
     drop(restarted_engine);
     drop(reopened);
-    let _ = std::fs::remove_file(&db_path);
+    std::fs::remove_file(&db_path).expect("learning evaluation database should be closed");
     let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
     let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
 }

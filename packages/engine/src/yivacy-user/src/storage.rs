@@ -106,6 +106,7 @@ fn read_entries(connection: &Connection) -> Result<Vec<UserDataEntry>, YivacyErr
             let source = match row.get::<_, Option<i64>>(6)? {
                 Some(1) => Some(CandidateSource::Dictionary),
                 Some(2) => Some(CandidateSource::Fallback),
+                Some(3) => Some(CandidateSource::Generated),
                 Some(_) => return Err(rusqlite::Error::InvalidQuery),
                 None => None,
             };
@@ -436,6 +437,7 @@ fn source_value(source: CandidateSource) -> i64 {
     match source {
         CandidateSource::Dictionary => 1,
         CandidateSource::Fallback => 2,
+        CandidateSource::Generated => 3,
     }
 }
 

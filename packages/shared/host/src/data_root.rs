@@ -33,6 +33,7 @@ impl DataRoot {
         for directory in [
             self.dictionaries_dir(),
             self.octagram_models_dir(),
+            self.extensions_dir(),
             self.logs_dir(),
             self.tmp_dir(),
         ] {
@@ -61,6 +62,12 @@ impl DataRoot {
     }
     pub fn octagram_models_dir(&self) -> PathBuf {
         self.path.join("octagram")
+    }
+    pub fn extensions_dir(&self) -> PathBuf {
+        self.path.join("extensions")
+    }
+    pub fn emoji_overrides_path(&self) -> PathBuf {
+        self.extensions_dir().join("emoji.json")
     }
     pub fn logs_dir(&self) -> PathBuf {
         self.path.join("logs")

@@ -1,4 +1,25 @@
 macro_rules! rules_tests {
+    (extensions) => {
+        use super::*;
+
+        #[test]
+        fn extension_options_have_product_defaults_and_stable_names() {
+            let defaults = ExtensionConfig::default();
+            assert!(defaults.emoji_enabled);
+            assert_eq!(defaults.opencc_profile, OpenCcProfile::Unchanged);
+            assert_eq!(serde_json::to_value(defaults).unwrap(), serde_json::json!({
+                "emoji_enabled": true,
+                "opencc_profile": "unchanged",
+            }));
+            for (name, expected) in [
+                ("unchanged", OpenCcProfile::Unchanged),
+                ("s2t", OpenCcProfile::S2t),
+                ("t2s", OpenCcProfile::T2s),
+            ] {
+                assert_eq!(serde_json::from_str::<OpenCcProfile>(&format!("\"{name}\"")).unwrap(), expected);
+            }
+        }
+    };
     (parameters) => {
         use super::*;
         #[test]

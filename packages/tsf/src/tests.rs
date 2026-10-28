@@ -29,6 +29,7 @@ macro_rules! yivacy_tests {
                 preedit_utf16,
                 commit_utf16: None,
                 end_composition: !composing,
+                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                 candidate_update: CandidateUpdateKind::Replace,
                 candidates_selectable: true,
                 candidates,
@@ -319,6 +320,7 @@ macro_rules! yivacy_tests {
                         cursor_utf16: 3,
                         commit_utf16: None,
                         end_composition: false,
+                        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                         candidate_update: CandidateUpdateKind::Replace,
                         candidates_selectable: true,
                         candidates: candidates.clone(),
@@ -347,6 +349,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 3,
                             commit_utf16: None,
                             end_composition: false,
+                            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                             candidate_update: CandidateUpdateKind::Replace,
                             candidates_selectable: true,
                             candidates: candidates[tail_start..].to_vec(),
@@ -417,6 +420,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 0,
                             commit_utf16: None,
                             end_composition: true,
+                            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                             candidate_update: CandidateUpdateKind::Replace,
                             candidates_selectable: true,
                             candidates: Vec::new(),
@@ -547,6 +551,7 @@ macro_rules! yivacy_tests {
                         max_correction_edits: 1,
                         log_level: "info".to_owned(),
                         key_mappings: Vec::new(),
+                        extensions: yivacy_ipc::engine::ExtensionConfig::default(),
                     }),
                     EngineResponse::Ack
                 ),
@@ -589,6 +594,7 @@ macro_rules! yivacy_tests {
                         cursor_utf16: 0,
                         commit_utf16: Some(vec![20320]),
                         end_composition: true,
+                        teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                         candidate_update: CandidateUpdateKind::Replace,
                         candidates_selectable: true,
                         candidates: Vec::new(),
@@ -669,6 +675,7 @@ macro_rules! yivacy_tests {
                 }).collect::<Vec<_>>();
                 let mut view = SessionView { composing: true, preedit_utf16: vec![110], cursor_utf16: 1,
                     commit_utf16: None, end_composition: false,
+                    teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                     candidate_update: CandidateUpdateKind::Replace, candidates_selectable: true,
                     candidates: candidates[..64].to_vec(),
                 };
@@ -713,6 +720,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 1,
                             commit_utf16: None,
                             end_composition: false,
+                            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                             candidate_update: CandidateUpdateKind::Replace,
                             candidates_selectable: true,
                             candidates: vec![yivacy_ipc::CandidateItem {
@@ -734,6 +742,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 1,
                             commit_utf16: None,
                             end_composition: false,
+                            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                             candidate_update: CandidateUpdateKind::Append,
                             candidates_selectable: true,
                             candidates: Vec::new(),
@@ -775,6 +784,7 @@ macro_rules! yivacy_tests {
                 write_response(&mut query, &EngineResponse::CandidatePreview(UpdateResponse {view:SessionView {
                     composing:true,preedit_utf16:vec![110],cursor_utf16:1,commit_utf16:None,
                     end_composition:false,candidate_update:CandidateUpdateKind::Replace,candidates_selectable:true,
+                    teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                     candidates:vec![yivacy_ipc::CandidateItem {id:1,ordinal:1,text:"你".into(),annotation:None}],
                 }}));
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -810,6 +820,7 @@ macro_rules! yivacy_tests {
                 write_response(&mut query, &EngineResponse::Update(UpdateResponse { view: SessionView {
                     composing: true, preedit_utf16: vec![110], cursor_utf16: 1, commit_utf16: None,
                     end_composition: false, candidate_update: CandidateUpdateKind::Replace,
+                    teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                     candidates_selectable: true, candidates: Vec::new(),
                 } }));
             });
@@ -904,6 +915,7 @@ macro_rules! yivacy_tests {
                             cursor_utf16: 0,
                             commit_utf16: None,
                             end_composition: true,
+                            teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                             candidate_update: CandidateUpdateKind::Replace,
                             candidates_selectable: true,
                             candidates: Vec::new(),

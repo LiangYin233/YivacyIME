@@ -13,6 +13,7 @@ use crate::settings::{SettingsState, SettingsStateStore};
 use crate::ui_preferences::CandidateUiConfig;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
+use yivacy_host::ExtensionConfig;
 use yivacy_ipc::engine::{
     EngineRequest, EngineStatus, UserDataExportRequest, UserDictionaryClearRequest,
     UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
@@ -158,6 +159,14 @@ pub(crate) fn settings_set_learning(
         engine.learning.enabled = enabled;
         Ok(())
     })
+}
+
+#[tauri::command]
+pub(crate) fn settings_set_extensions(
+    settings: State<'_, SettingsStateStore>,
+    extensions: ExtensionConfig,
+) -> Result<SettingsState, UiError> {
+    settings.set_extensions(extensions)
 }
 
 #[tauri::command]

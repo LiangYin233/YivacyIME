@@ -1,15 +1,18 @@
 //! Partial and full candidate selection with commit learning signals.
 
 use super::candidate_merge::has_annotation;
+use super::extensions::{CandidateMetadata, LearningPolicy};
 use super::session::{is_cancelled, make_snapshot, PartialSelection, Session};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningSelectionSignal, LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
-    MAX_PREEDIT_UTF16,
+    LearningSelectionSignal, LearningSink, LearningToken, SnapshotStatus, YivacyError,
+    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 /// Resolves authoritative readings once per homophone bucket during a refresh.
@@ -91,6 +94,7 @@ impl<'a> CandidateReadingCache<'a> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn candidate_learning_path(
     candidate: &Candidate,
     dictionary: &MemoryDictionary,
@@ -142,6 +146,7 @@ pub(super) fn default_commit_candidate(
 ) -> Option<&Candidate> {
     candidates.iter().find(|candidate| {
         usize::from(candidate.consumed_code_len) == input_code_len
+            && candidate.source != CandidateSource::Generated
             && !has_annotation(
                 candidate.annotation.as_deref(),
                 ENGINE_RULES.runtime.correction_annotation,
@@ -174,7 +179,38 @@ pub(super) fn candidate_selection_signal(
     })
 }
 
+pub(super) fn record_candidate_learning(
+    sink: Option<&dyn LearningSink>,
+    code: Option<String>,
+    commit: Option<&CommitResult>,
+    metadata: CandidateMetadata,
+    selection_signals: Vec<LearningSelectionSignal>,
+    permanent: bool,
+    committed_is_correction: bool,
+) {
+    if metadata.learning_policy == LearningPolicy::Skip || committed_is_correction {
+        return;
+    }
+    let (Some(sink), Some(code), Some(commit)) = (sink, code, commit) else {
+        return;
+    };
+    let mut event = LearningEvent::from_commit_with_tokens(code, commit, metadata.token_path);
+    event.text = metadata.canonical_text;
+    event.selection_signals = selection_signals;
+    event.permanent = permanent;
+    let _ = sink.record(event);
+}
+
 impl Session {
+    pub(super) fn candidate_metadata(
+        &self,
+        candidate_id: u32,
+    ) -> Result<&CandidateMetadata, YivacyError> {
+        self.candidate_paths
+            .get(&candidate_id)
+            .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
+    }
+
     /// Selects a candidate only when it is in the current selectable list.
     /// Partial selections stay in the composition; full-span selections commit.
     pub fn commit_candidate(&mut self, candidate_id: u32) -> Result<HandleResult, YivacyError> {
@@ -215,21 +251,19 @@ impl Session {
             .find(|candidate| candidate.id == candidate_id)
             .cloned()
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
+        let candidate_metadata = self.candidate_metadata(candidate.id)?;
         let selection_signal =
             candidate_selection_signal(&self.snapshot.candidates, candidate.id, self.input.len())
                 .expect("selected candidate is in the current candidate list");
-        let candidate_token_path = self
-            .candidate_paths
-            .get(&candidate.id)
-            .cloned()
-            .unwrap_or_else(|| candidate_learning_path(&candidate, &self.dictionary));
-        let committed_is_correction = has_annotation(
-            candidate.annotation.as_deref(),
-            ENGINE_RULES.runtime.correction_annotation,
-        ) || self
-            .selection_history
-            .iter()
-            .any(|selection| selection.is_correction);
+        let committed_is_correction = (candidate.source == CandidateSource::Dictionary
+            && has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            ))
+            || self
+                .selection_history
+                .iter()
+                .any(|selection| selection.is_correction);
         let remaining_len = self.input.len();
         let consumed_len = usize::from(candidate.consumed_code_len);
         let permanent_learning = consumed_len == remaining_len
@@ -261,13 +295,26 @@ impl Session {
             .iter()
             .flat_map(|selection| selection.token_path.clone())
             .collect();
-        learning_token_path.extend(candidate_token_path.clone());
+        learning_token_path.extend(candidate_metadata.token_path.iter().cloned());
         let mut learning_selection_signals: Vec<_> = self
             .selection_history
             .iter()
             .map(|selection| selection.selection_signal)
             .collect();
         learning_selection_signals.push(selection_signal);
+        let skip_learning = candidate_metadata.learning_policy == LearningPolicy::Skip
+            || self
+                .selection_history
+                .iter()
+                .any(|selection| selection.learning_policy == LearningPolicy::Skip);
+        let canonical_learning_text = format!(
+            "{}{}",
+            self.selection_history
+                .iter()
+                .map(|selection| selection.canonical_text.as_str())
+                .collect::<String>(),
+            candidate_metadata.canonical_text,
+        );
         let mut next_candidate_id = self.next_candidate_id;
         let mut analysis_update = None;
         let (
@@ -302,16 +349,19 @@ impl Session {
             selected_code.push_str(&consumed_code);
             let mut selection_history = self.selection_history.clone();
             selection_history.push(PartialSelection {
-                text: candidate.text.clone(),
+                canonical_text: candidate_metadata.canonical_text.clone(),
+                rendered_text: candidate.text.clone(),
                 code: consumed_code,
                 source: candidate.source,
                 candidate_id: candidate.id,
-                token_path: candidate_token_path.clone(),
+                token_path: candidate_metadata.token_path.clone(),
+                learning_policy: candidate_metadata.learning_policy,
                 selection_signal,
-                is_correction: has_annotation(
-                    candidate.annotation.as_deref(),
-                    ENGINE_RULES.runtime.correction_annotation,
-                ),
+                is_correction: candidate.source == CandidateSource::Dictionary
+                    && has_annotation(
+                        candidate.annotation.as_deref(),
+                        ENGINE_RULES.runtime.correction_annotation,
+                    ),
             });
             let suffix = draft_input.as_string();
             let ranked = if refresh {
@@ -321,7 +371,7 @@ impl Session {
                     &selection_history,
                     self.analysis_cache.as_deref(),
                 )?;
-                analysis_update = Some(analysis);
+                analysis_update = analysis;
                 Some(ranked)
             } else {
                 None
@@ -372,21 +422,23 @@ impl Session {
         self.input_changed();
         self.snapshot = snapshot.clone();
 
-        if let Some(commit) = &commit {
-            if !committed_is_correction {
-                if let Some(sink) = &self.learning_sink {
-                    let mut event = LearningEvent::from_commit_with_tokens(
-                        original_code,
-                        commit,
-                        learning_token_path,
-                    );
-                    event.text.truncate(event.text.len() - commit_suffix.len());
-                    event.selection_signals = learning_selection_signals;
-                    event.permanent = permanent_learning;
-                    let _ = sink.record(event);
-                }
-            }
-        }
+        record_candidate_learning(
+            self.learning_sink.as_deref(),
+            commit.as_ref().map(|_| original_code),
+            commit.as_ref(),
+            CandidateMetadata {
+                canonical_text: canonical_learning_text,
+                token_path: learning_token_path,
+                learning_policy: if skip_learning {
+                    LearningPolicy::Skip
+                } else {
+                    LearningPolicy::Learn
+                },
+            },
+            learning_selection_signals,
+            permanent_learning,
+            committed_is_correction,
+        );
 
         Ok(HandleResult {
             snapshot,

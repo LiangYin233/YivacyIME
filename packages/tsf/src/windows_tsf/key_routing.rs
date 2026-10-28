@@ -239,8 +239,8 @@ impl SharedState {
                     self.fail_key_to_host(key, "key_view_apply_failed");
                     return false;
                 }
-                // apply_view already committed the literal preedit, published
-                // the ended view, and detached after RequestEditSession failed.
+                // apply_view already applied the cached teardown policy,
+                // published the ended view, and detached on edit failure.
                 ViewApplyResult::RequestEditSessionFailed => return false,
             }
         }
@@ -272,9 +272,7 @@ impl SharedState {
         tsf_debug(&format!(
             "key passed through to host reason={reason} context={key:#x} composing={composing} preedit_utf16_len={preedit_utf16_len}"
         ));
-        if composing {
-            self.commit_preedit_literally(key, reason);
-        }
+        self.teardown_cached_composition(key, reason);
         self.publish_ended_view(key, reason);
         self.detach_context_for_key(key);
     }

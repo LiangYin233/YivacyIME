@@ -279,8 +279,21 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
 
 impl Server {
     fn start(pipe: &str, root: &std::path::Path) -> Self {
+        let runtime_dir = root.join("runtime");
+        let extensions_dir = runtime_dir.join("assets/extensions");
+        std::fs::create_dir_all(&extensions_dir).unwrap();
+        let source_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let server_exe = runtime_dir.join("yivacy-server.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_yivacy-server"), &server_exe).unwrap();
+        for name in ["emoji.json", "LICENSES"] {
+            std::fs::copy(
+                source_root.join("assets/extensions").join(name),
+                extensions_dir.join(name),
+            )
+            .unwrap();
+        }
         Self(
-            Command::new(env!("CARGO_BIN_EXE_yivacy-server"))
+            Command::new(server_exe)
                 .args(["--pipe", pipe, "--data-dir"])
                 .arg(root)
                 .creation_flags(0x0800_0000)
@@ -371,6 +384,7 @@ fn config(ids: &[&str]) -> RuntimeConfig {
         max_correction_edits: 2,
         log_level: "warn".into(),
         key_mappings: Vec::new(),
+        extensions: yivacy_ipc::engine::ExtensionConfig::default(),
     }
 }
 

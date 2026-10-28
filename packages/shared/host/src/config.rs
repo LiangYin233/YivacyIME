@@ -7,6 +7,7 @@ use yivacy_ipc::{
     engine::{validate_key_mappings, KeyMapping},
     validate_identifier,
 };
+use yivacy_rules::ExtensionConfig;
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
 pub const MAX_DICTIONARY_IDS: usize = 64;
@@ -33,6 +34,10 @@ pub struct RuntimeConfig {
     /// Expert key mappings loaded from the user-edited runtime JSON.
     #[garde(custom(valid_key_mappings))]
     pub key_mappings: Vec<KeyMapping>,
+    /// Candidate output extensions, persisted in config.json.
+    #[serde(default)]
+    #[garde(skip)]
+    pub extensions: ExtensionConfig,
 }
 
 impl Default for RuntimeConfig {
@@ -45,6 +50,7 @@ impl Default for RuntimeConfig {
             octagram_model_id: None,
             log_level: "warn".to_owned(),
             key_mappings: default_key_mappings(),
+            extensions: ExtensionConfig::default(),
         }
     }
 }

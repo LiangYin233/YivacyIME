@@ -14,6 +14,9 @@ yivacy-model.workspace = true
 yivacy-pinyin.workspace = true
 yivacy-rules.workspace = true
 yivacy-types.workspace = true
+opencc-fmmseg.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

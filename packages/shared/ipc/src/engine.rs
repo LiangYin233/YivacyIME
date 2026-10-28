@@ -52,7 +52,8 @@ pub mod error_code {
 }
 
 pub use yivacy_rules::{
-    InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
+    TeardownPolicy,
 };
 
 /// One normalized platform key-down event. Key-up remains with the host.
@@ -260,6 +261,8 @@ pub struct RuntimeConfig {
     pub log_level: String,
     #[serde(default)]
     pub key_mappings: Vec<KeyMapping>,
+    #[serde(default)]
+    pub extensions: ExtensionConfig,
 }
 
 const fn default_true() -> bool {
@@ -421,6 +424,8 @@ pub struct SessionView {
     pub commit_utf16: Option<Vec<u16>>,
     /// True when the host composition must be ended by this update.
     pub end_composition: bool,
+    /// How the host should finish this composition if an update fails.
+    pub teardown_policy: TeardownPolicy,
     /// False while candidates describe an earlier composition state.
     pub candidates_selectable: bool,
     /// How this message changes the receiver's candidate contents.

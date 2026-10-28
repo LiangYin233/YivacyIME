@@ -354,6 +354,8 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
             "assets/logo.ico",
             "assets/yivacy-zh.ico",
             "assets/yivacy-en.ico",
+            "assets/extensions/emoji.json",
+            "assets/extensions/LICENSES",
         ]
         .into_iter()
         .map(|name| Artifact {

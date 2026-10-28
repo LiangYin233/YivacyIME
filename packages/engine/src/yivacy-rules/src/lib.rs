@@ -4,6 +4,8 @@
 //! rules while keeping parsing, decoding, and runtime behavior in their own code.
 
 pub mod decoder;
+mod extensions;
+pub use extensions::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
 mod key_mapping;
 pub use key_mapping::*;
 mod parameters;

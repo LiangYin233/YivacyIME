@@ -681,6 +681,19 @@ macro_rules! yivacy_tests {
         use windows::Win32::UI::TextServices::ITfSource_Impl;
         use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
 
+        fn teardown_test_view(
+            preedit: &str,
+            policy: yivacy_ipc::engine::TeardownPolicy,
+        ) -> yivacy_ipc::engine::SessionView {
+            let mut view = ended_view();
+            view.composing = true;
+            view.end_composition = false;
+            view.preedit_utf16 = preedit.encode_utf16().collect();
+            view.cursor_utf16 = view.preedit_utf16.len() as u32;
+            view.teardown_policy = policy;
+            view
+        }
+
         #[implement(ITfSource)]
         struct ResourceLimitRouteTestSource {
             unadvised: Rc<Cell<u32>>,
@@ -968,6 +981,66 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn failed_normal_update_commits_the_incoming_preedit() {
+            use yivacy_ipc::engine::TeardownPolicy;
+            let previous = teardown_test_view("tim", TeardownPolicy::CommitPreedit);
+            let incoming = teardown_test_view("time", TeardownPolicy::CommitPreedit);
+
+            let update = super::composition::failed_update_teardown(Some(&previous), incoming)
+                .unwrap();
+
+            assert_eq!(update.commit_utf16, Some("time".encode_utf16().collect()));
+            assert!(update.end_composition);
+        }
+
+        #[test]
+        fn failed_extension_entry_uses_the_incoming_cancel_policy() {
+            use yivacy_ipc::engine::TeardownPolicy;
+            let previous = teardown_test_view("time", TeardownPolicy::CommitPreedit);
+            let incoming = teardown_test_view("time\\", TeardownPolicy::CancelComposition);
+
+            let update = super::composition::failed_update_teardown(Some(&previous), incoming)
+                .unwrap();
+
+            assert_eq!(update.commit_utf16, None);
+            assert!(update.preedit_utf16.is_empty());
+            assert!(update.end_composition);
+        }
+
+        #[test]
+        fn failed_confirmations_use_the_authoritative_commit_text() {
+            use yivacy_ipc::engine::TeardownPolicy;
+            for (preedit, policy, text) in [
+                ("nihao", TeardownPolicy::CommitPreedit, "你好"),
+                ("time\\query", TeardownPolicy::CancelComposition, "时间"),
+            ] {
+                let previous = teardown_test_view(preedit, policy);
+                let mut incoming = ended_view();
+                incoming.commit_utf16 = Some(text.encode_utf16().collect());
+
+                let update = super::composition::failed_update_teardown(Some(&previous), incoming)
+                    .unwrap();
+
+                assert_eq!(update.commit_utf16, Some(text.encode_utf16().collect()));
+                assert!(update.end_composition);
+            }
+        }
+
+        #[test]
+        fn failed_extension_end_cancels_cached_command_without_replaying_ended_composition() {
+            use yivacy_ipc::engine::TeardownPolicy;
+            let previous = teardown_test_view("time\\query", TeardownPolicy::CancelComposition);
+
+            let update = super::composition::failed_update_teardown(Some(&previous), ended_view())
+                .unwrap();
+
+            assert_eq!(update.commit_utf16, None);
+            assert!(update.preedit_utf16.is_empty());
+            assert!(update.end_composition);
+            assert!(should_skip_edit_without_composition(true, false));
+        }
+
+        #[test]
         fn candidate_tail_updates_retain_the_active_navigation_epoch() {
             let _guard = COM_TEST_LOCK.lock().unwrap();
             let (_apartment, _thread_manager, context) = create_tsf_context().unwrap();
@@ -1003,14 +1076,64 @@ macro_rules! yivacy_tests {
                 layout_sink_cookie: 0,
             });
             view.candidate_update = yivacy_ipc::engine::CandidateUpdateKind::Append;
+            view.teardown_policy = yivacy_ipc::engine::TeardownPolicy::CancelComposition;
             view.candidates = vec![row(101)];
             assert_eq!(state.store_view(key, view), Some(vec![row(101)]));
+            {
+                let active = state.active_context.borrow();
+                let active = active.as_ref().unwrap();
+                assert_eq!(active.navigation.navigation_id, 7);
+                assert!(!active.navigation.pending());
+                assert!(active.viewport.is_none());
+                assert_eq!(active.view.as_ref().unwrap().candidates, vec![row(100), row(101)]);
+                assert_eq!(
+                    active.view.as_ref().unwrap().teardown_policy,
+                    yivacy_ipc::engine::TeardownPolicy::CancelComposition
+                );
+            }
+            let mut retained = state
+                .active_context
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .view
+                .clone()
+                .unwrap();
+            retained.candidate_update = yivacy_ipc::engine::CandidateUpdateKind::Keep;
+            retained.candidates.clear();
+            retained.teardown_policy = yivacy_ipc::engine::TeardownPolicy::CommitPreedit;
+            assert_eq!(state.store_view(key, retained), None);
+            {
+                let active = state.active_context.borrow();
+                let active = active.as_ref().unwrap();
+                assert_eq!(active.view.as_ref().unwrap().candidates, vec![row(100), row(101)]);
+                assert_eq!(
+                    active.view.as_ref().unwrap().teardown_policy,
+                    yivacy_ipc::engine::TeardownPolicy::CommitPreedit
+                );
+            }
+
+            let mut replaced = state
+                .active_context
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .view
+                .clone()
+                .unwrap();
+            replaced.candidate_update = yivacy_ipc::engine::CandidateUpdateKind::Replace;
+            replaced.candidates = vec![row(102)];
+            replaced.teardown_policy = yivacy_ipc::engine::TeardownPolicy::CancelComposition;
+            assert_eq!(state.store_view(key, replaced), None);
             let active = state.active_context.borrow();
-            let active = active.as_ref().unwrap();
-            assert_eq!(active.navigation.navigation_id, 7);
-            assert!(!active.navigation.pending());
-            assert!(active.viewport.is_none());
-            assert_eq!(active.view.as_ref().unwrap().candidates, vec![row(100), row(101)]);
+            assert_eq!(
+                active.as_ref().unwrap().view.as_ref().unwrap().candidates,
+                vec![row(102)]
+            );
+            assert_eq!(
+                active.as_ref().unwrap().view.as_ref().unwrap().teardown_policy,
+                yivacy_ipc::engine::TeardownPolicy::CancelComposition
+            );
         }
 
         #[test]
@@ -1089,6 +1212,7 @@ macro_rules! yivacy_tests {
                     cursor_utf16: 2,
                     commit_utf16: None,
                     end_composition: false,
+                    teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                     candidates_selectable: false,
                     candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
                     candidates: Vec::new(),
@@ -1177,6 +1301,7 @@ macro_rules! yivacy_tests {
                 cursor_utf16: 3,
                 commit_utf16: None,
                 end_composition: false,
+                teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
                 candidates_selectable: false,
                 candidate_update: yivacy_ipc::engine::CandidateUpdateKind::Replace,
                 candidates: Vec::new(),

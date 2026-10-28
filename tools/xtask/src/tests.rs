@@ -307,21 +307,29 @@ fn build_branches_overlap() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let (native_started, wait_for_native) = mpsc::channel();
+    let (engine_started, wait_for_engine) = mpsc::channel();
+    let (app_started, wait_for_app) = mpsc::channel();
     let (frontend_started, wait_for_frontend) = mpsc::channel();
     let result = super::run_build_branches(
         move || {
-            native_started.send(()).unwrap();
+            engine_started.send(()).unwrap();
             wait_for_frontend
                 .recv_timeout(Duration::from_secs(5))
-                .expect("frontend must start while the native branch is running");
+                .expect("frontend must start while ENGINE is running");
+            Ok(0)
+        },
+        move || {
+            app_started.send(()).unwrap();
+            wait_for_engine
+                .recv_timeout(Duration::from_secs(5))
+                .expect("ENGINE must start while APP is running");
             Ok(0)
         },
         move || {
             frontend_started.send(()).unwrap();
-            wait_for_native
+            wait_for_app
                 .recv_timeout(Duration::from_secs(5))
-                .expect("native must start while the frontend branch is running");
+                .expect("APP must start while the frontend is running");
             Ok(0)
         },
     );
@@ -332,27 +340,76 @@ fn build_branches_overlap() {
 fn build_branches_finish_before_reporting_exit_codes_or_spawn_errors() {
     use std::sync::atomic::{AtomicU8, Ordering};
 
-    for (native, frontend, expected) in [
-        (Ok(0), Ok(0), Ok(0)),
-        (Ok(17), Ok(0), Ok(17)),
-        (Ok(0), Ok(19), Ok(19)),
-        (Err("native spawn failed".to_owned()), Ok(0), Err("native spawn failed".to_owned())),
-        (Ok(0), Err("frontend spawn failed".to_owned()), Err("frontend spawn failed".to_owned())),
+    for (engine, app, frontend, expected) in [
+        (Ok(0), Ok(0), Ok(0), Ok(0)),
+        (Ok(17), Ok(0), Ok(0), Ok(17)),
+        (Ok(0), Ok(18), Ok(0), Ok(18)),
+        (Ok(0), Ok(0), Ok(19), Ok(19)),
+        (Err("ENGINE spawn failed".to_owned()), Ok(0), Ok(0), Err("ENGINE spawn failed".to_owned())),
+        (Ok(0), Err("APP spawn failed".to_owned()), Ok(0), Err("APP spawn failed".to_owned())),
+        (Ok(0), Ok(0), Err("frontend spawn failed".to_owned()), Err("frontend spawn failed".to_owned())),
     ] {
         let finished = AtomicU8::new(0);
         let result = super::run_build_branches(
             || {
                 finished.fetch_or(1, Ordering::Relaxed);
-                native
+                engine
             },
             || {
                 finished.fetch_or(2, Ordering::Relaxed);
+                app
+            },
+            || {
+                finished.fetch_or(4, Ordering::Relaxed);
                 frontend
             },
         );
-        assert_eq!(finished.load(Ordering::Relaxed), 3);
+        assert_eq!(finished.load(Ordering::Relaxed), 7);
         assert_eq!(result, expected);
     }
+}
+
+#[test]
+fn frontend_sync_preserves_unchanged_assets_and_replaces_changed_output() {
+    use std::fs::{self, File, FileTimes};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let root = std::env::temp_dir().join(format!(
+        "yivacy-xtask-frontend-sync-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let source = root.join("build");
+    let destination = root.join("dist");
+    fs::create_dir_all(source.join("assets")).unwrap();
+    fs::write(source.join("index.html"), b"original page").unwrap();
+    fs::write(source.join("assets/logo.svg"), b"logo").unwrap();
+    fs::write(source.join("assets/old.js"), b"old script").unwrap();
+    super::sync_frontend_dist(&source, &destination).unwrap();
+
+    let old_time = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for path in ["index.html", "assets/logo.svg"] {
+        File::options().write(true).open(destination.join(path)).unwrap()
+            .set_times(FileTimes::new().set_modified(old_time)).unwrap();
+    }
+    super::sync_frontend_dist(&source, &destination).unwrap();
+    for path in ["index.html", "assets/logo.svg"] {
+        assert_eq!(fs::metadata(destination.join(path)).unwrap().modified().unwrap(), old_time);
+    }
+
+    fs::write(source.join("index.html"), b"updated page").unwrap();
+    fs::remove_file(source.join("assets/old.js")).unwrap();
+    fs::write(source.join("assets/new.js"), b"new script").unwrap();
+    fs::create_dir_all(destination.join("obsolete/nested")).unwrap();
+    fs::write(destination.join("obsolete/nested/file.js"), b"obsolete script").unwrap();
+    super::sync_frontend_dist(&source, &destination).unwrap();
+    assert_eq!(fs::read(destination.join("index.html")).unwrap(), b"updated page");
+    assert_ne!(fs::metadata(destination.join("index.html")).unwrap().modified().unwrap(), old_time);
+    assert_eq!(fs::metadata(destination.join("assets/logo.svg")).unwrap().modified().unwrap(), old_time);
+    assert_eq!(fs::read(destination.join("assets/new.js")).unwrap(), b"new script");
+    assert!(!destination.join("assets/old.js").exists());
+    assert!(!destination.join("obsolete").exists());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

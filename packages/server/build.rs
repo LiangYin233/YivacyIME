@@ -1,19 +1,17 @@
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(not(test))]
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
-    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    let repo_root = git_path(&manifest_dir, &["rev-parse", "--show-toplevel"])
-        .map(PathBuf::from)
-        .unwrap_or_else(|| manifest_dir.clone());
-
-    track_git_head(&manifest_dir, &repo_root);
+    for path in git_head_inputs(&manifest_dir) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 
     let commit = git_path(&manifest_dir, &["rev-parse", "--short=7", "HEAD"])
         .filter(|value| !value.is_empty())
@@ -36,38 +34,50 @@ fn git_path(working_dir: &Path, args: &[&str]) -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 
-fn track_git_head(working_dir: &Path, repo_root: &Path) {
-    let Some(head_path) = git_path(working_dir, &["rev-parse", "--git-path", "HEAD"]) else {
-        return;
+fn git_head_inputs(working_dir: &Path) -> Vec<PathBuf> {
+    let Some(head_path) = git_storage_path(working_dir, "HEAD") else {
+        return Vec::new();
     };
-    let head_path = resolve_git_path(repo_root, &head_path);
-    println!("cargo:rerun-if-changed={}", head_path.display());
-
+    let mut inputs = vec![head_path.clone()];
     let Some(head) = fs::read_to_string(&head_path).ok() else {
-        return;
+        return inputs;
     };
-    if let Some(reference) = head.trim().strip_prefix("ref: ") {
-        if let Some(reference_path) = git_path(working_dir, &["rev-parse", "--git-path", reference])
+    let Some(reference) = head.trim().strip_prefix("ref: ") else {
+        return inputs;
+    };
+    let Some(reference_path) = git_storage_path(working_dir, reference) else {
+        return inputs;
+    };
+    if reference_path.is_file() {
+        inputs.push(reference_path);
+    } else {
+        // A packed branch has no loose file. Its next commit creates one here.
+        if let Some(parent) = reference_path
+            .ancestors()
+            .skip(1)
+            .find(|path| path.is_dir())
         {
-            println!(
-                "cargo:rerun-if-changed={}",
-                resolve_git_path(repo_root, &reference_path).display()
-            );
+            inputs.push(parent.to_path_buf());
+        }
+        if let Some(packed_refs) =
+            git_storage_path(working_dir, "packed-refs").filter(|path| path.is_file())
+        {
+            inputs.push(packed_refs);
         }
     }
-    if let Some(packed_refs) = git_path(working_dir, &["rev-parse", "--git-path", "packed-refs"]) {
-        println!(
-            "cargo:rerun-if-changed={}",
-            resolve_git_path(repo_root, &packed_refs).display()
-        );
-    }
+    inputs
 }
 
-fn resolve_git_path(repo_root: &Path, path: &str) -> PathBuf {
-    let path = PathBuf::from(path);
-    if path.is_absolute() {
-        path
-    } else {
-        repo_root.join(path)
-    }
+fn git_storage_path(working_dir: &Path, name: &str) -> Option<PathBuf> {
+    git_path(
+        working_dir,
+        &["rev-parse", "--path-format=absolute", "--git-path", name],
+    )
+    .map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    include!("tests.rs");
 }

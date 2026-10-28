@@ -148,74 +148,136 @@ fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
     let parallelism = std::thread::available_parallelism()
         .map_err(|error| format!("could not determine Cargo build parallelism: {error}"))?
         .get();
-    let native_jobs = (parallelism / 2).max(1);
-    let frontend_jobs = (parallelism - native_jobs).max(1);
-    println!(
-        "building ENGINE/APP and UI in parallel ({native_jobs} and {frontend_jobs} Cargo jobs)"
-    );
+    let jobs = (parallelism / 3).max(1).to_string();
+    println!("building ENGINE, APP and UI in parallel ({jobs} Cargo jobs each)");
     run_build_branches(
-        || build_native(root, debug, &native_jobs.to_string()),
-        || build_frontend(root, debug, &frontend_jobs.to_string()),
+        || {
+            build_rust(
+                root,
+                ENGINE_MANIFEST,
+                debug,
+                &jobs,
+                &["-p", "yivacy-server"],
+            )
+        },
+        || {
+            build_rust(
+                root,
+                APP_MANIFEST,
+                debug,
+                &jobs,
+                &["-p", "yivacy-cli", "-p", "yivacy-tsf"],
+            )
+        },
+        || build_frontend(root, debug, &jobs),
     )
 }
 
 fn run_build_branches(
-    native: impl FnOnce() -> Result<i32, String> + Send,
+    engine: impl FnOnce() -> Result<i32, String> + Send,
+    app: impl FnOnce() -> Result<i32, String> + Send,
     frontend: impl FnOnce() -> Result<i32, String>,
 ) -> Result<i32, String> {
     std::thread::scope(|scope| {
-        let native = scope.spawn(native);
+        let engine = scope.spawn(engine);
+        let app = scope.spawn(app);
         let frontend = frontend();
-        // Both branches must finish before returning or staging any artifacts.
-        let native = native.join().expect("ENGINE/APP build worker panicked")?;
-        if native != 0 {
-            return Ok(native);
+        // Every branch must finish before returning or staging any artifacts.
+        let engine = engine.join().expect("ENGINE build worker panicked");
+        let app = app.join().expect("APP build worker panicked");
+        for result in [engine, app, frontend] {
+            if let Some(code) = stop_on_failure(result?) {
+                return Ok(code);
+            }
         }
-        frontend
+        Ok(0)
     })
 }
 
-fn build_native(root: &Path, debug: bool, jobs: &str) -> Result<i32, String> {
-    for (manifest, packages) in [
-        (ENGINE_MANIFEST, &["yivacy-server"][..]),
-        (APP_MANIFEST, &["yivacy-cli", "yivacy-tsf"][..]),
-    ] {
-        let mut arguments = vec!["build", "--locked", "--offline", "--jobs", jobs];
-        if !debug {
-            arguments.push("--release");
-        }
-        for &package in packages {
-            arguments.extend(["-p", package]);
-        }
-        if let Some(code) = stop_on_failure(run_cargo_for_manifest(root, manifest, &arguments)?) {
-            return Ok(code);
-        }
+fn build_rust(
+    root: &Path,
+    manifest: &str,
+    debug: bool,
+    jobs: &str,
+    options: &[&str],
+) -> Result<i32, String> {
+    let mut arguments = vec!["build", "--locked", "--offline", "--jobs", jobs];
+    if !debug {
+        arguments.push("--release");
     }
-    Ok(0)
+    arguments.extend_from_slice(options);
+    run_cargo_for_manifest(root, manifest, &arguments)
 }
 
 fn build_frontend(root: &Path, debug: bool, jobs: &str) -> Result<i32, String> {
     // The window embeds `packages/ui/dist`, so the page bundle has to exist first.
+    let frontend = root.join(FRONTEND_DIR);
+    let build_dir = root.join("target/xtask/frontend-dist");
+    let build_dir_arg = build_dir.to_string_lossy();
     // Windows resolves `npm` through `npm.cmd`, which `Command` does not search.
-    let code = run_in(&root.join(FRONTEND_DIR), "npm.cmd", &["run", "build"]).map_err(|error| {
+    let code = run_in(
+        &frontend,
+        "npm.cmd",
+        &[
+            "run",
+            "build",
+            "--",
+            "--outDir",
+            &build_dir_arg,
+            "--emptyOutDir",
+        ],
+    )
+    .map_err(|error| {
         format!("{error}; install Node.js so `npm run build` works in {FRONTEND_DIR}/")
     })?;
     if let Some(code) = stop_on_failure(code) {
         return Ok(code);
     }
-    let mut arguments = vec![
-        "build",
-        "--locked",
-        "--offline",
-        "--jobs",
+    sync_frontend_dist(&build_dir, &frontend.join("dist"))
+        .map_err(|error| format!("could not refresh {FRONTEND_DIR}/dist: {error}"))?;
+    build_rust(
+        root,
+        FRONTEND_MANIFEST,
+        debug,
         jobs,
-        "--features",
-        "custom-protocol",
-    ];
-    if !debug {
-        arguments.push("--release");
+        &["--features", "custom-protocol"],
+    )
+}
+
+/// Preserve the mtimes Cargo tracks for unchanged embedded frontend assets.
+fn sync_frontend_dist(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::ErrorKind;
+
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            sync_frontend_dist(&entry.path(), &target)?;
+        } else {
+            let contents = fs::read(entry.path())?;
+            let unchanged = match fs::read(&target) {
+                Ok(previous) => previous == contents,
+                Err(error) if error.kind() == ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            if !unchanged {
+                fs::write(target, contents)?;
+            }
+        }
     }
-    run_cargo_for_manifest(root, FRONTEND_MANIFEST, &arguments)
+    for entry in fs::read_dir(destination)? {
+        let entry = entry?;
+        if !source.join(entry.file_name()).try_exists()? {
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(entry.path())?;
+            } else {
+                fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {

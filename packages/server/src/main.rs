@@ -329,6 +329,10 @@ fn run(_options: Options) -> ExitCode {
 }
 
 #[cfg(test)]
+#[path = "../build.rs"]
+mod build_metadata;
+
+#[cfg(test)]
 mod tests {
     use super::{
         packaged_default_dictionary_path, validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE,

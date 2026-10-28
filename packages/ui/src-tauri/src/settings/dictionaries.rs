@@ -1,8 +1,9 @@
 //! Dictionary import, activation metadata, and removal.
 
 use crate::error::UiError;
+use crate::settings::catalog::imported_dictionary_is_valid;
 use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
-use crate::settings::persistence::{default_data_root, settings_from_runtime_config};
+use crate::settings::persistence::settings_with_resources_from_runtime_config;
 use crate::settings::{DictionaryMetadata, SettingsState};
 use std::io::Read;
 use std::path::Path;
@@ -11,10 +12,13 @@ use yivacy_host::{files as host_file, DataRoot, MAX_DICTIONARY_IDS};
 pub(crate) const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
 
 #[tauri::command]
-pub(crate) async fn settings_import_dictionary(path: String) -> Result<SettingsState, UiError> {
-    let root = default_data_root();
+pub(crate) async fn settings_import_dictionary(
+    settings: tauri::State<'_, super::SettingsStateStore>,
+    path: String,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        import_dictionary_from_path(&root, Path::new(&path))
+        import_dictionary_from_path(settings.root(), Path::new(&path))
     })
     .await
     .map_err(|_| UiError::new("dictionary_import_task_failed"))?
@@ -101,7 +105,7 @@ pub(crate) fn import_dictionary_from_path(
     let persist_result = (|| {
         yivacy_host::atomic_write_json(&metadata_path, &metadata)
             .map_err(|_| UiError::new("dictionary_metadata_write_failed"))?;
-        let updated = settings_from_runtime_config(root, &runtime_config)?;
+        let updated = settings_with_resources_from_runtime_config(root, &runtime_config)?;
         root.write_runtime_config(&runtime_config)
             .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
         Ok(updated)
@@ -120,9 +124,12 @@ pub(crate) fn import_dictionary_from_path(
 }
 
 #[tauri::command]
-pub(crate) async fn settings_remove_dictionary(id: String) -> Result<SettingsState, UiError> {
-    let root = default_data_root();
-    tauri::async_runtime::spawn_blocking(move || remove_dictionary(&root, &id))
+pub(crate) async fn settings_remove_dictionary(
+    settings: tauri::State<'_, super::SettingsStateStore>,
+    id: String,
+) -> Result<SettingsState, UiError> {
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || remove_dictionary(settings.root(), &id))
         .await
         .map_err(|_| UiError::new("dictionary_remove_task_failed"))?
 }
@@ -134,19 +141,19 @@ pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsSta
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_dictionary_id"));
     }
-    if !super::persistence::settings_for_root(root)?
-        .dictionaries
-        .iter()
-        .any(|dictionary| dictionary.id == id)
-    {
-        return Err(UiError::new("dictionary_not_found"));
-    }
     let target = root
         .dictionary_pack(id)
         .map_err(|_| UiError::new("invalid_dictionary_id"))?;
+    let directory = target
+        .parent()
+        .ok_or_else(|| UiError::new("invalid_dictionary_id"))?;
+    if !directory.is_dir() {
+        return Err(UiError::new("dictionary_not_found"));
+    }
     let mut runtime_config = root
         .read_or_create_runtime_config()
         .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
+    super::persistence::settings_from_runtime_config(root, &runtime_config)?;
     let original_config = runtime_config.clone();
     runtime_config
         .dictionary_ids
@@ -156,16 +163,41 @@ pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsSta
             .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
     }
 
-    if let Some(directory) = target.parent().filter(|directory| directory.exists()) {
-        if std::fs::remove_dir_all(directory).is_err() {
-            if runtime_config != original_config {
-                let _ = root.write_runtime_config(&original_config);
-            }
-            return Err(UiError::new("dictionary_remove_failed"));
+    if std::fs::remove_dir_all(directory).is_err() {
+        if runtime_config != original_config {
+            let _ = root.write_runtime_config(&original_config);
         }
+        return Err(UiError::new("dictionary_remove_failed"));
     }
 
     super::persistence::settings_for_root(root)
+}
+
+pub(crate) fn set_dictionary_enabled(
+    settings: &super::SettingsStateStore,
+    id: &str,
+    enabled: bool,
+) -> Result<SettingsState, UiError> {
+    settings.update_runtime_with_resources(|config, _| {
+        let pack = settings
+            .root()
+            .dictionary_pack(id)
+            .map_err(|_| UiError::new("invalid_dictionary_id"))?;
+        if !pack.parent().is_some_and(|directory| directory.is_dir()) {
+            return Err(UiError::new("dictionary_not_found"));
+        }
+        if enabled && !pack.is_file() {
+            return Err(UiError::new("dictionary_not_found"));
+        }
+        if enabled && !imported_dictionary_is_valid(settings.root(), id) {
+            return Err(UiError::new("invalid_dictionary_pack"));
+        }
+        config.dictionary_ids.retain(|current| current != id);
+        if enabled {
+            config.dictionary_ids.push(id.to_owned());
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

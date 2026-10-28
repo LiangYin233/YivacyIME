@@ -67,7 +67,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     if (!hasTauri) return;
     const remote = await invokeSettings<SettingsState>("settings_get_state", undefined, (message) => showToast(message, "error"));
-    if (remote) setSettings(remote);
+    if (remote) setSettings({ ...remote, user_dictionary_counts: remote.user_dictionary_counts ?? null });
   }, [showToast]);
 
   const refreshEngineStatus = useCallback(async () => {
@@ -115,10 +115,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {
-      const remote = await invokeSettings<SettingsState>(command, args, (error) => showToast(error, "error"));
+      const remote = await invokeSettings<Partial<SettingsState>>(command, args, (error) => showToast(error, "error"));
       if (hasTauri && !remote) return;
       if (remote) {
-        setSettings(remote);
+        setSettings((current) => ({ ...current!, ...remote }));
       } else {
         setSettings((current) => {
           const draft = structuredClone(current!);

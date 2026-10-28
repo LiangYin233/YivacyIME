@@ -4,13 +4,8 @@
 //! never contain pre-edit text, candidate text, commit text, or document
 //! content: only ids, counts, versions, and error codes.
 
-/// Writes a debug-level line when the saved log level is `debug`.
-pub fn log(scope: &str, message: &str) {
-    log_debug(scope, message);
-}
-
 /// Writes one debug-level line and mirrors it to an attached debugger on Windows.
-pub fn log_debug(scope: &str, message: &str) {
+pub fn log(scope: &str, message: &str) {
     let root = yivacy_host::default_data_dir();
     if !crate::debug_log::enabled(&root.join("config.json")) {
         return;

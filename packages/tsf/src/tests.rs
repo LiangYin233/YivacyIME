@@ -1,34 +1,4 @@
 macro_rules! yivacy_tests {
-    (data) => {
-        use super::ensure_layout;
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        fn temporary_data_root() -> std::path::PathBuf {
-            std::env::temp_dir().join(format!(
-                "yivacy-tsf-data-test-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ))
-        }
-
-        #[test]
-        fn layout_creates_data_directories_without_config_or_runtime() {
-            let root = temporary_data_root();
-            ensure_layout(&root).unwrap();
-
-            for name in ["dictionaries", "logs", "tmp"] {
-                assert!(root.join(name).is_dir());
-            }
-            assert!(!root.join("runtime").exists());
-            assert!(!root.join("config").exists());
-
-            std::fs::remove_dir_all(root).unwrap();
-        }
-
-    };
     (bridge) => {
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,

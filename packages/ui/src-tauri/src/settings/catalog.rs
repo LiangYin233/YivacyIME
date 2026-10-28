@@ -31,22 +31,30 @@ pub(crate) fn discover_imported_dictionaries(
         if !id.starts_with("import-") {
             continue;
         }
-        let pack = path.join("pack.yvp");
-        let Ok(contents) = std::fs::read(&pack) else {
+        let Ok(pack) = root.dictionary_pack(id) else {
             continue;
         };
-        let Ok(entries) = yivacy_dict::pack::decode(&contents) else {
-            continue;
+        let (entries, hash) = match std::fs::read(&pack) {
+            Ok(contents) => {
+                let hash = Sha256::digest(&contents)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                match yivacy_dict::pack::decode(&contents) {
+                    Ok(dictionary) => (
+                        u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
+                        format!("sha256: {}…", &hash[..12]),
+                    ),
+                    Err(_) => (0, "无法验证".to_owned()),
+                }
+            }
+            Err(_) => (0, "文件不可用".to_owned()),
         };
-        let hash = Sha256::digest(&contents)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
         let mut item = DictionaryItem {
             id: id.to_owned(),
             name: id.trim_start_matches("import-").to_owned(),
-            entries: u64::try_from(entries.candidate_count()).unwrap_or(u64::MAX),
-            hash: format!("sha256: {}…", &hash[..12]),
+            entries,
+            hash,
             license: "待确认".to_owned(),
             enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
             source: "本地导入".to_owned(),
@@ -89,12 +97,7 @@ pub(crate) fn discover_octagram_models(
         let Ok(model_path) = root.octagram_model(id) else {
             continue;
         };
-        if validate_octagram_file(&model_path).is_err() {
-            continue;
-        }
-        let Ok(metadata) = std::fs::metadata(&model_path) else {
-            continue;
-        };
+        let metadata = std::fs::metadata(&model_path).ok();
         let name = root
             .octagram_model_metadata(id)
             .ok()
@@ -103,19 +106,26 @@ pub(crate) fn discover_octagram_models(
             .map(|metadata| metadata.name)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| id.trim_start_matches("import-").to_owned());
-        let Ok(sha256) = sha256_file_hex(&model_path) else {
-            continue;
-        };
+        let sha256 = sha256_file_hex(&model_path).unwrap_or_else(|_| "无法验证".to_owned());
         models.push(OctagramModelItem {
             id: id.to_owned(),
             name,
-            bytes: metadata.len(),
+            bytes: metadata.map_or(0, |metadata| metadata.len()),
             sha256,
             enabled: active_id == Some(id),
         });
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));
     models
+}
+
+pub(crate) fn imported_dictionary_is_valid(root: &DataRoot, id: &str) -> bool {
+    let Ok(pack) = root.dictionary_pack(id) else {
+        return false;
+    };
+    std::fs::read(pack)
+        .ok()
+        .is_some_and(|contents| yivacy_dict::pack::decode(&contents).is_ok())
 }
 
 pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {

@@ -68,8 +68,11 @@ pub(crate) struct SettingsState {
     retroflex_abbreviation: bool,
     data_dir: String,
     log_level: String,
-    dictionaries: Vec<DictionaryItem>,
-    octagram_models: Vec<OctagramModelItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dictionaries: Option<Vec<DictionaryItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    octagram_models: Option<Vec<OctagramModelItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     user_dictionary_counts: Option<UserDictionaryCounts>,
     /// Effective key mappings parsed from the expert-edited config.json.
     key_mapping_json: String,
@@ -100,6 +103,10 @@ impl Default for SettingsStateStore {
 }
 
 impl SettingsStateStore {
+    pub(crate) fn root(&self) -> &DataRoot {
+        &self.root
+    }
+
     pub(crate) fn get(&self) -> Result<SettingsState, UiError> {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
@@ -109,36 +116,54 @@ impl SettingsStateStore {
 
     pub(crate) fn update_runtime(
         &self,
-        root: &DataRoot,
         update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
+    ) -> Result<SettingsState, UiError> {
+        self.update_runtime_with_resources_policy(update, false)
+    }
+
+    pub(crate) fn update_runtime_with_resources(
+        &self,
+        update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
+    ) -> Result<SettingsState, UiError> {
+        self.update_runtime_with_resources_policy(update, true)
+    }
+
+    fn update_runtime_with_resources_policy(
+        &self,
+        update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
+        include_resources: bool,
     ) -> Result<SettingsState, UiError> {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
-        persistence::update_runtime(root, update)
+        persistence::update_runtime(&self.root, update, include_resources)
     }
 
     pub(crate) fn update_ui_preferences(
         &self,
-        root: &DataRoot,
         candidate_ui: CandidateUiConfig,
     ) -> Result<SettingsState, UiError> {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
         ui_preferences::write(
-            root,
+            &self.root,
             &ui_preferences::UiPreferences {
                 candidate_ui,
                 ..Default::default()
             },
         )
         .map_err(|_| UiError::new("ui_preferences_write_failed"))?;
-        persistence::settings_for_root(root)
+        let config = self
+            .root
+            .read_runtime_config()
+            .map_err(|_| UiError::new("runtime_config_read_failed"))?
+            .unwrap_or_default();
+        persistence::settings_from_runtime_config(&self.root, &config)
     }
 
-    pub(crate) fn reset_key_mappings(&self, root: &DataRoot) -> Result<SettingsState, UiError> {
-        self.update_runtime(root, |config, _| {
+    pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {
+        self.update_runtime(|config, _| {
             config.key_mappings = default_runtime_config()
                 .map_err(|_| UiError::new("runtime_config_read_failed"))?
                 .key_mappings;
@@ -146,14 +171,10 @@ impl SettingsStateStore {
         })
     }
 
-    pub(crate) fn set_toggle_shortcuts(
-        &self,
-        root: &DataRoot,
-        keys: Vec<String>,
-    ) -> Result<SettingsState, UiError> {
+    pub(crate) fn set_toggle_shortcuts(&self, keys: Vec<String>) -> Result<SettingsState, UiError> {
         let presets = toggle_shortcut::toggle_shortcut_mappings(&keys)
             .ok_or_else(|| UiError::new("invalid_toggle_shortcut"))?;
-        self.update_runtime(root, |config, _| {
+        self.update_runtime(|config, _| {
             let split = toggle_shortcut::split_toggle_mappings(&config.key_mappings);
             config.key_mappings = presets
                 .into_iter()
@@ -166,11 +187,10 @@ impl SettingsStateStore {
 
     pub(crate) fn set_paging_shortcut(
         &self,
-        root: &DataRoot,
         id: PagingShortcut,
         enabled: bool,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime(root, |config, _| {
+        self.update_runtime(|config, _| {
             paging_shortcut::apply(&mut config.key_mappings, id, enabled);
             Ok(())
         })
@@ -178,11 +198,10 @@ impl SettingsStateStore {
 
     pub(crate) fn set_abbreviation(
         &self,
-        root: &DataRoot,
         id: AbbreviationPreset,
         enabled: bool,
     ) -> Result<SettingsState, UiError> {
-        self.update_runtime(root, |_, engine| {
+        self.update_runtime(|_, engine| {
             let (mut first, mut retroflex) = abbreviations::selection(&engine.pinyin.abbreviations);
             match id {
                 AbbreviationPreset::FirstLetter => first = enabled,

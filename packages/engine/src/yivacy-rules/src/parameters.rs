@@ -7,7 +7,7 @@ use crate::{
 use garde::Validate;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineParameters {
     #[garde(dive)]
@@ -25,20 +25,6 @@ pub struct EngineParameters {
     #[garde(dive)]
     pub server: ServerParameters,
 }
-impl Default for EngineParameters {
-    fn default() -> Self {
-        Self {
-            pinyin: PinyinParameters::default(),
-            decoder: DecoderParameters::default(),
-            ranking: RankingParameters::default(),
-            octagram: OctagramParameters::default(),
-            learning: LearningParameters::default(),
-            cache: CacheParameters::default(),
-            server: ServerParameters::default(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Validate)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AbbreviationConfig {

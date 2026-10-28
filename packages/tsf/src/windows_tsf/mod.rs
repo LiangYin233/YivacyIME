@@ -97,7 +97,7 @@ const GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT: GUID =
 const TF_E_ALREADY_EXISTS: i32 = 0x8004_0506u32 as i32;
 const CTF_CLSID_PATH: &str = "Software\\Classes\\CLSID";
 fn tsf_debug(message: &str) {
-    debug::log_debug("TSF", message);
+    debug::log("TSF", message);
 }
 fn tsf_error(stage: &str, error: &windows::core::Error) {
     tsf_debug(&format!(

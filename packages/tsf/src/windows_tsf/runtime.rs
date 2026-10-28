@@ -1,4 +1,5 @@
 use super::*;
+use yivacy_host::DataRoot;
 
 pub(super) fn request_settings_window() {
     let sent = PipeStream::connect(UI_PIPE_NAME, Duration::from_millis(120))
@@ -124,9 +125,10 @@ fn spawn_logged(
 /// This path is deliberately separate from the input trace: it records only
 /// paths, process ids, endpoint state, and OS errors, never user text.
 pub(super) fn runtime_log(message: &str) {
-    let root = crate::data::root();
-    let _ = crate::data::ensure_layout(&root);
-    let path = crate::data::logs_dir(&root).join("tsf-runtime.log");
+    let root = DataRoot::from_path(yivacy_host::default_data_dir())
+        .expect("the host data directory should be absolute");
+    let _ = root.ensure_layout();
+    let path = root.logs_dir().join("tsf-runtime.log");
     crate::debug_log::append_line(
         &path,
         &crate::log_timestamp::timestamped(&format!(
@@ -225,8 +227,9 @@ pub(super) fn ensure_runtime_processes() {
         }
     };
 
-    let logs_dir = crate::data::root();
-    let _ = crate::data::ensure_layout(&logs_dir);
+    let root = DataRoot::from_path(yivacy_host::default_data_dir())
+        .expect("the host data directory should be absolute");
+    let _ = root.ensure_layout();
     let engine_ready = engine_pipe_ready();
     let server_path = directory.join("yivacy-server.exe");
     runtime_log(&format!(
@@ -236,12 +239,12 @@ pub(super) fn ensure_runtime_processes() {
         engine_ready
     ));
     if !engine_ready && server_path.is_file() {
-        let log_path = crate::data::logs_dir(&logs_dir).join("server.log");
+        let log_path = root.logs_dir().join("server.log");
         let args = [
             std::ffi::OsStr::new("--log"),
             log_path.as_os_str(),
             std::ffi::OsStr::new("--data-dir"),
-            logs_dir.as_os_str(),
+            root.path().as_os_str(),
         ];
         let result = spawn_logged(&server_path, directory, &log_path, &args);
         match result {
@@ -275,7 +278,7 @@ pub(super) fn ensure_runtime_processes() {
             runtime_log("ui endpoint unavailable while UI process is running");
             tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
         } else if window_path.is_file() {
-            let log_path = crate::data::logs_dir(&logs_dir).join("ui.log");
+            let log_path = root.logs_dir().join("ui.log");
             let result = spawn_logged(&window_path, directory, &log_path, &[]);
             match result {
                 Ok(child) => {

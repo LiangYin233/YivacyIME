@@ -58,7 +58,8 @@ macro_rules! yivacy_tests {
     (dictionary_management) => {
         use crate::settings::catalog::discover_imported_dictionaries;
         use crate::settings::dictionaries::{
-            import_dictionary_from_path, remove_dictionary, MAX_DICTIONARY_PACK_BYTES,
+            import_dictionary_from_path, remove_dictionary, set_dictionary_enabled,
+            MAX_DICTIONARY_PACK_BYTES,
         };
         use sha2::Digest;
         use sha2::Sha256;
@@ -79,9 +80,9 @@ macro_rules! yivacy_tests {
             let updated = import_dictionary_from_path(&temporary.root, &source)
                 .expect("valid pack should import");
 
-            assert_eq!(updated.dictionaries.len(), 1);
-            assert!(updated.dictionaries[0].enabled);
-            assert_eq!(updated.dictionaries[0].id, "import-1");
+            assert_eq!(updated.dictionaries.as_ref().unwrap().len(), 1);
+            assert!(updated.dictionaries.as_ref().unwrap()[0].enabled);
+            assert_eq!(updated.dictionaries.as_ref().unwrap()[0].id, "import-1");
             let installed = std::fs::read(
                 temporary
                     .root
@@ -94,7 +95,7 @@ macro_rules! yivacy_tests {
                 .expect("imported pack should retain its source manifest hash");
             let hash = format!("{:x}", Sha256::digest(&installed));
             assert_eq!(
-                updated.dictionaries[0].hash,
+                updated.dictionaries.as_ref().unwrap()[0].hash,
                 format!("sha256: {}…", &hash[..12])
             );
             let config = temporary
@@ -105,9 +106,9 @@ macro_rules! yivacy_tests {
             assert_eq!(config.dictionary_ids, vec!["import-1"]);
             let rediscovered = discover_imported_dictionaries(&temporary.root, &config.dictionary_ids);
             assert_eq!(rediscovered.len(), 1);
-            assert_eq!(rediscovered[0].name, updated.dictionaries[0].name);
+            assert_eq!(rediscovered[0].name, updated.dictionaries.as_ref().unwrap()[0].name);
             assert_eq!(rediscovered[0].source, "sample.yvp");
-            assert_eq!(rediscovered[0].hash, updated.dictionaries[0].hash);
+            assert_eq!(rediscovered[0].hash, updated.dictionaries.as_ref().unwrap()[0].hash);
             assert_eq!(rediscovered[0].license, "待确认");
         }
 
@@ -148,7 +149,7 @@ macro_rules! yivacy_tests {
 
             assert_eq!(error.code, "dictionary_config_write_failed");
             assert!(!temporary.root.dictionaries_dir().join("import-1").exists());
-            assert!(settings.get().unwrap().dictionaries.is_empty());
+            assert!(settings.get().unwrap().dictionaries.as_ref().unwrap().is_empty());
             assert_eq!(temporary.root.read_runtime_config().unwrap(), Some(config));
             drop(locked);
         }
@@ -181,7 +182,7 @@ macro_rules! yivacy_tests {
             assert!(settings
                 .get()
                 .expect("settings should remain available")
-                .dictionaries
+                .dictionaries.as_ref().unwrap()
                 .is_empty());
             assert!(temporary
                 .root
@@ -208,7 +209,7 @@ macro_rules! yivacy_tests {
             assert!(settings
                 .get()
                 .expect("settings should remain available")
-                .dictionaries
+                .dictionaries.as_ref().unwrap()
                 .is_empty());
             assert!(temporary
                 .root
@@ -218,7 +219,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn discovery_skips_an_installed_pack_with_an_unsupported_version() {
+        fn discovery_exposes_an_installed_pack_with_an_unsupported_version() {
             let temporary = TemporaryDataRoot::new();
             let pack = temporary
                 .root
@@ -230,7 +231,110 @@ macro_rules! yivacy_tests {
             contents[4..6].copy_from_slice(&2u16.to_le_bytes());
             std::fs::write(&pack, contents).expect("unsupported-version pack should be written");
 
-            assert!(discover_imported_dictionaries(&temporary.root, &["import-1".to_owned()]).is_empty());
+            let dictionaries =
+                discover_imported_dictionaries(&temporary.root, &["import-1".to_owned()]);
+            assert_eq!(dictionaries.len(), 1);
+            assert_eq!(dictionaries[0].id, "import-1");
+            assert_eq!(dictionaries[0].entries, 0);
+            assert_eq!(dictionaries[0].hash, "无法验证");
+            assert!(dictionaries[0].enabled);
+        }
+
+        #[test]
+        fn removing_an_unsupported_imported_pack_clears_its_runtime_reference() {
+            let temporary = TemporaryDataRoot::new();
+            let pack = temporary
+                .root
+                .dictionary_pack("import-1")
+                .expect("dictionary id should be valid");
+            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+            let mut contents = valid_dictionary_pack();
+            contents[4..6].copy_from_slice(&2u16.to_le_bytes());
+            std::fs::write(&pack, contents).unwrap();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig {
+                    dictionary_ids: vec!["import-1".to_owned()],
+                    ..StoredRuntimeConfig::default()
+                })
+                .unwrap();
+
+            let removed = remove_dictionary(&temporary.root, "import-1").unwrap();
+
+            assert!(removed.dictionaries.as_ref().unwrap().is_empty());
+            assert!(!pack.parent().unwrap().exists());
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .unwrap()
+                .unwrap()
+                .dictionary_ids
+                .is_empty());
+        }
+
+        #[test]
+        fn removing_a_dictionary_rejects_invalid_engine_settings_before_changes() {
+            let temporary = TemporaryDataRoot::new();
+            let pack = temporary
+                .root
+                .dictionary_pack("import-1")
+                .expect("dictionary id should be valid");
+            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+            std::fs::write(&pack, valid_dictionary_pack()).unwrap();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig {
+                    dictionary_ids: vec!["import-1".to_owned()],
+                    ..StoredRuntimeConfig::default()
+                })
+                .unwrap();
+            let config = std::fs::read(temporary.root.desired_config_path()).unwrap();
+            std::fs::write(temporary.root.engine_parameters_path(), b"invalid engine config")
+                .unwrap();
+
+            assert!(remove_dictionary(&temporary.root, "import-1").is_err());
+
+            assert!(pack.parent().unwrap().is_dir());
+            assert!(pack.is_file());
+            assert_eq!(
+                std::fs::read(temporary.root.desired_config_path()).unwrap(),
+                config
+            );
+        }
+
+        #[test]
+        fn invalid_dictionary_cannot_be_enabled_but_can_be_disabled() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            let pack = temporary
+                .root
+                .dictionary_pack("import-1")
+                .expect("dictionary id should be valid");
+            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+            std::fs::write(&pack, b"invalid pack").unwrap();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig {
+                    dictionary_ids: vec!["import-1".to_owned()],
+                    ..StoredRuntimeConfig::default()
+                })
+                .unwrap();
+
+            let error = set_dictionary_enabled(&settings, "import-1", true).unwrap_err();
+            assert_eq!(error.code, "invalid_dictionary_pack");
+
+            let disabled = set_dictionary_enabled(&settings, "import-1", false).unwrap();
+
+            let dictionary = &disabled.dictionaries.as_ref().unwrap()[0];
+            assert_eq!(dictionary.hash, "无法验证");
+            assert!(!dictionary.enabled);
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .unwrap()
+                .unwrap()
+                .dictionary_ids
+                .is_empty());
         }
 
         #[test]
@@ -263,7 +367,7 @@ macro_rules! yivacy_tests {
             assert!(settings
                 .get()
                 .expect("settings should remain available")
-                .dictionaries
+                .dictionaries.as_ref().unwrap()
                 .is_empty());
         }
 
@@ -274,7 +378,7 @@ macro_rules! yivacy_tests {
             std::fs::write(&source, valid_dictionary_pack()).expect("source pack should be written");
             let imported = import_dictionary_from_path(&temporary.root, &source)
                 .expect("valid pack should import");
-            let id = imported.dictionaries[0].id.clone();
+            let id = imported.dictionaries.as_ref().unwrap()[0].id.clone();
             let pack = temporary
                 .root
                 .dictionary_pack(&id)
@@ -285,7 +389,7 @@ macro_rules! yivacy_tests {
 
             assert!(!pack.exists());
             assert!(!pack.parent().unwrap().exists());
-            assert!(updated.dictionaries.is_empty());
+            assert!(updated.dictionaries.as_ref().unwrap().is_empty());
             let config = temporary
                 .root
                 .read_runtime_config()
@@ -326,8 +430,8 @@ macro_rules! yivacy_tests {
             let updated = import_octagram_model_from_path(&temporary.root, &source)
                 .expect("valid grammar should import");
 
-            assert_eq!(updated.octagram_models.len(), 1);
-            let model = &updated.octagram_models[0];
+            assert_eq!(updated.octagram_models.as_ref().unwrap().len(), 1);
+            let model = &updated.octagram_models.as_ref().unwrap()[0];
             assert_eq!(model.id, "import-1");
             assert_eq!(model.name, "sample");
             assert_eq!(model.bytes, contents.len() as u64);
@@ -338,7 +442,10 @@ macro_rules! yivacy_tests {
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(config.octagram_model_id.as_deref(), Some("import-1"));
             let restored = discover_octagram_models(&temporary.root, config.octagram_model_id.as_deref());
-            assert_eq!(restored, updated.octagram_models);
+            assert_eq!(
+                restored.as_slice(),
+                updated.octagram_models.as_ref().unwrap().as_slice()
+            );
         }
 
         #[test]
@@ -380,27 +487,90 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn removing_an_invalid_installed_octagram_model_is_available() {
+            let temporary = TemporaryDataRoot::new();
+            let path = temporary.root.octagram_model("import-1").unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"invalid grammar").unwrap();
+            temporary
+                .root
+                .write_runtime_config(&yivacy_host::RuntimeConfig {
+                    octagram_model_id: Some("import-1".to_owned()),
+                    ..Default::default()
+                })
+                .unwrap();
+
+            let listed = discover_octagram_models(&temporary.root, Some("import-1"));
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, "import-1");
+            assert_eq!(listed[0].sha256, format!("{:x}", Sha256::digest(b"invalid grammar")));
+            assert!(listed[0].enabled);
+
+            let removed = remove_octagram_model(&temporary.root, "import-1").unwrap();
+
+            assert!(removed.octagram_models.as_ref().unwrap().is_empty());
+            assert!(!path.parent().unwrap().exists());
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .unwrap()
+                .unwrap()
+                .octagram_model_id
+                .is_none());
+        }
+
+        #[test]
+        fn disabling_an_active_octagram_model_without_a_file_clears_selection() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            let path = temporary.root.octagram_model("import-1").unwrap();
+            let directory = path.parent().unwrap();
+            std::fs::create_dir_all(directory).unwrap();
+            temporary
+                .root
+                .write_runtime_config(&yivacy_host::RuntimeConfig {
+                    octagram_model_id: Some("import-1".to_owned()),
+                    ..Default::default()
+                })
+                .unwrap();
+
+            let disabled = set_octagram_model_enabled_at(&settings, "import-1", false).unwrap();
+
+            let models = disabled.octagram_models.as_ref().unwrap();
+            assert_eq!(models.len(), 1);
+            assert!(!models[0].enabled);
+            assert_eq!(models[0].sha256, "无法验证");
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .unwrap()
+                .unwrap()
+                .octagram_model_id
+                .is_none());
+        }
+
+        #[test]
         fn enabling_is_exclusive_disabling_clears_selection_and_delete_removes_active_model() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);
             let first = import_test_gram(&temporary, "first.gram");
-            assert_eq!(first.octagram_models[0].id, "import-1");
+            assert_eq!(first.octagram_models.as_ref().unwrap()[0].id, "import-1");
             let second = import_test_gram(&temporary, "second.gram");
-            assert_eq!(second.octagram_models.len(), 2);
+            assert_eq!(second.octagram_models.as_ref().unwrap().len(), 2);
             assert!(second
-                .octagram_models
+                .octagram_models.as_ref().unwrap()
                 .iter()
                 .any(|model| model.id == "import-2" && model.enabled));
             assert!(!second
-                .octagram_models
+                .octagram_models.as_ref().unwrap()
                 .iter()
                 .any(|model| model.id == "import-1" && model.enabled));
 
-            let enabled = set_octagram_model_enabled_at(&temporary.root, &settings, "import-1", true)
+            let enabled = set_octagram_model_enabled_at(&settings, "import-1", true)
                 .expect("another model should become active");
             assert_eq!(
                 enabled
-                    .octagram_models
+                    .octagram_models.as_ref().unwrap()
                     .iter()
                     .filter(|model| model.enabled)
                     .map(|model| model.id.as_str())
@@ -418,9 +588,9 @@ macro_rules! yivacy_tests {
                 Some("import-1")
             );
 
-            let disabled = set_octagram_model_enabled_at(&temporary.root, &settings, "import-1", false)
+            let disabled = set_octagram_model_enabled_at(&settings, "import-1", false)
                 .expect("active model should disable");
-            assert!(disabled.octagram_models.iter().all(|model| !model.enabled));
+            assert!(disabled.octagram_models.as_ref().unwrap().iter().all(|model| !model.enabled));
             assert_eq!(
                 temporary
                     .root
@@ -431,7 +601,7 @@ macro_rules! yivacy_tests {
                 None
             );
 
-            set_octagram_model_enabled_at(&temporary.root, &settings, "import-2", true)
+            set_octagram_model_enabled_at(&settings, "import-2", true)
                 .expect("second model should enable");
             let target = temporary.root.octagram_model("import-2").unwrap();
             let removed = remove_octagram_model(&temporary.root, "import-2")
@@ -446,8 +616,8 @@ macro_rules! yivacy_tests {
                     .octagram_model_id,
                 None
             );
-            assert_eq!(removed.octagram_models.len(), 1);
-            assert!(!removed.octagram_models[0].enabled);
+            assert_eq!(removed.octagram_models.as_ref().unwrap().len(), 1);
+            assert!(!removed.octagram_models.as_ref().unwrap()[0].enabled);
         }
 
         #[test]
@@ -485,12 +655,12 @@ macro_rules! yivacy_tests {
             temporary.root.write_engine_parameters(&engine).unwrap();
             let engine_file = serde_json::to_vec(&engine).unwrap();
             std::fs::write(temporary.root.engine_parameters_path(), &engine_file).unwrap();
-            settings.update_runtime(&temporary.root, |config, _| { config.log_level = "info".into(); Ok(()) }).unwrap();
+            settings.update_runtime(|config, _| { config.log_level = "info".into(); Ok(()) }).unwrap();
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap(), engine);
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), engine_file);
             let invalid = br#"{"learning":{"retry_initial_ms":0}}"#;
             std::fs::write(temporary.root.engine_parameters_path(), invalid).unwrap();
-            assert!(settings.update_runtime(&temporary.root, |_, engine| { engine.learning.enabled = false; Ok(()) }).is_err());
+            assert!(settings.update_runtime(|_, engine| { engine.learning.enabled = false; Ok(()) }).is_err());
             assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).unwrap(), invalid);
         }
 
@@ -549,7 +719,7 @@ macro_rules! yivacy_tests {
             std::fs::write(dictionary, valid_dictionary_pack()).unwrap();
 
             let updated = settings
-                .update_runtime(&temporary.root, |config, engine| {
+                .update_runtime(|config, engine| {
                     engine.learning.enabled = false;
                     config.default_dictionary_enabled = false;
                     engine.pinyin.max_correction_edits = 2;
@@ -561,10 +731,19 @@ macro_rules! yivacy_tests {
                 })
                 .expect("system settings should persist");
 
-            assert_eq!(
-                serde_json::to_value(settings.get().expect("settings should be readable")).unwrap(),
-                serde_json::to_value(&updated).unwrap(),
-            );
+            let current =
+                serde_json::to_value(settings.get().expect("settings should be readable"))
+                    .unwrap();
+            let partial = serde_json::to_value(&updated).unwrap();
+            for field in ["dictionaries", "octagram_models", "user_dictionary_counts"] {
+                assert!(partial.get(field).is_none(), "{field} should be omitted");
+            }
+            let mut merged = current.clone();
+            merged
+                .as_object_mut()
+                .unwrap()
+                .extend(partial.as_object().unwrap().clone());
+            assert_eq!(merged, current);
 
             let stored = temporary
                 .root
@@ -621,8 +800,8 @@ macro_rules! yivacy_tests {
 
             let settings = dictionary_settings(&temporary.root);
             let before = settings.get().unwrap();
-            assert_eq!(before.octagram_models.len(), 1);
-            assert!(before.octagram_models[0].enabled);
+            assert_eq!(before.octagram_models.as_ref().unwrap().len(), 1);
+            assert!(before.octagram_models.as_ref().unwrap()[0].enabled);
             let candidate_ui = reset_application_data_root(&temporary.root)
                 .expect("the data directory should reset");
             let defaults = default_runtime_config().unwrap();
@@ -641,8 +820,8 @@ macro_rules! yivacy_tests {
             assert!(refreshed.learning_enabled);
             assert_eq!(refreshed.log_level, defaults.log_level);
             assert_eq!(refreshed.data_dir, temporary.path.to_string_lossy());
-            assert!(refreshed.dictionaries.is_empty());
-            assert!(refreshed.octagram_models.is_empty());
+            assert!(refreshed.dictionaries.as_ref().unwrap().is_empty());
+            assert!(refreshed.octagram_models.as_ref().unwrap().is_empty());
             assert!(refreshed.user_dictionary_counts.is_none());
             assert!(!temporary.root.user_db().exists());
             assert!(!dictionary_dir.exists());
@@ -674,7 +853,7 @@ macro_rules! yivacy_tests {
 
             let settings = dictionary_settings(&temporary.root);
             let updated = settings
-                .update_runtime(&temporary.root, |config, engine| {
+                .update_runtime(|config, engine| {
                     engine.learning.enabled = false;
                     config.log_level = "info".to_owned();
                     Ok(())
@@ -720,7 +899,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
 
             let updated = settings
-                .reset_key_mappings(&temporary.root)
+                .reset_key_mappings()
                 .expect("default key mappings should be written");
             let reread = temporary.root.read_runtime_config().unwrap().unwrap();
             let defaults = default_runtime_config().unwrap();
@@ -752,13 +931,13 @@ macro_rules! yivacy_tests {
                 highlight_ms: 250,
             };
             settings
-                .update_ui_preferences(&temporary.root, appearance.clone())
+                .update_ui_preferences(appearance.clone())
                 .unwrap();
             let ui_file = std::fs::read(temporary.root.ui_preferences_path()).unwrap();
 
             // Engine settings leave the UI-owned file unchanged.
             settings
-                .update_runtime(&temporary.root, |_, engine| {
+                .update_runtime(|_, engine| {
                     engine.learning.enabled = false;
                     Ok(())
                 })
@@ -835,7 +1014,7 @@ macro_rules! yivacy_tests {
             let saved_engine = std::fs::read(temporary.root.engine_parameters_path()).unwrap();
 
             let error = settings
-                .update_runtime(&temporary.root, |_, engine| {
+                .update_runtime(|_, engine| {
                     engine.learning.enabled = false;
                     Err(UiError::new("dictionary_not_found"))
                 })
@@ -847,7 +1026,7 @@ macro_rules! yivacy_tests {
             );
 
             let error = settings
-                .update_runtime(&temporary.root, |config, engine| {
+                .update_runtime(|config, engine| {
                     engine.learning.enabled = false;
                     config.log_level = "verbose".to_owned();
                     Ok(())
@@ -881,16 +1060,17 @@ macro_rules! yivacy_tests {
             let refreshed = settings.get().unwrap();
             assert!(!refreshed.default_dictionary_enabled);
             assert_eq!(refreshed.log_level, "debug");
-            assert!(refreshed.dictionaries[0].enabled);
+            assert!(refreshed.dictionaries.as_ref().unwrap()[0].enabled);
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), saved);
 
             stored.dictionary_ids.retain(|id| id != "import-sample");
             stored.log_level = "info".into();
             temporary.root.write_runtime_config(&stored).unwrap();
             let updated = settings.set_abbreviation(
-                &temporary.root, crate::settings::abbreviations::AbbreviationPreset::FirstLetter, false,
+                crate::settings::abbreviations::AbbreviationPreset::FirstLetter, false,
             ).unwrap();
-            assert!(!updated.dictionaries[0].enabled);
+            assert!(updated.dictionaries.is_none());
+            assert!(!settings.get().unwrap().dictionaries.as_ref().unwrap()[0].enabled);
             assert_eq!(updated.log_level, "info");
             stored.generation += 1;
             assert_eq!(temporary.root.read_runtime_config().unwrap().unwrap(), stored);
@@ -909,7 +1089,7 @@ macro_rules! yivacy_tests {
             let before = serde_json::to_value(settings.get().unwrap()).unwrap();
             let held = std::fs::OpenOptions::new().read(true).share_mode(1)
                 .open(temporary.root.desired_config_path()).unwrap();
-            let error = settings.update_runtime(&temporary.root, |config, engine| {
+            let error = settings.update_runtime(|config, engine| {
                 engine.learning.enabled = false;
                 config.log_level = "debug".into();
                 Ok(())
@@ -919,7 +1099,7 @@ macro_rules! yivacy_tests {
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), config_bytes);
             assert_eq!(serde_json::to_value(settings.get().unwrap()).unwrap(), before);
             drop(held);
-            settings.update_runtime(&temporary.root, |_, engine| {
+            settings.update_runtime(|_, engine| {
                 engine.learning.enabled = false;
                 Ok(())
             }).unwrap();
@@ -936,7 +1116,7 @@ macro_rules! yivacy_tests {
                 .expect("config path should be blocked");
 
             let error = settings
-                .update_runtime(&temporary.root, |_, engine| {
+                .update_runtime(|_, engine| {
                     engine.learning.enabled = false;
                     Ok(())
                 })
@@ -962,7 +1142,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
 
             let updated = settings
-                .set_paging_shortcut(&temporary.root, MinusEquals, true)
+                .set_paging_shortcut(MinusEquals, true)
                 .unwrap();
             assert_eq!(updated.paging_shortcuts, [PageUpDown, MinusEquals]);
             let enabled = temporary.root.read_runtime_config().unwrap().unwrap();
@@ -970,15 +1150,15 @@ macro_rules! yivacy_tests {
             assert!(enabled.key_mappings.contains(&custom));
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap(), yivacy_host::EngineParameters::default());
 
-            settings.set_paging_shortcut(&temporary.root, MinusEquals, false).unwrap();
+            settings.set_paging_shortcut(MinusEquals, false).unwrap();
             let restored = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(restored.key_mappings.len(), original.key_mappings.len());
             assert!(original.key_mappings.iter().all(|mapping| restored.key_mappings.contains(mapping)));
             assert_eq!(restored.generation, 2);
 
-            let disabled = settings.set_paging_shortcut(&temporary.root, PageUpDown, false).unwrap();
+            let disabled = settings.set_paging_shortcut(PageUpDown, false).unwrap();
             assert!(disabled.paging_shortcuts.is_empty());
-            settings.set_paging_shortcut(&temporary.root, PageUpDown, true).unwrap();
+            settings.set_paging_shortcut(PageUpDown, true).unwrap();
             let restored = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(restored.key_mappings.len(), original.key_mappings.len());
             assert!(original.key_mappings.iter().all(|mapping| restored.key_mappings.contains(mapping)));
@@ -996,7 +1176,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
             let before_state = serde_json::to_value(settings.get().unwrap()).unwrap();
             let before_disk = std::fs::read(temporary.root.desired_config_path()).unwrap();
-            assert_eq!(settings.set_paging_shortcut(&temporary.root, MinusEquals, true).unwrap_err().code, "runtime_config_write_failed");
+            assert_eq!(settings.set_paging_shortcut(MinusEquals, true).unwrap_err().code, "runtime_config_write_failed");
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), before_disk);
             assert_eq!(serde_json::to_value(settings.get().unwrap()).unwrap(), before_state);
         }
@@ -1012,7 +1192,7 @@ macro_rules! yivacy_tests {
             engine.decoder.beam_width = 19;
             temporary.root.write_engine_parameters(&engine).unwrap();
             let settings = dictionary_settings(&temporary.root);
-            let updated = settings.update_runtime(&temporary.root, |_, engine| {
+            let updated = settings.update_runtime(|_, engine| {
                 super::abbreviations::apply(&mut engine.pinyin.abbreviations, false, false);
                 Ok(())
             }).unwrap();
@@ -1021,7 +1201,7 @@ macro_rules! yivacy_tests {
             let disabled = temporary.root.read_engine_parameters().unwrap().unwrap();
             assert_eq!(disabled.pinyin.abbreviations, vec![InitialPrefixes { prefixes: vec!["z".into(), "n".into()] }]);
             assert_eq!(disabled.decoder.beam_width, 19);
-            settings.update_runtime(&temporary.root, |_, engine| {
+            settings.update_runtime(|_, engine| {
                 super::abbreviations::apply(&mut engine.pinyin.abbreviations, true, true);
                 Ok(())
             }).unwrap();
@@ -1040,7 +1220,7 @@ macro_rules! yivacy_tests {
             let mut engine = yivacy_host::EngineParameters::default();
             engine.pinyin.abbreviations = vec![yivacy_host::AbbreviationConfig::InitialPrefixes { prefixes: vec!["zh".into()] }];
             temporary.root.write_engine_parameters(&engine).unwrap();
-            dictionary_settings(&temporary.root).update_runtime(&temporary.root, |config, _| {
+            dictionary_settings(&temporary.root).update_runtime(|config, _| {
                 config.log_level = "info".into();
                 Ok(())
             }).unwrap();
@@ -1056,14 +1236,14 @@ macro_rules! yivacy_tests {
             let mut engine = yivacy_host::EngineParameters::default();
             engine.pinyin.abbreviations = vec![FirstLetter];
             temporary.root.write_engine_parameters(&engine).unwrap();
-            let saved = settings.set_abbreviation(&temporary.root, AbbreviationPreset::FirstLetter, false).unwrap();
+            let saved = settings.set_abbreviation(AbbreviationPreset::FirstLetter, false).unwrap();
             assert!(!saved.first_letter_abbreviation);
             assert!(!saved.retroflex_abbreviation);
             assert!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.abbreviations.is_empty());
 
             engine.pinyin.abbreviations = vec![InitialPrefixes { prefixes: vec!["zh".into(), "ch".into(), "sh".into()] }];
             temporary.root.write_engine_parameters(&engine).unwrap();
-            settings.set_abbreviation(&temporary.root, AbbreviationPreset::FirstLetter, true).unwrap();
+            settings.set_abbreviation(AbbreviationPreset::FirstLetter, true).unwrap();
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.abbreviations.len(), 2);
         }
 
@@ -1158,7 +1338,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
 
             let updated = settings
-                .set_toggle_shortcuts(&temporary.root, vec![CTRL_SPACE.to_owned()])
+                .set_toggle_shortcuts(vec![CTRL_SPACE.to_owned()])
                 .expect("a valid selection should persist");
 
             assert_eq!(updated.toggle_input_shortcuts, [CTRL_SPACE]);
@@ -1188,7 +1368,6 @@ macro_rules! yivacy_tests {
 
             settings
                 .set_toggle_shortcuts(
-                    &temporary.root,
                     vec![LEFT_SHIFT.to_owned(), RIGHT_SHIFT.to_owned()],
                 )
                 .expect("both shift keys should persist");
@@ -1211,7 +1390,7 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
 
             let updated = settings
-                .set_toggle_shortcuts(&temporary.root, Vec::new())
+                .set_toggle_shortcuts(Vec::new())
                 .expect("an empty selection should persist");
 
             assert!(updated.toggle_input_shortcuts.is_empty());
@@ -1235,7 +1414,6 @@ macro_rules! yivacy_tests {
 
             let updated = settings
                 .set_toggle_shortcuts(
-                    &temporary.root,
                     vec![LEFT_SHIFT.to_owned(), RIGHT_SHIFT.to_owned()],
                 )
                 .expect("a selection alongside custom mappings should persist");
@@ -1265,7 +1443,7 @@ macro_rules! yivacy_tests {
                 vec![CTRL_SPACE.to_owned(), "ctrl+space".to_owned()],
             ] {
                 let error = settings
-                    .set_toggle_shortcuts(&temporary.root, keys)
+                    .set_toggle_shortcuts(keys)
                     .expect_err("an invalid selection should fail");
                 assert_eq!(error.code, "invalid_toggle_shortcut");
             }
@@ -1292,7 +1470,7 @@ macro_rules! yivacy_tests {
             let before_disk = std::fs::read(temporary.root.desired_config_path()).unwrap();
 
             let error = settings
-                .set_toggle_shortcuts(&temporary.root, vec![CTRL_SPACE.to_owned()])
+                .set_toggle_shortcuts(vec![CTRL_SPACE.to_owned()])
                 .expect_err("an overlapping selection should fail the config validation");
 
             assert_eq!(error.code, "runtime_config_write_failed");

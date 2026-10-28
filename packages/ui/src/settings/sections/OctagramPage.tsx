@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
@@ -10,7 +10,7 @@ import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function OctagramPage() {
-  const { settings, update, refresh, showToast } = useSettings();
+  const { settings, update, showToast } = useSettings();
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
   const importOverlayRef = useRef<HTMLDivElement>(null);
@@ -105,7 +105,6 @@ export function OctagramPage() {
         (draft) => { draft.octagram_models = draft.octagram_models.filter((model) => model.id !== item.id); },
         "Octagram 模型已移除，设置已更新",
       );
-      await refresh();
     });
   };
 

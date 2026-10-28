@@ -11,8 +11,6 @@
 use yivacy_host::{debug_log, log_timestamp};
 
 mod bridge;
-#[cfg(windows)]
-mod data;
 mod debug;
 
 #[cfg(windows)]

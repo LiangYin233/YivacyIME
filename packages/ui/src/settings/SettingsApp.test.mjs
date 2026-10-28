@@ -3,6 +3,72 @@ import test from 'node:test';
 import { bundleReactComponent, installReactDom } from '../test-support.mjs';
 import { writeFile, unlink } from 'node:fs/promises';
 
+test('settings saves merge supplied fields while full refresh reports unavailable counts', async () => {
+  const dom = installReactDom();
+  const dictionaries = [{ id: 'import-1' }];
+  const models = [{ id: 'import-2' }];
+  const counts = { frequency_count: 3, permanent_count: 5 };
+  let state = { data_dir: 'test', learning_enabled: true, dictionaries, octagram_models: models, user_dictionary_counts: counts };
+  let response;
+  globalThis.settingsPatchTest = (command) => Promise.resolve(command === 'settings_get_state' ? state : response);
+  const modulePath = new URL(`./.settings-state-test-${process.pid}.mjs`, import.meta.url);
+  let root;
+  let act;
+  try {
+    const bundled = await bundleReactComponent({
+      stdin: {
+        contents: 'export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; export function SettingsProbe() { globalThis.settingsPatchView = useSettings(); return null; }',
+        resolveDir: process.cwd(),
+      },
+      plugins: [{ name: 'settings-patch', setup(builder) {
+        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'settings-patch' }));
+        builder.onLoad({ filter: /.*/, namespace: 'settings-patch' }, () => ({
+          contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsPatchTest(...args);',
+        }));
+      }}],
+    });
+    await writeFile(modulePath, bundled.outputFiles[0].text);
+    const react = await import('react');
+    act = react.act;
+    const { createRoot } = await import('react-dom/client');
+    const { SettingsProvider, SettingsProbe } = await import(modulePath.href);
+    root = createRoot(document.body);
+    await act(async () => root.render(react.createElement(SettingsProvider, null, react.createElement(SettingsProbe))));
+    const current = () => globalThis.settingsPatchView;
+    const save = () => current().update('settings_set_learning', { enabled: false }, () => assert.fail('desktop saves use the server response'));
+
+    response = { learning_enabled: false };
+    await act(async () => save());
+    assert.equal(current().settings.learning_enabled, false);
+    assert.equal(current().settings.dictionaries, dictionaries);
+    assert.equal(current().settings.octagram_models, models);
+    assert.equal(current().settings.user_dictionary_counts, counts);
+
+    response = { dictionaries: [], octagram_models: [] };
+    await act(async () => current().update('settings_remove_dictionary', { id: 'import-1' }, () => assert.fail('desktop saves use the server response')));
+    assert.deepEqual(current().settings.dictionaries, []);
+    assert.deepEqual(current().settings.octagram_models, []);
+    assert.equal(current().settings.learning_enabled, false);
+    assert.equal(current().settings.user_dictionary_counts, counts);
+
+    response = null;
+    await act(async () => save());
+    assert.equal(current().settings.learning_enabled, false);
+    assert.equal(current().settings.user_dictionary_counts, counts);
+
+    state = { data_dir: 'test', learning_enabled: true, dictionaries, octagram_models: models };
+    await act(async () => current().refresh());
+    assert.equal(current().settings.learning_enabled, true);
+    assert.equal(current().settings.user_dictionary_counts, null);
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    delete globalThis.settingsPatchTest;
+    delete globalThis.settingsPatchView;
+    await dom.restore();
+  }
+});
+
 test('engine restart shows the import modal, disables settings, and restores focus on success or failure', async () => {
   const dom = installReactDom();
   const { window } = dom;

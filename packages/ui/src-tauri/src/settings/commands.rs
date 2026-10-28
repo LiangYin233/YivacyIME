@@ -6,9 +6,9 @@ use crate::engine_client::{
 };
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
+use crate::settings::dictionaries::set_dictionary_enabled;
 use crate::settings::lifecycle::{reset_application_data, restart_engine};
 use crate::settings::paging_shortcut::PagingShortcut;
-use crate::settings::persistence::default_data_root;
 use crate::settings::{SettingsState, SettingsStateStore};
 use crate::ui_preferences::CandidateUiConfig;
 use std::process::Command;
@@ -49,8 +49,10 @@ pub(crate) async fn settings_get_user_dictionary_page(
 }
 
 #[tauri::command]
-pub(crate) fn settings_open_data_directory() -> Result<String, UiError> {
-    let root = default_data_root();
+pub(crate) fn settings_open_data_directory(
+    settings: State<'_, SettingsStateStore>,
+) -> Result<String, UiError> {
+    let root = settings.root();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
 
@@ -81,8 +83,7 @@ pub(crate) async fn settings_reset_key_mappings(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    let root = default_data_root();
-    tauri::async_runtime::spawn_blocking(move || settings.reset_key_mappings(&root))
+    tauri::async_runtime::spawn_blocking(move || settings.reset_key_mappings())
         .await
         .map_err(|_| UiError::new("runtime_config_reset_task_failed"))?
 }
@@ -93,8 +94,7 @@ pub(crate) async fn settings_set_toggle_shortcuts(
     keys: Vec<String>,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    let root = default_data_root();
-    tauri::async_runtime::spawn_blocking(move || settings.set_toggle_shortcuts(&root, keys))
+    tauri::async_runtime::spawn_blocking(move || settings.set_toggle_shortcuts(keys))
         .await
         .map_err(|_| UiError::new("toggle_shortcut_set_task_failed"))?
 }
@@ -106,8 +106,7 @@ pub(crate) async fn settings_set_paging_shortcut(
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    let root = default_data_root();
-    tauri::async_runtime::spawn_blocking(move || settings.set_paging_shortcut(&root, id, enabled))
+    tauri::async_runtime::spawn_blocking(move || settings.set_paging_shortcut(id, enabled))
         .await
         .map_err(|_| UiError::new("paging_shortcut_set_task_failed"))?
 }
@@ -118,7 +117,7 @@ pub(crate) fn settings_set_abbreviation(
     id: AbbreviationPreset,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.set_abbreviation(&default_data_root(), id, enabled)
+    settings.set_abbreviation(id, enabled)
 }
 
 #[tauri::command]
@@ -129,8 +128,10 @@ pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
 }
 
 #[tauri::command]
-pub(crate) fn candidate_get_ui_config() -> Result<CandidateUiConfig, UiError> {
-    Ok(crate::ui_preferences::load(&default_data_root()).candidate_ui)
+pub(crate) fn candidate_get_ui_config(
+    settings: State<'_, SettingsStateStore>,
+) -> Result<CandidateUiConfig, UiError> {
+    Ok(crate::ui_preferences::load(settings.root()).candidate_ui)
 }
 
 #[tauri::command]
@@ -142,7 +143,7 @@ pub(crate) fn settings_set_candidate_ui(
     if !config.is_valid() {
         return Err(UiError::new("invalid_candidate_ui"));
     }
-    let next = settings.update_ui_preferences(&default_data_root(), config)?;
+    let next = settings.update_ui_preferences(config)?;
     app.emit("candidate-ui-changed", &next.candidate_ui)
         .map_err(|_| UiError::new("candidate_ui_notify_failed"))?;
     Ok(next)
@@ -153,7 +154,7 @@ pub(crate) fn settings_set_learning(
     settings: State<'_, SettingsStateStore>,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |_, engine| {
+    settings.update_runtime(|_, engine| {
         engine.learning.enabled = enabled;
         Ok(())
     })
@@ -164,7 +165,7 @@ pub(crate) fn settings_set_max_correction_edits(
     settings: State<'_, SettingsStateStore>,
     max_correction_edits: u8,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |_, engine| {
+    settings.update_runtime(|_, engine| {
         if max_correction_edits > 2 {
             return Err(UiError::new("invalid_max_correction_edits"));
         }
@@ -178,7 +179,7 @@ pub(crate) fn settings_set_log_level(
     settings: State<'_, SettingsStateStore>,
     level: String,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |config, _| {
+    settings.update_runtime(|config, _| {
         if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
             return Err(UiError::new("invalid_log_level"));
         }
@@ -193,20 +194,7 @@ pub(crate) fn settings_set_dictionary_enabled(
     id: String,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |config, _| {
-        if !default_data_root()
-            .dictionary_pack(&id)
-            .map_err(|_| UiError::new("invalid_dictionary_id"))?
-            .is_file()
-        {
-            return Err(UiError::new("dictionary_not_found"));
-        }
-        config.dictionary_ids.retain(|current| current != &id);
-        if enabled {
-            config.dictionary_ids.push(id);
-        }
-        Ok(())
-    })
+    set_dictionary_enabled(settings.inner(), &id, enabled)
 }
 
 #[tauri::command]
@@ -214,7 +202,7 @@ pub(crate) fn settings_set_default_dictionary_enabled(
     settings: State<'_, SettingsStateStore>,
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
-    settings.update_runtime(&default_data_root(), |config, _| {
+    settings.update_runtime(|config, _| {
         config.default_dictionary_enabled = enabled;
         Ok(())
     })

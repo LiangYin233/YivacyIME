@@ -14,8 +14,7 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Dat
     let parent = path.parent().ok_or(DataError::InvalidPath)?;
     std::fs::create_dir_all(parent).map_err(|_| DataError::Io)?;
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| DataError::Parse)?;
-    let temporary = temporary_path(path).map_err(|_| DataError::Io)?;
-    write_to_temporary(path, &temporary, &bytes).map_err(|_| DataError::Io)
+    write_atomic(path, &bytes).map_err(|_| DataError::Io)
 }
 
 /// Atomically copies a file only when its target does not already exist.

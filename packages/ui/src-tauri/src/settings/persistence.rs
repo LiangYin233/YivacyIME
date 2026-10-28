@@ -14,7 +14,7 @@ pub(crate) fn settings_for_root(root: &DataRoot) -> Result<SettingsState, UiErro
         .read_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?
         .unwrap_or_default();
-    settings_from_runtime_config(root, &config)
+    settings_with_resources_from_runtime_config(root, &config)
 }
 
 pub(crate) fn settings_from_runtime_config(
@@ -25,7 +25,6 @@ pub(crate) fn settings_from_runtime_config(
         .read_engine_parameters()
         .map_err(UiError::new)?
         .unwrap_or_default();
-    let dictionaries = discover_imported_dictionaries(root, &config.dictionary_ids);
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     let key_mapping_json =
         serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
@@ -42,12 +41,25 @@ pub(crate) fn settings_from_runtime_config(
         retroflex_abbreviation,
         data_dir: root.path().to_string_lossy().into_owned(),
         log_level: config.log_level.clone(),
-        dictionaries,
-        octagram_models: discover_octagram_models(root, config.octagram_model_id.as_deref()),
+        dictionaries: None,
+        octagram_models: None,
         user_dictionary_counts: None,
         key_mapping_json,
         paging_shortcuts: paging_shortcut::selection(&config.key_mappings),
     })
+}
+
+pub(crate) fn settings_with_resources_from_runtime_config(
+    root: &DataRoot,
+    config: &StoredRuntimeConfig,
+) -> Result<SettingsState, UiError> {
+    let mut settings = settings_from_runtime_config(root, config)?;
+    settings.dictionaries = Some(discover_imported_dictionaries(root, &config.dictionary_ids));
+    settings.octagram_models = Some(discover_octagram_models(
+        root,
+        config.octagram_model_id.as_deref(),
+    ));
+    Ok(settings)
 }
 
 pub(crate) fn default_data_root() -> DataRoot {
@@ -58,6 +70,7 @@ pub(crate) fn default_data_root() -> DataRoot {
 pub(crate) fn update_runtime(
     root: &DataRoot,
     update: impl FnOnce(&mut StoredRuntimeConfig, &mut EngineParameters) -> Result<(), UiError>,
+    include_resources: bool,
 ) -> Result<SettingsState, UiError> {
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
@@ -92,5 +105,9 @@ pub(crate) fn update_runtime(
         }
         return Err(UiError::new("runtime_config_write_failed"));
     }
-    settings_from_runtime_config(root, &config)
+    if include_resources {
+        settings_with_resources_from_runtime_config(root, &config)
+    } else {
+        settings_from_runtime_config(root, &config)
+    }
 }

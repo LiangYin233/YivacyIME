@@ -3,7 +3,7 @@
 use crate::diagnostics::ui_debug;
 use crate::engine_client::{is_engine_offline, query_engine_status, request_engine_shutdown};
 use crate::error::UiError;
-use crate::settings::catalog::{discover_imported_dictionaries, validate_octagram_file};
+use crate::settings::catalog::{imported_dictionary_is_valid, validate_octagram_file};
 use crate::settings::persistence::default_data_root;
 use crate::settings::validate_runtime_config;
 use crate::ui_preferences;
@@ -131,12 +131,11 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     validate_runtime_config(&config)?;
     root.read_or_create_engine_parameters()
         .map_err(UiError::new)?;
-    let available_dictionaries = discover_imported_dictionaries(&root, &[]);
-    if config.dictionary_ids.iter().any(|id| {
-        !available_dictionaries
-            .iter()
-            .any(|dictionary| dictionary.id == id.as_str())
-    }) {
+    if config
+        .dictionary_ids
+        .iter()
+        .any(|id| !imported_dictionary_is_valid(&root, id))
+    {
         return Err(UiError::new("runtime_dictionary_unavailable"));
     }
 

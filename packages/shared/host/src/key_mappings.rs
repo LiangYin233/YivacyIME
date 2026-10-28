@@ -74,219 +74,85 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         default_key_mapping(32, 0, chinese, Down, Commit),
         default_key_mapping(13, 0, chinese, Down, Commit),
         default_key_mapping(13, 1, chinese, Down, Commit),
-        default_composing_key_mapping(
-            33,
-            1,
-            chinese,
-            Down,
-            Navigate {
-                nav: Page { delta: -1 },
-            },
-        ),
-        default_composing_key_mapping(
-            34,
-            1,
-            chinese,
-            Down,
-            Navigate {
-                nav: Page { delta: 1 },
-            },
-        ),
-        default_composing_key_mapping(
-            33,
-            0,
-            chinese,
-            Down,
-            Navigate {
-                nav: Page { delta: -1 },
-            },
-        ),
-        default_composing_key_mapping(
-            34,
-            0,
-            chinese,
-            Down,
-            Navigate {
-                nav: Page { delta: 1 },
-            },
-        ),
-        default_composing_key_mapping(37, 0, chinese, Down, MoveCursor { delta: -1 }),
-        default_composing_key_mapping(39, 0, chinese, Down, MoveCursor { delta: 1 }),
-        default_composing_key_mapping(
-            38,
-            0,
-            chinese,
-            Down,
-            Navigate {
-                nav: Move { delta: -1 },
-            },
-        ),
-        default_composing_key_mapping(
-            40,
-            0,
-            chinese,
-            Down,
-            Navigate {
-                nav: Move { delta: 1 },
-            },
-        ),
-        default_key_mapping(
-            188,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "，".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            188,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "《".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            190,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "。".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            190,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "》".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            191,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "/".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            191,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "？".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            186,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "；".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            186,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "：".to_owned(),
-            },
-        ),
-        separator,
-        single_quote,
-        default_key_mapping(
-            222,
-            1,
-            chinese,
-            Down,
-            AlternateTextAfterComposition {
-                first: "“".to_owned(),
-                second: "”".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            49,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "！".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            57,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "（".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            48,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "）".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            219,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "【".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            219,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "『".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            221,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "】".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            221,
-            1,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "』".to_owned(),
-            },
-        ),
-        default_key_mapping(
-            220,
-            0,
-            chinese,
-            Down,
-            CommitTextAfterComposition {
-                text: "、".to_owned(),
-            },
-        ),
     ];
+    mappings.extend([(33, 1, -1), (34, 1, 1), (33, 0, -1), (34, 0, 1)].map(
+        |(virtual_key, modifiers, delta)| {
+            default_composing_key_mapping(
+                virtual_key,
+                modifiers,
+                chinese,
+                Down,
+                Navigate {
+                    nav: Page { delta },
+                },
+            )
+        },
+    ));
+    mappings.extend([(37, -1), (39, 1)].map(|(virtual_key, delta)| {
+        default_composing_key_mapping(virtual_key, 0, chinese, Down, MoveCursor { delta })
+    }));
+    mappings.extend([(38, -1), (40, 1)].map(|(virtual_key, delta)| {
+        default_composing_key_mapping(
+            virtual_key,
+            0,
+            chinese,
+            Down,
+            Navigate {
+                nav: Move { delta },
+            },
+        )
+    }));
+    for (virtual_key, modifiers, text) in [
+        (188, 0, "，"),
+        (188, 1, "《"),
+        (190, 0, "。"),
+        (190, 1, "》"),
+        (191, 0, "/"),
+        (191, 1, "？"),
+        (186, 0, "；"),
+        (186, 1, "："),
+    ] {
+        mappings.push(default_key_mapping(
+            virtual_key,
+            modifiers,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: text.to_owned(),
+            },
+        ));
+    }
+    mappings.extend([separator, single_quote]);
+    mappings.push(default_key_mapping(
+        222,
+        1,
+        chinese,
+        Down,
+        AlternateTextAfterComposition {
+            first: "“".to_owned(),
+            second: "”".to_owned(),
+        },
+    ));
+    for (virtual_key, modifiers, text) in [
+        (49, 1, "！"),
+        (57, 1, "（"),
+        (48, 1, "）"),
+        (219, 0, "【"),
+        (219, 1, "『"),
+        (221, 0, "】"),
+        (221, 1, "』"),
+        (220, 0, "、"),
+    ] {
+        mappings.push(default_key_mapping(
+            virtual_key,
+            modifiers,
+            chinese,
+            Down,
+            CommitTextAfterComposition {
+                text: text.to_owned(),
+            },
+        ));
+    }
     for (virtual_key, output) in [(8, Backspace), (46, Delete), (27, Cancel)] {
         for modifiers in [0, 1] {
             let mut mapping =

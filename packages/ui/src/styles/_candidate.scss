@@ -23,6 +23,20 @@
 }
 .candidate-surface { display: inline-block; width: max-content; max-width: 100%; min-width: 0; min-height: 45px; padding: 5px 8px 6px; border: 1px solid var(--candidate-border, rgba(177, 215, 193, .8)); border-radius: 12px; color: var(--candidate-fg, #263f35); background: var(--candidate-bg, #fff); box-shadow: 0 8px 18px rgba(36, 96, 65, .13), 0 1px 4px rgba(36, 96, 65, .06); }
 .candidate-toolbar { display: flex; align-items: center; gap: 7px; width: 100%; max-width: 100%; }
+.candidate-page-controls { display: flex; flex: 0 0 80px; align-items: center; gap: 0; }
+.candidate-page-button {
+  display: grid;
+  flex: 0 0 20px;
+  place-items: center;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: tokens.$control-radius;
+  color: var(--candidate-muted, #8aa095);
+  background: transparent;
+  &:not(:disabled):hover { color: var(--candidate-accent, #087744); background: var(--candidate-selection, #dcf4e5); }
+  &:disabled { color: var(--candidate-muted, #8aa095); opacity: .42; cursor: default; }
+}
 .candidate-list-wrap { position: relative; flex: 1 1 auto; min-width: 0; isolation: isolate; }
 .candidate-highlight {
   position: absolute;
@@ -67,9 +81,8 @@
 .ordinal { color: var(--candidate-muted, #84958d); font-size: 11px; font-variant-numeric: tabular-nums; }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; }
 .annotation { color: var(--candidate-muted, #89a096); font-size: 10px; }
-/* Reserve the width `INDICATOR_RESERVE` in layout.ts budgets for, so a growing
-   page count cannot widen the surface and resize the window. */
-.page-indicator { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; min-width: 46px; padding: 0 1px; color: var(--candidate-muted, #8aa095); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The controls group has the fixed width reserved by layout.ts. */
+.page-indicator { display: flex; align-items: center; justify-content: center; flex: 0 0 40px; padding: 0; color: var(--candidate-muted, #8aa095); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 /* Off-screen row measurement. The rows carry the real candidate classes so the
    measured widths match what the surface renders; the page-break computation
    adds the inter-row gap itself, so the measure rows keep no margin. */

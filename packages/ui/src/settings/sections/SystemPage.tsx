@@ -6,28 +6,11 @@ import { useState } from "react";
 import { hasTauri, invokeSettings } from "../../ipc";
 import { useSettings } from "../store";
 import { KeyMappingsView } from "../components/KeyMappingsView";
-import { Toggle } from "../components/Toggle";
 
 export function SystemPage() {
   const { settings, engineStatus, update, resetApplicationData, showToast } = useSettings();
   const [resettingKeyMappings, setResettingKeyMappings] = useState(false);
   const [resettingApplicationData, setResettingApplicationData] = useState(false);
-  const [savingExtensions, setSavingExtensions] = useState(false);
-
-  const saveExtensions = async (
-    extensions: typeof settings.extensions,
-    message: string,
-  ) => {
-    setSavingExtensions(true);
-    try {
-      await update("settings_set_extensions", { extensions }, (draft) => {
-        draft.extensions = extensions;
-      }, message);
-    } finally {
-      setSavingExtensions(false);
-    }
-  };
-
   const openDataDirectory = async () => {
     if (!hasTauri) {
       showToast("请在桌面应用中打开数据目录", "error");
@@ -77,35 +60,6 @@ export function SystemPage() {
               <option value="warn">警告</option>
               <option value="info">信息</option>
               <option value="debug">调试</option>
-            </select>
-          </label>
-          <div className="setting-line">
-            <span><strong>表情联想</strong><small>完整词条匹配时显示 Emoji 候选；重启引擎后生效</small></span>
-            <Toggle
-              id="emoji-enabled"
-              ariaLabel="表情联想"
-              checked={settings.extensions.emoji_enabled}
-              disabled={savingExtensions}
-              onChange={(enabled) => {
-                const extensions = { ...settings.extensions, emoji_enabled: enabled };
-                void saveExtensions(extensions, "表情联想设置已保存，重启引擎后生效");
-              }}
-            />
-          </div>
-          <label className="setting-line log-level-setting" htmlFor="opencc-profile">
-            <span><strong>输出字形</strong><small>候选显示与上屏使用所选字形；重启引擎后生效</small></span>
-            <select
-              id="opencc-profile"
-              value={settings.extensions.opencc_profile}
-              disabled={savingExtensions}
-              onChange={(event) => {
-                const extensions = { ...settings.extensions, opencc_profile: event.currentTarget.value as typeof settings.extensions.opencc_profile };
-                void saveExtensions(extensions, "输出字形设置已保存，重启引擎后生效");
-              }}
-            >
-              <option value="unchanged">保持原文</option>
-              <option value="s2t">繁体</option>
-              <option value="t2s">简体</option>
             </select>
           </label>
         </div>

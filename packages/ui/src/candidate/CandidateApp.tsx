@@ -1,4 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
+import ChevronLeftRoundedIcon from "@mui/icons-material/ChevronLeftRounded";
+import ChevronRightRoundedIcon from "@mui/icons-material/ChevronRightRounded";
 import { DEFAULT_CANDIDATE_UI, candidateAppearanceStyle } from "./appearance";
 import { invokeSettings } from "../ipc";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -66,9 +68,10 @@ const FALLBACK_WINDOW_LIMITS: CandidateWindowLimits = {
 
 
 /** Shared markup keeps the measured page identical to the displayed page. */
-function CandidateSurface({ presentation, selectable, animateHighlight = false }: {
+function CandidateSurface({ presentation, selectable, onPageChange, animateHighlight = false }: {
   presentation: CandidatePresentation;
   selectable: boolean;
+  onPageChange?: (delta: -1 | 1) => void;
   animateHighlight?: boolean;
 }) {
   const { snapshot, starts, navigation, limits } = presentation;
@@ -122,7 +125,31 @@ function CandidateSurface({ presentation, selectable, animateHighlight = false }
             ))}
           </ol>
         </div>
-        <div className="page-indicator" aria-label="候选分页">{`${navigation.pageIndex + 1} / ${starts.length - 1}`}</div>
+        <div className="candidate-page-controls" role="group" aria-label="候选分页">
+          <button
+            type="button"
+            className="candidate-page-button"
+            aria-label="上一页"
+            title="上一页"
+            disabled={!selectable || !onPageChange || navigation.pageIndex <= 0}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onPageChange?.(-1)}
+          >
+            <ChevronLeftRoundedIcon aria-hidden="true" fontSize="small" />
+          </button>
+          <span className="page-indicator">{`${navigation.pageIndex + 1} / ${starts.length - 1}`}</span>
+          <button
+            type="button"
+            className="candidate-page-button"
+            aria-label="下一页"
+            title="下一页"
+            disabled={!selectable || !onPageChange || navigation.pageIndex >= starts.length - 2}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onPageChange?.(1)}
+          >
+            <ChevronRightRoundedIcon aria-hidden="true" fontSize="small" />
+          </button>
+        </div>
       </div>
     </section>
   );
@@ -647,6 +674,20 @@ export function CandidateApp() {
     setNavigation(next);
   }, [intentEpoch, snapshot, pageStarts, navigation]);
 
+  const changePage = (delta: -1 | 1) => {
+    if (!displayedSelectable || pageCount < 2) return;
+    setAnimatedHighlightNavigationId(null);
+    setNavigation((current) => {
+      const nextPageIndex = Math.min(Math.max(current.pageIndex + delta, 0), pageCount - 1);
+      if (nextPageIndex === current.pageIndex) return current;
+      return {
+        ...current,
+        pageIndex: nextPageIndex,
+        selectedId: snapshot.candidates[pageStarts[nextPageIndex]].id,
+      };
+    });
+  };
+
   return (
     <>
       {showActivePresentation ? (
@@ -665,6 +706,7 @@ export function CandidateApp() {
           <CandidateSurface
             presentation={activePresentation}
             selectable={displayedSelectable}
+            onPageChange={changePage}
             animateHighlight={surfaceShown
               && !exiting
               && activePresentation === presentation

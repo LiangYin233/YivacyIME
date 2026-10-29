@@ -215,10 +215,10 @@ export const CANDIDATE_FRAME_PADDING_X = 40;
 const SURFACE_PADDING_X = 16;
 /** `.candidate-surface { border: 1px }` on both sides. */
 const SURFACE_BORDER_X = 2;
-/** `.candidate-toolbar { gap: 7px }` between the list and the page indicator. */
+/** `.candidate-toolbar { gap: 7px }` between the list and page controls. */
 const TOOLBAR_GAP = 7;
-/** Reserved width for the page indicator, which depends on the page count. */
-const INDICATOR_RESERVE = 48;
+/** `.candidate-page-controls`: two 20px buttons and a 40px indicator. */
+const PAGE_CONTROLS_RESERVE = 80;
 /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
 const ROW_GAP = 2;
 /** Widest candidate list that fits the supplied native window width. */
@@ -226,7 +226,7 @@ export function candidateListBudget(maxWindowWidth: number): number {
   const surfaceWidth = Math.max(0, maxWindowWidth - CANDIDATE_FRAME_PADDING_X);
   return Math.max(
     1,
-    surfaceWidth - SURFACE_PADDING_X - SURFACE_BORDER_X - TOOLBAR_GAP - INDICATOR_RESERVE,
+    surfaceWidth - SURFACE_PADDING_X - SURFACE_BORDER_X - TOOLBAR_GAP - PAGE_CONTROLS_RESERVE,
   );
 }
 

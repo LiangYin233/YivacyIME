@@ -1271,8 +1271,7 @@ macro_rules! yivacy_tests {
     };
     (toggle_shortcut) => {
         use crate::settings::toggle_shortcut::{
-            detect_toggle_shortcuts, toggle_shortcut_mappings, CTRL_SPACE, LEFT_SHIFT,
-            RIGHT_SHIFT,
+            detect_toggle_shortcuts, toggle_shortcut_mappings, LEFT_SHIFT, RIGHT_SHIFT,
         };
         use yivacy_ipc::engine::{KeyMapping, KeyOutput};
 
@@ -1325,7 +1324,7 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn selecting_ctrl_space_replaces_presets_and_keeps_other_mappings() {
+        fn selecting_left_shift_replaces_presets_and_keeps_other_mappings() {
             let temporary = TemporaryDataRoot::new();
             temporary
                 .root
@@ -1334,15 +1333,15 @@ macro_rules! yivacy_tests {
             let settings = dictionary_settings(&temporary.root);
 
             let updated = settings
-                .set_toggle_shortcuts(vec![CTRL_SPACE.to_owned()])
+                .set_toggle_shortcuts(vec![LEFT_SHIFT.to_owned()])
                 .expect("a valid selection should persist");
 
-            assert_eq!(updated.toggle_input_shortcuts, [CTRL_SPACE]);
+            assert_eq!(updated.toggle_input_shortcuts, [LEFT_SHIFT]);
             assert!(updated.custom_toggle_keys.is_empty());
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(
                 toggle_mappings_of(&config.key_mappings),
-                [preset_toggle(CTRL_SPACE)]
+                [preset_toggle(LEFT_SHIFT)]
             );
             let defaults = default_runtime_config().unwrap();
             for mapping in &defaults.key_mappings {
@@ -1435,7 +1434,7 @@ macro_rules! yivacy_tests {
             for keys in [
                 vec!["shift".to_owned()],
                 vec![LEFT_SHIFT.to_owned(), LEFT_SHIFT.to_owned()],
-                vec![CTRL_SPACE.to_owned(), "ctrl+space".to_owned()],
+                vec!["ctrl_space".to_owned()],
             ] {
                 let error = settings
                     .set_toggle_shortcuts(keys)
@@ -1457,15 +1456,15 @@ macro_rules! yivacy_tests {
         fn overlapping_custom_toggle_rejects_the_write_and_keeps_state() {
             let temporary = TemporaryDataRoot::new();
             let mut stored = StoredRuntimeConfig::default();
-            // A tapped Ctrl+Space toggle overlaps the pressed preset pattern.
-            stored.key_mappings = vec![toggle_from_json(32, 2, "tap")];
+            // A pressed left Shift toggle overlaps the tapped preset pattern.
+            stored.key_mappings = vec![toggle_from_json(160, 1, "down")];
             temporary.root.write_runtime_config(&stored).unwrap();
             let settings = dictionary_settings(&temporary.root);
             let before = settings.get().unwrap();
             let before_disk = std::fs::read(temporary.root.desired_config_path()).unwrap();
 
             let error = settings
-                .set_toggle_shortcuts(vec![CTRL_SPACE.to_owned()])
+                .set_toggle_shortcuts(vec![LEFT_SHIFT.to_owned()])
                 .expect_err("an overlapping selection should fail the config validation");
 
             assert_eq!(error.code, "runtime_config_write_failed");

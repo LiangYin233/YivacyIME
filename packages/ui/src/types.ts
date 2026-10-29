@@ -117,7 +117,7 @@ export type ExtensionConfig = {
   opencc_profile: OpenCcProfile;
 };
 
-export type ToggleShortcutKeyId = "left_shift" | "right_shift" | "ctrl_space";
+export type ToggleShortcutKeyId = "left_shift" | "right_shift";
 export type PagingShortcutId = "page_up_down" | "minus_equals";
 export type AbbreviationPresetId = "first_letter" | "retroflex";
 

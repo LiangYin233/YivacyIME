@@ -8,7 +8,6 @@ import type { AbbreviationPresetId, PagingShortcutId, ToggleShortcutKeyId } from
 const TOGGLE_SHORTCUTS: { id: ToggleShortcutKeyId; label: string }[] = [
   { id: "left_shift", label: "左 Shift" },
   { id: "right_shift", label: "右 Shift" },
-  { id: "ctrl_space", label: "Ctrl + 空格" },
 ];
 
 const PAGING_SHORTCUTS: { id: PagingShortcutId; label: string }[] = [

@@ -8,6 +8,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
   const pending = [];
   globalThis.overviewTest = {
     settings: {
+      extensions: { emoji_enabled: true, opencc_profile: 'unchanged' },
       learning_enabled: true,
       max_correction_edits: 1,
       first_letter_abbreviation: true,
@@ -48,45 +49,45 @@ test('input preference switches serialize saves, preserve failed values, and sur
     const toggle = id => document.getElementById(`toggle-shortcut-${id}`);
     assert.equal(toggle('left_shift').checked, true);
     assert.equal(toggle('right_shift').checked, true);
-    assert.equal(toggle('ctrl_space').checked, false);
+    assert.equal(toggle('ctrl_space'), null);
     assert.doesNotMatch(document.body.textContent, /自定义切换键/);
 
-    await act(async () => toggle('ctrl_space').click());
+    await act(async () => toggle('left_shift').click());
     assert.equal(pending.length, 1);
     assert.equal(pending[0].command, 'settings_set_toggle_shortcuts');
-    assert.deepEqual(pending[0].args, { keys: ['left_shift', 'right_shift', 'ctrl_space'] });
-    for (const id of ['left_shift', 'right_shift', 'ctrl_space']) {
+    assert.deepEqual(pending[0].args, { keys: ['right_shift'] });
+    for (const id of ['left_shift', 'right_shift']) {
       assert.equal(toggle(id).disabled, true);
     }
     await act(async () => {
       globalThis.overviewTest.settings = {
         ...globalThis.overviewTest.settings,
-        toggle_input_shortcuts: ['left_shift', 'right_shift', 'ctrl_space'],
+        toggle_input_shortcuts: ['right_shift'],
         custom_toggle_keys: ['Ctrl + .', 'F12'],
       };
       pending.shift().resolve();
       render();
     });
-    assert.equal(toggle('ctrl_space').checked, true);
+    assert.equal(toggle('left_shift').checked, false);
     assert.equal(toggle('left_shift').disabled, false);
     assert.match(document.body.textContent, /自定义切换键/);
     assert.match(document.body.textContent, /Ctrl \+ \.、F12/);
 
-    await act(async () => toggle('left_shift').click());
-    assert.equal(pending.length, 1);
-    assert.deepEqual(pending[0].args, { keys: ['right_shift', 'ctrl_space'] });
     await act(async () => toggle('right_shift').click());
+    assert.equal(pending.length, 1);
+    assert.deepEqual(pending[0].args, { keys: [] });
+    await act(async () => toggle('left_shift').click());
     assert.equal(pending.length, 1);
     await act(async () => {
       globalThis.overviewTest.settings = {
         ...globalThis.overviewTest.settings,
-        toggle_input_shortcuts: ['right_shift', 'ctrl_space'],
+        toggle_input_shortcuts: [],
       };
       pending.shift().resolve();
       render();
     });
-    await act(async () => toggle('right_shift').click());
-    assert.deepEqual(pending[0].args, { keys: ['ctrl_space'] });
+    await act(async () => toggle('left_shift').click());
+    assert.deepEqual(pending[0].args, { keys: ['left_shift'] });
     // A failed save leaves the persisted selection available for another attempt.
     await act(async () => pending.shift().resolve());
     assert.equal(document.getElementById('paging-shortcut-page_up_down').checked, true);
@@ -119,10 +120,10 @@ test('input preference switches serialize saves, preserve failed values, and sur
     });
     assert.equal(document.getElementById('retroflex-abbreviation').checked, false);
     assert.equal(document.getElementById('first-letter-abbreviation').disabled, false);
-    assert.equal(toggle('right_shift').checked, true);
+    assert.equal(toggle('right_shift').checked, false);
     assert.equal(toggle('right_shift').disabled, false);
     await act(async () => toggle('right_shift').click());
-    assert.deepEqual(pending[0].args, { keys: ['ctrl_space'] });
+    assert.deepEqual(pending[0].args, { keys: ['right_shift'] });
     await act(async () => pending.shift().resolve());
   } finally {
     if (root) await act(async () => root.unmount());

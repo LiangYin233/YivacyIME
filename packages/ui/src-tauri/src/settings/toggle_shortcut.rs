@@ -4,37 +4,30 @@ use yivacy_ipc::engine::{KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput,
 
 pub(crate) const LEFT_SHIFT: &str = "left_shift";
 pub(crate) const RIGHT_SHIFT: &str = "right_shift";
-pub(crate) const CTRL_SPACE: &str = "ctrl_space";
 
 const VK_SHIFT: u16 = 16;
 const VK_LSHIFT: u16 = 160;
 const VK_RSHIFT: u16 = 161;
-const VK_SPACE: u16 = 32;
 
-fn toggle_mapping(virtual_key: u16, modifier: u16, trigger: KeyMappingTrigger) -> KeyMapping {
+fn shift_toggle_mapping(virtual_key: u16) -> KeyMapping {
     KeyMapping {
         key: KeyPattern {
             virtual_key,
             scan_code: None,
             extended: None,
             unicode: None,
-            modifiers: KeyModifiers(modifier),
+            modifiers: KeyModifiers(KeyModifiers::SHIFT),
             input_mode: None,
             when_composing: None,
         },
-        trigger,
+        trigger: KeyMappingTrigger::Tap,
         output: KeyOutput::ToggleInputMode,
     }
 }
 
 /// The toggle mappings matching a preset key id, in canonical order.
-fn canonical_toggles() -> [KeyMapping; 4] {
-    [
-        toggle_mapping(VK_SHIFT, KeyModifiers::SHIFT, KeyMappingTrigger::Tap),
-        toggle_mapping(VK_LSHIFT, KeyModifiers::SHIFT, KeyMappingTrigger::Tap),
-        toggle_mapping(VK_RSHIFT, KeyModifiers::SHIFT, KeyMappingTrigger::Tap),
-        toggle_mapping(VK_SPACE, KeyModifiers::CONTROL, KeyMappingTrigger::Down),
-    ]
+fn canonical_toggles() -> [KeyMapping; 3] {
+    [VK_SHIFT, VK_LSHIFT, VK_RSHIFT].map(shift_toggle_mapping)
 }
 
 fn is_toggle_output(mapping: &KeyMapping) -> bool {
@@ -47,11 +40,7 @@ fn is_toggle_output(mapping: &KeyMapping) -> bool {
 pub(crate) fn toggle_shortcut_mappings(keys: &[String]) -> Option<Vec<KeyMapping>> {
     let canonical = canonical_toggles();
     let count_for = |key: &str| keys.iter().filter(|item| item.as_str() == key).count();
-    let counts = [
-        count_for(LEFT_SHIFT),
-        count_for(RIGHT_SHIFT),
-        count_for(CTRL_SPACE),
-    ];
+    let counts = [count_for(LEFT_SHIFT), count_for(RIGHT_SHIFT)];
     if counts.iter().any(|count| *count > 1) || keys.len() != counts.iter().sum::<usize>() {
         return None;
     }
@@ -64,9 +53,6 @@ pub(crate) fn toggle_shortcut_mappings(keys: &[String]) -> Option<Vec<KeyMapping
     }
     if counts[1] == 1 {
         mappings.push(canonical[2].clone());
-    }
-    if counts[2] == 1 {
-        mappings.push(canonical[3].clone());
     }
     Some(mappings)
 }
@@ -85,7 +71,6 @@ pub(crate) fn detect_toggle_shortcuts(mappings: &[KeyMapping]) -> ToggleShortcut
     let mut has_generic = false;
     let mut has_left = false;
     let mut has_right = false;
-    let mut has_ctrl_space = false;
     let mut selection = ToggleShortcutSelection::default();
     for mapping in mappings {
         if !is_toggle_output(mapping) {
@@ -97,8 +82,6 @@ pub(crate) fn detect_toggle_shortcuts(mappings: &[KeyMapping]) -> ToggleShortcut
             has_left = true;
         } else if mapping == &canonical[2] {
             has_right = true;
-        } else if mapping == &canonical[3] {
-            has_ctrl_space = true;
         } else {
             selection.custom.push(toggle_label(mapping));
         }
@@ -109,9 +92,6 @@ pub(crate) fn detect_toggle_shortcuts(mappings: &[KeyMapping]) -> ToggleShortcut
     }
     if has_generic || has_right {
         presets.push(RIGHT_SHIFT.to_owned());
-    }
-    if has_ctrl_space {
-        presets.push(CTRL_SPACE.to_owned());
     }
     selection.presets = presets;
     selection

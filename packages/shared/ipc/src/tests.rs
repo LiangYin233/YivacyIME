@@ -578,7 +578,7 @@ macro_rules! yivacy_tests {
                 decode_engine_request(&encode_engine_request(&request).unwrap()).unwrap(),
                 request
             );
-            let response = EngineResponse::Applied { generation: 2 };
+            let response = EngineResponse::Applied;
             assert_eq!(
                 decode_engine_response(&encode_engine_response(&response).unwrap()).unwrap(),
                 response
@@ -771,7 +771,6 @@ macro_rules! yivacy_tests {
                     engine_version: "0.1.0".to_owned(),
                     engine_commit: "abcdef0".to_owned(),
                     started_ms: 42,
-                    config_generation: 0,
                     learning_available: true,
                     learning_accepted: 7,
                     learning_persisted: 5,

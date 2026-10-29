@@ -46,8 +46,6 @@ pub struct BackendOptions {
     pub dictionary_ids: Vec<String>,
     /// Optional Octagram `.gram` model used for multi-word candidate reranking.
     pub octagram_model_id: Option<String>,
-    /// Generation of the settings runtime configuration this backend serves.
-    pub config_generation: u64,
     pub parameters: Arc<yivacy_engine::EngineParameters>,
     /// Validated expert mappings loaded from the user runtime JSON.
     pub key_mappings: Vec<ConfigKeyMapping>,
@@ -69,7 +67,6 @@ impl BackendOptions {
             data_dir,
             dictionary_ids: Vec::new(),
             octagram_model_id: None,
-            config_generation: 0,
             parameters: Arc::new(yivacy_engine::EngineParameters::default()),
             key_mappings: Vec::new(),
             extensions: ExtensionConfig::default(),
@@ -115,7 +112,6 @@ impl std::error::Error for BackendError {}
 pub struct Backend {
     host: EngineHost,
     learning: Option<Arc<LearningSinkAdapter>>,
-    config_generation: u64,
     root: DataRoot,
     options: BackendOptions,
 }
@@ -175,7 +171,6 @@ impl Backend {
         Ok(Self {
             host,
             learning,
-            config_generation: options.config_generation,
             root,
             options,
         })
@@ -319,10 +314,6 @@ impl Backend {
         if config.validate().is_err() {
             return Err(failure(error_code::INVALID_INPUT));
         }
-        let generation = self
-            .config_generation
-            .checked_add(1)
-            .ok_or_else(|| failure(error_code::RESOURCE_LIMIT))?;
         let mut parameters = (*self.options.parameters).clone();
         parameters.learning.enabled = config.learning_enabled;
         parameters.pinyin.max_correction_edits = config.max_correction_edits;
@@ -333,7 +324,6 @@ impl Backend {
             data_dir: self.options.data_dir.clone(),
             dictionary_ids: config.dictionary_ids.clone(),
             octagram_model_id: self.options.octagram_model_id.clone(),
-            config_generation: generation,
             parameters: Arc::new(parameters),
             key_mappings: config.key_mappings.clone(),
             extensions: config.extensions,
@@ -357,10 +347,7 @@ impl Backend {
             &self.options.engine_commit,
         )
         .with_key_mappings(self.options.key_mappings.clone());
-        self.config_generation = self.options.config_generation;
-        EngineResponse::Applied {
-            generation: self.config_generation,
-        }
+        EngineResponse::Applied
     }
 
     fn apply(&mut self, config: RuntimeConfig) -> EngineResponse {
@@ -382,7 +369,6 @@ impl Backend {
     /// needs a second set of accessors that could drift from it.
     pub fn status(&self) -> EngineStatus {
         let mut status = self.host.status();
-        status.config_generation = self.config_generation;
         if self.options.parameters.learning.enabled {
             if let Some(learning) = &self.learning {
                 status.learning_available = learning.is_available();
@@ -394,13 +380,6 @@ impl Backend {
             }
         }
         status
-    }
-
-    /// Settings generation this state was created for.
-    ///
-    /// Each successful configuration replacement advances this value.
-    pub fn config_generation(&self) -> u64 {
-        self.config_generation
     }
 
     /// Releases the state, drains the learning queue, and reports what closed.
@@ -582,7 +561,6 @@ impl ConfigTask {
             .map_err(|error| failure(error.code().as_u32()))?;
         let stored = StoredConfig {
             protocol_version: RUNTIME_CONFIG_VERSION,
-            generation: options.config_generation,
             dictionary_ids: options.dictionary_ids.clone(),
             default_dictionary_enabled: options.default_dictionary_enabled,
             octagram_model_id: options.octagram_model_id.clone(),

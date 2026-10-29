@@ -145,8 +145,6 @@ fn default_options_open_the_builtin_dictionary() {
     let mut backend = Backend::open(BackendOptions::new(temp_root("builtin")))
         .expect("the built-in dictionary always loads with a fresh data root");
 
-    assert_eq!(backend.config_generation(), 0);
-
     let status = backend.status();
     assert_eq!(status.pack_id, None);
     assert_eq!(status.engine_version, yivacy_engine::VERSION);
@@ -181,7 +179,7 @@ fn default_pack_is_loaded_and_survives_settings_apply() {
     backend.handle(1, hello());
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert_eq!(backend.status().pack_id.as_deref(), Some("yivacyime"));
     assert_eq!(backend.status().dictionary_size, 2);
@@ -211,7 +209,7 @@ fn default_pack_can_be_disabled_persisted_and_reenabled() {
     disabled.default_dictionary_enabled = false;
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(disabled)),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert!(
         !root
@@ -227,7 +225,6 @@ fn default_pack_can_be_disabled_persisted_and_reenabled() {
         parameters: test_parameters().into(),
         default_pack: Some(pack_path),
         default_dictionary_enabled: stored.default_dictionary_enabled,
-        config_generation: stored.generation,
         ..BackendOptions::new(root_path.clone())
     })
     .expect("the disabled state should survive engine restart");
@@ -237,7 +234,7 @@ fn default_pack_can_be_disabled_persisted_and_reenabled() {
     enabled.default_dictionary_enabled = true;
     assert_eq!(
         reopened.handle(1, EngineRequest::Apply(enabled)),
-        EngineResponse::Applied { generation: 2 }
+        EngineResponse::Applied
     );
     assert_eq!(reopened.status().pack_id.as_deref(), Some("yivacyime"));
     assert_eq!(reopened.status().dictionary_size, 2);
@@ -298,7 +295,7 @@ fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
     config.learning_enabled = true;
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(config)),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert!(backend.status().learning_available);
 
@@ -563,7 +560,7 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
     backend.handle(1, hello());
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert_eq!(
         root.read_runtime_config()
@@ -601,12 +598,10 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
         pack: Some(pack.to_path_buf()),
         default_pack: Some(root.join("disabled-default.yvp")),
         default_dictionary_enabled: false,
-        config_generation: 7,
         ..BackendOptions::new(root)
     })
     .expect("a verified pack loads");
 
-    assert_eq!(backend.config_generation(), 7);
     let status = backend.status();
     assert_eq!(status.pack_id.as_deref(), Some("named"));
     assert_eq!(status.dictionary_size, 2);
@@ -2290,13 +2285,13 @@ fn pipe_apply_preserves_pending_expert_parameters() {
     parameters.pinyin.max_correction_edits = config.max_correction_edits;
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(config)),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert_eq!(root.read_engine_parameters().unwrap().unwrap(), parameters);
 }
 
 #[test]
-fn applying_settings_advances_generation_and_invalidates_old_connections() {
+fn applying_settings_invalidates_old_connections_and_persists_settings() {
     let path = temp_root("apply");
     let root = DataRoot::from_path(&path).unwrap();
     write_correction_pack(&root.dictionary_pack("custom").unwrap());
@@ -2326,10 +2321,9 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     let expected_extensions = config.extensions;
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(config)),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert_eq!(backend.status().session_count, 0);
-    assert_eq!(backend.status().config_generation, 1);
     assert_eq!(
         backend.status().dictionary_size,
         built_in_entries().entries().count() + 1
@@ -2339,7 +2333,6 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
         error_code::HELLO_REQUIRED
     );
     let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(stored.generation, 1);
     assert_eq!(stored.extensions, expected_extensions);
     assert!(
         !root
@@ -2376,10 +2369,8 @@ fn applying_settings_advances_generation_and_invalidates_old_connections() {
     backend.handle(2, hello());
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied { generation: 2 }
+        EngineResponse::Applied
     );
-    let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(stored.generation, 2);
     assert_eq!(
         std::fs::read(root.ui_preferences_path()).unwrap(),
         ui_preferences
@@ -2411,7 +2402,7 @@ fn apply_preserves_extension_resources_and_persists_extension_options() {
     };
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(simplified_output)),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     backend.handle(1, hello());
     let stored = root.read_runtime_config().unwrap().unwrap();
@@ -2445,7 +2436,7 @@ fn apply_preserves_extension_resources_and_persists_extension_options() {
     };
     assert_eq!(
         backend.handle(1, EngineRequest::Apply(original_output)),
-        EngineResponse::Applied { generation: 2 }
+        EngineResponse::Applied
     );
     backend.handle(1, hello());
     assert_eq!(
@@ -2504,7 +2495,6 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
         backend.handle(1, EngineRequest::Apply(runtime_config(&["missing"]))),
         EngineResponse::Error(_)
     ));
-    assert_eq!(backend.status().config_generation, 0);
     assert_eq!(backend.status().session_count, 1);
     assert!(root.read_runtime_config().unwrap().is_none());
     assert!(
@@ -2513,7 +2503,7 @@ fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
     backend.handle(2, hello());
     assert_eq!(
         backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     backend.handle(2, hello());
     let stored = root.read_runtime_config().unwrap();
@@ -2568,7 +2558,6 @@ fn failed_runtime_write_restores_engine_parameters_and_live_sessions() {
         } else {
             assert!(!root.engine_parameters_path().exists());
         }
-        assert_eq!(backend.status().config_generation, 0);
         assert_eq!(backend.status().session_count, 1);
         assert!(
             update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s'))))).composing
@@ -2576,7 +2565,7 @@ fn failed_runtime_write_restores_engine_parameters_and_live_sessions() {
         drop(locked);
         assert_eq!(
             backend.handle(1, EngineRequest::Apply(config)),
-            EngineResponse::Applied { generation: 1 }
+            EngineResponse::Applied
         );
         assert_eq!(
             root.read_engine_parameters()

@@ -504,7 +504,7 @@ fn validate_response(
                 EngineResponse::Ack
             )
             | (EngineRequest::Status, EngineResponse::Status(_))
-            | (EngineRequest::Apply(_), EngineResponse::Applied { .. })
+            | (EngineRequest::Apply(_), EngineResponse::Applied)
             | (
                 EngineRequest::RouteKeyEvent(_),
                 EngineResponse::KeyDecision(_)

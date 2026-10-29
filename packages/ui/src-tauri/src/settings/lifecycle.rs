@@ -125,7 +125,7 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
     let root = default_data_root();
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let mut config = root
+    let config = root
         .read_or_create_runtime_config()
         .map_err(|_| UiError::new("runtime_config_read_failed"))?;
     validate_runtime_config(&config)?;
@@ -150,17 +150,6 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
         Err(error) if error.code == "engine_unavailable" => None,
         Err(error) => return Err(error),
     };
-    let generation = engine_status
-        .as_ref()
-        .map(|status| status.config_generation)
-        .unwrap_or(config.generation)
-        .max(config.generation)
-        .checked_add(1)
-        .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
-    config.generation = generation;
-    root.write_runtime_config(&config)
-        .map_err(|_| UiError::new("runtime_config_write_failed"))?;
-
     if engine_status.is_some() {
         stop_engine_for_lifecycle()?;
     }

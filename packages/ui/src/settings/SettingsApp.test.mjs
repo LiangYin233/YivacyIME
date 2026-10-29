@@ -78,7 +78,7 @@ test('engine restart shows the import modal, disables settings, and restores foc
     if (command !== 'settings_restart_engine') return Promise.resolve(null);
     return new Promise(resolve => pending.push(success => {
       if (!success) onError('引擎重启失败');
-      resolve(success ? { config_generation: 1 } : null);
+      resolve(success ? {} : null);
     }));
   };
   const modulePath = new URL(`./.settings-app-test-${process.pid}.mjs`, import.meta.url);

@@ -92,10 +92,6 @@ pub(crate) fn update_runtime(
         .read_or_create_engine_parameters()
         .map_err(UiError::new)?;
     update(&mut config, &mut engine)?;
-    config.generation = config
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| UiError::new("runtime_config_generation_exhausted"))?;
     root.write_runtime_settings(&config, &engine)
         .map_err(|error| {
             if error.path == root.desired_config_path() {

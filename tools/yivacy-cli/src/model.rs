@@ -74,18 +74,6 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
     } else {
         None
     };
-    let next_generation = if let Some(config) = config.as_ref() {
-        match config.generation.checked_add(1) {
-            Some(generation) => Some(generation),
-            None => {
-                eprintln!("runtime config generation is exhausted");
-                return 4;
-            }
-        }
-    } else {
-        None
-    };
-
     let id = match yivacy_host::files::next_import_id(&root.octagram_models_dir(), &[], u64::MAX) {
         Ok(id) => id,
         Err(_) => {
@@ -102,8 +90,7 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
         eprintln!("Octagram model could not be staged in the data directory");
         return 4;
     }
-    if let (Some(config), Some(generation)) = (config.as_mut(), next_generation) {
-        config.generation = generation;
+    if let Some(config) = config.as_mut() {
         config.octagram_model_id = Some(id.clone());
         if root.write_runtime_config(config).is_err() {
             eprintln!("Octagram model was staged, but runtime config could not be written");

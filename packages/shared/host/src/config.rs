@@ -17,8 +17,6 @@ pub const MAX_DICTIONARY_IDS: usize = 64;
 pub struct RuntimeConfig {
     #[garde(range(equal = RUNTIME_CONFIG_VERSION))]
     pub protocol_version: u16,
-    #[garde(skip)]
-    pub generation: u64,
     #[garde(length(max = MAX_DICTIONARY_IDS), inner(custom(valid_identifier)))]
     pub dictionary_ids: Vec<String>,
     /// Whether the packaged product dictionary is included at runtime.
@@ -44,7 +42,6 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             protocol_version: RUNTIME_CONFIG_VERSION,
-            generation: 0,
             dictionary_ids: Vec::new(),
             default_dictionary_enabled: true,
             octagram_model_id: None,

@@ -58,10 +58,6 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
             throw "Status dictionary_size=$($status.dictionary_size), expected $ExpectedDictionarySize"
         }
         if ($status.session_count -ne 0) { throw "Status session_count=$($status.session_count), expected 0" }
-        if ($status.config_generation -ne $configInfo.Config.generation) {
-            throw "Status config generation does not match the saved runtime config"
-        }
-
         $sampleStartUtc = [DateTimeOffset]::UtcNow
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
         $sampleCount = [int][Math]::Floor($SampleWindowMilliseconds / $SampleIntervalMilliseconds)

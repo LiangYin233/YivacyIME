@@ -156,7 +156,6 @@ impl EngineHost {
             engine_version: yivacy_engine::VERSION.to_owned(),
             engine_commit: self.engine_commit.clone(),
             started_ms: self.started_ms,
-            config_generation: 0,
             learning_available: false,
             learning_accepted: 0,
             learning_persisted: 0,

@@ -267,7 +267,7 @@ macro_rules! yivacy_tests {
                 for (index, request) in expected.iter().enumerate() {
                     let mut received = read_request(&mut stream);
                     while matches!(received, EngineRequest::Status) {
-                        write_response(&mut stream, &status(1));
+                        write_response(&mut stream, &status());
                         received = read_request(&mut stream);
                     }
                     assert_eq!(&received, request);
@@ -508,13 +508,12 @@ macro_rules! yivacy_tests {
             );
         }
 
-        fn status(generation: u64) -> EngineResponse {
+        fn status() -> EngineResponse {
             EngineResponse::Status(StatusResponse {
                 status: EngineStatus {
                     engine_version: "0.1.0".to_owned(),
                     engine_commit: "abcdef0".to_owned(),
                     started_ms: 1,
-                    config_generation: generation,
                     learning_available: true,
                     learning_accepted: 0,
                     learning_persisted: 0,
@@ -609,7 +608,7 @@ macro_rules! yivacy_tests {
                     write_response(&mut stream, &decision(phase));
                 }
                 assert_eq!(read_request(&mut stream), EngineRequest::Status);
-                write_response(&mut stream, &status(0));
+                write_response(&mut stream, &status());
             });
 
             let client = EngineClient::start_on_pipe(
@@ -626,7 +625,7 @@ macro_rules! yivacy_tests {
                 );
             }
             assert!(client.health().connected);
-            assert_eq!(client.request(&EngineRequest::Status).unwrap(), status(0));
+            assert_eq!(client.request(&EngineRequest::Status).unwrap(), status());
 
             drop(client);
             server.join().unwrap();
@@ -644,7 +643,7 @@ macro_rules! yivacy_tests {
                 assert!(matches!(read_request(&mut side), EngineRequest::Probe { .. }));
                 seen_tx.send(()).unwrap();
                 assert_eq!(read_request(&mut main), EngineRequest::Status);
-                write_response(&mut main, &status(0));
+                write_response(&mut main, &status());
                 write_response(&mut side, &EngineResponse::Ack);
             });
             let client = EngineClient::start_on_pipe("independent-probe", Duration::from_secs(1), name).unwrap();
@@ -981,7 +980,7 @@ macro_rules! yivacy_tests {
                 thread::sleep(Duration::from_millis(180));
                 let _ = write_frame_timeout(
                     &mut first,
-                    &encode_engine_response(&status(1)).unwrap(),
+                    &encode_engine_response(&status()).unwrap(),
                     Duration::from_secs(1),
                 );
                 drop(first);
@@ -989,7 +988,7 @@ macro_rules! yivacy_tests {
                 let mut second = accept(&server_name, false);
                 greet(&mut second);
                 assert!(matches!(read_request(&mut second), EngineRequest::Status));
-                write_response(&mut second, &status(2));
+                write_response(&mut second, &status());
             });
 
             let client = EngineClient::start_on_pipe("late-test", Duration::from_millis(70), name)
@@ -1006,7 +1005,6 @@ macro_rules! yivacy_tests {
             let EngineResponse::Status(response) = response else {
                 panic!("expected status response");
             };
-            assert_eq!(response.status.config_generation, 2);
             drop(client);
             server.join().unwrap();
         }
@@ -1067,7 +1065,7 @@ macro_rules! yivacy_tests {
                 let mut second = accept(&server_name, false);
                 greet(&mut second);
                 assert!(matches!(read_request(&mut second), EngineRequest::Status));
-                write_response(&mut second, &status(2));
+                write_response(&mut second, &status());
             });
 
             let client = EngineClient::start_on_pipe("hello-required-test", Duration::from_secs(1), name)

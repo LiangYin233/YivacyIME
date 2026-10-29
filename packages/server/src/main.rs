@@ -3,7 +3,7 @@
 //! Usage:
 //!
 //! ```text
-//! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]
+//! yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]
 //! yivacy-server --validate-octagram <path.gram> [path.gram...]
 //! ```
 //!
@@ -44,7 +44,6 @@ struct Options {
     log: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     dictionary_ids: Vec<String>,
-    config_generation: u64,
 }
 
 fn runtime_settings_error(error: impl std::fmt::Debug) -> ExitCode {
@@ -139,7 +138,6 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
         log: None,
         data_dir: None,
         dictionary_ids: Vec::new(),
-        config_generation: 0,
     };
     let mut index = 0;
     while index < args.len() {
@@ -169,15 +167,9 @@ fn parse(args: Vec<String>) -> Result<Options, String> {
                 options.dictionary_ids.push(value(index)?);
                 index += 2;
             }
-            "--config-generation" => {
-                options.config_generation = value(index)?
-                    .parse()
-                    .map_err(|_| "--config-generation must be numeric".to_owned())?;
-                index += 2;
-            }
             "--help" | "-h" => {
                 return Err(
-                    "usage: yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--config-generation <n>] [--log <path>]"
+                    "usage: yivacy-server [--pipe <name>] [--pack <path.yvp>] [--data-dir <path>] [--dictionary-id <id>]... [--log <path>]"
                         .to_owned(),
                 );
             }
@@ -245,13 +237,11 @@ fn run(options: Options) -> ExitCode {
         pack: options.pack,
         default_pack: packaged_default_dictionary_path(runtime_dir),
         dictionary_ids: options.dictionary_ids,
-        config_generation: options.config_generation,
         ..BackendOptions::new(data_dir.clone())
     };
     // The server owns persisted runtime settings; launchers only name the data root.
     if backend_options.pack.is_none()
         && backend_options.dictionary_ids.is_empty()
-        && backend_options.config_generation == 0
     {
         match root.read_or_create_runtime_config() {
             Ok(config) => {
@@ -259,7 +249,6 @@ fn run(options: Options) -> ExitCode {
                 backend_options.dictionary_ids = config.dictionary_ids;
                 backend_options.default_dictionary_enabled = config.default_dictionary_enabled;
                 backend_options.octagram_model_id = config.octagram_model_id;
-                backend_options.config_generation = config.generation;
                 backend_options.key_mappings = config.key_mappings;
                 backend_options.extensions = config.extensions;
             }
@@ -302,10 +291,9 @@ fn run(options: Options) -> ExitCode {
     println!(
         "{}",
         log_timestamp::timestamped(&format!(
-            "yivacy-server version {} commit {} generation {} dictionary {} pack {} learning_available {} pending {}",
+            "yivacy-server version {} commit {} dictionary {} pack {} learning_available {} pending {}",
             status.engine_version,
             status.engine_commit,
-            backend.config_generation(),
             status.dictionary_size,
             status.pack_id.as_deref().unwrap_or("builtin"),
             status.learning_available,

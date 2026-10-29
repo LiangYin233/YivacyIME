@@ -102,7 +102,6 @@ macro_rules! tests {
         assert_eq!(metadata, serde_json::json!({"name": "user-grammar"}));
 
         let mut existing = yivacy_host::RuntimeConfig::default();
-        existing.generation = 12;
         existing.dictionary_ids = vec!["my-dictionary".to_owned()];
         let mut parameters = yivacy_host::EngineParameters::default();
         parameters.learning.enabled = false;
@@ -134,7 +133,6 @@ macro_rules! tests {
             0
         );
         let enabled = root.read_runtime_config().unwrap().unwrap();
-        assert_eq!(enabled.generation, 13);
         assert_eq!(enabled.octagram_model_id.as_deref(), Some("import-3"));
         assert_eq!(enabled.dictionary_ids, existing.dictionary_ids);
         assert!(!root.read_engine_parameters().unwrap().unwrap().learning.enabled);

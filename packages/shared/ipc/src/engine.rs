@@ -249,7 +249,7 @@ pub enum EngineRequest {
     Shutdown,
 }
 
-/// Settings applied by the server. The server assigns the configuration generation.
+/// Settings applied by the server.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
@@ -319,9 +319,7 @@ pub enum EngineResponse {
     KeyDecision(KeyDecisionResponse),
     Error(ErrorResponse),
     Status(StatusResponse),
-    Applied {
-        generation: u64,
-    },
+    Applied,
     /// The request changed backend state without producing a session view.
     Ack,
     /// One bounded user dictionary page.
@@ -440,7 +438,6 @@ pub struct EngineStatus {
     pub engine_version: String,
     pub engine_commit: String,
     pub started_ms: u64,
-    pub config_generation: u64,
     pub learning_available: bool,
     pub learning_accepted: u64,
     pub learning_persisted: u64,

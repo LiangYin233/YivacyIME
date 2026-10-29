@@ -349,7 +349,6 @@ macro_rules! yivacy_tests {
                 .write_runtime_config(&StoredRuntimeConfig {
                     protocol_version: RUNTIME_CONFIG_VERSION,
                     octagram_model_id: None,
-                    generation: 1,
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
                         .map(|index| format!("import-{index}"))
                         .collect(),
@@ -753,7 +752,6 @@ macro_rules! yivacy_tests {
                 .read_runtime_config()
                 .expect("runtime settings should be readable")
                 .expect("runtime settings should exist");
-            assert_eq!(stored.generation, 1);
             assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning.enabled);
             assert!(!stored.default_dictionary_enabled);
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.max_correction_edits, 2);
@@ -875,7 +873,6 @@ macro_rules! yivacy_tests {
         fn resetting_key_mappings_restores_defaults_and_preserves_other_settings() {
             let temporary = TemporaryDataRoot::new();
             let mut stored = StoredRuntimeConfig::default();
-            stored.generation = 7;
             let mut engine = yivacy_host::EngineParameters::default();
             engine.learning.enabled = false;
             engine.ranking.user_context_weight_percent = 43;
@@ -907,7 +904,6 @@ macro_rules! yivacy_tests {
             let reread = temporary.root.read_runtime_config().unwrap().unwrap();
             let defaults = default_runtime_config().unwrap();
 
-            assert_eq!(reread.generation, 8);
             assert_eq!(temporary.root.read_engine_parameters().unwrap(), Some(engine));
             assert_eq!(reread.log_level, "info");
             assert_eq!(reread.dictionary_ids, ["custom"]);
@@ -1075,7 +1071,6 @@ macro_rules! yivacy_tests {
             assert!(updated.dictionaries.is_none());
             assert!(!settings.get().unwrap().dictionaries.as_ref().unwrap()[0].enabled);
             assert_eq!(updated.log_level, "info");
-            stored.generation += 1;
             assert_eq!(temporary.root.read_runtime_config().unwrap().unwrap(), stored);
         }
 
@@ -1157,8 +1152,6 @@ macro_rules! yivacy_tests {
             let restored = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(restored.key_mappings.len(), original.key_mappings.len());
             assert!(original.key_mappings.iter().all(|mapping| restored.key_mappings.contains(mapping)));
-            assert_eq!(restored.generation, 2);
-
             let disabled = settings.set_paging_shortcut(PageUpDown, false).unwrap();
             assert!(disabled.paging_shortcuts.is_empty());
             settings.set_paging_shortcut(PageUpDown, true).unwrap();
@@ -1347,7 +1340,6 @@ macro_rules! yivacy_tests {
             assert_eq!(updated.toggle_input_shortcuts, [CTRL_SPACE]);
             assert!(updated.custom_toggle_keys.is_empty());
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
-            assert_eq!(config.generation, 1);
             assert_eq!(
                 toggle_mappings_of(&config.key_mappings),
                 [preset_toggle(CTRL_SPACE)]

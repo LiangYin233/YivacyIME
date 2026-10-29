@@ -445,7 +445,6 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         EngineResponse::Error(_)
     ));
     let unchanged = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(unchanged.generation, 0);
     assert_eq!(
         unchanged.key_mappings,
         yivacy_host::default_runtime_config().unwrap().key_mappings
@@ -455,12 +454,11 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     );
     assert_eq!(
         exchange(&mut settings, EngineRequest::Apply(config(&["typo"]))),
-        EngineResponse::Applied { generation: 1 }
+        EngineResponse::Applied
     );
     assert_eq!(server.0.id(), original_pid);
     assert!(server.0.try_wait().unwrap().is_none());
     let persisted = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(persisted.generation, 1);
     assert_eq!(
         root.read_engine_parameters()
             .unwrap()
@@ -474,7 +472,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     );
     let mut fresh = connect(&name);
     assert!(
-        matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(status) if status.status.config_generation == 1 && status.status.session_count == 0)
+        matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 0)
     );
     assert_eq!(
         exchange(&mut fresh, EngineRequest::Shutdown),
@@ -485,9 +483,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
 
     let mut restarted = Server::start(&name, &path);
     let mut fresh = connect(&name);
-    assert!(
-        matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(status) if status.status.config_generation == 1)
-    );
+    assert!(matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(_)));
     let attached = exchange(&mut fresh, EngineRequest::Attach(AttachRequest {}));
     let mut view = match attached {
         EngineResponse::Update(update) => update.view,

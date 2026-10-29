@@ -641,7 +641,7 @@ fn run_backend(
                     Ok(prepared) => backend.finish_apply(prepared),
                     Err(response) => response,
                 };
-                if matches!(response, EngineResponse::Applied { .. }) {
+                if matches!(response, EngineResponse::Applied) {
                     logger.set_level(&log_level);
                     for (_, _, _, response_tx) in pending_text_replies.drain(..) {
                         let _ = response_tx.send(EngineResponse::Error(

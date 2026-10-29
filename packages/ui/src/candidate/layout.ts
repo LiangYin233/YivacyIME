@@ -217,8 +217,8 @@ const SURFACE_PADDING_X = 16;
 const SURFACE_BORDER_X = 2;
 /** `.candidate-toolbar { gap: 7px }` between the list and page controls. */
 const TOOLBAR_GAP = 7;
-/** `.candidate-page-controls`: two 20px buttons and a 40px indicator. */
-const PAGE_CONTROLS_RESERVE = 80;
+/** `.candidate-page-controls`: two 20px buttons and a 32px indicator. */
+const PAGE_CONTROLS_RESERVE = 72;
 /** `.candidate-row + .candidate-row { margin-left: 2px }`. */
 const ROW_GAP = 2;
 /** Widest candidate list that fits the supplied native window width. */

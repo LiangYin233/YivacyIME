@@ -1740,7 +1740,11 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
     );
     let engine = Engine::with_dictionary(dictionary.clone())
         .with_max_correction_edits(0)
-        .with_learning_sink(learning.clone());
+        .with_learning_sink(learning.clone())
+        .with_extension_config(ExtensionConfig {
+            emoji_enabled: false,
+            ..ExtensionConfig::default()
+        });
     let query = |engine: &Engine, code: &str| {
         let mut session = engine.new_session().expect("session should create");
         session
@@ -1923,7 +1927,11 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
     );
     let restarted_engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(0)
-        .with_learning_sink(reopened.clone());
+        .with_learning_sink(reopened.clone())
+        .with_extension_config(ExtensionConfig {
+            emoji_enabled: false,
+            ..ExtensionConfig::default()
+        });
     assert_eq!(query(&restarted_engine, "ni"), decayed_candidates);
 
     drop(restarted_engine);

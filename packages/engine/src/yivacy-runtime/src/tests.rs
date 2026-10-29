@@ -413,6 +413,16 @@ fn configured_engine(dictionary: MemoryDictionary, config: ExtensionConfig) -> E
     Engine::with_dictionary(dictionary).with_extension_config(config)
 }
 
+fn engine_without_emoji(dictionary: MemoryDictionary) -> Engine {
+    configured_engine(
+        dictionary,
+        ExtensionConfig {
+            emoji_enabled: false,
+            opencc_profile: OpenCcProfile::Unchanged,
+        },
+    )
+}
+
 fn engine_with_emoji_json(
     dictionary: MemoryDictionary,
     emoji_json: &str,
@@ -517,7 +527,7 @@ fn candidate_pool_keeps_all_single_characters_and_caps_words_at_32() {
     ]);
     let dictionary = MemoryDictionary::new(entries);
 
-    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
+    let engine = engine_without_emoji(dictionary).with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "shufu");
     let candidates = &session.snapshot().candidates;
@@ -642,7 +652,7 @@ fn jie_candidates_follow_the_unified_score_order() {
         DictionaryEntry::from_syllables("饥饿", ["jie"], 1_000),
         DictionaryEntry::from_syllables("极恶", ["jie"], 900),
     ]);
-    let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
+    let engine = engine_without_emoji(dictionary).with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "jie");
 
@@ -2756,7 +2766,7 @@ fn enter_commits_the_top_full_code_candidate_ahead_of_partial_candidates() {
 
 #[test]
 fn full_span_single_character_candidate_still_commits_on_enter() {
-    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+    let engine = engine_without_emoji(MemoryDictionary::new([DictionaryEntry::from_syllables(
         "你",
         ["ni"],
         100,
@@ -3677,7 +3687,7 @@ fn one_letter_input_keeps_single_characters_and_word_order() {
             1_000_000,
         ),
     ]);
-    let engine = Engine::with_dictionary(dictionary);
+    let engine = engine_without_emoji(dictionary);
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "w");
 
@@ -3875,7 +3885,7 @@ impl ContextScoreSnapshot for ContextHistoryRecorder {
 #[test]
 fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after_commit() {
     let recorder = Arc::new(ContextHistoryRecorder::default());
-    let engine = Engine::with_dictionary(MemoryDictionary::new(
+    let engine = engine_without_emoji(MemoryDictionary::new(
         [
             DictionaryEntry::from_syllables("你", ["ni"], 9_000),
             DictionaryEntry::from_syllables("好", ["hao"], 9_000),
@@ -4215,6 +4225,269 @@ fn emoji_resource_overrides_aliases_and_rejects_invalid_entries() {
         assert_eq!(
             EmojiTable::from_json(invalid, None).unwrap_err().code(),
             ErrorCode::Parse
+        );
+    }
+}
+
+#[test]
+fn builtin_emoji_table_covers_common_chinese_aliases() {
+    let table = EmojiTable::builtin();
+    for (word, expected) in [
+        ("开心", "😊"),
+        ("開心", "😊"),
+        ("点赞", "👍"),
+        ("點讚", "👍"),
+        ("爱心", "❤️"),
+        ("愛心", "❤️"),
+        ("生日蛋糕", "🎂"),
+        ("四叶草", "🍀"),
+        ("三叶草", "☘️"),
+        ("程序员", "🧑‍💻"),
+        ("黑人", "🧑🏿"),
+        ("白人", "🧑🏻"),
+        ("黄种人", "🧑"),
+        ("黃種人", "🧑"),
+        ("中国", "🇨🇳"),
+        ("中國", "🇨🇳"),
+        ("彩虹旗", "🏳️‍🌈"),
+        ("井号", "#️⃣"),
+    ] {
+        assert_eq!(
+            table.lookup(word).map(|value| value.emoji.as_str()),
+            Some(expected),
+            "missing or mismatched built-in Emoji alias {word}"
+        );
+    }
+}
+
+#[test]
+fn builtin_keycaps_and_chart_emoji_use_short_words_and_labels() {
+    let table = EmojiTable::builtin();
+    for (emoji, word) in [
+        ("#️⃣", "井号"),
+        ("*️⃣", "星号"),
+        ("0️⃣", "零"),
+        ("1️⃣", "一"),
+        ("2️⃣", "二"),
+        ("3️⃣", "三"),
+        ("4️⃣", "四"),
+        ("5️⃣", "五"),
+        ("6️⃣", "六"),
+        ("7️⃣", "七"),
+        ("8️⃣", "八"),
+        ("9️⃣", "九"),
+        ("🔟", "十"),
+        ("📈", "涨"),
+        ("📉", "跌"),
+    ] {
+        let value = table
+            .lookup(word)
+            .unwrap_or_else(|| panic!("missing short Emoji alias {word}"));
+        assert_eq!(value.emoji, emoji, "wrong Emoji for short alias {word}");
+        assert_eq!(value.label.as_deref(), Some(word));
+    }
+    for (alias, emoji) in [("井號", "#️⃣"), ("星號", "*️⃣"), ("漲", "📈")] {
+        assert_eq!(
+            table.lookup(alias).map(|value| value.emoji.as_str()),
+            Some(emoji),
+            "missing traditional alias {alias}"
+        );
+    }
+
+    for long_alias in [
+        "按键井号",
+        "按鍵井号",
+        "按鍵井號",
+        "按键星号",
+        "按鍵星号",
+        "按鍵星號",
+        "趋势向上的图表",
+        "趋势向下的图表",
+    ] {
+        assert!(
+            table.lookup(long_alias).is_none(),
+            "obsolete descriptive alias should not be retained: {long_alias}"
+        );
+    }
+    for digit in '0'..='9' {
+        for prefix in ["按键", "按鍵"] {
+            let long_alias = format!("{prefix}{digit}");
+            assert!(
+                table.lookup(&long_alias).is_none(),
+                "obsolete keycap alias should not be retained: {long_alias}"
+            );
+        }
+    }
+    for long_alias in ["按键10", "按鍵10"] {
+        assert!(
+            table.lookup(long_alias).is_none(),
+            "obsolete keycap alias should not be retained: {long_alias}"
+        );
+    }
+}
+
+#[test]
+fn builtin_skin_tone_aliases_are_limited_to_representative_people() {
+    let table = EmojiTable::builtin();
+    let skin_toned = table
+        .words()
+        .filter(|(_, value)| {
+            value
+                .emoji
+                .chars()
+                .any(|character| matches!(u32::from(character), 0x1f3fb..=0x1f3ff))
+        })
+        .map(|(_, value)| value.emoji.as_str())
+        .collect::<BTreeSet<_>>();
+
+    assert_eq!(skin_toned, BTreeSet::from(["🧑🏻", "🧑🏿"]));
+    assert_eq!(table.lookup("黑人").unwrap().emoji, "🧑🏿");
+    assert_eq!(table.lookup("白人").unwrap().emoji, "🧑🏻");
+    assert_eq!(table.lookup("黄种人").unwrap().emoji, "🧑");
+    assert_eq!(table.lookup("黃種人").unwrap().emoji, "🧑");
+}
+
+#[test]
+fn builtin_region_flags_use_flag_names_not_national_flag_names() {
+    let table = EmojiTable::builtin();
+    for (word, expected) in [
+        ("香港", "🇭🇰"),
+        (
+            "苏格兰",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ),
+        (
+            "蘇格蘭",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ),
+        ("欧盟", "🇪🇺"),
+        ("歐盟", "🇪🇺"),
+    ] {
+        assert_eq!(
+            table.lookup(word).map(|value| value.emoji.as_str()),
+            Some(expected),
+            "missing or mismatched region name alias {word}"
+        );
+    }
+    for flag_suffix_alias in [
+        "香港旗",
+        "香港旗帜",
+        "香港旗幟",
+        "香港国旗",
+        "香港國旗",
+        "苏格兰旗",
+        "蘇格蘭旗",
+        "苏格兰旗帜",
+        "蘇格蘭旗幟",
+        "苏格兰国旗",
+        "蘇格蘭國旗",
+        "欧盟旗",
+        "歐盟旗",
+        "欧盟旗帜",
+        "歐盟旗幟",
+        "欧盟国旗",
+        "歐盟國旗",
+    ] {
+        assert!(
+            table.lookup(flag_suffix_alias).is_none(),
+            "region flag should use only its place-name alias, not {flag_suffix_alias}"
+        );
+    }
+}
+
+#[test]
+fn builtin_people_activities_families_and_couples_keep_only_base_forms() {
+    let table = EmojiTable::builtin();
+    for (word, expected) in [
+        ("程序员", "🧑‍💻"),
+        ("医生", "🧑‍⚕️"),
+        ("跑步者", "🏃"),
+        ("手拉手的两个人", "🧑‍🤝‍🧑"),
+        ("家庭", "👪"),
+        ("情侣", "💑"),
+        ("接吻", "💏"),
+    ] {
+        assert_eq!(
+            table.lookup(word).map(|value| value.emoji.as_str()),
+            Some(expected),
+            "missing or mismatched base-form Emoji alias {word}"
+        );
+    }
+
+    for variant in [
+        "男程序员",
+        "女程序员",
+        "男工程師",
+        "女工程師",
+        "男医生",
+        "女医生",
+        "男生跑步",
+        "女生跑步",
+        "男跑者",
+        "女跑者",
+        "跑步者面向右边",
+        "手拉手的两个女人",
+        "手拉手的一男一女",
+        "手拉手的两个男人",
+        "情侣女人男人",
+        "情侣男人男人",
+        "情侣女人女人",
+        "亲吻女人男人",
+        "亲吻男人男人",
+        "亲吻女人女人",
+        "家庭男人女人男孩",
+        "家庭女人女人女孩",
+        "一孩家庭",
+        "二孩家庭",
+        "单亲一孩家庭",
+    ] {
+        assert!(
+            table.lookup(variant).is_none(),
+            "gendered, directional, or family/couple variant should not have an alias: {variant}"
+        );
+    }
+}
+
+#[test]
+fn builtin_japanese_square_buttons_use_only_their_glyph_labels() {
+    let table = EmojiTable::builtin();
+    for (emoji, label) in [
+        ("🈁", "ココ"),
+        ("🈂️", "サ"),
+        ("🉑", "可"),
+        ("🈷️", "月"),
+        ("🈶", "有"),
+        ("🈯", "指"),
+        ("🉐", "得"),
+        ("🈹", "割"),
+        ("🈚", "無"),
+        ("🈲", "禁"),
+        ("🈸", "申"),
+        ("🈴", "合"),
+        ("🈳", "空"),
+        ("㊗️", "祝"),
+        ("㊙️", "秘"),
+        ("🈺", "営"),
+        ("🈵", "満"),
+    ] {
+        let value = table
+            .lookup(label)
+            .unwrap_or_else(|| panic!("missing single-character Japanese button alias {label}"));
+        assert_eq!(
+            value.emoji, emoji,
+            "wrong Emoji for Japanese button label {label}"
+        );
+        assert_eq!(value.label.as_deref(), Some(label));
+
+        let aliases = table
+            .words()
+            .filter(|(_, value)| value.emoji == emoji)
+            .map(|(word, _)| word)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            aliases,
+            BTreeSet::from([label]),
+            "Japanese button {emoji} should retain only its actual single-character alias"
         );
     }
 }

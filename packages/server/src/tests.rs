@@ -850,26 +850,39 @@ fn standalone_engine_configuration_validation_is_read_only() {
             let user = root.join("user.json");
             std::fs::write(
                 &builtin,
-                serde_json::json!([{"words":["开心","開心"],"emoji":"😊","label":"开心"}]).to_string(),
+                serde_json::json!([
+                    {"codes":["kaixin"],"emoji":"😊","label":"开心"},
+                    {"codes":["kaixin"],"emoji":"😄","label":"快乐"}
+                ])
+                .to_string(),
             )
             .unwrap();
 
             let resources = load_extension_resources(&builtin, &user)
                 .expect("a missing override should leave the built-in table active");
+            let builtin_emoji = resources.emoji_table.lookup("kaixin");
             assert_eq!(
-                resources.emoji_table.lookup("开心").map(|value| value.emoji.as_str()),
-                Some("😊"),
+                builtin_emoji
+                    .iter()
+                    .map(|value| value.emoji.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["😊", "😄"],
             );
 
             std::fs::write(
                 &user,
-                serde_json::json!([{"words":["开心"],"emoji":"🥹","label":"自定义"}]).to_string(),
+                serde_json::json!([{"codes":["kaixin"],"emoji":"🥹","label":"自定义"}])
+                    .to_string(),
             )
             .unwrap();
             let overridden = load_extension_resources(&builtin, &user).unwrap();
+            let overridden_emoji = overridden.emoji_table.lookup("kaixin");
             assert_eq!(
-                overridden.emoji_table.lookup("开心").map(|value| value.emoji.as_str()),
-                Some("🥹"),
+                overridden_emoji
+                    .iter()
+                    .map(|value| value.emoji.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["🥹"],
             );
 
             std::fs::write(&user, "not json").unwrap();

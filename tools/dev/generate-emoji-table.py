@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""Generate the default Emoji table from Unicode 18.0 and CLDR 49 Chinese data.
+"""Generate the default Emoji code table from Unicode 18.0 and CLDR 49 Chinese data.
 
 Run from any directory; downloaded sources are cached under build/emoji-sources.
+From the repository root, install the build-only pronunciation dependency with:
+    python -m pip install --target build/emoji-pinyin-deps pypinyin==0.55.0
+Set PYTHONPATH to that directory (use an absolute path when running elsewhere), then run:
+    python -B tools/dev/generate-emoji-table.py
 Use --check to verify the committed table without rewriting it.
 """
 
@@ -12,9 +16,10 @@ import hashlib
 import json
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections import defaultdict
 from pathlib import Path
 from urllib.request import urlopen
+
+from pypinyin import Style, lazy_pinyin
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -316,6 +321,38 @@ JAPANESE_BUTTONS = {
     "🈁", "🈂", "🈷", "🈶", "🈯", "🉐", "🈹", "🈚", "🈲", "🈸", "🈴", "🈳",
     "㊗", "㊙", "🈺", "🈵", "🉑",
 }
+PINYIN_OVERRIDES = {
+    "ココ": "koko",
+    "サ": "sa",
+    "営": "ying",
+    "満": "man",
+    "18禁": "shibajin",
+    "漲": "zhang",
+    "涨": "zhang",
+    "銀行": "yinhang",
+    "銀行卡": "yinhangka",
+    "長笛": "changdi",
+    "長號": "changhao",
+    "長鼓": "changgu",
+    "長頸鹿": "changjinglu",
+    "长翅膀的钱": "changchibangdeqian",
+    "法式长棍面包": "fashichanggunmianbao",
+    "鼻子變長了": "bizibianchangle",
+    "樂符": "yuefu",
+    "樂譜": "yuepu",
+    "調整桿": "tiaozhenggan",
+    "調色板": "tiaoseban",
+    "重複播放": "chongfubofang",
+    "重複目前單曲": "chongfumuqiandanqu",
+    "睡著": "shuizhao",
+    "睡著了": "shuizhaole",
+    "指著你": "zhizheni",
+    "站著的人": "zhanzhederen",
+    "跪著的人": "guizhederen",
+    "飛機著陸": "feijizhuolu",
+    "男人跳著舞": "nanrentiaozhewu",
+    "披著頭紗的人": "pizhetoushaderen",
+}
 
 
 def read_source(directory: Path, filename: str) -> str:
@@ -359,6 +396,18 @@ def japanese_button_glyph(emoji: str) -> str | None:
     if sequence not in JAPANESE_BUTTONS:
         return None
     return unicodedata.normalize("NFKC", sequence)
+
+
+def code_for_word(word: str) -> str:
+    override = PINYIN_OVERRIDES.get(word)
+    if override is not None:
+        return override
+    if word.isascii():
+        return word.lower()
+    code = "".join(lazy_pinyin(word, style=Style.NORMAL, v_to_u=False)).lower()
+    if not code or not code.isascii() or not code.isalnum():
+        raise ValueError(f"could not make an ASCII pinyin code for {word!r}: {code!r}")
+    return code
 
 
 def is_excluded_person_sequence(emoji: str) -> bool:
@@ -409,17 +458,22 @@ def generate(directory: Path) -> list[dict[str, object]]:
                     entries[sequence] = element.text
         annotations[locale] = entries
 
-    owners = {}
+    words_by_emoji = {emoji: [] for emoji in emojis}
+
+    def add_words(emoji: str, words: list[str]) -> None:
+        aliases = words_by_emoji[emoji]
+        for word in words:
+            if word not in aliases:
+                aliases.append(word)
+
     for emoji, words in DIRECT_WORDS.items():
-        for word in words:
-            owners[word] = emoji
+        if emoji not in words_by_emoji:
+            raise ValueError(f"direct alias uses a non-standard sequence: {emoji!r}")
+        add_words(emoji, words)
     for emoji, words in COMMON_ALIASES.items():
-        if emoji not in emojis:
+        if emoji not in words_by_emoji:
             raise ValueError(f"common alias uses a non-standard sequence: {emoji!r}")
-        for word in words:
-            if word in owners and owners[word] != emoji:
-                raise ValueError(f"conflicting common alias: {word}")
-            owners[word] = emoji
+        add_words(emoji, words)
 
     # Simplified names precede traditional names when regional wording differs
     # (for example, 大笑 names different faces in the two locales).
@@ -430,31 +484,30 @@ def generate(directory: Path) -> list[dict[str, object]]:
             if japanese_button_glyph(emoji) is not None:
                 continue
             label = entries[emoji.replace("\ufe0f", "")]
-            for word in name_words(label):
-                owners.setdefault(word, emoji)
+            add_words(emoji, name_words(label))
 
     for emoji in emojis:
         glyph = japanese_button_glyph(emoji)
         if glyph is None:
             continue
-        if glyph in owners and owners[glyph] != emoji:
-            raise ValueError(f"Japanese button glyph conflicts with another alias: {glyph}")
-        owners[glyph] = emoji
+        add_words(emoji, [glyph])
 
-    aliases = defaultdict(list)
-    for word, emoji in owners.items():
-        aliases[emoji].append(word)
-    missing = [emoji for emoji in emojis if not aliases[emoji]]
+    missing = [emoji for emoji in emojis if not words_by_emoji[emoji]]
     if missing:
-        raise ValueError(f"Emoji have no distinct Chinese description: {missing!r}")
+        raise ValueError(f"Emoji have no aliases: {missing!r}")
     result = []
     # Preserve the original first entry and its label.
     for emoji in ["😊", *(emoji for emoji in emojis if emoji != "😊")]:
         label = annotations["zh"][emoji.replace("\ufe0f", "")]
         button_glyph = japanese_button_glyph(emoji)
         place = flag_place(label)
+        codes = []
+        for word in words_by_emoji[emoji]:
+            code = code_for_word(word)
+            if code not in codes:
+                codes.append(code)
         result.append({
-            "words": aliases[emoji],
+            "codes": codes,
             "emoji": emoji,
             "label": (
                 DIRECT_WORDS[emoji][0]
@@ -486,7 +539,7 @@ def main() -> None:
             raise SystemExit("default Emoji table differs; rerun this script without --check")
     else:
         target.write_text(rendered, encoding="utf-8", newline="\n")
-    print(f"{len(entries)} Emoji, {sum(len(entry['words']) for entry in entries)} aliases")
+    print(f"{len(entries)} Emoji, {sum(len(entry['codes']) for entry in entries)} codes")
 
 
 if __name__ == "__main__":

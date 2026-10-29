@@ -678,7 +678,6 @@ impl Session {
                     .sum();
                 let mut final_candidates = Vec::with_capacity(ranked.len() + 1);
                 let mut displayed = BTreeSet::new();
-                let mut emoji_to_insert = None;
                 for mut candidate in ranked.drain(..) {
                     if is_cancelled(cancellation) {
                         return Ok(None);
@@ -726,25 +725,6 @@ impl Session {
                     {
                         continue;
                     }
-                    if self.extension_config.emoji_enabled
-                        && emoji_to_insert.is_none()
-                        && prior_selections.is_empty()
-                        && self.selected_text.is_empty()
-                        && self.selected_code.is_empty()
-                        && candidate.source == CandidateSource::Dictionary
-                        && usize::from(candidate.consumed_code_len) == input_code_len
-                    {
-                        if let Some(value) =
-                            self.extension_resources.emoji_table.lookup(&canonical_text)
-                        {
-                            emoji_to_insert = Some((
-                                value.emoji.clone(),
-                                value.label.clone(),
-                                candidate.score_q16,
-                                canonical_text.clone(),
-                            ));
-                        }
-                    }
                     final_candidates.push((
                         candidate,
                         CandidateMetadata {
@@ -754,33 +734,48 @@ impl Session {
                         },
                     ));
                 }
-                if let Some((emoji, label, score_q16, canonical_text)) = emoji_to_insert {
-                    final_candidates.retain(|(candidate, _)| {
-                        !(usize::from(candidate.consumed_code_len) == input_code_len
-                            && candidate.text == emoji)
-                    });
-                    let candidate = Candidate {
-                        id: 0,
-                        text: emoji,
-                        consumed_code_len: u16::try_from(input_code_len)
-                            .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?,
-                        code: code.to_owned(),
-                        source: CandidateSource::Generated,
-                        score_q16,
-                        annotation: label,
-                    };
-                    let position = final_candidates.len().min(2);
-                    final_candidates.insert(
-                        position,
-                        (
-                            candidate,
+                if self.extension_config.emoji_enabled {
+                    let mut emoji_candidates = Vec::new();
+                    for value in self
+                        .extension_resources
+                        .emoji_table
+                        .lookup(code)
+                        .iter()
+                        .filter(|value| {
+                            selected_utf16 + value.emoji.encode_utf16().count() <= MAX_COMMIT_UTF16
+                        })
+                    {
+                        if is_cancelled(cancellation) {
+                            return Ok(None);
+                        }
+                        emoji_candidates.push((
+                            Candidate {
+                                id: 0,
+                                text: value.emoji.clone(),
+                                consumed_code_len: u16::try_from(input_code_len)
+                                    .map_err(|_| YivacyError::new(ErrorCode::ResourceLimit))?,
+                                code: code.to_owned(),
+                                source: CandidateSource::Generated,
+                                score_q16: 0,
+                                annotation: value.label.clone(),
+                            },
                             CandidateMetadata {
-                                canonical_text,
+                                canonical_text: value.emoji.clone(),
                                 token_path: Vec::new(),
                                 learning_policy: LearningPolicy::Skip,
                             },
-                        ),
-                    );
+                        ));
+                    }
+                    if !emoji_candidates.is_empty() {
+                        final_candidates.retain(|(candidate, _)| {
+                            usize::from(candidate.consumed_code_len) != input_code_len
+                                || !emoji_candidates
+                                    .iter()
+                                    .any(|(emoji, _)| emoji.text == candidate.text)
+                        });
+                        let position = final_candidates.len().min(2);
+                        final_candidates.splice(position..position, emoji_candidates);
+                    }
                 }
                 let mut candidate_paths = BTreeMap::new();
                 ranked.reserve(final_candidates.len());

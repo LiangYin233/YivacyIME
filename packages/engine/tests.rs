@@ -1316,7 +1316,7 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
 fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
     let dictionary =
         MemoryDictionary::new([DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100)]);
-    let table = EmojiTable::from_json(r#"[{"words":["开心"],"emoji":"开心"}]"#, None).unwrap();
+    let table = EmojiTable::from_json(r#"[{"codes":["kaixin"],"emoji":"开心"}]"#, None).unwrap();
     let resources = ExtensionResources::new(table, ModeRegistry::new());
     let engine = Engine::with_dictionary(dictionary)
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
@@ -1364,6 +1364,44 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
         .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
         .unwrap();
     assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "开心");
+}
+
+#[test]
+fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
+    let table = EmojiTable::from_json(
+        r#"[{"codes":["kaixin"],"emoji":"😊","label":"开心"}]"#,
+        None,
+    )
+    .unwrap();
+    let resources = ExtensionResources::new(table, ModeRegistry::new());
+    let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
+        .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
+    let mut session =
+        EngineSession::new(engine.new_session().unwrap(), test_default_key_mappings());
+
+    session
+        .handle(Action::InsertText("kaixin".to_owned()))
+        .unwrap();
+    let (generated_id, generated_text) = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.source == CandidateSource::Generated)
+        .map(|candidate| (candidate.id, candidate.text.clone()))
+        .expect("the custom code should produce an emoji without a Chinese dictionary row");
+    assert_eq!(generated_text, "😊");
+
+    let context = KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: vec![generated_id],
+            selected_id: Some(generated_id),
+        }),
+        ..routing_context()
+    };
+    let selected = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
+        .unwrap();
+    assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "😊");
 }
 
 #[test]

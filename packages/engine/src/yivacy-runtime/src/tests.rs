@@ -2508,8 +2508,7 @@ fn high_scoring_short_combinations_compete_in_the_global_order() {
         ["乙", "丁", "己", "辛", "癸", "丑"]
             .map(|text| DictionaryEntry::from_syllables(text, ["hao"], 100_000)),
     );
-    let engine =
-        Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
+    let engine = engine_without_emoji(MemoryDictionary::new(entries)).with_max_correction_edits(0);
     let mut session = engine.new_session().expect("session should create");
     type_code(&mut session, "nihao");
 
@@ -4195,32 +4194,48 @@ fn prepend_rejects_restoration_past_the_input_limit() {
 }
 
 #[test]
-fn emoji_resource_overrides_aliases_and_rejects_invalid_entries() {
+fn emoji_resource_overrides_code_groups_and_rejects_invalid_entries() {
     let builtin = r#"[
-        {"words":["开心","開心"],"emoji":"😊","label":"开心"},
-        {"words":["满意"],"emoji":"🙂"}
+        {"codes":["kaixin","gaoxing"],"emoji":"😊","label":"开心"},
+        {"codes":["kaixin"],"emoji":"😄","label":"大笑"},
+        {"codes":["manyi"],"emoji":"🙂"}
     ]"#;
     let user = r#"[
-        {"words":["开心","高兴"],"emoji":"🥳","label":"用户词条"}
+        {"codes":["kaixin"],"emoji":"🥳","label":"用户词条"},
+        {"codes":["kaixin"],"emoji":"🎉","label":"用户第二项"},
+        {"codes":["xin"],"emoji":"✨"}
     ]"#;
     let table = EmojiTable::from_json(builtin, Some(user)).unwrap();
-    assert_eq!(table.lookup("开心").unwrap().emoji, "🥳");
     assert_eq!(
-        table.lookup("开心").unwrap().label.as_deref(),
+        table
+            .lookup("kaixin")
+            .iter()
+            .map(|value| value.emoji.as_str())
+            .collect::<Vec<_>>(),
+        ["🥳", "🎉"]
+    );
+    assert_eq!(
+        table.lookup("kai'xin")[0].label.as_deref(),
         Some("用户词条")
     );
-    assert_eq!(table.lookup("開心").unwrap().emoji, "😊");
+    assert_eq!(table.lookup("gaoxing")[0].emoji, "😊");
+    assert_eq!(table.lookup("manyi")[0].emoji, "🙂");
+    assert_eq!(table.lookup("xin")[0].emoji, "✨");
     assert_eq!(
-        table.words().map(|(word, _)| word).collect::<Vec<_>>(),
-        ["开心", "開心", "满意", "高兴"]
+        table.codes().map(|(code, _)| code).collect::<Vec<_>>(),
+        ["gaoxing", "kaixin", "manyi", "xin"]
     );
 
     for invalid in [
-        r#"[{"words":["甲"],"emoji":"🙂"},{"words":["甲"],"emoji":"😄"}]"#,
-        r#"[{"words":["甲","甲"],"emoji":"🙂"}]"#,
-        r#"[{"words":[],"emoji":"🙂"}]"#,
-        r#"[{"words":["甲"],"emoji":""}]"#,
-        &format!(r#"[{{"words":["甲"],"emoji":"{}"}}]"#, "🙂".repeat(513)),
+        r#"[{"codes":["kaixin"],"emoji":"🙂"},{"codes":["kaixin"],"emoji":"🙂"}]"#,
+        r#"[{"codes":["kaixin","kaixin"],"emoji":"🙂"}]"#,
+        r#"[{"codes":["kai'xin","kaixin"],"emoji":"🙂"}]"#,
+        r#"[{"codes":[],"emoji":"🙂"}]"#,
+        r#"[{"codes":[""],"emoji":"🙂"}]"#,
+        r#"[{"codes":["开心"],"emoji":"🙂"}]"#,
+        r#"[{"codes":["kaixin"],"emoji":""}]"#,
+        &format!(r#"[{{"codes":["kaixin"],"emoji":"{}"}}]"#, "🙂".repeat(513)),
+        r#"[{"words":["kaixin"],"emoji":"🙂"}]"#,
     ] {
         assert_eq!(
             EmojiTable::from_json(invalid, None).unwrap_err().code(),
@@ -4230,167 +4245,144 @@ fn emoji_resource_overrides_aliases_and_rejects_invalid_entries() {
 }
 
 #[test]
-fn builtin_emoji_table_covers_common_chinese_aliases() {
+fn builtin_emoji_table_maps_common_pinyin_codes() {
     let table = EmojiTable::builtin();
-    for (word, expected) in [
-        ("开心", "😊"),
-        ("開心", "😊"),
-        ("点赞", "👍"),
-        ("點讚", "👍"),
-        ("爱心", "❤️"),
-        ("愛心", "❤️"),
-        ("生日蛋糕", "🎂"),
-        ("四叶草", "🍀"),
-        ("三叶草", "☘️"),
-        ("程序员", "🧑‍💻"),
-        ("黑人", "🧑🏿"),
-        ("白人", "🧑🏻"),
-        ("黄种人", "🧑"),
-        ("黃種人", "🧑"),
-        ("中国", "🇨🇳"),
-        ("中國", "🇨🇳"),
-        ("彩虹旗", "🏳️‍🌈"),
-        ("井号", "#️⃣"),
+    for (code, expected) in [
+        ("kaixin", "😊"),
+        ("gaoxing", "😊"),
+        ("dianzan", "👍"),
+        ("aixin", "❤️"),
+        ("shengridangao", "🎂"),
+        ("chengxuyuan", "🧑‍💻"),
+        ("heiren", "🧑🏿"),
+        ("bairen", "🧑🏻"),
+        ("huangzhongren", "🧑"),
+        ("zhongguo", "🇨🇳"),
+        ("caihongqi", "🏳️‍🌈"),
+        ("jinghao", "#️⃣"),
     ] {
-        assert_eq!(
-            table.lookup(word).map(|value| value.emoji.as_str()),
-            Some(expected),
-            "missing or mismatched built-in Emoji alias {word}"
+        assert!(
+            table
+                .lookup(code)
+                .iter()
+                .any(|value| value.emoji == expected),
+            "missing or mismatched built-in Emoji code {code}"
         );
     }
 }
 
 #[test]
-fn builtin_keycaps_and_chart_emoji_use_short_words_and_labels() {
+fn builtin_keycaps_and_charts_use_short_codes_and_labels() {
     let table = EmojiTable::builtin();
-    for (emoji, word) in [
-        ("#️⃣", "井号"),
-        ("*️⃣", "星号"),
-        ("0️⃣", "零"),
-        ("1️⃣", "一"),
-        ("2️⃣", "二"),
-        ("3️⃣", "三"),
-        ("4️⃣", "四"),
-        ("5️⃣", "五"),
-        ("6️⃣", "六"),
-        ("7️⃣", "七"),
-        ("8️⃣", "八"),
-        ("9️⃣", "九"),
-        ("🔟", "十"),
-        ("📈", "涨"),
-        ("📉", "跌"),
+    for (code, emoji, label) in [
+        ("jinghao", "#️⃣", "井号"),
+        ("xinghao", "*️⃣", "星号"),
+        ("ling", "0️⃣", "零"),
+        ("yi", "1️⃣", "一"),
+        ("er", "2️⃣", "二"),
+        ("san", "3️⃣", "三"),
+        ("si", "4️⃣", "四"),
+        ("wu", "5️⃣", "五"),
+        ("liu", "6️⃣", "六"),
+        ("qi", "7️⃣", "七"),
+        ("ba", "8️⃣", "八"),
+        ("jiu", "9️⃣", "九"),
+        ("shi", "🔟", "十"),
+        ("zhang", "📈", "涨"),
+        ("die", "📉", "跌"),
     ] {
         let value = table
-            .lookup(word)
-            .unwrap_or_else(|| panic!("missing short Emoji alias {word}"));
-        assert_eq!(value.emoji, emoji, "wrong Emoji for short alias {word}");
-        assert_eq!(value.label.as_deref(), Some(word));
-    }
-    for (alias, emoji) in [("井號", "#️⃣"), ("星號", "*️⃣"), ("漲", "📈")] {
-        assert_eq!(
-            table.lookup(alias).map(|value| value.emoji.as_str()),
-            Some(emoji),
-            "missing traditional alias {alias}"
-        );
+            .lookup(code)
+            .iter()
+            .find(|value| value.emoji == emoji)
+            .unwrap_or_else(|| panic!("missing Emoji {emoji} for code {code}"));
+        assert_eq!(value.label.as_deref(), Some(label));
     }
 
-    for long_alias in [
-        "按键井号",
-        "按鍵井号",
-        "按鍵井號",
-        "按键星号",
-        "按鍵星号",
-        "按鍵星號",
-        "趋势向上的图表",
-        "趋势向下的图表",
+    for (code, emoji) in [
+        ("anjianjinghao", "#️⃣"),
+        ("anjianxinghao", "*️⃣"),
+        ("qushixiangshangdetubiao", "📈"),
+        ("qushixiangxiadetubiao", "📉"),
     ] {
         assert!(
-            table.lookup(long_alias).is_none(),
-            "obsolete descriptive alias should not be retained: {long_alias}"
+            table.lookup(code).iter().all(|value| value.emoji != emoji),
+            "obsolete descriptive code should not retain {emoji}: {code}"
         );
     }
     for digit in '0'..='9' {
-        for prefix in ["按键", "按鍵"] {
-            let long_alias = format!("{prefix}{digit}");
-            assert!(
-                table.lookup(&long_alias).is_none(),
-                "obsolete keycap alias should not be retained: {long_alias}"
-            );
-        }
-    }
-    for long_alias in ["按键10", "按鍵10"] {
+        let long_code = format!("anjian{digit}");
         assert!(
-            table.lookup(long_alias).is_none(),
-            "obsolete keycap alias should not be retained: {long_alias}"
+            table
+                .lookup(&long_code)
+                .iter()
+                .all(|value| value.emoji != format!("{digit}\u{fe0f}\u{20e3}")),
+            "obsolete keycap code should not be retained: {long_code}"
         );
     }
+    assert!(table
+        .lookup("anjian10")
+        .iter()
+        .all(|value| value.emoji != "🔟"));
 }
 
 #[test]
 fn builtin_skin_tone_aliases_are_limited_to_representative_people() {
     let table = EmojiTable::builtin();
     let skin_toned = table
-        .words()
-        .filter(|(_, value)| {
+        .codes()
+        .flat_map(|(_, values)| values.iter())
+        .filter(|value| {
             value
                 .emoji
                 .chars()
                 .any(|character| matches!(u32::from(character), 0x1f3fb..=0x1f3ff))
         })
-        .map(|(_, value)| value.emoji.as_str())
+        .map(|value| value.emoji.as_str())
         .collect::<BTreeSet<_>>();
 
     assert_eq!(skin_toned, BTreeSet::from(["🧑🏻", "🧑🏿"]));
-    assert_eq!(table.lookup("黑人").unwrap().emoji, "🧑🏿");
-    assert_eq!(table.lookup("白人").unwrap().emoji, "🧑🏻");
-    assert_eq!(table.lookup("黄种人").unwrap().emoji, "🧑");
-    assert_eq!(table.lookup("黃種人").unwrap().emoji, "🧑");
 }
 
 #[test]
-fn builtin_region_flags_use_flag_names_not_national_flag_names() {
+fn builtin_region_flags_use_place_name_codes() {
     let table = EmojiTable::builtin();
-    for (word, expected) in [
-        ("香港", "🇭🇰"),
+    for (code, expected) in [
+        ("xianggang", "🇭🇰"),
         (
-            "苏格兰",
+            "sugelan",
             "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
         ),
-        (
-            "蘇格蘭",
-            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
-        ),
-        ("欧盟", "🇪🇺"),
-        ("歐盟", "🇪🇺"),
-    ] {
-        assert_eq!(
-            table.lookup(word).map(|value| value.emoji.as_str()),
-            Some(expected),
-            "missing or mismatched region name alias {word}"
-        );
-    }
-    for flag_suffix_alias in [
-        "香港旗",
-        "香港旗帜",
-        "香港旗幟",
-        "香港国旗",
-        "香港國旗",
-        "苏格兰旗",
-        "蘇格蘭旗",
-        "苏格兰旗帜",
-        "蘇格蘭旗幟",
-        "苏格兰国旗",
-        "蘇格蘭國旗",
-        "欧盟旗",
-        "歐盟旗",
-        "欧盟旗帜",
-        "歐盟旗幟",
-        "欧盟国旗",
-        "歐盟國旗",
+        ("oumeng", "🇪🇺"),
     ] {
         assert!(
-            table.lookup(flag_suffix_alias).is_none(),
-            "region flag should use only its place-name alias, not {flag_suffix_alias}"
+            table
+                .lookup(code)
+                .iter()
+                .any(|value| value.emoji == expected),
+            "missing or mismatched region flag code {code}"
+        );
+    }
+    for (long_code, expected) in [
+        ("xianggangqi", "🇭🇰"),
+        ("xianggangguoqi", "🇭🇰"),
+        (
+            "sugelanqi",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ),
+        (
+            "sugelanguoqi",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        ),
+        ("oumengqi", "🇪🇺"),
+        ("oumengguoqi", "🇪🇺"),
+    ] {
+        assert!(
+            table
+                .lookup(long_code)
+                .iter()
+                .all(|value| value.emoji != expected),
+            "region flag should use only its place-name code: {long_code}"
         );
     }
 }
@@ -4398,97 +4390,120 @@ fn builtin_region_flags_use_flag_names_not_national_flag_names() {
 #[test]
 fn builtin_people_activities_families_and_couples_keep_only_base_forms() {
     let table = EmojiTable::builtin();
-    for (word, expected) in [
-        ("程序员", "🧑‍💻"),
-        ("医生", "🧑‍⚕️"),
-        ("跑步者", "🏃"),
-        ("手拉手的两个人", "🧑‍🤝‍🧑"),
-        ("家庭", "👪"),
-        ("情侣", "💑"),
-        ("接吻", "💏"),
+    for (code, expected) in [
+        ("chengxuyuan", "🧑‍💻"),
+        ("yisheng", "🧑‍⚕️"),
+        ("paobuzhe", "🏃"),
+        ("shoulashoudelianggeren", "🧑‍🤝‍🧑"),
+        ("jiating", "👪"),
+        ("qinglv", "💑"),
+        ("jiewen", "💏"),
     ] {
-        assert_eq!(
-            table.lookup(word).map(|value| value.emoji.as_str()),
-            Some(expected),
-            "missing or mismatched base-form Emoji alias {word}"
+        assert!(
+            table
+                .lookup(code)
+                .iter()
+                .any(|value| value.emoji == expected),
+            "missing base-form Emoji code {code}"
         );
     }
 
+    let retained = table
+        .codes()
+        .flat_map(|(_, values)| values.iter())
+        .map(|value| value.emoji.as_str())
+        .collect::<BTreeSet<_>>();
     for variant in [
-        "男程序员",
-        "女程序员",
-        "男工程師",
-        "女工程師",
-        "男医生",
-        "女医生",
-        "男生跑步",
-        "女生跑步",
-        "男跑者",
-        "女跑者",
-        "跑步者面向右边",
-        "手拉手的两个女人",
-        "手拉手的一男一女",
-        "手拉手的两个男人",
-        "情侣女人男人",
-        "情侣男人男人",
-        "情侣女人女人",
-        "亲吻女人男人",
-        "亲吻男人男人",
-        "亲吻女人女人",
-        "家庭男人女人男孩",
-        "家庭女人女人女孩",
-        "一孩家庭",
-        "二孩家庭",
-        "单亲一孩家庭",
+        "👨‍💻",
+        "👩‍💻",
+        "👨‍⚕️",
+        "👩‍⚕️",
+        "🏃‍♂️",
+        "🏃‍♀️",
+        "🏃‍➡️",
+        "🏃‍♂️‍➡️",
+        "🏃‍♀️‍➡️",
+        "👫",
+        "👬",
+        "👭",
+        "👩‍❤️‍👨",
+        "👨‍❤️‍👨",
+        "👩‍❤️‍👩",
+        "👩‍❤️‍💋‍👨",
+        "👨‍❤️‍💋‍👨",
+        "👩‍❤️‍💋‍👩",
+        "👨‍👩‍👦",
+        "👨‍👩‍👧",
+        "👨‍👩‍👧‍👦",
+        "👨‍👩‍👦‍👦",
+        "👨‍👩‍👧‍👧",
+        "👨‍👨‍👦",
+        "👨‍👨‍👧",
+        "👨‍👨‍👧‍👦",
+        "👨‍👨‍👦‍👦",
+        "👨‍👨‍👧‍👧",
+        "👩‍👩‍👦",
+        "👩‍👩‍👧",
+        "👩‍👩‍👧‍👦",
+        "👩‍👩‍👦‍👦",
+        "👩‍👩‍👧‍👧",
+        "👨‍👦",
+        "👨‍👦‍👦",
+        "👨‍👧",
+        "👨‍👧‍👦",
+        "👨‍👧‍👧",
+        "👩‍👦",
+        "👩‍👦‍👦",
+        "👩‍👧",
+        "👩‍👧‍👦",
+        "👩‍👧‍👧",
+        "🧑‍🧑‍🧒",
+        "🧑‍🧑‍🧒‍🧒",
+        "🧑‍🧒",
+        "🧑‍🧒‍🧒",
     ] {
         assert!(
-            table.lookup(variant).is_none(),
-            "gendered, directional, or family/couple variant should not have an alias: {variant}"
+            !retained.contains(variant),
+            "person, couple, or family variant should not be retained: {variant}"
         );
     }
 }
 
 #[test]
-fn builtin_japanese_square_buttons_use_only_their_glyph_labels() {
+fn builtin_japanese_square_buttons_use_only_their_glyph_codes_and_labels() {
     let table = EmojiTable::builtin();
-    for (emoji, label) in [
-        ("🈁", "ココ"),
-        ("🈂️", "サ"),
-        ("🉑", "可"),
-        ("🈷️", "月"),
-        ("🈶", "有"),
-        ("🈯", "指"),
-        ("🉐", "得"),
-        ("🈹", "割"),
-        ("🈚", "無"),
-        ("🈲", "禁"),
-        ("🈸", "申"),
-        ("🈴", "合"),
-        ("🈳", "空"),
-        ("㊗️", "祝"),
-        ("㊙️", "秘"),
-        ("🈺", "営"),
-        ("🈵", "満"),
+    for (code, emoji, label) in [
+        ("koko", "🈁", "ココ"),
+        ("sa", "🈂️", "サ"),
+        ("ke", "🉑", "可"),
+        ("yue", "🈷️", "月"),
+        ("you", "🈶", "有"),
+        ("zhi", "🈯", "指"),
+        ("de", "🉐", "得"),
+        ("ge", "🈹", "割"),
+        ("wu", "🈚", "無"),
+        ("jin", "🈲", "禁"),
+        ("shen", "🈸", "申"),
+        ("he", "🈴", "合"),
+        ("kong", "🈳", "空"),
+        ("zhu", "㊗️", "祝"),
+        ("mi", "㊙️", "秘"),
+        ("ying", "🈺", "営"),
+        ("man", "🈵", "満"),
     ] {
         let value = table
-            .lookup(label)
-            .unwrap_or_else(|| panic!("missing single-character Japanese button alias {label}"));
-        assert_eq!(
-            value.emoji, emoji,
-            "wrong Emoji for Japanese button label {label}"
-        );
+            .lookup(code)
+            .iter()
+            .find(|value| value.emoji == emoji)
+            .unwrap_or_else(|| panic!("missing Japanese button {emoji} for code {code}"));
         assert_eq!(value.label.as_deref(), Some(label));
 
-        let aliases = table
-            .words()
-            .filter(|(_, value)| value.emoji == emoji)
-            .map(|(word, _)| word)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(
-            aliases,
-            BTreeSet::from([label]),
-            "Japanese button {emoji} should retain only its actual single-character alias"
-        );
+        let codes = table
+            .codes()
+            .filter(|(_, values)| values.iter().any(|value| value.emoji == emoji))
+            .map(|(code, _)| code)
+            .collect::<Vec<_>>();
+        assert_eq!(codes, [code]);
     }
 }
 
@@ -4507,50 +4522,83 @@ fn opencc_uses_one_complete_candidate_conversion_and_reuses_embedded_dictionary(
 }
 
 #[test]
-fn emoji_eligibility_uses_full_dictionary_candidates_across_decoder_kinds() {
+fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_unchanged() {
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
         DictionaryEntry::from_syllables("开新", ["kai", "xin"], 9_000),
         DictionaryEntry::from_syllables("开", ["kai"], 8_000),
         DictionaryEntry::from_syllables("心", ["xin"], 8_000),
     ]);
-    for input in ["kaixin", "kx", "kaix"] {
-        let mut session = Engine::with_dictionary(dictionary.clone())
+    let table = r#"[{"codes":["kaixin"],"emoji":"😊","label":"开心"}]"#;
+    let config = ExtensionConfig {
+        opencc_profile: OpenCcProfile::S2t,
+        ..ExtensionConfig::default()
+    };
+    for (input, expected_emoji) in [
+        ("kaixin", true),
+        ("kai'xin", true),
+        ("kx", false),
+        ("kaix", false),
+        ("kaixn", false),
+    ] {
+        let mut session = engine_with_emoji_json(dictionary.clone(), table, config)
             .new_session()
             .unwrap();
         type_code(&mut session, input);
-        let target = session.snapshot().candidates.iter().find(|candidate| {
-            candidate.source == CandidateSource::Dictionary
-                && candidate.text == "开心"
-                && usize::from(candidate.consumed_code_len) == input.chars().count()
-        });
-        assert!(
-            target.is_some(),
-            "{input} must have a complete 开心 dictionary candidate"
-        );
-        let generated = emoji_candidate(&session).expect("a complete canonical word should match");
-        assert_eq!(generated.text, "😊");
+        let generated = emoji_candidate(&session);
         assert_eq!(
-            usize::from(generated.consumed_code_len),
-            input.chars().count()
+            generated.is_some(),
+            expected_emoji,
+            "unexpected Emoji for {input}"
         );
-        let normal = Engine::with_dictionary(dictionary.clone())
-            .with_extension_config(ExtensionConfig {
+
+        let normal =
+            Engine::with_dictionary(dictionary.clone()).with_extension_config(ExtensionConfig {
                 emoji_enabled: false,
-                ..ExtensionConfig::default()
-            })
-            .new_session()
-            .unwrap();
-        let mut normal = normal;
+                ..config
+            });
+        let mut normal = normal.new_session().unwrap();
         type_code(&mut normal, input);
-        let normal_count = normal.snapshot().candidates.len();
-        let actual_position = session
-            .snapshot()
-            .candidates
-            .iter()
-            .position(|candidate| candidate.id == generated.id)
-            .unwrap();
-        assert_eq!(actual_position, normal_count.min(2));
+        let ordinary = |session: &crate::session::Session| {
+            session
+                .snapshot()
+                .candidates
+                .iter()
+                .filter(|candidate| candidate.source != CandidateSource::Generated)
+                .map(|candidate| {
+                    (
+                        candidate.text.clone(),
+                        candidate.source,
+                        candidate.consumed_code_len,
+                        candidate.score_q16,
+                        candidate.annotation.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ordinary(&session),
+            ordinary(&normal),
+            "ordinary candidates changed for {input}"
+        );
+        if let Some(generated) = generated {
+            assert_eq!(generated.text, "😊");
+            assert_eq!(generated.score_q16, 0);
+            assert_eq!(
+                usize::from(generated.consumed_code_len),
+                input.chars().count()
+            );
+            let metadata = session.candidate_metadata(generated.id).unwrap();
+            assert_eq!(metadata.canonical_text, "😊");
+            assert_eq!(metadata.learning_policy, LearningPolicy::Skip);
+            let actual_position = session
+                .snapshot()
+                .candidates
+                .iter()
+                .position(|candidate| candidate.id == generated.id)
+                .unwrap();
+            assert_eq!(actual_position, ordinary(&normal).len().min(2));
+        }
         for candidate in &session.snapshot().candidates {
             assert!(session.candidate_paths.contains_key(&candidate.id));
         }
@@ -4558,22 +4606,30 @@ fn emoji_eligibility_uses_full_dictionary_candidates_across_decoder_kinds() {
 }
 
 #[test]
-fn emoji_match_is_decided_after_opencc_collision_filtering() {
-    let table = r#"[{"words":["开心"],"emoji":"😊"}]"#;
-    let collision = engine_with_emoji_json(
-        MemoryDictionary::new([
-            DictionaryEntry::from_syllables("開心", ["kai", "xin"], 100_000),
-            DictionaryEntry::from_syllables("开心", ["kai", "xin"], 1_000),
-        ]),
-        table,
-        ExtensionConfig {
-            emoji_enabled: true,
-            opencc_profile: OpenCcProfile::S2t,
-        },
-    );
+fn emoji_lookup_is_independent_of_dictionary_opencc_collisions() {
+    let table = r#"[{"codes":["kaixin"],"emoji":"😊"}]"#;
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("開心", ["kai", "xin"], 100_000),
+        DictionaryEntry::from_syllables("开心", ["kai", "xin"], 1_000),
+    ]);
+    let config = ExtensionConfig {
+        emoji_enabled: true,
+        opencc_profile: OpenCcProfile::S2t,
+    };
+    let collision = engine_with_emoji_json(dictionary, table, config);
     let mut session = collision.new_session().unwrap();
     type_code(&mut session, "kaixin");
-    assert!(emoji_candidate(&session).is_none());
+    let generated =
+        emoji_candidate(&session).expect("code lookup should survive display collision");
+    assert_eq!(generated.text, "😊");
+    assert_eq!(
+        session
+            .candidate_metadata(generated.id)
+            .unwrap()
+            .canonical_text,
+        "😊"
+    );
+
     assert_eq!(
         session
             .snapshot()
@@ -4583,14 +4639,104 @@ fn emoji_match_is_decided_after_opencc_collision_filtering() {
             .count(),
         1
     );
-    let canonical = session
-        .snapshot()
-        .candidates
+}
+
+#[test]
+fn emoji_candidates_are_independent_of_dictionary_rows_and_keep_source_order() {
+    let table = r#"[
+        {"codes":["kaixin"],"emoji":"😊","label":"开心"},
+        {"codes":["kaixin"],"emoji":"😄","label":"大笑"}
+    ]"#;
+    let sink = Arc::new(RecordingSink::default());
+    let resources = Arc::new(ExtensionResources::new(
+        EmojiTable::from_json(table, None).unwrap(),
+        ModeRegistry::new(),
+    ));
+    let engine =
+        Engine::with_dictionary(MemoryDictionary::new(std::iter::empty::<DictionaryEntry>()))
+            .with_extension_resources(resources, ExtensionConfig::default())
+            .with_learning_sink(Arc::clone(&sink));
+
+    let mut default_commit = engine.new_session().unwrap();
+    type_code(&mut default_commit, "kaixin");
+    let candidates = &default_commit.snapshot().candidates;
+    assert_eq!(candidates.len(), 3);
+    assert_eq!(candidates[0].source, CandidateSource::Fallback);
+    assert_eq!(candidates[0].text, "kaixin");
+    assert_eq!(candidates[1].source, CandidateSource::Generated);
+    assert_eq!(candidates[1].text, "😊");
+    assert_eq!(candidates[2].source, CandidateSource::Generated);
+    assert_eq!(candidates[2].text, "😄");
+    assert_eq!(candidates[1].score_q16, 0);
+    assert_eq!(candidates[2].score_q16, 0);
+    for candidate in &candidates[1..] {
+        let metadata = default_commit.candidate_metadata(candidate.id).unwrap();
+        assert_eq!(metadata.canonical_text, candidate.text);
+        assert!(metadata.token_path.is_empty());
+        assert_eq!(metadata.learning_policy, LearningPolicy::Skip);
+    }
+    assert_eq!(
+        default_commit
+            .handle(Action::Commit)
+            .unwrap()
+            .committed
+            .unwrap()
+            .text,
+        "kaixin"
+    );
+    assert!(sink
+        .0
+        .lock()
+        .unwrap()
         .iter()
-        .find(|candidate| candidate.text == "開心" && candidate.consumed_code_len == 6)
-        .and_then(|candidate| session.candidate_paths.get(&candidate.id))
+        .all(|event| event.text == "kaixin"));
+    sink.0.lock().unwrap().clear();
+
+    let mut explicit = engine.new_session().unwrap();
+    type_code(&mut explicit, "kaixin");
+    let emoji_id = explicit.snapshot().candidates[2].id;
+    assert_eq!(
+        explicit
+            .commit_candidate(emoji_id)
+            .unwrap()
+            .committed
+            .unwrap()
+            .text,
+        "😄"
+    );
+    assert!(sink.0.lock().unwrap().is_empty());
+
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
+        DictionaryEntry::from_syllables("开新", ["kai", "xin"], 9_000),
+        DictionaryEntry::from_syllables("开", ["kai"], 8_000),
+        DictionaryEntry::from_syllables("心", ["xin"], 8_000),
+    ]);
+    let mut ordinary = configured_engine(
+        dictionary.clone(),
+        ExtensionConfig {
+            emoji_enabled: false,
+            ..ExtensionConfig::default()
+        },
+    )
+    .new_session()
+    .unwrap();
+    type_code(&mut ordinary, "kaixin");
+    let insertion = ordinary.snapshot().candidates.len().min(2);
+
+    let mut with_emojis = engine_with_emoji_json(dictionary, table, ExtensionConfig::default())
+        .new_session()
         .unwrap();
-    assert_eq!(canonical.canonical_text, "開心");
+    type_code(&mut with_emojis, "kaixin");
+    assert_eq!(with_emojis.snapshot().candidates[insertion].text, "😊");
+    assert_eq!(with_emojis.snapshot().candidates[insertion + 1].text, "😄");
+    assert_eq!(
+        with_emojis.snapshot().candidates[insertion..insertion + 2]
+            .iter()
+            .map(|candidate| candidate.source)
+            .collect::<Vec<_>>(),
+        [CandidateSource::Generated, CandidateSource::Generated]
+    );
 }
 
 #[test]
@@ -4599,7 +4745,7 @@ fn existing_emoji_output_is_replaced_once_by_a_generated_skip_candidate_after_fi
         DictionaryEntry::from_syllables("😊", ["ni"], 10_000),
         DictionaryEntry::from_syllables("泥", ["ni"], 8_000),
     ]);
-    let table = r#"[{"words":["😊"],"emoji":"😊","label":"联想"}]"#;
+    let table = r#"[{"codes":["ni"],"emoji":"😊","label":"联想"}]"#;
     let engine = engine_with_emoji_json(dictionary.clone(), table, ExtensionConfig::default());
     let mut session = engine.new_session().unwrap();
     type_code(&mut session, "ni");
@@ -4660,7 +4806,7 @@ fn existing_emoji_output_is_replaced_once_by_a_generated_skip_candidate_after_fi
 
 #[test]
 fn multi_scalar_emoji_is_kept_as_one_generated_candidate_and_commits_whole() {
-    let table = r#"[{"words":["开心"],"emoji":"👩‍💻"}]"#;
+    let table = r#"[{"codes":["kaixin"],"emoji":"👩‍💻"}]"#;
     let engine = engine_with_emoji_json(
         MemoryDictionary::new([DictionaryEntry::from_syllables(
             "开心",
@@ -4687,7 +4833,8 @@ fn multi_scalar_emoji_is_kept_as_one_generated_candidate_and_commits_whole() {
 }
 
 #[test]
-fn emoji_requires_exact_whole_input_and_no_prior_partial_selection() {
+fn emoji_lookup_uses_only_the_current_input_code() {
+    let sink = Arc::new(RecordingSink::default());
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
         DictionaryEntry::from_syllables("我很开心呀", ["wo", "hen", "kai", "xin", "ya"], 9_000),
@@ -4695,13 +4842,12 @@ fn emoji_requires_exact_whole_input_and_no_prior_partial_selection() {
         DictionaryEntry::from_syllables("很", ["hen"], 8_000),
         DictionaryEntry::from_syllables("呀", ["ya"], 8_000),
     ]);
-    let mut sentence = Engine::with_dictionary(dictionary.clone())
-        .new_session()
-        .unwrap();
+    let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
+    let mut sentence = engine.new_session().unwrap();
     type_code(&mut sentence, "wohenkaixinya");
     assert!(emoji_candidate(&sentence).is_none());
 
-    let mut partial = Engine::with_dictionary(dictionary).new_session().unwrap();
+    let mut partial = engine.new_session().unwrap();
     type_code(&mut partial, "wokaixin");
     let prefix_id = partial
         .snapshot()
@@ -4711,7 +4857,50 @@ fn emoji_requires_exact_whole_input_and_no_prior_partial_selection() {
         .unwrap()
         .id;
     partial.commit_candidate(prefix_id).unwrap();
-    assert!(emoji_candidate(&partial).is_none());
+    let emoji_id = emoji_candidate(&partial).unwrap().id;
+    let commit = partial.commit_candidate(emoji_id).unwrap();
+    assert_eq!(commit.committed.unwrap().text, "我😊");
+    assert!(sink.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn emoji_candidates_respect_the_accumulated_commit_limit_after_a_partial_selection() {
+    let table = format!(r#"[{{"codes":["kaixin"],"emoji":"{}"}}]"#, "🙂".repeat(512));
+    let dictionary = MemoryDictionary::new([
+        DictionaryEntry::from_syllables("我", ["wo"], 10_000),
+        DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
+    ]);
+    let mut session = engine_with_emoji_json(dictionary, &table, ExtensionConfig::default())
+        .new_session()
+        .unwrap();
+    type_code(&mut session, "wokaixin");
+    let prefix_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == "我" && candidate.consumed_code_len == 2)
+        .unwrap()
+        .id;
+    session.commit_candidate(prefix_id).unwrap();
+    assert!(emoji_candidate(&session).is_none());
+}
+
+#[test]
+fn correction_candidates_do_not_match_a_canonical_emoji_code() {
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
+    let table = r#"[{"codes":["shi"],"emoji":"✨"}]"#;
+    let mut session = engine_with_emoji_json(dictionary, table, ExtensionConfig::default())
+        .new_session()
+        .unwrap();
+    type_code(&mut session, "sji");
+    assert!(session.snapshot().candidates.iter().any(|candidate| {
+        candidate.text == "是"
+            && has_annotation(
+                candidate.annotation.as_deref(),
+                ENGINE_RULES.runtime.correction_annotation,
+            )
+    }));
+    assert!(emoji_candidate(&session).is_none());
 }
 
 #[test]
@@ -4751,7 +4940,7 @@ fn emoji_default_commit_skips_generated_candidates_but_explicit_id_commits_them_
             .candidate_metadata(emoji_id)
             .unwrap()
             .canonical_text,
-        "开心"
+        "😊"
     );
     assert_eq!(
         explicit

@@ -2396,7 +2396,7 @@ fn apply_preserves_extension_resources_and_persists_extension_options() {
         [DictionaryEntry::from_syllables("开心", ["kai", "xin"], 100)],
     );
     let resources =
-        acceptance_extension_resources(r#"[{"words":["开心"],"emoji":"😁","label":"开心"}]"#);
+        acceptance_extension_resources(r#"[{"codes":["kaixin"],"emoji":"😁","label":"开心"}]"#);
     let mut options = BackendOptions::new(path);
     options.parameters = test_parameters().into();
     options.extension_resources = Arc::clone(&resources);

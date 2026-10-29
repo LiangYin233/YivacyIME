@@ -1,9 +1,11 @@
 //! Immutable resources and providers shared by candidate extensions.
 
 use opencc_fmmseg::{OpenCC, OpenccConfig};
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use yivacy_pinyin::flatten_code;
 use yivacy_rules::OpenCcProfile;
 pub use yivacy_rules::TeardownPolicy;
 use yivacy_types::{ErrorCode, YivacyError, MAX_COMMIT_UTF16};
@@ -16,20 +18,16 @@ pub struct EmojiValue {
 
 #[derive(Clone, Debug, Deserialize)]
 struct EmojiSourceEntry {
-    words: Vec<String>,
+    codes: Vec<String>,
     emoji: String,
     #[serde(default)]
     label: Option<String>,
 }
 
-use serde::Deserialize;
-
-/// A word-to-Emoji table. Aliases have independent stable positions so a user
-/// override can replace one alias without changing its siblings.
+/// A pinyin-code-to-Emoji table. Each code keeps the source order of its values.
 #[derive(Clone, Debug, Default)]
 pub struct EmojiTable {
-    words: BTreeMap<String, EmojiValue>,
-    order: Vec<String>,
+    codes: BTreeMap<String, Vec<EmojiValue>>,
 }
 
 impl EmojiTable {
@@ -50,47 +48,46 @@ impl EmojiTable {
         .expect("the built-in Emoji resource is valid")
     }
 
-    pub fn lookup(&self, word: &str) -> Option<&EmojiValue> {
-        self.words.get(word)
+    pub fn lookup(&self, code: &str) -> &[EmojiValue] {
+        let code = flatten_code(code);
+        self.codes.get(&code).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    pub fn words(&self) -> impl Iterator<Item = (&str, &EmojiValue)> {
-        self.order.iter().map(|word| {
-            (
-                word.as_str(),
-                self.words.get(word).expect("ordered word exists"),
-            )
-        })
+    pub fn codes(&self) -> impl Iterator<Item = (&str, &[EmojiValue])> {
+        self.codes
+            .iter()
+            .map(|(code, values)| (code.as_str(), values.as_slice()))
     }
 
     fn apply_source(&mut self, json: &str) -> Result<(), YivacyError> {
         let entries: Vec<EmojiSourceEntry> =
             serde_json::from_str(json).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
-        let mut source_words = BTreeSet::new();
+        let mut source_codes = BTreeMap::<String, Vec<EmojiValue>>::new();
+        let mut source_pairs = BTreeSet::new();
         for entry in entries {
-            if entry.words.is_empty()
-                || entry.words.iter().any(String::is_empty)
+            if entry.codes.is_empty()
                 || entry.emoji.is_empty()
                 || entry.emoji.encode_utf16().count() > MAX_COMMIT_UTF16
             {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
-            for word in entry.words {
-                if !source_words.insert(word.clone()) {
+            for raw_code in entry.codes {
+                let code = flatten_code(&raw_code);
+                if code.is_empty()
+                    || !code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                    || !source_pairs.insert((code.clone(), entry.emoji.clone()))
+                {
                     return Err(YivacyError::new(ErrorCode::Parse));
                 }
-                if !self.words.contains_key(&word) {
-                    self.order.push(word.clone());
-                }
-                self.words.insert(
-                    word,
-                    EmojiValue {
-                        emoji: entry.emoji.clone(),
-                        label: entry.label.clone(),
-                    },
-                );
+                source_codes.entry(code).or_default().push(EmojiValue {
+                    emoji: entry.emoji.clone(),
+                    label: entry.label.clone(),
+                });
             }
         }
+        self.codes.extend(source_codes);
         Ok(())
     }
 }

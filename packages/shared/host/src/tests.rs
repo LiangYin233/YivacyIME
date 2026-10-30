@@ -271,13 +271,6 @@ macro_rules! tests {
         }
 
         #[test]
-        fn runtime_config_leaves_engine_limits_for_engine_validation() {
-            let mut config = crate::EngineParameters::default();
-            config.pinyin.max_correction_edits = 3;
-            assert!(config.validate().unwrap_err().contains("max_correction_edits"));
-        }
-
-        #[test]
         fn runtime_config_rejects_older_protocol_version() {
             let unsupported_config = RuntimeConfig {
                 protocol_version: RUNTIME_CONFIG_VERSION - 1,

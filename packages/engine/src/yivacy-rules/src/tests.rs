@@ -77,11 +77,12 @@ macro_rules! rules_tests {
             let mut parameters = EngineParameters::default();
             parameters.decoder.beam_width = 0;
             parameters.pinyin.max_correction_edits = parameters.pinyin.correction_edit_limit + 1;
+            parameters.ranking.user_context_weight_percent = parameters.ranking.max_user_context_weight_percent + 1;
             parameters.learning.retry_max_ms = parameters.learning.retry_initial_ms - 1;
             parameters.learning.event_publication_batch = parameters.learning.max_pending_events + 1;
             parameters.octagram.rear_penalty = f64::INFINITY;
             let error = parameters.validate().unwrap_err();
-            for field in ["decoder.beam_width", "pinyin.max_correction_edits", "learning.retry_max_ms",
+            for field in ["decoder.beam_width", "pinyin.max_correction_edits", "ranking.user_context_weight_percent", "learning.retry_max_ms",
                 "learning.event_publication_batch", "octagram.rear_penalty"] {
                 assert!(error.contains(field), "missing {field}: {error}");
             }

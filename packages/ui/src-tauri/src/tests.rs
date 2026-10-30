@@ -611,69 +611,54 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn candidate_window_stays_below_a_center_anchor_when_room_is_available() {
-            let position = candidate_window_position(
-                ScreenRect {
-                    left: 240,
-                    top: 180,
-                    right: 280,
-                    bottom: 210,
-                },
-                CandidateWorkArea {
-                    left: 0,
-                    top: 0,
-                    right: 1_920,
-                    bottom: 1_040,
-                },
-                tauri::PhysicalSize::new(320, 92),
-                1.0,
-            );
+        fn candidate_window_position_follows_anchor_work_area_and_scale() {
+            for (
+                scenario,
+                (left, top, right, bottom),
+                (work_left, work_top, work_right, work_bottom),
+                (width, height),
+                scale_factor,
+                expected,
+            ) in [
+                (
+                    "center", (240, 180, 280, 210), (0, 0, 1_920, 1_040),
+                    (320, 92), 1.0, (220, 192),
+                ),
+                (
+                    "top_left", (5, 5, 25, 25), (0, 0, 1_000, 800),
+                    (320, 92), 1.0, (0, 7),
+                ),
+                (
+                    "right", (950, 400, 970, 420), (0, 0, 1_000, 800),
+                    (320, 92), 1.0, (670, 402),
+                ),
+                (
+                    "bottom_right", (1_850, 980, 1_880, 1_010), (0, 0, 1_920, 1_040),
+                    (600, 92), 1.0, (1_300, 916),
+                ),
+                (
+                    "negative_coordinates", (-1_910, 30, -1_880, 50), (-1_920, 40, 0, 1_040),
+                    (500, 92), 1.0, (-1_920, 40),
+                ),
+                (
+                    "high_dpi", (1_000, 200, 1_060, 230), (0, 0, 1_920, 1_040),
+                    (600, 138), 1.5, (970, 203),
+                ),
+            ] {
+                let position = candidate_window_position(
+                    ScreenRect { left, top, right, bottom },
+                    CandidateWorkArea {
+                        left: work_left,
+                        top: work_top,
+                        right: work_right,
+                        bottom: work_bottom,
+                    },
+                    tauri::PhysicalSize::new(width, height),
+                    scale_factor,
+                );
 
-            assert_eq!((position.x, position.y), (220, 192));
-        }
-
-        #[test]
-        fn candidate_window_clamps_at_the_top_and_left_work_area_edges() {
-            let position = candidate_window_position(
-                ScreenRect {
-                    left: 5,
-                    top: 5,
-                    right: 25,
-                    bottom: 25,
-                },
-                CandidateWorkArea {
-                    left: 0,
-                    top: 0,
-                    right: 1_000,
-                    bottom: 800,
-                },
-                tauri::PhysicalSize::new(320, 92),
-                1.0,
-            );
-
-            assert_eq!((position.x, position.y), (0, 7));
-        }
-
-        #[test]
-        fn candidate_window_moves_left_near_the_right_work_area_edge() {
-            let position = candidate_window_position(
-                ScreenRect {
-                    left: 950,
-                    top: 400,
-                    right: 970,
-                    bottom: 420,
-                },
-                CandidateWorkArea {
-                    left: 0,
-                    top: 0,
-                    right: 1_000,
-                    bottom: 800,
-                },
-                tauri::PhysicalSize::new(320, 92),
-                1.0,
-            );
-
-            assert_eq!((position.x, position.y), (670, 402));
+                assert_eq!((position.x, position.y), expected, "{scenario}");
+            }
         }
 
         #[test]
@@ -703,72 +688,6 @@ macro_rules! yivacy_tests {
                     bottom: 540,
                 }
             );
-        }
-
-        #[test]
-        fn candidate_window_flips_up_and_left_near_the_bottom_right_edges() {
-            let position = candidate_window_position(
-                ScreenRect {
-                    left: 1_850,
-                    top: 980,
-                    right: 1_880,
-                    bottom: 1_010,
-                },
-                CandidateWorkArea {
-                    left: 0,
-                    top: 0,
-                    right: 1_920,
-                    bottom: 1_040,
-                },
-                tauri::PhysicalSize::new(600, 92),
-                1.0,
-            );
-
-            assert_eq!((position.x, position.y), (1_300, 916));
-        }
-
-        #[test]
-        fn candidate_window_clamps_inside_a_negative_coordinate_monitor_work_area() {
-            let position = candidate_window_position(
-                ScreenRect {
-                    left: -1_910,
-                    top: 30,
-                    right: -1_880,
-                    bottom: 50,
-                },
-                CandidateWorkArea {
-                    left: -1_920,
-                    top: 40,
-                    right: 0,
-                    bottom: 1_040,
-                },
-                tauri::PhysicalSize::new(500, 92),
-                1.0,
-            );
-
-            assert_eq!((position.x, position.y), (-1_920, 40));
-        }
-
-        #[test]
-        fn candidate_window_position_scales_shadow_padding_on_high_dpi_displays() {
-            let position = candidate_window_position(
-                ScreenRect {
-                    left: 1_000,
-                    top: 200,
-                    right: 1_060,
-                    bottom: 230,
-                },
-                CandidateWorkArea {
-                    left: 0,
-                    top: 0,
-                    right: 1_920,
-                    bottom: 1_040,
-                },
-                tauri::PhysicalSize::new(600, 138),
-                1.5,
-            );
-
-            assert_eq!((position.x, position.y), (970, 203));
         }
 
         #[test]

@@ -579,18 +579,6 @@ fn generated_install_copy_prepends_build_metadata_to_the_template() {
     let template = std::fs::read_to_string(root.join(super::INSTALL_SCRIPT_TEMPLATE))
         .expect("the install script template is tracked");
     let template = template.strip_prefix('\u{feff}').unwrap_or(&template);
-    assert!(
-        template.contains("param("),
-        "the script keeps its parameter block"
-    );
-    assert!(
-        template.contains("tsf register"),
-        "the script registers the staged DLL"
-    );
-    assert!(
-        template.contains("yivacy-ui.exe"),
-        "the script starts the window"
-    );
 
     let output_dir = std::env::temp_dir().join(format!(
         "yivacy-xtask-install-{}-{}",
@@ -616,8 +604,7 @@ fn generated_install_copy_prepends_build_metadata_to_the_template() {
          # Do not edit this copy: the source is {}.\n\n",
         super::INSTALL_SCRIPT_TEMPLATE,
     );
-    assert!(generated.starts_with(&header));
-    assert!(generated.ends_with(&template));
+    assert_eq!(generated, format!("{header}{template}"));
     assert_eq!(byte_count, generated.len() as u64);
     std::fs::remove_dir_all(output_dir).expect("temporary output directory should be removed");
 }

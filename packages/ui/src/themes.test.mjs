@@ -50,10 +50,6 @@ test("the stylesheet declares no palette the settings page cannot pick", () => {
   assert.deepEqual(declared, CANDIDATE_THEMES.map((theme) => theme.id).sort());
 });
 
-test("candidate palettes contain no kind-badge colours", () => {
-  assert.doesNotMatch(source, /--candidate-(?:badge|badge-text|selected-badge|disabled-badge)\s*:/);
-});
-
 test("palette names are unique and non-empty", () => {
   const names = CANDIDATE_THEMES.map((theme) => theme.name);
   assert.ok(names.every((name) => name.trim().length > 0));

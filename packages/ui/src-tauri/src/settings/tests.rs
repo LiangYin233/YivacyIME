@@ -752,17 +752,6 @@ macro_rules! yivacy_tests {
         use crate::ui_preferences;
 
         #[test]
-        fn restart_config_validation_uses_the_persisted_runtime_values() {
-            let mut config = yivacy_host::EngineParameters::default();
-            config.validate().unwrap();
-            config.ranking.user_context_weight_percent = 51;
-            assert!(config.validate().unwrap_err().contains("user_context_weight_percent"));
-            config.ranking.user_context_weight_percent = 20;
-            config.pinyin.max_correction_edits = 3;
-            assert!(config.validate().unwrap_err().contains("max_correction_edits"));
-        }
-
-        #[test]
         fn engine_status_poll_only_maps_known_offline_errors_to_none() {
             for code in ["engine_unavailable", "engine_disconnected"] {
                 assert!(matches!(

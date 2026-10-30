@@ -2329,73 +2329,58 @@ fn candidate_ids_are_monotonic_across_state_updates() {
 
 #[test]
 fn exact_full_code_matches_fill_the_word_candidate_budget() {
-    let mut entries: Vec<_> = (0..40)
-        .map(|index| {
-            DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
-        })
-        .collect();
-    entries.extend([
-        DictionaryEntry::from_syllables("书", ["shu"], 90),
-        DictionaryEntry::from_syllables("服", ["fu"], 80),
-    ]);
-    let dictionary = MemoryDictionary::new(entries);
-    let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
-    type_code(&mut session, "shufu");
+    for partial_entries in [
+        vec![],
+        vec![
+            DictionaryEntry::from_syllables("书", ["shu"], 90),
+            DictionaryEntry::from_syllables("服", ["fu"], 80),
+        ],
+    ] {
+        let full_code_only = partial_entries.is_empty();
+        let entries = (0..40)
+            .map(|index| {
+                DictionaryEntry::from_syllables(
+                    format!("匹配项{index}"),
+                    ["shu", "fu"],
+                    100 - index,
+                )
+            })
+            .chain(partial_entries);
+        let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, "shufu");
 
-    let candidates = &session.snapshot().candidates;
-    let direct_matches: Vec<_> = candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.code == "shufu"
-                && candidate.consumed_code_len == 5
-                && candidate.text != "书服"
-        })
-        .collect();
-    assert_eq!(direct_matches.len(), yivacy_model::MAX_WORD_CANDIDATES);
-    assert_word_candidate_budget(candidates);
-    assert!(candidates
-        .get(1..)
-        .unwrap_or_default()
-        .windows(2)
-        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
-
-    let selected = direct_matches[31];
-    let selected_id = selected.id;
-    let selected_text = selected.text.clone();
-    let committed = session
-        .commit_candidate(selected_id)
-        .expect("a full-code word candidate should commit");
-    assert_eq!(
-        committed
-            .committed
-            .as_ref()
-            .map(|result| result.candidate_id),
-        Some(selected_id)
-    );
-    assert_eq!(committed.committed.as_ref().unwrap().text, selected_text);
-}
-
-#[test]
-fn exact_full_code_matches_can_fill_the_snapshot_limit() {
-    let dictionary = MemoryDictionary::new((0..80).map(|index| {
-        DictionaryEntry::from_syllables(format!("匹配项{index}"), ["shu", "fu"], 100 - index)
-    }));
-    let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
-    type_code(&mut session, "shufu");
-
-    let candidates = &session.snapshot().candidates;
-    assert_eq!(
-        candidates
+        let candidates = &session.snapshot().candidates;
+        let direct_matches: Vec<_> = candidates
             .iter()
-            .filter(|candidate| candidate.text.chars().count() > 1)
-            .count(),
-        yivacy_model::MAX_WORD_CANDIDATES
-    );
-    assert!(candidates
-        .iter()
-        .all(|candidate| candidate.code == "shufu" && candidate.consumed_code_len == 5));
+            .filter(|candidate| {
+                candidate.code == "shufu"
+                    && candidate.consumed_code_len == 5
+                    && candidate.text != "书服"
+            })
+            .collect();
+        assert_eq!(direct_matches.len(), yivacy_model::MAX_WORD_CANDIDATES);
+        assert_word_candidate_budget(candidates);
+        if full_code_only {
+            assert!(candidates
+                .iter()
+                .all(|candidate| candidate.code == "shufu" && candidate.consumed_code_len == 5));
+        }
+        assert!(candidates[1..]
+            .windows(2)
+            .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
+
+        let selected = direct_matches.last().unwrap();
+        let selected_id = selected.id;
+        let selected_text = selected.text.clone();
+        let committed = session
+            .commit_candidate(selected_id)
+            .expect("a full-code word candidate should commit")
+            .committed
+            .expect("commit result should be present");
+        assert_eq!(committed.candidate_id, selected_id);
+        assert_eq!(committed.text, selected_text);
+    }
 }
 
 #[test]
@@ -2544,43 +2529,26 @@ fn high_scoring_short_combinations_compete_in_the_global_order() {
 
 #[test]
 fn single_vowel_syllable_exact_candidates_share_the_global_pool() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("的", ["de"], 100),
-        DictionaryEntry::from_syllables("得", ["de"], 90),
-        DictionaryEntry::from_syllables("德国", ["de"], 1_000_000),
-        DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
-    ]);
-    let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
-    type_code(&mut session, "de");
+    for word_weight in [100, 1_000_000] {
+        let dictionary = MemoryDictionary::new([
+            DictionaryEntry::from_syllables("的", ["de"], 100),
+            DictionaryEntry::from_syllables("得", ["de"], 90),
+            DictionaryEntry::from_syllables("德国", ["de"], word_weight),
+            DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
+        ]);
+        let engine = Engine::with_dictionary(dictionary);
+        let mut session = engine.new_session().expect("session should create");
+        type_code(&mut session, "de");
 
-    let candidates = &session.snapshot().candidates;
-    assert!(candidates.iter().any(|candidate| candidate.text == "的"));
-    assert!(candidates.iter().any(|candidate| candidate.text == "得"));
-    assert!(candidates.iter().any(|candidate| candidate.text == "德国"));
-    assert!(!candidates.iter().any(|candidate| candidate.text == "第二"));
-}
-
-#[test]
-fn single_vowel_syllable_keeps_exact_full_code_candidates() {
-    let dictionary = MemoryDictionary::new([
-        DictionaryEntry::from_syllables("德国", ["de"], 100),
-        DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
-    ]);
-    let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
-    type_code(&mut session, "de");
-
-    assert!(session
-        .snapshot()
-        .candidates
-        .iter()
-        .any(|candidate| candidate.text == "德国"));
-    assert!(!session
-        .snapshot()
-        .candidates
-        .iter()
-        .any(|candidate| candidate.text == "第二"));
+        let candidates = &session.snapshot().candidates;
+        for text in ["的", "得", "德国"] {
+            assert!(
+                candidates.iter().any(|candidate| candidate.text == text),
+                "missing {text}, word_weight={word_weight}"
+            );
+        }
+        assert!(!candidates.iter().any(|candidate| candidate.text == "第二"));
+    }
 }
 
 #[test]

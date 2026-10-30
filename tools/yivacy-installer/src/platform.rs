@@ -1,0 +1,1088 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[cfg(windows)]
+mod windows_platform {
+    use super::*;
+    use crate::paths::same_path;
+    use serde::{Deserialize, Serialize};
+    use std::ffi::{OsStr, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use windows::core::{Interface, BSTR, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER,
+    };
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{
+        CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetProcessId, OpenProcess,
+        TerminateProcess, WaitForSingleObject, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW,
+        PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, STARTUPINFOW,
+    };
+    use windows::Win32::System::Variant::{
+        VariantClear, VARIANT, VARIANT_0, VARIANT_0_0_0, VT_BSTR, VT_I4,
+    };
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows, SID_STopLevelBrowser,
+        ShellExecuteExW, ShellWindows, SHELLEXECUTEINFOW, SVGIO_BACKGROUND, SWC_DESKTOP,
+        SWFO_NEEDDISPATCH,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    use yivacy_ipc::engine::{
+        decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
+        ENGINE_PIPE_NAME,
+    };
+    use yivacy_ipc::{encode_ui_message, UiMessage, UI_PIPE_NAME};
+    use yivacy_winpipe::{
+        read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream,
+    };
+
+    const WORKER_TIMEOUT: Duration = Duration::from_secs(90);
+    const IPC_TIMEOUT: Duration = Duration::from_secs(2);
+    const VERIFY_TIMEOUT: Duration = Duration::from_secs(20);
+    const CTFMON_EXE: &str = "ctfmon.exe";
+    const SERVER_EXE: &str = "yivacy-server.exe";
+    const UI_EXE: &str = "yivacy-ui.exe";
+    const TSF_DLL: &str = "yivacy_tsf.dll";
+    static PIPE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
+    enum WorkerPacket {
+        Register { dll_path: PathBuf },
+        Unregister,
+        Finish,
+        Success,
+        Failure { message: String },
+    }
+
+    pub struct PlatformSession {
+        pipe: Option<PipeStream>,
+        worker_process: OwnedHandle,
+    }
+
+    pub fn registered_runtime_dir() -> io::Result<Option<PathBuf>> {
+        yivacy_tsf::registered_dll()
+            .map_err(|error| tsf_error("read current-user TSF DLL registration", error))
+            .map(|path| path.and_then(|dll| dll.parent().map(Path::to_path_buf)))
+    }
+
+    /// Relaunches an elevated installer through the interactive user's Explorer
+    /// instance. Returns `true` when the elevated instance should exit.
+    pub fn ensure_normal_launch(args: &[OsString]) -> io::Result<bool> {
+        if !is_elevated()? {
+            return Ok(false);
+        }
+        let mut shell_pid = 0;
+        unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_pid)) };
+        let shell = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid) }
+            .map_err(win_error)?;
+        // SAFETY: OpenProcess returned an owned process handle.
+        let shell = unsafe { OwnedHandle::from_raw_handle(shell.0) };
+        if process_is_elevated(raw_handle(&shell))? {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                "当前桌面进程具有管理员权限，无法启动普通权限安装器。请在启用 UAC 的普通用户桌面运行安装器。"));
+        }
+        launch_from_explorer(&std::env::current_exe()?, args)?;
+        Ok(true)
+    }
+
+    pub fn launch_move_completion(context_json: &str, target_exe: &Path) -> io::Result<()> {
+        let file = wide_os(target_exe.as_os_str());
+        let mut arguments = wide_os(&quote_arguments(&[
+            target_exe.as_os_str().to_owned(),
+            OsString::from("--finish-move"),
+            OsString::from(context_json),
+        ]));
+        let directory = wide_os(
+            target_exe
+                .parent()
+                .ok_or_else(|| io::Error::other("目标安装器没有程序目录"))?
+                .as_os_str(),
+        );
+        // Windows initializes the child's standard handles for its new console.
+        let startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut process = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessW(
+                PCWSTR(file.as_ptr()),
+                Some(PWSTR(arguments.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_NEW_CONSOLE,
+                None,
+                PCWSTR(directory.as_ptr()),
+                &startup,
+                &mut process,
+            )
+        }
+        .map_err(win_error)?;
+        // SAFETY: successful CreateProcessW returns two owned handles.
+        let _process = unsafe { OwnedHandle::from_raw_handle(process.hProcess.0) };
+        let _thread = unsafe { OwnedHandle::from_raw_handle(process.hThread.0) };
+        Ok(())
+    }
+
+    pub fn wait_for_parent_exit(pid: u32) -> io::Result<()> {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+        let process = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(process) => process,
+            Err(error) if error.code().0 as u32 & 0xffff == 87 => return Ok(()),
+            Err(error) => return Err(win_error(error)),
+        };
+        // SAFETY: OpenProcess returned a new owned process handle.
+        let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+        let wait = unsafe { WaitForSingleObject(raw_handle(&process), 30_000) };
+        if wait == WAIT_OBJECT_0 {
+            Ok(())
+        } else if wait == WAIT_TIMEOUT {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "waiting for the source installer process timed out",
+            ))
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    impl PlatformSession {
+        /// Requests UAC once and keeps the privileged worker alive until finish.
+        pub fn authorize() -> io::Result<Self> {
+            if is_elevated()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the interactive installer must run unelevated before authorizing its worker",
+                ));
+            }
+
+            let parent_pid = unsafe { GetCurrentProcessId() };
+            let session_id = process_session_id(parent_pid)?;
+            let pipe_name = unique_worker_pipe_name(parent_pid);
+            let executable = std::env::current_exe()?;
+            let parameters = quote_arguments(&[
+                OsString::from("--worker"),
+                OsString::from(&pipe_name),
+                OsString::from(parent_pid.to_string()),
+            ]);
+            let worker_process = launch_elevated_worker(&executable, &parameters)?;
+            let worker_pid = unsafe { GetProcessId(raw_handle(&worker_process)) };
+            if worker_pid == 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut pipe = PipeStream::server_for_admin_worker(&pipe_name, true, WORKER_TIMEOUT)
+                .map_err(pipe_error)?;
+            if pipe.client_process_id()? != worker_pid
+                || process_session_id(worker_pid)? != session_id
+            {
+                pipe.shutdown();
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the named pipe peer is not the elevated worker launched for this session",
+                ));
+            }
+
+            if !matches!(read_packet(&mut pipe)?, WorkerPacket::Success) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the worker did not accept its installer parent",
+                ));
+            }
+
+            Ok(Self {
+                pipe: Some(pipe),
+                worker_process,
+            })
+        }
+
+        /// Stops only this session's Yivacy runtime processes inside `roots`.
+        pub fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
+            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+            let roots = canonical_roots(roots)?;
+            let processes = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
+                runtime_image_in_roots(path, &roots)
+            })?;
+
+            if processes
+                .iter()
+                .any(|process| file_name_eq(&process.image, SERVER_EXE))
+            {
+                request_engine_shutdown(&processes);
+            }
+
+            for process in &processes {
+                let graceful_wait = if file_name_eq(&process.image, SERVER_EXE) {
+                    Duration::from_secs(4)
+                } else {
+                    Duration::from_millis(0)
+                };
+                stop_process(process, graceful_wait)?;
+            }
+            Ok(())
+        }
+
+        pub fn unregister(&mut self) -> io::Result<()> {
+            self.request(WorkerPacket::Unregister)?;
+            yivacy_tsf::unregister_user_class()
+                .map_err(|error| tsf_error("remove current-user TSF class registration", error))
+        }
+
+        pub fn register(&mut self, dll: &Path) -> io::Result<()> {
+            if !dll.is_absolute() || !file_name_eq(dll, TSF_DLL) || !dll.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid Yivacy TSF DLL path: {}", dll.display()),
+                ));
+            }
+            yivacy_tsf::register_user_class(dll)
+                .map_err(|error| tsf_error("register current-user TSF class", error))?;
+            self.request(WorkerPacket::Register {
+                dll_path: dll.to_path_buf(),
+            })
+        }
+
+        pub fn activate(&mut self) -> io::Result<()> {
+            yivacy_tsf::activate_current_user()
+                .map_err(|error| tsf_error("activate current-user TSF profile", error))?;
+            self.refresh()
+        }
+
+        /// Restarts ctfmon.exe from this interactive session so TSF reloads.
+        pub fn refresh(&mut self) -> io::Result<()> {
+            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+            let system_ctfmon = system_ctfmon_path()?;
+            let processes = matching_processes(current_session, &[CTFMON_EXE], |path| {
+                same_path(path, &system_ctfmon)
+            })?;
+            for process in &processes {
+                stop_process(process, Duration::from_millis(0))?;
+            }
+            Command::new(&system_ctfmon)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map(|_| ())
+        }
+
+        pub fn verify(&mut self, dll: &Path) -> io::Result<()> {
+            let registered = yivacy_tsf::registered_dll()
+                .map_err(|error| tsf_error("verify current-user TSF DLL registration", error))?
+                .ok_or_else(|| {
+                    io::Error::other("the current-user TSF DLL registration is missing")
+                })?;
+            if !same_path(&registered, dll) {
+                return Err(io::Error::other(format!(
+                    "the current-user TSF registration points to {}, expected {}",
+                    registered.display(),
+                    dll.display()
+                )));
+            }
+
+            let directory = dll
+                .parent()
+                .ok_or_else(|| io::Error::other("TSF DLL has no program directory"))?;
+            start_runtime(directory)?;
+            let deadline = Instant::now() + VERIFY_TIMEOUT;
+            wait_for_ipc_ready(&deadline, directory)?;
+            Ok(())
+        }
+
+        /// Finishes the worker and waits until it releases the installer image.
+        pub fn finish(&mut self) -> io::Result<()> {
+            if self.pipe.is_none() {
+                return Ok(());
+            }
+            let request_result = self.request(WorkerPacket::Finish);
+            let pipe = self.pipe.take().expect("the session still owns its pipe");
+            pipe.shutdown();
+            drop(pipe);
+            let wait_result = wait_process_exit(&self.worker_process);
+            request_result.and(wait_result)
+        }
+
+        fn request(&mut self, packet: WorkerPacket) -> io::Result<()> {
+            let pipe = self
+                .pipe
+                .as_mut()
+                .expect("requests require an open session");
+            write_packet(pipe, &packet)?;
+            match read_packet(pipe)? {
+                WorkerPacket::Success => Ok(()),
+                WorkerPacket::Failure { message } => Err(io::Error::other(message)),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the elevated worker returned an invalid response",
+                )),
+            }
+        }
+    }
+
+    impl Drop for PlatformSession {
+        fn drop(&mut self) {
+            let _ = self.finish();
+        }
+    }
+
+    pub fn worker_main(pipe_name: &str, parent_pid: u32) -> io::Result<()> {
+        if !is_elevated()? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the installer worker did not receive an elevated token",
+            ));
+        }
+
+        let worker_pid = unsafe { GetCurrentProcessId() };
+        let current_session = process_session_id(worker_pid)?;
+        if parent_pid == 0 || process_session_id(parent_pid)? != current_session {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the installer parent is not in the worker's interactive session",
+            ));
+        }
+
+        let mut pipe = PipeStream::connect(pipe_name, WORKER_TIMEOUT).map_err(pipe_error)?;
+        if pipe.server_process_id()? != parent_pid {
+            pipe.shutdown();
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the worker pipe server does not match its installer parent PID",
+            ));
+        }
+        write_packet(&mut pipe, &WorkerPacket::Success)?;
+        while let Some(payload) =
+            read_frame_after_idle(&mut pipe, IPC_TIMEOUT).map_err(pipe_error)?
+        {
+            let packet = decode_packet(&payload)?;
+            let result = match packet {
+                WorkerPacket::Register { dll_path } => {
+                    validate_worker_dll(&dll_path).and_then(|()| {
+                        yivacy_tsf::register_privileged_profile_and_categories(&dll_path)
+                            .map_err(|error| tsf_error("register privileged TSF profile", error))
+                    })
+                }
+                WorkerPacket::Unregister => {
+                    yivacy_tsf::unregister_privileged_profile_and_categories()
+                        .map_err(|error| tsf_error("unregister privileged TSF profile", error))
+                }
+                WorkerPacket::Finish => {
+                    write_packet(&mut pipe, &WorkerPacket::Success)?;
+                    break;
+                }
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the installer parent sent an unsupported worker command",
+                )),
+            };
+
+            match result {
+                Ok(()) => write_packet(&mut pipe, &WorkerPacket::Success)?,
+                Err(error) => write_packet(
+                    &mut pipe,
+                    &WorkerPacket::Failure {
+                        message: error.to_string(),
+                    },
+                )?,
+            }
+        }
+
+        pipe.shutdown();
+        Ok(())
+    }
+
+    fn launch_from_explorer(executable: &Path, args: &[OsString]) -> io::Result<()> {
+        let parameters = quote_arguments(args);
+        let initialized = unsafe { OleInitialize(None) };
+        initialized.map_err(win_error)?;
+        let result = (|| {
+            let shell_windows: IShellWindows = unsafe {
+                CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).map_err(win_error)?
+            };
+            let empty = VARIANT::default();
+            let mut desktop_window = 0;
+            let dispatch = unsafe {
+                shell_windows.FindWindowSW(
+                    &empty,
+                    &empty,
+                    SWC_DESKTOP,
+                    &mut desktop_window,
+                    SWFO_NEEDDISPATCH,
+                )
+            }
+            .map_err(win_error)?;
+            let provider: IServiceProvider = dispatch.cast().map_err(win_error)?;
+            let browser: IShellBrowser =
+                unsafe { provider.QueryService(&SID_STopLevelBrowser) }.map_err(win_error)?;
+            let view = unsafe { browser.QueryActiveShellView() }.map_err(win_error)?;
+            let background: IDispatch =
+                unsafe { view.GetItemObject(SVGIO_BACKGROUND) }.map_err(win_error)?;
+            let folder: IShellFolderViewDual = background.cast().map_err(win_error)?;
+            let application = unsafe { folder.Application() }.map_err(win_error)?;
+            let shell: IShellDispatch2 = application.cast().map_err(win_error)?;
+
+            let file = BSTR::from(executable.to_string_lossy().as_ref());
+            let mut arguments = bstr_variant(BSTR::from(parameters.to_string_lossy().as_ref()));
+            let show = integer_variant(1);
+            let launch_result =
+                unsafe { shell.ShellExecute(&file, &arguments, &empty, &empty, &show) }
+                    .map_err(win_error);
+            let clear_result = unsafe { VariantClear(&mut arguments) }.map_err(win_error);
+            launch_result?;
+            clear_result
+        })();
+        unsafe { OleUninitialize() };
+        result
+    }
+
+    fn launch_elevated_worker(executable: &Path, parameters: &OsStr) -> io::Result<OwnedHandle> {
+        use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS};
+
+        let verb = wide("runas");
+        let file = wide_os(executable.as_os_str());
+        let params = wide_os(parameters);
+        let directory = wide_os(
+            executable
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .as_os_str(),
+        );
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(params.as_ptr()),
+            lpDirectory: PCWSTR(directory.as_ptr()),
+            nShow: 0,
+            ..Default::default()
+        };
+        unsafe { OleInitialize(None) }.map_err(win_error)?;
+        let launch_result = unsafe { ShellExecuteExW(&mut info) };
+        unsafe { OleUninitialize() };
+        launch_result.map_err(win_error)?;
+        if info.hProcess.is_invalid() {
+            return Err(io::Error::other(
+                "ShellExecuteExW did not return the elevated worker process handle",
+            ));
+        }
+        // SAFETY: ShellExecuteExW returned an owned process handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) })
+    }
+
+    fn is_elevated() -> io::Result<bool> {
+        process_is_elevated(unsafe { GetCurrentProcess() })
+    }
+
+    fn process_is_elevated(process: HANDLE) -> io::Result<bool> {
+        use windows::Win32::System::Threading::OpenProcessToken;
+
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.map_err(win_error)?;
+        // SAFETY: OpenProcessToken returned a new owned token handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut bytes = 0;
+        unsafe {
+            GetTokenInformation(
+                raw_handle(&token),
+                TokenElevation,
+                Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut bytes,
+            )
+        }
+        .map_err(win_error)?;
+        Ok(elevation.TokenIsElevated != 0)
+    }
+
+    fn unique_worker_pipe_name(parent_pid: u32) -> String {
+        let ticks = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let sequence = PIPE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        format!(r"\\.\pipe\YivacyIME.Installer.{parent_pid}.{ticks:032x}.{sequence:x}")
+    }
+
+    fn process_session_id(pid: u32) -> io::Result<u32> {
+        let mut session_id = 0;
+        unsafe { ProcessIdToSessionId(pid, &mut session_id) }.map_err(win_error)?;
+        Ok(session_id)
+    }
+
+    fn validate_worker_dll(path: &Path) -> io::Result<()> {
+        if !path.is_absolute() || !file_name_eq(path, TSF_DLL) || !path.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the worker accepts only an existing yivacy_tsf.dll file",
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_packet(pipe: &mut PipeStream, packet: &WorkerPacket) -> io::Result<()> {
+        let payload = serde_json::to_vec(packet).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("worker message encode failed: {error}"),
+            )
+        })?;
+        write_frame_timeout(pipe, &payload, IPC_TIMEOUT).map_err(pipe_error)
+    }
+
+    fn read_packet(pipe: &mut PipeStream) -> io::Result<WorkerPacket> {
+        let payload = read_frame_timeout(pipe, WORKER_TIMEOUT)
+            .map_err(pipe_error)?
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the elevated worker disconnected",
+                )
+            })?;
+        decode_packet(&payload)
+    }
+
+    fn decode_packet(payload: &[u8]) -> io::Result<WorkerPacket> {
+        serde_json::from_slice(payload)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
+
+    fn start_runtime(directory: &Path) -> io::Result<()> {
+        let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+        let roots = canonical_roots(&[directory.to_path_buf()])?;
+        let existing = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
+            runtime_image_in_roots(path, &roots)
+        })?;
+        for name in [SERVER_EXE, UI_EXE] {
+            if existing
+                .iter()
+                .any(|process| file_name_eq(&process.image, name))
+            {
+                continue;
+            }
+            let executable = directory.join(name);
+            let mut command = Command::new(&executable);
+            command
+                .current_dir(directory)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW.0);
+            if name == SERVER_EXE {
+                let data = yivacy_host::DataRoot::from_path(yivacy_host::default_data_dir())
+                    .map_err(|error| {
+                        io::Error::other(format!("invalid runtime data directory: {error:?}"))
+                    })?;
+                command
+                    .arg("--data-dir")
+                    .arg(data.path())
+                    .arg("--log")
+                    .arg(data.logs_dir().join("server.log"));
+            }
+            command.spawn().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("无法启动 {}：{error}", executable.display()),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn wait_for_ipc_ready(deadline: &Instant, directory: &Path) -> io::Result<()> {
+        let mut engine_ready = false;
+        let mut ui_ready = false;
+        let mut last_error = None;
+        while Instant::now() < *deadline {
+            if !engine_ready {
+                match engine_handshake(directory) {
+                    Ok(()) => engine_ready = true,
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            if engine_ready && !ui_ready {
+                match ui_handshake(directory) {
+                    Ok(()) => ui_ready = true,
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            if engine_ready && ui_ready {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let missing = match (engine_ready, ui_ready) {
+            (false, false) => "engine and UI",
+            (false, true) => "engine",
+            (true, false) => "UI",
+            (true, true) => unreachable!(),
+        };
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!(
+                "{missing} did not become ready in {}: {}",
+                directory.display(),
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_default(),
+            ),
+        ))
+    }
+
+    fn engine_handshake(directory: &Path) -> io::Result<()> {
+        let mut pipe = PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
+        verify_pipe_image(&pipe, &directory.join(SERVER_EXE))?;
+        let hello = EngineRequest::Hello(HelloRequest {
+            client_id: "installer-verify".to_owned(),
+        });
+        match engine_exchange(&mut pipe, &hello)? {
+            EngineResponse::Hello(_) => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the engine returned an invalid hello response",
+                ));
+            }
+        }
+        match engine_exchange(&mut pipe, &EngineRequest::Status)? {
+            EngineResponse::Status(_) => Ok(()),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the engine did not return its status after the hello handshake",
+            )),
+        }
+    }
+
+    fn engine_exchange(
+        pipe: &mut PipeStream,
+        request: &EngineRequest,
+    ) -> io::Result<EngineResponse> {
+        let payload = encode_engine_request(request).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid engine request: {error:?}"),
+            )
+        })?;
+        write_frame_timeout(pipe, &payload, IPC_TIMEOUT).map_err(pipe_error)?;
+        let bytes = read_frame_timeout(pipe, IPC_TIMEOUT)
+            .map_err(pipe_error)?
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "the engine disconnected")
+            })?;
+        decode_engine_response(&bytes).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid engine response: {error:?}"),
+            )
+        })
+    }
+
+    fn ui_handshake(directory: &Path) -> io::Result<()> {
+        let mut pipe = PipeStream::connect(UI_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
+        verify_pipe_image(&pipe, &directory.join(UI_EXE))?;
+        let hello = UiMessage::Hello {
+            client_id: "installer-verify".to_owned(),
+        };
+        let payload = encode_ui_message(&hello).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid UI hello: {error:?}"),
+            )
+        })?;
+        write_frame_timeout(&mut pipe, &payload, IPC_TIMEOUT).map_err(pipe_error)?;
+        Ok(())
+    }
+
+    fn verify_pipe_image(pipe: &PipeStream, expected: &Path) -> io::Result<()> {
+        let pid = pipe.server_process_id()?;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map_err(win_error)?;
+        // SAFETY: OpenProcess returned an owned handle.
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+        let image = query_process_image(&handle)?;
+        if !same_path(&image, expected) {
+            return Err(io::Error::other(format!(
+                "管道连接到 {}，预期为 {}",
+                image.display(),
+                expected.display()
+            )));
+        }
+        Ok(())
+    }
+
+    struct ProcessEntry {
+        handle: OwnedHandle,
+        image: PathBuf,
+    }
+
+    fn canonical_roots(roots: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+        let mut canonical = Vec::new();
+        for root in roots {
+            match std::fs::canonicalize(root) {
+                Ok(path) => canonical.push(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("无法读取 {}：{error}", root.display()),
+                    ))
+                }
+            }
+        }
+        Ok(canonical)
+    }
+
+    fn matching_processes(
+        current_session: u32,
+        allowed_names: &[&str],
+        matches: impl Fn(&Path) -> bool,
+    ) -> io::Result<Vec<ProcessEntry>> {
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        let snapshot =
+            unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(win_error)?;
+        // SAFETY: CreateToolhelp32Snapshot returned an owned handle.
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot.0) };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let allowed = |path: &Path| allowed_names.iter().any(|name| file_name_eq(path, name));
+        let mut next = unsafe { Process32FirstW(raw_handle(&snapshot), &mut entry) };
+        let mut processes = Vec::new();
+        loop {
+            match next {
+                Ok(()) => {}
+                Err(error) if error.code().0 as u32 & 0xffff == 18 => break,
+                Err(error) => return Err(win_error(error)),
+            }
+            let name_end = entry
+                .szExeFile
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = OsString::from_wide(&entry.szExeFile[..name_end]);
+            let pid = entry.th32ProcessID;
+            if pid != 0
+                && allowed(Path::new(&name))
+                && process_session_id(pid).ok() == Some(current_session)
+            {
+                if let Some(process) = open_process_for_runtime(pid).map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("无法检查 {} (PID {pid})：{error}", name.to_string_lossy()),
+                    )
+                })? {
+                    if allowed(&process.image) && matches(&process.image) {
+                        processes.push(process);
+                    }
+                }
+            }
+            next = unsafe { Process32NextW(raw_handle(&snapshot), &mut entry) };
+        }
+        Ok(processes)
+    }
+
+    fn open_process_for_runtime(pid: u32) -> io::Result<Option<ProcessEntry>> {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        let process = match unsafe { OpenProcess(access, false, pid) } {
+            Ok(process) => process,
+            Err(error) if error.code().0 as u32 & 0xffff == 87 => return Ok(None),
+            Err(error) => return Err(win_error(error)),
+        };
+        // SAFETY: OpenProcess returned a new owned process handle.
+        let handle = unsafe { OwnedHandle::from_raw_handle(process.0) };
+        let image = query_process_image(&handle)?;
+        Ok(Some(ProcessEntry { handle, image }))
+    }
+
+    fn query_process_image(handle: &OwnedHandle) -> io::Result<PathBuf> {
+        use windows::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_FORMAT};
+
+        let mut path = vec![0u16; 32768];
+        let mut length = path.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(
+                raw_handle(handle),
+                PROCESS_NAME_FORMAT(0),
+                windows::core::PWSTR(path.as_mut_ptr()),
+                &mut length,
+            )
+        }
+        .map_err(win_error)?;
+        Ok(PathBuf::from(OsString::from_wide(&path[..length as usize])))
+    }
+
+    fn runtime_image_in_roots(path: &Path, roots: &[PathBuf]) -> bool {
+        path.parent()
+            .is_some_and(|parent| roots.iter().any(|root| same_path(parent, root)))
+    }
+
+    fn file_name_eq(path: &Path, expected: &str) -> bool {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(expected))
+    }
+
+    fn stop_process(process: &ProcessEntry, graceful_wait: Duration) -> io::Result<()> {
+        let wait = unsafe {
+            WaitForSingleObject(
+                raw_handle(&process.handle),
+                u32::try_from(graceful_wait.as_millis()).unwrap_or(u32::MAX - 1),
+            )
+        };
+        if wait == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        if wait != WAIT_TIMEOUT {
+            return Err(io::Error::last_os_error());
+        }
+        let pid = unsafe { GetProcessId(raw_handle(&process.handle)) };
+        let terminate = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) }.map_err(|error| {
+            io::Error::other(format!(
+                "无法停止 {} (PID {pid})：{error}",
+                process.image.display()
+            ))
+        })?;
+        // SAFETY: OpenProcess returned an owned handle with termination rights.
+        let terminate = unsafe { OwnedHandle::from_raw_handle(terminate.0) };
+        unsafe { TerminateProcess(raw_handle(&terminate), 1) }.map_err(win_error)?;
+        wait_process_exit(&process.handle)
+    }
+
+    fn wait_process_exit(process: &OwnedHandle) -> io::Result<()> {
+        let wait = unsafe { WaitForSingleObject(raw_handle(process), u32::MAX) };
+        if wait == WAIT_OBJECT_0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    fn request_engine_shutdown(processes: &[ProcessEntry]) {
+        let Ok(mut pipe) = PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT) else {
+            return;
+        };
+        let Ok(peer) = pipe.server_process_id() else {
+            return;
+        };
+        if !processes.iter().any(|process| {
+            file_name_eq(&process.image, SERVER_EXE)
+                && unsafe { GetProcessId(raw_handle(&process.handle)) } == peer
+        }) {
+            return;
+        }
+        let hello = EngineRequest::Hello(HelloRequest {
+            client_id: "installer-stop-runtime".to_owned(),
+        });
+        if !matches!(
+            engine_exchange(&mut pipe, &hello),
+            Ok(EngineResponse::Hello(_))
+        ) {
+            return;
+        }
+        let _ = engine_exchange(&mut pipe, &EngineRequest::Shutdown);
+    }
+
+    fn system_ctfmon_path() -> io::Result<PathBuf> {
+        let windows_directory = std::env::var_os("WINDIR").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the Windows directory is unavailable",
+            )
+        })?;
+        std::fs::canonicalize(
+            PathBuf::from(windows_directory)
+                .join("System32")
+                .join(CTFMON_EXE),
+        )
+    }
+
+    fn quote_arguments(args: &[OsString]) -> OsString {
+        let mut output = Vec::new();
+        for (index, argument) in args.iter().enumerate() {
+            if index != 0 {
+                output.push(b' ' as u16);
+            }
+            output.push(b'"' as u16);
+            let input: Vec<u16> = argument.encode_wide().collect();
+            let mut backslashes = 0usize;
+            for unit in input {
+                if unit == b'\\' as u16 {
+                    backslashes += 1;
+                } else if unit == b'"' as u16 {
+                    output.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2 + 1));
+                    output.push(unit);
+                    backslashes = 0;
+                } else {
+                    output.extend(std::iter::repeat_n(b'\\' as u16, backslashes));
+                    output.push(unit);
+                    backslashes = 0;
+                }
+            }
+            output.extend(std::iter::repeat_n(b'\\' as u16, backslashes * 2));
+            output.push(b'"' as u16);
+        }
+        OsString::from_wide(&output)
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn wide_os(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().chain(Some(0)).collect()
+    }
+
+    fn bstr_variant(value: BSTR) -> VARIANT {
+        VARIANT {
+            Anonymous: VARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(
+                    windows::Win32::System::Variant::VARIANT_0_0 {
+                        vt: VT_BSTR,
+                        wReserved1: 0,
+                        wReserved2: 0,
+                        wReserved3: 0,
+                        Anonymous: VARIANT_0_0_0 {
+                            bstrVal: std::mem::ManuallyDrop::new(value),
+                        },
+                    },
+                ),
+            },
+        }
+    }
+
+    fn integer_variant(value: i32) -> VARIANT {
+        VARIANT {
+            Anonymous: VARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(
+                    windows::Win32::System::Variant::VARIANT_0_0 {
+                        vt: VT_I4,
+                        wReserved1: 0,
+                        wReserved2: 0,
+                        wReserved3: 0,
+                        Anonymous: VARIANT_0_0_0 { lVal: value },
+                    },
+                ),
+            },
+        }
+    }
+
+    fn raw_handle(handle: &OwnedHandle) -> HANDLE {
+        HANDLE(handle.as_raw_handle())
+    }
+
+    fn pipe_error(error: yivacy_winpipe::PipeError) -> io::Error {
+        io::Error::other(error)
+    }
+
+    fn win_error(error: windows::core::Error) -> io::Error {
+        io::Error::other(error)
+    }
+
+    fn tsf_error(context: &str, error: windows::core::Error) -> io::Error {
+        io::Error::other(format!(
+            "{context} failed (HRESULT 0x{:08x}): {error}",
+            error.code().0 as u32
+        ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        include!("tests.rs");
+        tests!(platform);
+    }
+}
+
+#[cfg(windows)]
+pub use windows_platform::{
+    ensure_normal_launch, launch_move_completion, registered_runtime_dir, wait_for_parent_exit,
+    worker_main, PlatformSession,
+};
+
+#[cfg(not(windows))]
+pub struct PlatformSession;
+
+#[cfg(not(windows))]
+impl PlatformSession {
+    pub fn authorize() -> io::Result<Self> {
+        unsupported()
+    }
+
+    pub fn stop_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn unregister(&mut self) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn register(&mut self, _dll: &Path) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn activate(&mut self) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn refresh(&mut self) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn verify(&mut self, _dll: &Path) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn finish(&mut self) -> io::Result<()> {
+        unsupported()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn registered_runtime_dir() -> io::Result<Option<PathBuf>> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+pub fn ensure_normal_launch(_args: &[std::ffi::OsString]) -> io::Result<bool> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+pub fn worker_main(_pipe_name: &str, _parent_pid: u32) -> io::Result<()> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+pub fn launch_move_completion(_context_json: &str, _target_exe: &Path) -> io::Result<()> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+pub fn wait_for_parent_exit(_pid: u32) -> io::Result<()> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+fn unsupported<T>() -> io::Result<T> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "installer requires Windows",
+    ))
+}

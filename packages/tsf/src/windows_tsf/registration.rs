@@ -2,9 +2,7 @@ use super::*;
 
 /// Activates the registered Yivacy profile for the current TSF session.
 pub fn activate_current_user() -> windows::core::Result<()> {
-    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    unsafe { OleInitialize(None)? };
-    let result = (|| {
+    with_ole(|| {
         let profiles: ITfInputProcessorProfileMgr = unsafe {
             CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?
         };
@@ -15,12 +13,12 @@ pub fn activate_current_user() -> windows::core::Result<()> {
                 &CLSID_YIVACY_IME,
                 &GUID_YIVACY_PINYIN_PROFILE,
                 HKL::default(),
-                TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE | TF_IPPMF_FORSESSION,
+                TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE
+                    | windows::Win32::UI::TextServices::TF_IPPMF_ENABLEPROFILE
+                    | TF_IPPMF_FORSESSION,
             )
         }
-    })();
-    unsafe { OleUninitialize() };
-    result
+    })
 }
 /// Categories registered for the Yivacy text service in both directions.
 const TSF_CATEGORIES: [windows::core::GUID; 10] = [
@@ -38,25 +36,107 @@ const TSF_CATEGORIES: [windows::core::GUID; 10] = [
 
 /// Registers this DLL and a simplified Chinese keyboard profile for the current user.
 pub fn register_current_user() -> windows::core::Result<()> {
-    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     let explicit_path = std::env::var_os("YIVACY_TSF_DLL").map(std::path::PathBuf::from);
-    let result = register_current_user_inner(explicit_path.as_deref());
-    unsafe { windows::Win32::System::Ole::OleUninitialize() };
-    result
+    with_ole(|| register_current_user_inner(explicit_path.as_deref()))
 }
 
 /// Registers a specific TSF DLL path, useful when the caller is a separate
 /// CLI process rather than the DLL itself.
 pub fn register_current_user_at(dll_path: &std::path::Path) -> windows::core::Result<()> {
-    unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    let result = register_current_user_inner(Some(dll_path));
-    unsafe { windows::Win32::System::Ole::OleUninitialize() };
-    result
+    with_ole(|| register_current_user_inner(Some(dll_path)))
 }
 
 fn register_current_user_inner(
     explicit_path: Option<&std::path::Path>,
 ) -> windows::core::Result<()> {
+    let dll_path = resolve_dll_path(explicit_path)?;
+    register_user_class_inner(&dll_path)?;
+    register_privileged_profile_and_categories_inner(&dll_path)
+}
+
+/// Writes the product COM class mapping in the calling user's registry hive.
+///
+/// The installer calls this from the unelevated user process, including when
+/// UAC was approved with a different administrator account.
+pub fn register_user_class(dll_path: &std::path::Path) -> windows::core::Result<()> {
+    with_ole(|| register_user_class_inner(dll_path))
+}
+
+fn register_user_class_inner(dll_path: &std::path::Path) -> windows::core::Result<()> {
+    let dll_path = dll_path.to_string_lossy().into_owned();
+    let clsid = guid_registry_text(&CLSID_YIVACY_IME);
+    let root = format!(r"{CTF_CLSID_PATH}\{clsid}");
+    let inproc = format!(r"{root}\InprocServer32");
+
+    registration_step("write CLSID", set_registry_string(&root, "", "Yivacy IME"))?;
+    registration_step(
+        "write InprocServer32",
+        set_registry_string(&inproc, "", &dll_path),
+    )?;
+    registration_step(
+        "write ThreadingModel",
+        set_registry_string(&inproc, "ThreadingModel", "Apartment"),
+    )
+}
+
+/// Reads the DLL path in the calling user's COM class mapping.
+pub fn registered_dll() -> windows::core::Result<Option<std::path::PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+
+    let subkey: Vec<u16> = format!(
+        r"{CTF_CLSID_PATH}\{}\InprocServer32",
+        guid_registry_text(&CLSID_YIVACY_IME)
+    )
+    .encode_utf16()
+    .chain(Some(0))
+    .collect();
+    let mut byte_count = 0;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut byte_count),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(None);
+    }
+    status.ok()?;
+    let mut value = vec![0u16; (byte_count as usize).div_ceil(size_of::<u16>())];
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut byte_count),
+        )
+    }
+    .ok()?;
+    let length = value
+        .iter()
+        .position(|unit| *unit == 0)
+        .expect("RegGetValueW terminates REG_SZ values");
+    if length == 0 {
+        return Err(windows::core::Error::from_hresult(E_POINTER));
+    }
+    Ok(Some(std::path::PathBuf::from(
+        std::ffi::OsString::from_wide(&value[..length]),
+    )))
+}
+
+fn resolve_dll_path(
+    explicit_path: Option<&std::path::Path>,
+) -> windows::core::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::core::PCWSTR;
     use windows::Win32::System::LibraryLoader::{
@@ -64,8 +144,8 @@ fn register_current_user_inner(
         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
     };
 
-    let dll_path = if let Some(path) = explicit_path {
-        path.to_string_lossy().into_owned()
+    if let Some(path) = explicit_path {
+        Ok(path.to_path_buf())
     } else {
         let mut module = windows::Win32::Foundation::HMODULE::default();
         let address = DllGetClassObject as *const () as *const u16;
@@ -84,25 +164,23 @@ fn register_current_user_inner(
         if length == 0 || length >= path.len() {
             return Err(windows::core::Error::from_hresult(E_POINTER));
         }
-        std::ffi::OsString::from_wide(&path[..length])
-            .to_string_lossy()
-            .into_owned()
-    };
-    let clsid = guid_registry_text(&CLSID_YIVACY_IME);
-    let root = format!(r"{CTF_CLSID_PATH}\{clsid}");
-    let inproc = format!(r"{root}\InprocServer32");
+        Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+            &path[..length],
+        )))
+    }
+}
 
-    // Write only the application-owned registration subtree in HKCU.
-    registration_step("write CLSID", set_registry_string(&root, "", "Yivacy IME"))?;
-    registration_step(
-        "write InprocServer32",
-        set_registry_string(&inproc, "", &dll_path),
-    )?;
-    registration_step(
-        "write ThreadingModel",
-        set_registry_string(&inproc, "ThreadingModel", "Apartment"),
-    )?;
+/// Registers the TSF language profile and categories from the privileged worker.
+pub fn register_privileged_profile_and_categories(
+    dll_path: &std::path::Path,
+) -> windows::core::Result<()> {
+    with_ole(|| register_privileged_profile_and_categories_inner(dll_path))
+}
 
+fn register_privileged_profile_and_categories_inner(
+    dll_path: &std::path::Path,
+) -> windows::core::Result<()> {
+    let dll_path = dll_path.to_string_lossy().into_owned();
     let profiles: ITfInputProcessorProfileMgr =
         registration_step("create ITfInputProcessorProfileMgr", unsafe {
             CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
@@ -186,11 +264,7 @@ fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> windows::
     };
     let mut key = HKEY::default();
     let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &mut key) };
-    if status.0 != 0 {
-        return Err(windows::core::Error::from_hresult(HRESULT::from_win32(
-            status.0,
-        )));
-    }
+    status.ok()?;
     let name = if value_name.len() == 1 {
         PCWSTR::null()
     } else {
@@ -198,69 +272,98 @@ fn set_registry_string(subkey: &str, value_name: &str, value: &str) -> windows::
     };
     let status = unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(value_bytes)) };
     let _ = unsafe { RegCloseKey(key) };
-    if status.0 != 0 {
-        return Err(windows::core::Error::from_hresult(HRESULT::from_win32(
-            status.0,
-        )));
+    status.ok()
+}
+
+/// Removes the product-owned COM class and TSF TIP data from the calling user's hive.
+pub fn unregister_user_class() -> windows::core::Result<()> {
+    with_ole(unregister_user_class_inner)
+}
+
+fn unregister_user_class_inner() -> windows::core::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+
+    let clsid = guid_registry_text(&CLSID_YIVACY_IME);
+    for subkey in [
+        format!(r"Software\Microsoft\CTF\TIP\{clsid}"),
+        format!(r"{CTF_CLSID_PATH}\{clsid}"),
+    ] {
+        let key: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
+        let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
+        if status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND {
+            status.ok()?;
+        }
     }
     Ok(())
 }
 
-/// Unregisters this profile and deletes only the product-owned HKCU class key.
-pub fn unregister_current_user() -> windows::core::Result<()> {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+/// Removes the TSF language profile and categories from the privileged worker.
+pub fn unregister_privileged_profile_and_categories() -> windows::core::Result<()> {
+    with_ole(unregister_privileged_profile_and_categories_inner)
+}
 
+fn unregister_privileged_profile_and_categories_inner() -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+    let profiles: ITfInputProcessorProfileMgr =
+        unsafe { CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)? };
+    let registered = unsafe { profiles.EnumProfiles(LANG_CHINESE_SIMPLIFIED)? };
+    loop {
+        let mut profile = [windows::Win32::UI::TextServices::TF_INPUTPROCESSORPROFILE::default()];
+        let mut fetched = 0;
+        unsafe { registered.Next(&mut profile, &mut fetched)? };
+        if fetched == 0 {
+            break;
+        }
+        if profile[0].clsid == CLSID_YIVACY_IME
+            && profile[0].guidProfile == GUID_YIVACY_PINYIN_PROFILE
+        {
+            unsafe {
+                profiles.UnregisterProfile(
+                    &CLSID_YIVACY_IME,
+                    LANG_CHINESE_SIMPLIFIED,
+                    &GUID_YIVACY_PINYIN_PROFILE,
+                    0,
+                )?;
+            }
+            break;
+        }
+    }
+    let categories: ITfCategoryMgr =
+        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
+    let registered = unsafe { categories.EnumCategoriesInItem(&CLSID_YIVACY_IME)? };
+    let mut owned_categories = Vec::new();
+    loop {
+        let mut category = [windows::core::GUID::zeroed()];
+        let mut fetched = 0;
+        unsafe { registered.Next(&mut category, Some(&mut fetched)).ok()? };
+        if fetched == 0 {
+            break;
+        }
+        if TSF_CATEGORIES.contains(&category[0]) {
+            owned_categories.push(category[0]);
+        }
+    }
+    for category in owned_categories {
+        unsafe { categories.UnregisterCategory(&CLSID_YIVACY_IME, &category, &CLSID_YIVACY_IME)? };
+    }
+    Ok(())
+}
+
+/// Unregisters the TSF profile and removes the product-owned HKCU class keys.
+pub fn unregister_current_user() -> windows::core::Result<()> {
+    with_ole(|| {
+        unregister_privileged_profile_and_categories_inner()?;
+        unregister_user_class_inner()
+    })
+}
+
+fn with_ole<T>(action: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
     unsafe { OleInitialize(None)? };
-    let result = (|| {
-        let profiles: ITfInputProcessorProfileMgr = unsafe {
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?
-        };
-        let _ = unsafe {
-            profiles.UnregisterProfile(
-                &CLSID_YIVACY_IME,
-                LANG_CHINESE_SIMPLIFIED,
-                &GUID_YIVACY_PINYIN_PROFILE,
-                0,
-            )
-        };
-        let categories: ITfCategoryMgr =
-            unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-        for category in TSF_CATEGORIES {
-            let _ = unsafe {
-                categories.UnregisterCategory(&CLSID_YIVACY_IME, &category, &CLSID_YIVACY_IME)
-            };
-        }
-        let tip_key = format!(
-            r"Software\Microsoft\CTF\TIP\{}",
-            guid_registry_text(&CLSID_YIVACY_IME)
-        )
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-        let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(tip_key.as_ptr())) };
-        if status.0 != 0 && status.0 != 2 && status.0 != 3 {
-            return Err(windows::core::Error::from_hresult(HRESULT::from_win32(
-                status.0,
-            )));
-        }
-        let key = format!(
-            r"{CTF_CLSID_PATH}\{}",
-            guid_registry_text(&CLSID_YIVACY_IME)
-        )
-        .encode_utf16()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-        let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
-        if status.0 != 0 && status.0 != 2 && status.0 != 3 {
-            return Err(windows::core::Error::from_hresult(HRESULT::from_win32(
-                status.0,
-            )));
-        }
-        Ok(())
-    })();
+    let result = action();
     unsafe { OleUninitialize() };
     result
 }

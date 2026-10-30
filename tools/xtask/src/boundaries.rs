@@ -25,6 +25,7 @@ const HOST_COMPONENTS: &[&str] = &[
     "packages/shared/host",
     "tools/yivacy-cli",
     "tools/yivacy-harness",
+    "tools/yivacy-installer",
 ];
 /// Engine crates that must never enter the TSF bridge binary.
 ///

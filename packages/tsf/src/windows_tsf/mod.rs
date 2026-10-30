@@ -18,7 +18,9 @@ use com_server::spawn_background_task;
 pub use com_server::{DllCanUnloadNow, DllGetClassObject};
 use key_routing::normalize_key;
 pub use registration::{
-    activate_current_user, register_current_user, register_current_user_at, unregister_current_user,
+    activate_current_user, register_current_user, register_current_user_at,
+    register_privileged_profile_and_categories, register_user_class, registered_dll,
+    unregister_current_user, unregister_privileged_profile_and_categories, unregister_user_class,
 };
 use runtime::{current_module_path, request_settings_window};
 

@@ -1,0 +1,335 @@
+macro_rules! tests {
+    (pipe_security) => {
+        use super::PipeSecurity;
+
+        #[test]
+        fn current_logon_sid_builds_pipe_security_attributes() {
+            let security = PipeSecurity::for_current_logon().unwrap();
+            assert!(!security.attributes().lpSecurityDescriptor.is_null());
+        }
+    };
+    (session_names) => {
+        use super::session_scoped_name;
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+
+        fn as_string(name: &str) -> String {
+            let mut encoded = session_scoped_name(name).unwrap();
+            encoded.pop();
+            OsString::from_wide(&encoded).to_string_lossy().into_owned()
+        }
+
+        #[test]
+        fn default_product_pipes_are_named_per_terminal_session() {
+            let mut session_id = 0;
+            // SAFETY: the current process ID is valid and the output pointer is writable.
+            unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session_id).unwrap() };
+            for name in [
+                yivacy_ipc::engine::ENGINE_PIPE_NAME,
+                yivacy_ipc::UI_PIPE_NAME,
+            ] {
+                assert_eq!(as_string(name), format!("{name}.session-{session_id}"));
+            }
+        }
+
+        #[test]
+        fn custom_pipe_names_keep_their_existing_endpoint() {
+            let name = r"\\.\pipe\YivacyIme.Custom";
+            assert_eq!(as_string(name), name);
+        }
+    };
+    (framing) => {
+        use super::{read_frame, write_frame, PipeError, MAX_FRAME_BYTES};
+        use std::io::{self, Cursor, Read};
+
+        struct DisconnectingReader(Cursor<Vec<u8>>);
+
+        impl Read for DisconnectingReader {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let read = self.0.read(buffer)?;
+                if read == 0 {
+                    Err(io::Error::from(io::ErrorKind::BrokenPipe))
+                } else {
+                    Ok(read)
+                }
+            }
+        }
+
+        #[test]
+        fn peer_close_is_eof_only_at_a_complete_frame_boundary() {
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, b"complete").unwrap();
+            for length in 0..bytes.len() {
+                let mut reader = DisconnectingReader(Cursor::new(bytes[..length].to_vec()));
+                let result = read_frame(&mut reader);
+                if length == 0 {
+                    assert!(result.unwrap().is_none());
+                } else {
+                    assert!(
+                        matches!(result, Err(PipeError::InvalidFrame)),
+                        "length {length}: {result:?}"
+                    );
+                }
+            }
+            let mut reader = DisconnectingReader(Cursor::new(bytes));
+            assert_eq!(read_frame(&mut reader).unwrap(), Some(b"complete".to_vec()));
+            assert!(read_frame(&mut reader).unwrap().is_none());
+        }
+
+        #[test]
+        fn bounded_frames_round_trip() {
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, b"hello").unwrap();
+            assert_eq!(
+                read_frame(&mut Cursor::new(bytes)).unwrap(),
+                Some(b"hello".to_vec())
+            );
+        }
+
+        #[test]
+        fn invalid_lengths_are_rejected() {
+            assert!(read_frame(&mut Cursor::new(0u32.to_be_bytes())).is_err());
+            assert!(read_frame(&mut Cursor::new(
+                ((MAX_FRAME_BYTES + 1) as u32).to_be_bytes()
+            ))
+            .is_err());
+            assert!(write_frame(&mut Vec::new(), &[]).is_err());
+        }
+
+        #[cfg(windows)]
+        mod windows_tests {
+            use crate::{
+                read_frame, read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeError,
+                PipeStream, MAX_FRAME_BYTES,
+            };
+            use std::io::Write;
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::sync::mpsc;
+            use std::thread;
+            use std::time::{Duration, Instant};
+
+            static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
+
+            fn pipe_name() -> String {
+                format!(
+                    r"\\.\pipe\YivacyIme.Winpipe.Test.{}.{}",
+                    std::process::id(),
+                    NEXT_PIPE.fetch_add(1, Ordering::Relaxed)
+                )
+            }
+
+            fn pipe_pair() -> (PipeStream, PipeStream) {
+                let name = pipe_name();
+                let server_name = name.clone();
+                let (accepted_tx, accepted_rx) = mpsc::channel();
+                let accept = thread::spawn(move || {
+                    let accepted = PipeStream::server(&server_name, true).unwrap();
+                    accepted_tx.send(accepted).unwrap();
+                });
+                let client = PipeStream::connect(&name, Duration::from_secs(3)).unwrap();
+                let server = accepted_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                accept.join().unwrap();
+                (server, client)
+            }
+
+            #[test]
+            fn admin_worker_pipe_accepts_its_custom_endpoint_and_exposes_peer_pids() {
+                let name = pipe_name();
+                let server_name = name.clone();
+                let (accepted_tx, accepted_rx) = mpsc::channel();
+                let accept = thread::spawn(move || {
+                    let accepted =
+                        PipeStream::server_for_admin_worker(&server_name, true, Duration::from_secs(3))
+                            .unwrap();
+                    accepted_tx.send(accepted).unwrap();
+                });
+                let client = PipeStream::connect(&name, Duration::from_secs(3)).unwrap();
+                let server = accepted_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                accept.join().unwrap();
+
+                assert_eq!(server.client_process_id().unwrap(), std::process::id());
+                assert_eq!(client.server_process_id().unwrap(), std::process::id());
+            }
+
+            fn timed_out(result: &Result<impl Sized, PipeError>) -> bool {
+                matches!(result, Err(PipeError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+            }
+
+            #[test]
+            fn named_pipe_reads_fragmented_frames_within_one_budget() {
+                let (mut server, mut client) = pipe_pair();
+                let reader =
+                    thread::spawn(move || read_frame_timeout(&mut server, Duration::from_secs(2)));
+                let payload = b"a fragmented named-pipe frame";
+                let header = (payload.len() as u32).to_be_bytes();
+                client.write_all(&header[..2]).unwrap();
+                thread::sleep(Duration::from_millis(25));
+                client.write_all(&header[2..]).unwrap();
+                thread::sleep(Duration::from_millis(25));
+                client.write_all(&payload[..7]).unwrap();
+                thread::sleep(Duration::from_millis(25));
+                client.write_all(&payload[7..]).unwrap();
+                assert_eq!(reader.join().unwrap().unwrap(), Some(payload.to_vec()));
+            }
+
+            #[test]
+            fn read_timeout_covers_the_entire_frame_and_shuts_down_connection() {
+                for read in [read_frame_timeout, read_frame_after_idle] {
+                    let (mut server, mut client) = pipe_pair();
+                    let (ready_tx, ready_rx) = mpsc::channel();
+                    let reader = thread::spawn(move || {
+                        let started = Instant::now();
+                        ready_tx.send(()).unwrap();
+                        let result = read(&mut server, Duration::from_millis(180));
+                        (server, result, started.elapsed())
+                    });
+                    ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                    thread::sleep(Duration::from_millis(20));
+                    let payload = b"trickled";
+                    let header = (payload.len() as u32).to_be_bytes();
+                    client.write_all(&header[..2]).unwrap();
+                    thread::sleep(Duration::from_millis(110));
+                    client.write_all(&header[2..]).unwrap();
+                    client.write_all(&payload[..1]).unwrap();
+                    thread::sleep(Duration::from_millis(110));
+                    let _ = client.write_all(&payload[1..]);
+
+                    let (mut server, result, elapsed) = reader.join().unwrap();
+                    assert!(timed_out(&result), "expected timeout, got {result:?}");
+                    assert!(elapsed < Duration::from_secs(1), "elapsed {elapsed:?}");
+                    let after_shutdown = read_frame(&mut server);
+                    assert!(matches!(
+                        after_shutdown,
+                        Err(PipeError::Io(error))
+                            if error.kind() == std::io::ErrorKind::ConnectionAborted
+                    ));
+                }
+            }
+
+            #[test]
+            fn idle_frame_reader_waits_for_a_frame_after_its_frame_budget() {
+                let (mut server, mut client) = pipe_pair();
+                let (ready_tx, ready_rx) = mpsc::channel();
+                let reader = thread::spawn(move || {
+                    ready_tx.send(()).unwrap();
+                    read_frame_after_idle(&mut server, Duration::from_millis(120))
+                });
+                ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                thread::sleep(Duration::from_millis(180));
+
+                write_frame_timeout(&mut client, b"after idle", Duration::from_secs(1)).unwrap();
+                assert_eq!(
+                    reader.join().unwrap().unwrap(),
+                    Some(b"after idle".to_vec())
+                );
+            }
+
+            #[test]
+            fn named_pipe_disconnect_unblocks_reader() {
+                let (mut server, client) = pipe_pair();
+                assert!(server.is_connected());
+                drop(client);
+                let started = Instant::now();
+                let result = read_frame_timeout(&mut server, Duration::from_secs(2));
+                assert!(started.elapsed() < Duration::from_secs(1));
+                assert!(result.unwrap().is_none(), "a peer close is EOF");
+                assert!(!server.is_connected());
+            }
+
+            #[test]
+            fn peek_detects_disconnect_without_consuming_pending_data() {
+                let (mut server, mut client) = pipe_pair();
+                assert!(server.is_connected());
+                write_frame_timeout(&mut client, b"pending frame", Duration::from_secs(1)).unwrap();
+                assert!(server.is_connected());
+                assert_eq!(
+                    read_frame_timeout(&mut server, Duration::from_secs(1)).unwrap(),
+                    Some(b"pending frame".to_vec())
+                );
+                drop(client);
+                assert!(!server.is_connected());
+            }
+
+            #[test]
+            fn peer_close_ends_a_pending_read_after_a_complete_frame() {
+                let (mut server, mut client) = pipe_pair();
+                let (received_tx, received_rx) = mpsc::channel();
+                let reader = thread::spawn(move || {
+                    assert_eq!(
+                        read_frame(&mut server).unwrap(),
+                        Some(b"status reply".to_vec())
+                    );
+                    received_tx.send(()).unwrap();
+                    read_frame_timeout(&mut server, Duration::from_secs(2))
+                });
+                write_frame_timeout(&mut client, b"status reply", Duration::from_secs(1)).unwrap();
+                received_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                drop(client);
+                assert!(reader.join().unwrap().unwrap().is_none());
+            }
+
+            #[test]
+            fn shutdown_cancels_pending_read_and_prevents_new_operations() {
+                let (server, _client) = pipe_pair();
+                let mut pending_reader = server.clone();
+                let (done_tx, done_rx) = mpsc::channel();
+                let reader = thread::spawn(move || {
+                    let result = read_frame(&mut pending_reader);
+                    done_tx.send(result).unwrap();
+                });
+                thread::sleep(Duration::from_millis(40));
+                server.shutdown();
+                assert!(!server.is_connected());
+                let result = done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                assert!(matches!(
+                    result,
+                    Err(PipeError::Io(error))
+                        if error.kind() == std::io::ErrorKind::ConnectionAborted
+                ));
+                reader.join().unwrap();
+
+                let mut after_shutdown = server.clone();
+                assert!(matches!(
+                    read_frame(&mut after_shutdown),
+                    Err(PipeError::Io(error))
+                        if error.kind() == std::io::ErrorKind::ConnectionAborted
+                ));
+            }
+
+            #[test]
+            fn server_accept_timeout_cleans_up_first_pipe_instance() {
+                let name = pipe_name();
+                for _ in 0..2 {
+                    let started = Instant::now();
+                    let result = PipeStream::server_timeout(&name, true, Duration::from_millis(80));
+                    assert!(
+                        timed_out(&result),
+                        "expected timeout, got {:?}",
+                        result.as_ref().err()
+                    );
+                    assert!(started.elapsed() < Duration::from_secs(1));
+                }
+            }
+
+            #[test]
+            fn write_timeout_applies_to_full_frame_when_peer_stops_reading() {
+                let (_server, mut client) = pipe_pair();
+                let payload = vec![0x5a; MAX_FRAME_BYTES];
+                let started = Instant::now();
+                let mut saw_timeout = false;
+                for _ in 0..8 {
+                    let result = write_frame_timeout(&mut client, &payload, Duration::from_millis(100));
+                    if timed_out(&result) {
+                        saw_timeout = true;
+                        break;
+                    }
+                    result.unwrap();
+                }
+                assert!(saw_timeout, "the pipe buffer never applied backpressure");
+                assert!(started.elapsed() < Duration::from_secs(3));
+            }
+        }
+    };
+}

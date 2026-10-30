@@ -153,7 +153,14 @@ fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
                 APP_MANIFEST,
                 debug,
                 &jobs,
-                &["-p", "yivacy-cli", "-p", "yivacy-tsf"],
+                &[
+                    "-p",
+                    "yivacy-cli",
+                    "-p",
+                    "yivacy-installer",
+                    "-p",
+                    "yivacy-tsf",
+                ],
             )
         },
         || build_frontend(root, debug, &jobs),
@@ -315,6 +322,11 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     let target = Path::new("target").join(profile);
     let engine_target = Path::new(ENGINE_TARGET_DIR).join(profile);
     let mut artifacts = vec![
+        Artifact {
+            part: "installer",
+            name: "installer.exe",
+            source: target.join("installer.exe"),
+        },
         Artifact {
             part: "server",
             name: "yivacy-server.exe",

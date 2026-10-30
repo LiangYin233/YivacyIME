@@ -9,12 +9,8 @@ use std::process::Command;
 /// the registered bridge DLL, the server process, and the window all run from
 /// here, so the registered path never depends on a cargo target directory.
 const ARTIFACTS_DIR: &str = "artifacts";
-/// Register/install/run script copied into the packaged folder.
-const INSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/install.ps1";
-/// Name the install script gets inside the packaged folder.
-const INSTALL_SCRIPT_NAME: &str = "install.ps1";
-const UNINSTALL_SCRIPT_TEMPLATE: &str = "tools/packaging/uninstall.ps1";
-const UNINSTALL_SCRIPT_NAME: &str = "uninstall.ps1";
+/// Script files removed from an existing artifact folder when it is repackaged.
+const RETIRED_SETUP_SCRIPTS: [&str; 2] = ["install.ps1", "uninstall.ps1"];
 const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
 const DEFAULT_DICTIONARY_SOURCE_DIR: &str = "assets/dictionary";
@@ -92,40 +88,11 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
         });
     }
 
+    remove_stale_setup_scripts(&output_dir)?;
+
     let (git_head, git_dirty) = git_state(root);
     let built_ms = now_ms();
     let built_utc = utc_timestamp(built_ms);
-
-    let install_bytes = write_install_script(
-        root,
-        &output_dir,
-        profile,
-        &built_utc,
-        git_head.as_deref(),
-        git_dirty,
-    )?;
-    let install_path = output_dir.join(INSTALL_SCRIPT_NAME);
-    println!("wrote {} ({install_bytes} bytes)", install_path.display());
-    entries.push(ArtifactEntry {
-        part: "installer".to_owned(),
-        path: INSTALL_SCRIPT_NAME.to_owned(),
-        bytes: install_bytes,
-        sha256: sha256_file(&install_path)?,
-    });
-
-    let uninstall_path = output_dir.join(UNINSTALL_SCRIPT_NAME);
-    let uninstall_source = root.join(UNINSTALL_SCRIPT_TEMPLATE);
-    std::fs::copy(&uninstall_source, &uninstall_path)
-        .map_err(|error| format!("could not stage {}: {error}", uninstall_path.display()))?;
-    let uninstall_bytes = std::fs::metadata(&uninstall_path)
-        .map_err(|error| format!("could not inspect {}: {error}", uninstall_path.display()))?
-        .len();
-    entries.push(ArtifactEntry {
-        part: "uninstaller".to_owned(),
-        path: UNINSTALL_SCRIPT_NAME.to_owned(),
-        bytes: uninstall_bytes,
-        sha256: sha256_file(&uninstall_path)?,
-    });
 
     let manifest = manifest_value(
         &versions,
@@ -145,6 +112,23 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     .map_err(|error| format!("could not write {}: {error}", manifest_path.display()))?;
     println!("wrote {}", manifest_path.display());
     Ok(0)
+}
+
+fn remove_stale_setup_scripts(output_dir: &Path) -> Result<(), String> {
+    for name in RETIRED_SETUP_SCRIPTS {
+        let path = output_dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => println!("removed stale package file {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "could not remove stale package file {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn build_components(root: &Path, debug: bool) -> Result<i32, String> {
@@ -326,10 +310,7 @@ fn write_default_runtime_config(root: &Path) -> Result<(), String> {
 
 /// The files every package stages into [`ARTIFACTS_DIR`].
 ///
-/// `tools/packaging/install.ps1` declares the files it needs and refuses to run
-/// when one is absent, so this list is a contract rather than an implementation
-/// detail: `every_file_the_installer_requires_is_packaged` checks the two sides
-/// against each other.
+/// This list names the runtime files staged for the engine, TSF bridge, and UI.
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     let target = Path::new("target").join(profile);
     let engine_target = Path::new(ENGINE_TARGET_DIR).join(profile);
@@ -391,42 +372,6 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     artifacts
 }
 
-/// Writes the register/install/run script next to the built files.
-///
-/// The script itself is versioned in the repository; the generated copy gets a
-/// header naming the build it belongs to, so a folder that was copied elsewhere
-/// still says which build it holds.
-fn write_install_script(
-    root: &Path,
-    output_dir: &Path,
-    profile: &str,
-    built_utc: &str,
-    git_head: Option<&str>,
-    git_dirty: bool,
-) -> Result<u64, String> {
-    let template_path = root.join(INSTALL_SCRIPT_TEMPLATE);
-    let template = std::fs::read_to_string(&template_path)
-        .map_err(|error| format!("could not read {}: {error}", template_path.display()))?;
-    let template = template.strip_prefix('\u{feff}').unwrap_or(&template);
-    let git = match git_head {
-        Some(head) if git_dirty => format!("{head} (with uncommitted changes)"),
-        Some(head) => head.to_owned(),
-        None => "unknown".to_owned(),
-    };
-    let header = format!(
-        "\u{feff}# Generated by `cargo xtask package` ({profile}) at {built_utc}.\n\
-         # Build under git {git}.\n\
-         # Do not edit this copy: the source is {INSTALL_SCRIPT_TEMPLATE}.\n\n"
-    );
-    let destination = output_dir.join(INSTALL_SCRIPT_NAME);
-    let contents = format!("{header}{template}");
-    std::fs::write(&destination, contents)
-        .map_err(|error| format!("could not write {}: {error}", destination.display()))?;
-    Ok(std::fs::metadata(&destination)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0))
-}
-
 /// One manifest row for a staged file.
 struct ArtifactEntry {
     part: String,
@@ -465,10 +410,7 @@ fn manifest_value(
     })
 }
 
-/// Formats epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ`.
-///
-/// std has no calendar formatting, and the build stamp is worth having both in
-/// the manifest and in the generated installer header.
+/// Formats epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ` for the manifest.
 fn utc_timestamp(epoch_ms: u64) -> String {
     let seconds = epoch_ms / 1_000;
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX);

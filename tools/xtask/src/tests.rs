@@ -290,7 +290,6 @@ yivacy-dict = { path = "../../engine/src/yivacy-dict" }
         }
     };
     (package) => {
-use crate::workspace_root;
 use super::{manifest_value, now_ms, utc_timestamp, ArtifactEntry};
 
 fn entry(part: &str, name: &str) -> ArtifactEntry {
@@ -417,7 +416,7 @@ fn manifest_records_profile_and_files_without_protocol_versions() {
     let entries = [
         entry("server", "yivacy-server.exe"),
         entry("tsf", "yivacy_tsf.dll"),
-        entry("installer", "install.ps1"),
+        entry("config", "config.default.json"),
     ];
     let built_ms = now_ms();
     let manifest = manifest_value(
@@ -440,7 +439,7 @@ fn manifest_records_profile_and_files_without_protocol_versions() {
     assert_eq!(manifest["files"][1]["path"], "yivacy_tsf.dll");
     assert_eq!(manifest["files"][1]["bytes"], 42);
     assert_eq!(manifest["files"][0]["part"], "server");
-    assert_eq!(manifest["files"][2]["path"], "install.ps1");
+    assert_eq!(manifest["files"][2]["path"], "config.default.json");
     assert_eq!(manifest["built_ms"], built_ms);
     assert_eq!(manifest["git_head"], "d089394");
     assert_eq!(manifest["git_dirty"], true);
@@ -450,39 +449,35 @@ fn manifest_records_profile_and_files_without_protocol_versions() {
 }
 
 #[test]
-fn every_file_the_installer_requires_is_packaged() {
-    let root = workspace_root().expect("repository root is discoverable");
-    let template = std::fs::read_to_string(root.join(super::INSTALL_SCRIPT_TEMPLATE))
-        .expect("the install script template is tracked");
-    // The installer names its files in top-level `$<something>Name = "file"`
-    // assignments; the function-local ones are indented, so requiring column
-    // zero keeps only the declared package contents.
-    let required: Vec<String> = template
-        .lines()
-        .filter(|line| line.starts_with('$'))
-        .filter_map(|line| line.split_once(" = \""))
-        .filter(|(name, _)| name.ends_with("Name"))
-        .filter_map(|(_, value)| value.split_once('"').map(|(file, _)| file.to_owned()))
-        .collect();
-    assert!(
-        required.contains(&super::UNINSTALL_SCRIPT_NAME.to_owned()),
-        "the installer declares {UNINSTALL_SCRIPT_NAME}: {required:?}",
-        UNINSTALL_SCRIPT_NAME = super::UNINSTALL_SCRIPT_NAME
-    );
-    let staged: Vec<&str> = super::packaged_artifacts("release")
-        .iter()
-        .map(|artifact| artifact.name)
-        .collect();
-    for file in &required {
-        let file = file.replace('\\', "/");
+fn package_removes_stale_setup_scripts_without_changing_other_files() {
+    let output_dir = std::env::temp_dir().join(format!(
+        "yivacy-xtask-retired-scripts-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir(&output_dir).expect("package fixture directory should be created");
+    for name in super::RETIRED_SETUP_SCRIPTS {
+        std::fs::write(output_dir.join(name), b"stale script")
+            .expect("stale package file should be written");
+    }
+    std::fs::write(output_dir.join("preserved.txt"), b"preserve")
+        .expect("unrelated package file should be written");
+
+    super::remove_stale_setup_scripts(&output_dir).expect("stale scripts should be removed");
+    super::remove_stale_setup_scripts(&output_dir)
+        .expect("repackaging without stale scripts should succeed");
+
+    for name in super::RETIRED_SETUP_SCRIPTS {
         assert!(
-            staged.contains(&file.as_str())
-                || file == super::UNINSTALL_SCRIPT_NAME
-                || file == super::INSTALL_SCRIPT_NAME,
-            "{file} is required by {} but cargo xtask package does not stage it",
-            super::INSTALL_SCRIPT_TEMPLATE
+            !output_dir.join(name).exists(),
+            "stale package file {name} should be removed"
         );
     }
+    assert_eq!(
+        std::fs::read(output_dir.join("preserved.txt")).unwrap(),
+        b"preserve"
+    );
+    std::fs::remove_dir_all(output_dir).expect("package fixture should be removed");
 }
 
 #[test]
@@ -572,43 +567,6 @@ fn utc_timestamps_are_calendar_correct() {
     assert_eq!(utc_timestamp(1_700_000_000_000), "2023-11-14T22:13:20Z");
     assert_eq!(utc_timestamp(1_797_000_000_000), "2026-12-11T14:40:00Z");
 }
-
-#[test]
-fn generated_install_copy_prepends_build_metadata_to_the_template() {
-    let root = workspace_root().expect("repository root is discoverable");
-    let template = std::fs::read_to_string(root.join(super::INSTALL_SCRIPT_TEMPLATE))
-        .expect("the install script template is tracked");
-    let template = template.strip_prefix('\u{feff}').unwrap_or(&template);
-
-    let output_dir = std::env::temp_dir().join(format!(
-        "yivacy-xtask-install-{}-{}",
-        std::process::id(),
-        now_ms()
-    ));
-    std::fs::create_dir(&output_dir).expect("temporary output directory should be created");
-    let built_utc = "2026-10-14T00:00:00Z";
-    let byte_count = super::write_install_script(
-        &root,
-        &output_dir,
-        "release",
-        built_utc,
-        Some("abc123"),
-        true,
-    )
-    .expect("the packaged installer should be written");
-    let generated = std::fs::read_to_string(output_dir.join(super::INSTALL_SCRIPT_NAME))
-        .expect("the generated installer should be readable");
-    let header = format!(
-        "\u{feff}# Generated by `cargo xtask package` (release) at {built_utc}.\n\
-         # Build under git abc123 (with uncommitted changes).\n\
-         # Do not edit this copy: the source is {}.\n\n",
-        super::INSTALL_SCRIPT_TEMPLATE,
-    );
-    assert_eq!(generated, format!("{header}{template}"));
-    assert_eq!(byte_count, generated.len() as u64);
-    std::fs::remove_dir_all(output_dir).expect("temporary output directory should be removed");
-}
-
 
     };
     (boundaries) => {

@@ -85,19 +85,6 @@ pub(super) fn verify(root: &Path) -> Result<i32, String> {
             return Ok(code);
         }
     }
-    if cfg!(windows) {
-        return run_in(
-            root,
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                "tools/packaging/tests.ps1",
-            ],
-        );
-    }
     Ok(0)
 }
 

@@ -25,41 +25,11 @@ macro_rules! yivacy_tests {
                     .expect("temporary data root should be created");
                 Self { path, root }
             }
-
-            pub(super) fn package_root(&self) -> PathBuf {
-                let package_root = self.path.with_extension("package");
-                let extension_dir = package_root.join("assets/extensions");
-                std::fs::create_dir_all(&extension_dir)
-                    .expect("package resources should be created");
-                std::fs::write(
-                    package_root.join("yivacyime.yvp"),
-                    valid_dictionary_pack(),
-                )
-                .expect("preset dictionary should be written");
-                std::fs::write(extension_dir.join("emoji.json"), b"[]")
-                    .expect("preset extension should be written");
-                let mut config = yivacy_host::RuntimeConfig::default();
-                config
-                    .dictionary_ids
-                    .push(yivacy_host::PRESET_DICTIONARY_ID.to_owned());
-                std::fs::write(
-                    package_root.join("config.default.json"),
-                    serde_json::to_vec_pretty(&config).unwrap(),
-                )
-                .expect("default runtime config should be written");
-                std::fs::write(
-                    package_root.join("install.ps1"),
-                    include_str!("../../../../../tools/packaging/install.ps1"),
-                )
-                .expect("installer should be written");
-                package_root
-            }
         }
 
         impl Drop for TemporaryDataRoot {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.path);
-                let _ = std::fs::remove_dir_all(self.path.with_extension("package"));
             }
         }
 
@@ -866,18 +836,13 @@ macro_rules! yivacy_tests {
             let before = settings.get().unwrap();
             assert_eq!(before.octagram_models.as_ref().unwrap().len(), 1);
             assert!(before.octagram_models.as_ref().unwrap()[0].enabled);
-            let package_root = temporary.package_root();
-            let candidate_ui = reset_application_data_root(&temporary.root, &package_root)
+            let candidate_ui = reset_application_data_root(&temporary.root)
                 .expect("the data directory should reset");
-            let mut defaults = default_runtime_config().unwrap();
-            defaults.dictionary_ids.push(PRESET_DICTIONARY_ID.to_owned());
+            let defaults = default_runtime_config().unwrap();
             let refreshed = settings.get().unwrap();
 
             assert_eq!(candidate_ui, CandidateUiConfig::default());
-            assert_eq!(
-                temporary.root.read_runtime_config().unwrap(),
-                Some(defaults.clone())
-            );
+            assert_eq!(temporary.root.read_runtime_config().unwrap(), None);
             assert_eq!(
                 ui_preferences::load(&temporary.root),
                 UiPreferences::default()
@@ -885,24 +850,24 @@ macro_rules! yivacy_tests {
             assert_eq!(refreshed.candidate_ui, CandidateUiConfig::default());
             assert!(refreshed.learning_enabled);
             assert_eq!(refreshed.log_level, defaults.log_level);
+            assert_eq!(refreshed.key_mappings, defaults.key_mappings);
             assert_eq!(refreshed.data_dir, temporary.path.to_string_lossy());
             let dictionaries = refreshed.dictionaries.as_ref().unwrap();
-            assert_eq!(dictionaries.len(), 1);
-            assert_eq!(dictionaries[0].id, "import-yivacyime");
-            assert!(dictionaries[0].enabled);
-            assert_eq!(
-                std::fs::read(temporary.root.dictionary_pack("import-yivacyime").unwrap()).unwrap(),
-                valid_dictionary_pack()
-            );
-            assert_eq!(
-                std::fs::read(temporary.root.emoji_overrides_path()).unwrap(),
-                b"[]"
-            );
+            assert!(dictionaries.is_empty());
+            assert!(!temporary
+                .root
+                .dictionary_pack(PRESET_DICTIONARY_ID)
+                .unwrap()
+                .exists());
+            assert!(!temporary.root.emoji_overrides_path().exists());
             assert!(refreshed.octagram_models.as_ref().unwrap().is_empty());
             assert!(refreshed.user_dictionary_counts.is_none());
             assert!(!temporary.root.user_db().exists());
             assert!(!dictionary_dir.exists());
             assert!(!model_dir.exists());
+            assert!(temporary.root.dictionaries_dir().is_dir());
+            assert!(temporary.root.octagram_models_dir().is_dir());
+            assert!(temporary.root.extensions_dir().is_dir());
             assert!(temporary.root.logs_dir().is_dir());
             assert!(temporary.root.tmp_dir().is_dir());
         }

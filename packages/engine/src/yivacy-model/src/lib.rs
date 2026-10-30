@@ -16,9 +16,11 @@ pub use yivacy_rules::decoder::*;
 pub use analysis::{
     best_segments_with_analysis_settings, CandidateMatchKind, SegmentEdge, SegmentationAnalysis,
 };
+#[cfg(test)]
+use beam::beam_candidates_with_analysis;
 pub use beam::{
-    beam_candidates_with_analysis, beam_candidates_with_analysis_and_timings, BeamSearchSettings,
-    BeamStageTimings, DecodedCandidate,
+    beam_candidates_with_analysis_and_timings, BeamSearchSettings, BeamStageTimings,
+    DecodedCandidate,
 };
 pub use beam_scoring::score_dictionary_entry_with_context;
 pub use recall::{

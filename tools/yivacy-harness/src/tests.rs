@@ -1,7 +1,7 @@
 use super::{run, run_tsf, HarnessScript, ScriptedAction, TsfHarnessScript, TsfScriptedAction};
 use serde::Deserialize;
 use yivacy_engine::{Action, Candidate, CommitResult, KeyStroke, Segment, SnapshotStatus};
-use yivacy_tsf::{virtual_key, TsfKeyEvent};
+use yivacy_tsf::TsfKeyEvent;
 
 #[test]
 fn decoder_fixtures_have_fixed_sizes_and_disjoint_texts_and_codes() {
@@ -373,13 +373,13 @@ fn tsf_script_commits_the_candidate_the_arrows_pick() {
     let mut actions = tsf_keys("shu");
     actions.push(TsfScriptedAction {
         key: TsfKeyEvent {
-            virtual_key: virtual_key::DOWN,
+            virtual_key: 0x28,
             ..TsfKeyEvent::default()
         },
     });
     actions.push(TsfScriptedAction {
         key: TsfKeyEvent {
-            virtual_key: virtual_key::ENTER,
+            virtual_key: 0x0d,
             ..TsfKeyEvent::default()
         },
     });

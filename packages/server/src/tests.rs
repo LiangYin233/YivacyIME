@@ -16,7 +16,6 @@ fn engine_response_frames_keep_each_candidate_frame_below_the_limit() {
     let candidates = (1..=5_422)
         .map(|id| CandidateItem {
             id,
-            ordinal: id as u16,
             text: format!("候选词条{id:05}内容扩展"),
             annotation: Some("shufupack".to_owned()),
         })
@@ -69,7 +68,6 @@ fn engine_response_frames_page_by_item_count_and_reassemble_in_order() {
     let candidates = (1..=130)
         .map(|id| CandidateItem {
             id,
-            ordinal: id as u16,
             text: format!("候选词{id:04}"),
             annotation: Some("annotation".to_owned()),
         })
@@ -125,7 +123,6 @@ fn nonpreview_key_decision_pages_keep_replace_on_the_terminal_view() {
     let candidates = (1..=130)
         .map(|id| CandidateItem {
             id,
-            ordinal: id as u16,
             text: format!("候选词{id:04}"),
             annotation: None,
         })
@@ -174,7 +171,6 @@ fn a_single_response_over_the_frame_limit_is_rejected() {
             candidate_update: CandidateUpdateKind::Replace,
             candidates: vec![CandidateItem {
                 id: 1,
-                ordinal: 1,
                 text: "词".to_owned(),
                 annotation: Some("a".repeat(yivacy_ipc::MAX_REQUEST_BYTES)),
             }],
@@ -231,25 +227,12 @@ fn configured_log_levels_filter_by_severity() {
 }
 
 #[test]
-fn logger_uses_the_configured_level_and_accepts_updates() {
-    let logger = Logger::new(None, "info");
-    assert_eq!(
-        logger.max_level.load(std::sync::atomic::Ordering::Relaxed),
-        2
-    );
-
-    logger.set_level("debug");
-    assert_eq!(
-        logger.max_level.load(std::sync::atomic::Ordering::Relaxed),
-        3
-    );
-
-    logger.set_level("error");
-
-    assert_eq!(
-        logger.max_level.load(std::sync::atomic::Ordering::Relaxed),
-        0
-    );
+fn logger_uses_the_configured_level() {
+    for (level, expected) in [("info", 2), ("debug", 3), ("error", 0)] {
+        let logger = Logger::new(None, level);
+        assert_eq!(logger.max_level, expected);
+        assert_eq!(logger.clone().max_level, expected);
+    }
 }
 
 #[test]
@@ -304,7 +287,7 @@ mod connection_read_tests {
     use yivacy_ipc::engine::{
         decode_engine_response, encode_engine_request, AttachRequest, EditAction, EditRequest,
         EngineRequest, EngineResponse, HelloRequest, HelloResponse, InputMode, KeyContext,
-        KeyDisposition, KeyEventPhase, KeyRouteRequest, KeyStrokeView, RuntimeConfig,
+        KeyDisposition, KeyEventPhase, KeyRouteRequest, KeyStrokeView,
     };
     use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -654,9 +637,9 @@ mod connection_read_tests {
     }
 
     #[test]
-    fn candidate_dependent_key_replays_before_a_later_failed_apply() {
+    fn candidate_dependent_key_replays_before_shutdown() {
         let (mut backend, root, client_id) = backend_with_mapping(
-            "apply-order",
+            "key-replay",
             mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
         );
         edit_code(&mut backend, "shu");
@@ -666,7 +649,6 @@ mod connection_read_tests {
 
         let (pipe, _client_pipe) = pipe_pair();
         let (key_tx, key_rx) = mpsc::channel();
-        let (apply_tx, apply_rx) = mpsc::channel();
         let (shutdown_tx, shutdown_rx) = mpsc::channel();
         let (host_tx, host_rx) = mpsc::channel();
         let completion_tx = host_tx.clone();
@@ -674,23 +656,6 @@ mod connection_read_tests {
             sender,
             stream: pipe.clone(),
         };
-        let apply_config = RuntimeConfig {
-            dictionary_ids: vec!["missing-pack".to_owned()],
-            learning_enabled: false,
-            max_correction_edits: 1,
-            log_level: "info".to_owned(),
-            key_mappings: Vec::new(),
-            extensions: yivacy_ipc::engine::ExtensionConfig::default(),
-        };
-        host_tx
-            .send(HostMessage::Request {
-                connection: 1,
-                request: EngineRequest::Apply(apply_config),
-                refresh_cancellation: None,
-                reply: host_reply(apply_tx),
-                shutdown_written: None,
-            })
-            .unwrap();
         host_tx
             .send(HostMessage::QueryComplete {
                 client_id,
@@ -708,7 +673,6 @@ mod connection_read_tests {
         let shutdown_reply = host_reply(shutdown_tx);
         let driver = thread::spawn(move || {
             let key_response = key_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            let apply_response = apply_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             shutdown_sender
                 .send(HostMessage::Request {
                     connection: 1,
@@ -719,7 +683,7 @@ mod connection_read_tests {
                 })
                 .unwrap();
             let shutdown_response = shutdown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            (key_response, apply_response, shutdown_response)
+            (key_response, shutdown_response)
         });
 
         assert!(run_backend(
@@ -729,8 +693,7 @@ mod connection_read_tests {
             Logger::new(None, "error"),
             completion_tx,
         ));
-        let (key_response, apply_response, shutdown_response) = driver.join().unwrap();
-        assert!(matches!(apply_response, EngineResponse::Error(_)));
+        let (key_response, shutdown_response) = driver.join().unwrap();
         let EngineResponse::KeyDecision(decision) = key_response else {
             panic!("the deferred key is replayed");
         };

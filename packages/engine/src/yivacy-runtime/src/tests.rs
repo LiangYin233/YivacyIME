@@ -247,7 +247,7 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
     assert_eq!(session.candidate_paths, before_candidate_paths);
     assert_eq!(session.next_candidate_id, before_next_id);
     assert_eq!(session.revision, before_revision);
-    assert!(!session.candidate_query_pending());
+    assert!(session.refresh_cancellation.is_none());
 
     session.refresh_candidates().unwrap();
     assert!(session.candidates_current());

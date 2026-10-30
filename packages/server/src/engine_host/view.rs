@@ -1,7 +1,7 @@
 //! Projection from internal session state onto the engine wire contract.
 //!
 //! The bridge consumes `SessionView` directly: it never re-derives UTF-16
-//! lengths, candidate ordinals, or visibility from internal structures.
+//! lengths or visibility from internal structures.
 
 use yivacy_engine::{
     Action, Candidate, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase, KeyStroke, Modifiers,
@@ -20,12 +20,7 @@ pub fn session_view(
 ) -> SessionView {
     let mut view = retained_session_view(snapshot, candidates_selectable, teardown_policy);
     view.candidate_update = CandidateUpdateKind::Replace;
-    view.candidates = snapshot
-        .candidates
-        .iter()
-        .enumerate()
-        .map(|(index, candidate)| candidate_item(candidate, index))
-        .collect();
+    view.candidates = snapshot.candidates.iter().map(candidate_item).collect();
     view
 }
 
@@ -60,10 +55,9 @@ pub fn edit_action(action: EditAction) -> Action {
     }
 }
 
-fn candidate_item(candidate: &Candidate, index: usize) -> yivacy_ipc::CandidateItem {
+fn candidate_item(candidate: &Candidate) -> yivacy_ipc::CandidateItem {
     yivacy_ipc::CandidateItem {
         id: candidate.id,
-        ordinal: u16::try_from(index + 1).unwrap_or(u16::MAX),
         text: candidate.text.clone(),
         annotation: display_annotation(candidate.annotation.as_deref()),
     }

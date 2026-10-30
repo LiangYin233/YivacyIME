@@ -48,7 +48,6 @@ macro_rules! yivacy_tests {
                 },
                 candidates: vec![CandidateItem {
                     id: candidate_id,
-                    ordinal: 1,
                     text: format!("候选{candidate_id}"),
                     annotation: None,
                 }],
@@ -115,7 +114,6 @@ macro_rules! yivacy_tests {
             let mut state = snapshot(1, true);
             state.candidates = (1..=4_096).map(|id| CandidateItem {
                 id,
-                ordinal: id as u16,
                 text: "字".to_owned(),
                 annotation: None,
             }).collect();
@@ -216,7 +214,7 @@ macro_rules! yivacy_tests {
                 action: CandidateAction::Cancel,
             }), Err(RoutingError::Unavailable));
 
-            let tail = CandidateItem { id: 12, ordinal: 2, text: "追加".into(), annotation: None };
+            let tail = CandidateItem { id: 12, text: "追加".into(), annotation: None };
             assert_eq!(routing.append_candidates(&owner, std::slice::from_ref(&tail)), Some(previous_revision + 2));
             assert_eq!(routing.snapshot().unwrap().candidates.last(), Some(&tail));
 
@@ -249,7 +247,7 @@ macro_rules! yivacy_tests {
             let published = routing.revision();
             assert_eq!(routing.layout_revision(), published);
 
-            let tail = CandidateItem { id: 12, ordinal: 2, text: "追加".into(), annotation: None };
+            let tail = CandidateItem { id: 12, text: "追加".into(), annotation: None };
             assert_eq!(
                 routing.append_candidates(&owner, std::slice::from_ref(&tail)),
                 Some(published + 1)
@@ -444,7 +442,6 @@ macro_rules! yivacy_tests {
                         page_starts: vec![0],
                         navigation_id: 4,
                         page_index: 0,
-                        page_count: 1,
                         visible_ids: vec![11],
                         selected_id: Some(11),
                     },
@@ -854,7 +851,6 @@ macro_rules! yivacy_tests {
                 anchor: ScreenRect::default(),
                 candidates: vec![CandidateItem {
                     id: 1,
-                    ordinal: 1,
                     text: "候选".to_owned(),
                     annotation: None,
                 }],

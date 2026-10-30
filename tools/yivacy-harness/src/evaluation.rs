@@ -317,7 +317,8 @@ pub fn evaluate_file_with_trace(
     Ok(report)
 }
 
-pub fn evaluate_engine(
+#[cfg(test)]
+pub(crate) fn evaluate_engine(
     engine: &Engine,
     cases: &[EvaluationCase],
     incremental: bool,

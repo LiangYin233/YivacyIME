@@ -5,7 +5,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use yivacy_ipc::engine::{
     decode_engine_response, encode_engine_request, error_code, AttachRequest, EngineAction,
-    EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyStrokeView, RuntimeConfig,
+    EngineRequest, EngineResponse, HelloRequest, InputRequest, KeyStrokeView,
 };
 use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
 
@@ -376,17 +376,6 @@ fn connect(name: &str) -> PipeStream {
     pipe
 }
 
-fn config(ids: &[&str]) -> RuntimeConfig {
-    RuntimeConfig {
-        dictionary_ids: ids.iter().map(|id| (*id).into()).collect(),
-        learning_enabled: false,
-        max_correction_edits: 2,
-        log_level: "warn".into(),
-        key_mappings: Vec::new(),
-        extensions: yivacy_ipc::engine::ExtensionConfig::default(),
-    }
-}
-
 fn install_correction_pack(root: &yivacy_host::DataRoot) {
     let path = root.dictionary_pack("typo").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -400,7 +389,7 @@ fn install_correction_pack(root: &yivacy_host::DataRoot) {
 }
 
 #[test]
-fn direct_settings_apply_is_transactional_and_survives_server_restart() {
+fn saved_settings_take_effect_after_server_restart() {
     let serial = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -415,7 +404,6 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     ));
     let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
-    // Start the settings transaction test from its persisted profile state.
     root.write_runtime_config(&yivacy_host::default_runtime_config().unwrap())
         .unwrap();
     install_correction_pack(&root);
@@ -437,49 +425,21 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
         }
         other => panic!("rejected connection must close: {other:?}"),
     }
-    let mut settings = connect(&name);
-    let original_pid = server.0.id();
-    assert!(matches!(
-        exchange(&mut settings, EngineRequest::Apply(config(&["missing"]))),
-        EngineResponse::Error(_)
-    ));
-    let unchanged = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(
-        unchanged.key_mappings,
-        yivacy_host::default_runtime_config().unwrap().key_mappings
-    );
-    assert!(
-        matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 1)
-    );
-    assert_eq!(
-        exchange(&mut settings, EngineRequest::Apply(config(&["typo"]))),
-        EngineResponse::Applied
-    );
-    assert_eq!(server.0.id(), original_pid);
-    assert!(server.0.try_wait().unwrap().is_none());
-    let persisted = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(persisted.dictionary_ids, ["typo"]);
-    assert_eq!(
-        root.read_engine_parameters()
-            .unwrap()
-            .unwrap()
-            .pinyin
-            .max_correction_edits,
-        2
-    );
-    assert!(
-        matches!(exchange(&mut bridge, EngineRequest::Status), EngineResponse::Error(error) if error.code == error_code::HELLO_REQUIRED)
-    );
+    let mut config = root.read_runtime_config().unwrap().unwrap();
+    config.dictionary_ids = vec!["typo".into()];
+    let mut parameters = yivacy_engine::EngineParameters::default();
+    parameters.learning.enabled = false;
+    parameters.pinyin.max_correction_edits = 2;
+    root.write_runtime_settings(&config, &parameters).unwrap();
+    assert!(matches!(exchange(&mut bridge, EngineRequest::Status),
+        EngineResponse::Status(status) if status.status.dictionary_size == 0 && status.status.session_count == 1));
     let mut fresh = connect(&name);
-    assert!(
-        matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(status) if status.status.session_count == 0)
-    );
     assert_eq!(
         exchange(&mut fresh, EngineRequest::Shutdown),
         EngineResponse::Shutdown
     );
     server.wait_stopped();
-    drop((bridge, settings, fresh, stranger));
+    drop((bridge, fresh, stranger));
 
     let mut restarted = Server::start(&name, &path);
     let mut fresh = connect(&name);

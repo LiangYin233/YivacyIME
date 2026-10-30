@@ -112,7 +112,6 @@ impl EngineHost {
             }),
             EngineRequest::Shutdown => EngineResponse::Shutdown,
             // Configuration assembly is owned by Backend.
-            EngineRequest::Apply(_) => error(error_code::INVALID_INPUT),
             EngineRequest::Probe { .. }
             | EngineRequest::QueryCandidates { .. }
             | EngineRequest::UserDictionaryPage(_)

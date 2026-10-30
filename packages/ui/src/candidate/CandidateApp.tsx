@@ -289,6 +289,20 @@ export function CandidateApp() {
     hideGeneration.current = null;
   };
 
+  const beginExit = () => {
+    if (shownRef.current) {
+      clearExitTimer();
+      const transition = ++visibilityTransition.current;
+      exitActiveRef.current = true;
+      setExiting(true);
+      exitTimer.current = window.setTimeout(() => {
+        if (visibilityTransition.current !== transition || !exitActiveRef.current) return;
+        finishExit();
+      }, appearanceRef.current.exit_ms + 60);
+    }
+    setEntering(false);
+  };
+
   useEffect(() => {
     const applySnapshot = (incoming: CandidateSnapshot) => {
       // An initial invoke response can arrive after newer native events.
@@ -328,19 +342,7 @@ export function CandidateApp() {
         setExiting(false);
       }
       invalidateGeometry(hasContent);
-      if (!hasContent) {
-        if (shownRef.current) {
-          clearExitTimer();
-          const transition = ++visibilityTransition.current;
-          exitActiveRef.current = true;
-          setExiting(true);
-          exitTimer.current = window.setTimeout(() => {
-            if (visibilityTransition.current !== transition || !exitActiveRef.current) return;
-            finishExit();
-          }, appearanceRef.current.exit_ms + 60);
-        }
-        setEntering(false);
-      }
+      if (!hasContent) beginExit();
       snapshotRef.current = next;
       setSnapshot(next);
       sendCandidateTimingMark("snapshot", next.native_revision);
@@ -371,18 +373,8 @@ export function CandidateApp() {
         exitActiveRef.current = false;
         hideGeneration.current = null;
         setExiting(false);
-      } else {
-        if (shownRef.current) {
-          clearExitTimer();
-          const transition = ++visibilityTransition.current;
-          exitActiveRef.current = true;
-          setExiting(true);
-          exitTimer.current = window.setTimeout(() => {
-            if (visibilityTransition.current !== transition || !exitActiveRef.current) return;
-            finishExit();
-          }, appearanceRef.current.exit_ms + 60);
-          setEntering(false);
-        }
+      } else if (shownRef.current) {
+        beginExit();
       }
       snapshotRef.current = next;
       setSnapshot(next);
@@ -618,7 +610,6 @@ export function CandidateApp() {
       page_starts: pageStarts.slice(0, -1),
       navigation_id: navigationId,
       page_index: pageIndex,
-      page_count: pageCount,
       visible_ids: visibleIds,
       selected_id: selectedId,
     };
@@ -626,7 +617,6 @@ export function CandidateApp() {
     if (previous
         && previous.navigation_id === viewport.navigation_id
         && previous.page_index === viewport.page_index
-        && previous.page_count === viewport.page_count
         && previous.selected_id === viewport.selected_id
         && previous.page_starts.length === viewport.page_starts.length
         && previous.page_starts.every((start, index) => start === viewport.page_starts[index])

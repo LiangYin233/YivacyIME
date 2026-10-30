@@ -123,31 +123,26 @@
             "candidates": [
               {
                 "id": 1,
-                "ordinal": 1,
                 "text": "中国人民",
                 "annotation": null
               },
               {
                 "id": 2,
-                "ordinal": 2,
                 "text": "中华文化",
                 "annotation": null
               },
               {
                 "id": 3,
-                "ordinal": 3,
                 "text": "中国发展",
                 "annotation": null
               },
               {
                 "id": 4,
-                "ordinal": 4,
                 "text": "中国",
                 "annotation": null
               },
               {
                 "id": 5,
-                "ordinal": 5,
                 "text": "中",
                 "annotation": null
               }
@@ -264,33 +259,6 @@
       }
     },
     {
-      "label": "apply",
-      "channel": "engine",
-      "direction": "UI -> server",
-      "message": {
-        "kind": "apply",
-        "payload": {
-          "dictionary_ids": [],
-          "learning_enabled": true,
-          "extensions": {
-            "emoji_enabled": true,
-            "opencc_profile": "unchanged"
-          },
-          "max_correction_edits": 1,
-          "key_mappings": [],
-          "log_level": "warn"
-        }
-      }
-    },
-    {
-      "label": "applied",
-      "channel": "engine",
-      "direction": "server -> client",
-      "message": {
-        "kind": "applied"
-      }
-    },
-    {
       "label": "status",
       "channel": "engine",
       "direction": "TSF/UI/tool -> server",
@@ -400,7 +368,6 @@
             "candidates": [
               {
                 "id": 1,
-                "ordinal": 1,
                 "text": "书",
                 "annotation": null
               }
@@ -542,7 +509,6 @@
           "type": "viewport",
           "viewport": {
             "page_index": 0,
-            "page_count": 1,
             "visible_ids": [
               1
             ],
@@ -597,7 +563,6 @@
             "candidates": [
               {
                 "id": 1,
-                "ordinal": 1,
                 "text": "书",
                 "annotation": null
               }
@@ -640,7 +605,6 @@
             "candidates": [
               {
                 "id": 1,
-                "ordinal": 1,
                 "text": "书",
                 "annotation": null
               }
@@ -670,7 +634,6 @@
             "candidates": [
               {
                 "id": 1,
-                "ordinal": 1,
                 "text": "书",
                 "annotation": null
               }
@@ -930,13 +893,11 @@
           "candidates": [
             {
               "id": 1,
-              "ordinal": 1,
               "text": "书",
               "annotation": null
             },
             {
               "id": 2,
-              "ordinal": 2,
               "text": "数",
               "annotation": null
             }
@@ -955,13 +916,11 @@
           "candidates": [
             {
               "id": 1,
-              "ordinal": 1,
               "text": "书",
               "annotation": null
             },
             {
               "id": 2,
-              "ordinal": 2,
               "text": "数",
               "annotation": null
             }
@@ -996,7 +955,6 @@
             "enabled": true
           }
         ],
-        "key_mapping_json": "[\n  {\n    \"key\": {\n      \"virtual_key\": 124,\n      \"scan_code\": null,\n      \"extended\": null,\n      \"unicode\": null,\n      \"modifiers\": 0,\n      \"input_mode\": \"chinese\"\n    },\n    \"output\": {\n      \"type\": \"insert_code\",\n      \"text\": \"shu\"\n    }\n  }\n]",
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
@@ -1007,7 +965,23 @@
           "exit_ms": 280,
           "highlight_ms": 140,
           "candidates_per_page": 7
-        }
+        },
+        "key_mappings": [
+          {
+            "key": {
+              "virtual_key": 124,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "insert_code",
+              "text": "shu"
+            }
+          }
+        ]
       }
     },
     {
@@ -1150,7 +1124,6 @@
         "log_level": "warn",
         "dictionaries": [],
         "octagram_models": [],
-        "key_mapping_json": "[]",
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
@@ -1161,7 +1134,8 @@
           "exit_ms": 280,
           "highlight_ms": 140,
           "candidates_per_page": 7
-        }
+        },
+        "key_mappings": []
       }
     },
     {
@@ -1228,7 +1202,6 @@
           "candidates": [
             {
               "id": 1,
-              "ordinal": 1,
               "text": "你好",
               "annotation": null
             }
@@ -1257,7 +1230,6 @@
       "arguments": {
         "viewport": {
           "page_index": 0,
-          "page_count": 1,
           "visible_ids": [
             1
           ],
@@ -1294,7 +1266,6 @@
         "candidates": [
           {
             "id": 1,
-            "ordinal": 1,
             "text": "书",
             "annotation": null
           }
@@ -1405,7 +1376,6 @@
             "enabled": true
           }
         ],
-        "key_mapping_json": "[\n  {\n    \"key\": {\n      \"virtual_key\": 124,\n      \"scan_code\": null,\n      \"extended\": null,\n      \"unicode\": null,\n      \"modifiers\": 0,\n      \"input_mode\": \"chinese\"\n    },\n    \"output\": {\n      \"type\": \"insert_code\",\n      \"text\": \"shu\"\n    }\n  }\n]",
         "user_dictionary_counts": {
           "frequency_count": 7,
           "permanent_count": 1
@@ -1416,7 +1386,23 @@
           "exit_ms": 280,
           "highlight_ms": 140,
           "candidates_per_page": 7
-        }
+        },
+        "key_mappings": [
+          {
+            "key": {
+              "virtual_key": 124,
+              "scan_code": null,
+              "extended": null,
+              "unicode": null,
+              "modifiers": 0,
+              "input_mode": "chinese"
+            },
+            "output": {
+              "type": "insert_code",
+              "text": "shu"
+            }
+          }
+        ]
       }
     },
     {

@@ -8,10 +8,9 @@ macro_rules! yivacy_tests {
         use yivacy_ipc::engine::{CandidateUpdateKind, SessionView};
         use yivacy_ipc::{CandidateItem, CandidateViewport, ScreenRect};
 
-        fn candidate(id: u32, ordinal: u16, text: &str) -> CandidateItem {
+        fn candidate(id: u32, text: &str) -> CandidateItem {
             CandidateItem {
                 id,
-                ordinal,
                 text: text.to_owned(),
                 annotation: None,
             }
@@ -88,7 +87,7 @@ macro_rules! yivacy_tests {
         fn navigation_uses_only_the_acknowledged_viewport() {
             let old = CandidateViewport {
                 page_starts: vec![0, 2],
-                navigation_id: 0, page_index: 0, page_count: 2,
+                navigation_id: 0, page_index: 0,
                 visible_ids: vec![1, 2], selected_id: Some(2),
             };
             let mut navigation = CandidateNavigation::default();
@@ -154,7 +153,7 @@ macro_rules! yivacy_tests {
         #[test]
         fn candidate_snapshot_preserves_candidate_ids_anchor_and_visibility() {
             let snapshot = candidate_snapshot(
-                &view(true, vec![candidate(4, 1, "书"), candidate(5, 2, "数")]),
+                &view(true, vec![candidate(4, "书"), candidate(5, "数")]),
                 ScreenRect {
                     left: 10,
                     top: 20,
@@ -173,7 +172,7 @@ macro_rules! yivacy_tests {
 
             let waiting_view = SessionView {
                 candidates_selectable: false,
-                ..view(true, vec![candidate(4, 1, "旧候选")])
+                ..view(true, vec![candidate(4, "旧候选")])
             };
             let waiting = candidate_snapshot(&waiting_view, ScreenRect::default());
             assert!(waiting.visible);
@@ -308,7 +307,6 @@ macro_rules! yivacy_tests {
                 let candidates: Vec<_> = (1..=5_422)
                     .map(|id| CandidateItem {
                         id,
-                        ordinal: (id % u32::from(u16::MAX)) as u16,
                         text: format!("候选词条{id:05}{}", "内容扩展".repeat(40)),
                         annotation: Some("shufupack".to_owned()),
                     })
@@ -400,7 +398,6 @@ macro_rules! yivacy_tests {
                     &EngineResponse::CandidatePage(CandidatePageResponse {
                         candidates: vec![CandidateItem {
                             id: 777,
-                            ordinal: 777,
                             text: "旧页候选".to_owned(),
                             annotation: None,
                         }],
@@ -537,24 +534,8 @@ macro_rules! yivacy_tests {
             let input = EngineRequest::Input(yivacy_ipc::engine::InputRequest {
                 action: yivacy_ipc::engine::EngineAction::Backspace,
             });
-            assert!(matches!(
-                validate_response(&input, EngineResponse::Ack),
-                Err(EngineClientError::Contract(_))
-            ));
-            assert!(matches!(
-                validate_response(
-                    &EngineRequest::Apply(yivacy_ipc::engine::RuntimeConfig {
-                        dictionary_ids: Vec::new(),
-                        learning_enabled: true,
-                        max_correction_edits: 1,
-                        log_level: "info".to_owned(),
-                        key_mappings: Vec::new(),
-                        extensions: yivacy_ipc::engine::ExtensionConfig::default(),
-                    }),
-                    EngineResponse::Ack
-                ),
-                Err(EngineClientError::Contract(_))
-            ));
+            assert!(matches!(validate_response(&input, EngineResponse::Ack),
+                Err(EngineClientError::Contract(_))));
         }
 
         #[test]
@@ -669,7 +650,7 @@ macro_rules! yivacy_tests {
                 let mut query = accept(&server_name, false);
                 assert!(matches!(read_request(&mut query), EngineRequest::QueryCandidates { .. }));
                 let candidates = (1..=128).map(|id| yivacy_ipc::CandidateItem {
-                    id, ordinal: id as u16, text: id.to_string(), annotation: None,
+                    id, text: id.to_string(), annotation: None,
                 }).collect::<Vec<_>>();
                 let mut view = SessionView { composing: true, preedit_utf16: vec![110], cursor_utf16: 1,
                     commit_utf16: None, end_composition: false,
@@ -723,7 +704,6 @@ macro_rules! yivacy_tests {
                             candidates_selectable: true,
                             candidates: vec![yivacy_ipc::CandidateItem {
                                 id: 1,
-                                ordinal: 1,
                                 text: "你".to_owned(),
                                 annotation: None,
                             }],
@@ -783,7 +763,7 @@ macro_rules! yivacy_tests {
                     composing:true,preedit_utf16:vec![110],cursor_utf16:1,commit_utf16:None,
                     end_composition:false,candidate_update:CandidateUpdateKind::Replace,candidates_selectable:true,
                     teardown_policy: yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
-                    candidates:vec![yivacy_ipc::CandidateItem {id:1,ordinal:1,text:"你".into(),annotation:None}],
+                    candidates:vec![yivacy_ipc::CandidateItem {id:1,text:"你".into(),annotation:None}],
                 }}));
                 release_rx.recv_timeout(Duration::from_secs(2)).unwrap();
             });
@@ -1001,7 +981,7 @@ macro_rules! yivacy_tests {
             let response = client
                 .request(&EngineRequest::Status)
                 .expect("second request");
-            let EngineResponse::Status(response) = response else {
+            let EngineResponse::Status(_) = response else {
                 panic!("expected status response");
             };
             drop(client);
@@ -1301,7 +1281,6 @@ macro_rules! yivacy_tests {
                 },
                 candidates: vec![yivacy_ipc::CandidateItem {
                     id: 4,
-                    ordinal: 1,
                     text: "书".to_owned(),
                     annotation: None,
                 }],
@@ -1328,7 +1307,6 @@ macro_rules! yivacy_tests {
             let mut state = snapshot();
             state.candidates = (1..=4_096).map(|id| yivacy_ipc::CandidateItem {
                 id,
-                ordinal: id as u16,
                 text: "字".to_owned(),
                 annotation: None,
             }).collect();
@@ -1354,7 +1332,6 @@ macro_rules! yivacy_tests {
             let mut state = snapshot();
             state.candidates = (1..=80).map(|id| yivacy_ipc::CandidateItem {
                 id,
-                ordinal: id as u16,
                 text: "字".repeat(1_024),
                 annotation: None,
             }).collect();
@@ -1378,7 +1355,6 @@ macro_rules! yivacy_tests {
 
             let appended = (81..=160).map(|id| yivacy_ipc::CandidateItem {
                 id,
-                ordinal: id as u16,
                 text: "字".repeat(1_024),
                 annotation: None,
             }).collect::<Vec<_>>();
@@ -1437,7 +1413,6 @@ macro_rules! yivacy_tests {
                 page_starts: vec![0],
                 navigation_id: 0,
                 page_index: 0,
-                page_count: 1,
                 visible_ids: vec![4],
                 selected_id: Some(4),
             };
@@ -1485,7 +1460,6 @@ macro_rules! yivacy_tests {
                 page_starts: vec![0],
                 navigation_id: 0,
                 page_index: 0,
-                page_count: 1,
                 visible_ids: vec![4],
                 selected_id: Some(4),
             };
@@ -1529,7 +1503,6 @@ macro_rules! yivacy_tests {
                 page_starts: vec![0],
                 navigation_id: 0,
                 page_index: 0,
-                page_count: 1,
                 visible_ids: vec![4],
                 selected_id: Some(4),
             };
@@ -1613,7 +1586,6 @@ macro_rules! yivacy_tests {
             let large_candidates = (0..48)
                 .map(|index| yivacy_ipc::CandidateItem {
                     id: index + 1,
-                    ordinal: (index + 1) as u16,
                     text: "x".repeat(900),
                     annotation: None,
                 })
@@ -1679,7 +1651,6 @@ macro_rules! yivacy_tests {
                         page_starts: vec![0],
                         navigation_id,
                         page_index: 0,
-                        page_count: 1,
                         visible_ids: vec![1],
                         selected_id: Some(1),
                     },
@@ -1693,7 +1664,6 @@ macro_rules! yivacy_tests {
                     page_starts: vec![0],
                     navigation_id: 0,
                     page_index: 0,
-                    page_count: 1,
                     visible_ids: vec![1],
                     selected_id: Some(1),
                 },

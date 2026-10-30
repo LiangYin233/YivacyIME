@@ -37,12 +37,6 @@ impl CandidateQuery {
 }
 
 impl Session {
-    pub fn candidate_query_pending(&self) -> bool {
-        self.refresh_cancellation
-            .as_ref()
-            .is_some_and(|token| !token.load(Ordering::Acquire))
-    }
-
     pub fn prepare_candidate_query(
         &mut self,
         cancellation: Arc<AtomicBool>,

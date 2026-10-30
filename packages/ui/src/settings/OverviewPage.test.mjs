@@ -20,7 +20,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
       custom_toggle_keys: [],
       paging_shortcuts: ['page_up_down'],
     },
-    update: (command, args) => new Promise(resolve => pending.push({ command, args, resolve })),
+    update: (command, args, localApply) => new Promise(resolve => pending.push({ command, args, localApply, resolve })),
     refresh: () => Promise.resolve(),
     refreshEngineStatus: () => Promise.resolve(),
     setActiveSection: () => {},
@@ -125,6 +125,39 @@ test('input preference switches serialize saves, preserve failed values, and sur
     await act(async () => toggle('right_shift').click());
     assert.deepEqual(pending[0].args, { keys: ['right_shift'] });
     await act(async () => pending.shift().resolve());
+
+    const finishExtensionSave = async () => {
+      const save = pending.shift();
+      const draft = structuredClone(globalThis.overviewTest.settings);
+      save.localApply(draft);
+      globalThis.overviewTest.settings = draft;
+      await act(async () => { save.resolve(); render(); });
+    };
+    const emoji = document.getElementById('emoji-enabled');
+    const profile = document.getElementById('opencc-profile');
+    await act(async () => emoji.click());
+    assert.equal(pending.length, 1);
+    assert.deepEqual({ command: pending[0].command, args: pending[0].args }, {
+      command: 'settings_set_extensions',
+      args: { extensions: { emoji_enabled: false, opencc_profile: 'unchanged' } },
+    });
+    assert.equal(emoji.disabled, true);
+    assert.equal(profile.disabled, true);
+    await finishExtensionSave();
+    assert.equal(emoji.disabled, false);
+    assert.equal(profile.disabled, false);
+    for (const [value, label] of [['s2t', '繁体'], ['t2s', '简体']]) {
+      profile.value = value;
+      await act(async () => profile.dispatchEvent(new window.Event('change', { bubbles: true })));
+      assert.equal(pending.length, 1);
+      assert.deepEqual(pending[0].args, { extensions: { emoji_enabled: false, opencc_profile: value } });
+      assert.equal(emoji.disabled, true);
+      assert.equal(profile.disabled, true);
+      assert.equal(profile.querySelector(`option[value="${value}"]`).textContent, label);
+      await finishExtensionSave();
+      assert.equal(emoji.disabled, false);
+      assert.equal(profile.disabled, false);
+    }
   } finally {
     if (root) await act(async () => root.unmount());
     await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });

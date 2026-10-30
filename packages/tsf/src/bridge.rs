@@ -145,23 +145,6 @@ impl CandidateVisibility {
     }
 }
 
-/// Virtual-key values used by the bridge. They intentionally match Win32 VK_* values.
-pub mod virtual_key {
-    pub const BACKSPACE: u16 = 0x08;
-    pub const ENTER: u16 = 0x0d;
-    pub const SHIFT: u16 = 0x10;
-    pub const ESCAPE: u16 = 0x1b;
-    pub const PAGE_UP: u16 = 0x21;
-    pub const PAGE_DOWN: u16 = 0x22;
-    pub const LEFT: u16 = 0x25;
-    pub const UP: u16 = 0x26;
-    pub const RIGHT: u16 = 0x27;
-    pub const DOWN: u16 = 0x28;
-    pub const DELETE: u16 = 0x2e;
-    pub const LEFT_SHIFT: u16 = 0xa0;
-    pub const RIGHT_SHIFT: u16 = 0xa1;
-}
-
 /// One key event normalized by the TSF adapter before engine evaluation.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TsfKeyEvent {

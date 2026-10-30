@@ -152,7 +152,6 @@ impl CandidateModel {
             page_starts: self.pages.clone(),
             navigation_id: 0,
             page_index: self.page as u16,
-            page_count: self.pages.len() as u16,
             visible_ids: candidates[start..end].iter().map(|item| item.id).collect(),
             selected_id: self.selection.map(|index| candidates[index].id),
         }

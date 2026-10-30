@@ -201,8 +201,7 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
 .key-mapping-result code { max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
 .key-mapping-conditions { grid-area: conditions; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .key-mapping-conditions span { padding: 2px 6px; border-radius: 5px; color: tokens.$text-secondary; background: #edf6f0; font-size: tokens.$text-xs; }
-.key-mappings-empty, .key-mapping-unavailable { padding: 20px; border: 1px dashed tokens.$soft-border; border-radius: 9px; color: tokens.$text-muted; background: #f8fcf9; font-size: tokens.$text-sm; text-align: center; }
-.key-mapping-unavailable { padding: 11px 12px; border-style: solid; text-align: left; }
+.key-mappings-empty { padding: 20px; border: 1px dashed tokens.$soft-border; border-radius: 9px; color: tokens.$text-muted; background: #f8fcf9; font-size: tokens.$text-sm; text-align: center; }
 
 .correction-setting { min-height: 78px; }
 .correction-control { flex: 0 1 240px; min-width: 180px; }

@@ -77,7 +77,7 @@ pub(crate) struct SettingsState {
     #[serde(skip_serializing_if = "Option::is_none")]
     user_dictionary_counts: Option<UserDictionaryCounts>,
     /// Effective key mappings parsed from the expert-edited config.json.
-    key_mapping_json: String,
+    key_mappings: Vec<yivacy_ipc::engine::KeyMapping>,
     /// Enabled input-mode toggle preset key ids from config.json.
     toggle_input_shortcuts: Vec<String>,
     /// Display labels of expert-edited toggle mappings from config.json.

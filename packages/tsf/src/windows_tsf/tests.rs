@@ -311,7 +311,6 @@ macro_rules! yivacy_tests {
                 candidates: (0..16)
                     .map(|index| CandidateItem {
                         id: 100 + index,
-                        ordinal: index as u16 + 1,
                         text: format!("candidate {index}"),
                         annotation: None,
                     })
@@ -647,7 +646,6 @@ macro_rules! yivacy_tests {
                 page_starts: vec![0],
                 navigation_id: 2,
                 page_index: 0,
-                page_count: 1,
                 visible_ids: vec![99],
                 selected_id: Some(99),
             };
@@ -1047,7 +1045,7 @@ macro_rules! yivacy_tests {
             let state = SharedState::new("append-navigation".into());
             let key = 0xfeed;
             let row = |id| yivacy_ipc::CandidateItem {
-                id, ordinal: (id - 99) as u16, text: format!("候选{id}"), annotation: None,
+                id, text: format!("候选{id}"), annotation: None,
             };
             let mut view = ended_view();
             view.composing = true;
@@ -1066,8 +1064,7 @@ macro_rules! yivacy_tests {
                 attached: true,
                 view: Some(view.clone()),
                 viewport: Some(CandidateViewport {
-                    navigation_id: 7, page_starts: vec![0], page_index: 0,
-                    page_count: 1, visible_ids: vec![100], selected_id: Some(100),
+                    navigation_id: 7, page_starts: vec![0], page_index: 0, visible_ids: vec![100], selected_id: Some(100),
                 }),
                 navigation,
                 composition: Rc::new(RefCell::new(CompositionSlot::default())),

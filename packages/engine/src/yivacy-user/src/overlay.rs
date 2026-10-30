@@ -136,7 +136,8 @@ impl UserOverlay {
     }
 
     /// Returns the frequency weighted by later accepted learning events.
-    pub fn ranked_frequency(&self, code: &str, text: &str) -> f64 {
+    #[cfg(test)]
+    pub(crate) fn ranked_frequency(&self, code: &str, text: &str) -> f64 {
         let Some(entry) = self.counts.get(&(code.to_owned(), text.to_owned())) else {
             return 0.0;
         };

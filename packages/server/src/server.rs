@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -130,24 +130,19 @@ impl From<std::io::Error> for ServerError {
 #[derive(Clone)]
 struct Logger {
     path: Option<PathBuf>,
-    max_level: Arc<AtomicU8>,
+    max_level: u8,
 }
 
 impl Logger {
     fn new(path: Option<PathBuf>, level: &str) -> Self {
         Self {
             path,
-            max_level: Arc::new(AtomicU8::new(log_level_value(level))),
+            max_level: log_level_value(level),
         }
     }
 
-    fn set_level(&self, level: &str) {
-        self.max_level
-            .store(log_level_value(level), Ordering::Relaxed);
-    }
-
     fn log(&self, severity: LogSeverity, message: &str) {
-        if severity as u8 > self.max_level.load(Ordering::Relaxed) {
+        if severity as u8 > self.max_level {
             return;
         }
         let line = crate::log_timestamp::timestamped(&format!("Yivacy server {message}"));
@@ -192,11 +187,6 @@ fn log_level_value(level: &str) -> u8 {
 }
 
 enum HostMessage {
-    ApplyComplete {
-        result: Result<engine_host::PreparedConfig, EngineResponse>,
-        log_level: String,
-        reply: HostReply,
-    },
     QueryComplete {
         client_id: String,
         result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
@@ -612,15 +602,8 @@ fn run_backend(
     completion_tx: Sender<HostMessage>,
 ) -> bool {
     let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
-    let mut applying = false;
-    let mut queued_applies = std::collections::VecDeque::new();
     loop {
-        let queued = if applying {
-            None
-        } else {
-            queued_applies.pop_front()
-        };
-        let Some(message) = queued.or_else(|| rx.recv().ok()) else {
+        let Ok(message) = rx.recv() else {
             let teardown = backend.shutdown();
             logger.log(
                 LogSeverity::Error,
@@ -632,28 +615,6 @@ fn run_backend(
             return false;
         };
         match message {
-            HostMessage::ApplyComplete {
-                result,
-                log_level,
-                reply,
-            } => {
-                let response = match result {
-                    Ok(prepared) => backend.finish_apply(prepared),
-                    Err(response) => response,
-                };
-                if matches!(response, EngineResponse::Applied) {
-                    logger.set_level(&log_level);
-                    for (_, _, _, response_tx) in pending_text_replies.drain(..) {
-                        let _ = response_tx.send(EngineResponse::Error(
-                            yivacy_ipc::engine::ErrorResponse {
-                                code: error_code::HELLO_REQUIRED,
-                            },
-                        ));
-                    }
-                }
-                let _ = reply.send(response);
-                applying = false;
-            }
             HostMessage::QueryComplete {
                 client_id,
                 result,
@@ -735,56 +696,6 @@ fn run_backend(
                 reply,
                 shutdown_written,
             } => {
-                if let EngineRequest::Apply(config) = &request {
-                    if applying {
-                        queued_applies.push_back(HostMessage::Request {
-                            connection,
-                            request,
-                            refresh_cancellation,
-                            reply,
-                            shutdown_written,
-                        });
-                        continue;
-                    }
-                    if !backend.has_client(connection) {
-                        let _ =
-                            reply.send(EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
-                                code: error_code::HELLO_REQUIRED,
-                            }));
-                        continue;
-                    }
-                    match backend.prepare_apply(config.clone()) {
-                        Ok(task) => {
-                            let tx = completion_tx.clone();
-                            let log_level = config.log_level.clone();
-                            let worker_reply = reply.clone();
-                            applying = true;
-                            if thread::Builder::new()
-                                .name("yivacy-config-prepare".into())
-                                .spawn(move || {
-                                    let result = task.run();
-                                    let _ = tx.send(HostMessage::ApplyComplete {
-                                        result,
-                                        log_level,
-                                        reply: worker_reply,
-                                    });
-                                })
-                                .is_err()
-                            {
-                                applying = false;
-                                let _ = reply.send(EngineResponse::Error(
-                                    yivacy_ipc::engine::ErrorResponse {
-                                        code: error_code::INTERNAL,
-                                    },
-                                ));
-                            }
-                        }
-                        Err(response) => {
-                            let _ = reply.send(response);
-                        }
-                    }
-                    continue;
-                }
                 let pending_key = match &request {
                     EngineRequest::RouteKeyEvent(route)
                         if !route.context.navigation_pending

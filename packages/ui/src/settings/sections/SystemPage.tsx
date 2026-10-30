@@ -83,7 +83,7 @@ export function SystemPage() {
             {resettingKeyMappings ? "正在恢复…" : "恢复默认映射"}
           </button>
         </div>
-        <KeyMappingsView serializedMappings={settings.key_mapping_json} />
+        <KeyMappingsView mappings={settings.key_mappings} />
       </section>
       <section className="danger-zone">
         <div><h2>重置应用数据</h2></div>

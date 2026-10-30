@@ -35,7 +35,6 @@ pub struct ScreenRect {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CandidateItem {
     pub id: u32,
-    pub ordinal: u16,
     pub text: String,
     pub annotation: Option<String>,
 }
@@ -123,7 +122,6 @@ pub struct CandidateViewport {
     /// Last navigation applied to this candidate state, or zero for its initial page.
     pub navigation_id: u32,
     pub page_index: u16,
-    pub page_count: u16,
     /// Candidate ids on the shown page, in display order.
     pub visible_ids: Vec<u32>,
     /// Highlighted candidate id, if the window highlights one.
@@ -170,11 +168,11 @@ impl CandidateIntent {
 impl CandidateViewport {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
         if self.visible_ids.len() > MAX_CANDIDATES
-            || self.page_starts.len() != usize::from(self.page_count)
             || self.page_starts.first().is_some_and(|start| *start != 0)
             || self.page_starts.windows(2).any(|pair| pair[0] >= pair[1])
-            || (self.page_count == 0) != self.visible_ids.is_empty()
-            || (self.page_count != 0 && self.page_index >= self.page_count)
+            || self.page_starts.is_empty() != self.visible_ids.is_empty()
+            || (!self.page_starts.is_empty()
+                && usize::from(self.page_index) >= self.page_starts.len())
             || self
                 .selected_id
                 .is_some_and(|id| !self.visible_ids.contains(&id))

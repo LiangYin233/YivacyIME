@@ -108,15 +108,6 @@ fn acceptance_extension_resources(emoji_json: &str) -> Arc<ExtensionResources> {
     Arc::new(ExtensionResources::new(emoji, modes))
 }
 
-fn write_correction_pack(path: &std::path::Path) -> &std::path::Path {
-    std::fs::create_dir_all(path.parent().expect("a pack path has a parent"))
-        .expect("the pack directory should exist");
-    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
-    std::fs::write(path, yivacy_dict::pack::encode(&dictionary))
-        .expect("correction fixture pack should write");
-    path
-}
-
 fn write_octagram_fixture(root: &DataRoot, model_id: &str) {
     let path = root
         .octagram_model(model_id)
@@ -163,95 +154,54 @@ fn default_options_open_an_empty_dictionary() {
 }
 
 #[test]
-fn configured_dictionary_is_loaded_and_survives_settings_apply() {
-    let root = temp_root("configured-pack");
-    let data_root = DataRoot::from_path(&root).unwrap();
-    let pack_path = data_root.dictionary_pack("import-yivacyime").unwrap();
-    write_pack(&pack_path);
-    let mut backend = Backend::open(BackendOptions {
+fn configured_dictionary_is_loaded() {
+    let path = temp_root("configured-pack");
+    let root = DataRoot::from_path(&path).unwrap();
+    write_pack(&root.dictionary_pack("import-yivacyime").unwrap());
+    let backend = Backend::open(BackendOptions {
         dictionary_ids: vec!["import-yivacyime".to_owned()],
-        ..BackendOptions::new(root.clone())
+        ..BackendOptions::new(path.clone())
     })
     .expect("the configured preset dictionary should load");
-
     assert_eq!(
         backend.status().pack_id.as_deref(),
         Some("import-yivacyime")
     );
     assert_eq!(backend.status().dictionary_size, 2);
-    backend.handle(1, hello());
-    assert_eq!(
-        backend.handle(
-            1,
-            EngineRequest::Apply(runtime_config(&["import-yivacyime"]))
-        ),
-        EngineResponse::Applied
-    );
-    assert_eq!(
-        backend.status().pack_id.as_deref(),
-        Some("import-yivacyime")
-    );
-    assert_eq!(backend.status().dictionary_size, 2);
-
     drop(backend);
-    let _ = std::fs::remove_dir_all(root);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
-fn configured_dictionary_can_be_disabled_persisted_and_reenabled() {
-    let root_path = temp_root("configured-pack-toggle");
-    let root = DataRoot::from_path(&root_path).unwrap();
-    let pack_path = root.dictionary_pack("import-yivacyime").unwrap();
-    write_pack(&pack_path);
-    let mut backend = Backend::open(BackendOptions {
-        parameters: test_parameters().into(),
-        dictionary_ids: vec!["import-yivacyime".to_owned()],
-        ..BackendOptions::new(root_path.clone())
-    })
-    .expect("the configured dictionary should load");
-
-    assert_eq!(
-        backend.status().pack_id.as_deref(),
-        Some("import-yivacyime")
-    );
-    assert_eq!(backend.status().dictionary_size, 2);
-    backend.handle(1, hello());
-    assert_eq!(
-        backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied
-    );
-    assert!(root
-        .read_runtime_config()
-        .unwrap()
-        .unwrap()
-        .dictionary_ids
-        .is_empty());
-    drop(backend);
-
-    let stored = root.read_runtime_config().unwrap().unwrap();
-    let mut reopened = Backend::open(BackendOptions {
-        parameters: test_parameters().into(),
-        dictionary_ids: stored.dictionary_ids,
-        ..BackendOptions::new(root_path.clone())
-    })
-    .expect("an empty dictionary list should survive engine restart");
-    assert_eq!(reopened.status().dictionary_size, 0);
-    reopened.handle(1, hello());
-    assert_eq!(
-        reopened.handle(
-            1,
-            EngineRequest::Apply(runtime_config(&["import-yivacyime"])),
-        ),
-        EngineResponse::Applied
-    );
-    assert_eq!(
-        reopened.status().pack_id.as_deref(),
-        Some("import-yivacyime")
-    );
-    assert_eq!(reopened.status().dictionary_size, 2);
-
-    drop(reopened);
-    let _ = std::fs::remove_dir_all(root_path);
+fn configured_dictionary_selection_survives_restart() {
+    let path = temp_root("configured-pack-toggle");
+    let root = DataRoot::from_path(&path).unwrap();
+    write_pack(&root.dictionary_pack("import-yivacyime").unwrap());
+    let mut config = StoredConfig::default();
+    for enabled in [true, false, true] {
+        config.dictionary_ids = if enabled {
+            vec!["import-yivacyime".into()]
+        } else {
+            Vec::new()
+        };
+        root.write_runtime_config(&config).unwrap();
+        let stored = root.read_runtime_config().unwrap().unwrap();
+        let backend = Backend::open(BackendOptions {
+            parameters: test_parameters().into(),
+            dictionary_ids: stored.dictionary_ids,
+            ..BackendOptions::new(path.clone())
+        })
+        .expect("the saved dictionary selection should load on restart");
+        assert_eq!(
+            backend.status().dictionary_size,
+            if enabled { 2 } else { 0 }
+        );
+        assert_eq!(
+            backend.status().pack_id.as_deref(),
+            enabled.then_some("import-yivacyime")
+        );
+    }
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -278,7 +228,7 @@ fn configured_dictionary_loads_without_other_dictionaries() {
 }
 
 #[test]
-fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
+fn unavailable_learning_storage_keeps_input_live_and_restart_retries_open() {
     let path = temp_root("learning-recovery");
     std::fs::create_dir_all(&path).expect("data root should be created");
     let database_path = path.join("user.db");
@@ -298,12 +248,9 @@ fn unavailable_learning_storage_keeps_input_live_and_apply_retries_open() {
     ));
 
     std::fs::remove_dir(&database_path).expect("database path should be released");
-    let mut config = runtime_config(&[]);
-    config.learning_enabled = true;
-    assert_eq!(
-        backend.handle(1, EngineRequest::Apply(config)),
-        EngineResponse::Applied
-    );
+    drop(backend);
+    let backend = Backend::open(BackendOptions::new(path.clone()))
+        .expect("learning storage should recover on restart");
     assert!(backend.status().learning_available);
 
     drop(backend);
@@ -548,7 +495,7 @@ fn user_data_export_writes_complete_large_snapshot_and_reports_failures() {
 }
 
 #[test]
-fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() {
+fn backend_loads_the_configured_octagram_model_with_expert_parameters() {
     let path = temp_root("octagram");
     let root = DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
@@ -559,40 +506,16 @@ fn backend_loads_the_configured_octagram_model_and_preserves_it_on_pipe_apply() 
     let mut backend = Backend::open(BackendOptions {
         parameters: parameters.into(),
         octagram_model_id: Some("import-1".to_owned()),
-        ..BackendOptions::new(path)
+        ..BackendOptions::new(path.clone())
     })
-    .expect("the selected model should load through the engine facade");
-
+    .expect("the selected model and expert parameters should load through the engine facade");
     backend.handle(1, hello());
-    assert_eq!(
-        backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied
-    );
-    assert_eq!(
-        root.read_runtime_config()
-            .unwrap()
-            .unwrap()
-            .octagram_model_id
-            .as_deref(),
-        Some("import-1"),
-        "the unchanged Named Pipe apply shape must preserve the loaded Octagram selection"
-    );
-    assert_eq!(
-        root.read_engine_parameters()
-            .unwrap()
-            .unwrap()
-            .ranking
-            .user_context_weight_percent,
-        42
-    );
-    assert_eq!(
-        root.read_engine_parameters()
-            .unwrap()
-            .unwrap()
-            .ranking
-            .boundary_penalty_units,
-        12
-    );
+    assert!(matches!(
+        backend.handle(1, attach()),
+        EngineResponse::Update(_)
+    ));
+    drop(backend);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]
@@ -1258,17 +1181,6 @@ fn backend_rejects_attach_and_shutdown_before_hello() {
         backend.handle(1, EngineRequest::Shutdown),
         EngineResponse::Shutdown
     ));
-}
-
-fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
-    yivacy_ipc::engine::RuntimeConfig {
-        dictionary_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-        learning_enabled: false,
-        max_correction_edits: 1,
-        log_level: "warn".to_owned(),
-        key_mappings: Vec::new(),
-        extensions: ExtensionConfig::default(),
-    }
 }
 
 fn routed_key(
@@ -2268,116 +2180,8 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
 }
 
 #[test]
-fn pipe_apply_preserves_pending_expert_parameters() {
-    let path = temp_root("apply-expert-parameters");
-    let root = DataRoot::from_path(&path).unwrap();
-    let mut backend = Backend::open(BackendOptions::new(path)).unwrap();
-    let mut parameters = yivacy_engine::EngineParameters::default();
-    parameters.learning.enabled = false;
-    parameters.pinyin.max_correction_edits = 2;
-    parameters.ranking.user_context_weight_percent = 43;
-    parameters.ranking.boundary_penalty_units = 45;
-    parameters.decoder.beam_width = 17;
-    root.write_engine_parameters(&parameters).unwrap();
-
-    backend.handle(1, hello());
-    let config = runtime_config(&[]);
-    parameters.learning.enabled = config.learning_enabled;
-    parameters.pinyin.max_correction_edits = config.max_correction_edits;
-    assert_eq!(
-        backend.handle(1, EngineRequest::Apply(config)),
-        EngineResponse::Applied
-    );
-    assert_eq!(root.read_engine_parameters().unwrap().unwrap(), parameters);
-}
-
-#[test]
-fn applying_settings_invalidates_old_connections_and_persists_settings() {
-    let path = temp_root("apply");
-    let root = DataRoot::from_path(&path).unwrap();
-    write_correction_pack(&root.dictionary_pack("custom").unwrap());
-    // Seed an engine config so Apply rewrites an existing file, and put a
-    // UI-owned file beside it: applying must leave that one byte for byte
-    // untouched.
-    root.write_runtime_config(&StoredConfig::default()).unwrap();
-    let ui_preferences = br#"{"schema_version":1,"candidate_ui":{"theme":"ocean","enter_ms":120,"exit_ms":400,"highlight_ms":90}}"#;
-    std::fs::write(root.ui_preferences_path(), ui_preferences).unwrap();
-    let mut backend = Backend::open(BackendOptions {
-        parameters: test_parameters().into(),
-        ..BackendOptions::new(path)
-    })
-    .unwrap();
-    backend.handle(1, hello());
-    backend.handle(2, hello());
-    update(backend.handle(1, attach()));
-    update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s')))));
-    let mut config = yivacy_ipc::engine::RuntimeConfig {
-        max_correction_edits: 2,
-        ..runtime_config(&["custom"])
-    };
-    config.extensions = ExtensionConfig {
-        emoji_enabled: false,
-        opencc_profile: OpenCcProfile::S2t,
-    };
-    let expected_extensions = config.extensions;
-    assert_eq!(
-        backend.handle(2, EngineRequest::Apply(config)),
-        EngineResponse::Applied
-    );
-    assert_eq!(backend.status().session_count, 0);
-    assert_eq!(backend.status().dictionary_size, 1);
-    assert_eq!(
-        code_of(backend.handle(1, EngineRequest::Status)),
-        error_code::HELLO_REQUIRED
-    );
-    let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(stored.extensions, expected_extensions);
-    assert!(
-        !root
-            .read_engine_parameters()
-            .unwrap()
-            .unwrap()
-            .learning
-            .enabled
-    );
-    assert_eq!(
-        root.read_engine_parameters()
-            .unwrap()
-            .unwrap()
-            .pinyin
-            .max_correction_edits,
-        2
-    );
-    assert_eq!(stored.dictionary_ids, vec!["custom"]);
-    backend.handle(2, hello());
-    let mut view = update(backend.handle(2, attach()));
-    for ch in "dji".chars() {
-        view = update(backend.handle(2, input(EngineAction::Key(KeyStrokeView::text(ch)))));
-    }
-    let candidate_id = view
-        .candidates
-        .iter()
-        .find(|candidate| candidate.annotation.as_deref() == Some("纠错"))
-        .map(|candidate| candidate.id)
-        .expect("applied correction setting should publish a corrected candidate");
-    let corrected =
-        update(backend.handle(2, input(EngineAction::CommitCandidateId { candidate_id })));
-    assert_eq!(corrected.commit_utf16, Some("是".encode_utf16().collect()));
-    backend.handle(2, EngineRequest::Detach);
-    backend.handle(2, hello());
-    assert_eq!(
-        backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied
-    );
-    assert_eq!(
-        std::fs::read(root.ui_preferences_path()).unwrap(),
-        ui_preferences
-    );
-}
-
-#[test]
-fn apply_preserves_extension_resources_and_persists_extension_options() {
-    let path = temp_root("extension-apply");
+fn restarted_backends_use_extension_options_and_shared_resources() {
+    let path = temp_root("extension-restart");
     let root = DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
     write_pack_with_entries(
@@ -2388,29 +2192,16 @@ fn apply_preserves_extension_resources_and_persists_extension_options() {
         acceptance_extension_resources(r#"[{"codes":["kaixin"],"emoji":"😁","label":"开心"}]"#);
     let mut options = BackendOptions::new(path);
     options.parameters = test_parameters().into();
-    options.extension_resources = Arc::clone(&resources);
-    let mut backend = Backend::open(options).expect("backend should load the test resources");
-    backend.handle(1, hello());
-
-    let mut simplified_output = runtime_config(&["extensions"]);
-    simplified_output.key_mappings = default_engine_key_mappings();
-    simplified_output.extensions = ExtensionConfig {
+    options.dictionary_ids = vec!["extensions".into()];
+    options.key_mappings = default_engine_key_mappings();
+    options.extension_resources = resources;
+    options.extensions = ExtensionConfig {
         emoji_enabled: false,
         opencc_profile: OpenCcProfile::S2t,
     };
-    assert_eq!(
-        backend.handle(1, EngineRequest::Apply(simplified_output)),
-        EngineResponse::Applied
-    );
+    let mut backend =
+        Backend::open(options.clone()).expect("backend should load the test resources");
     backend.handle(1, hello());
-    let stored = root.read_runtime_config().unwrap().unwrap();
-    assert_eq!(
-        stored.extensions,
-        ExtensionConfig {
-            emoji_enabled: false,
-            opencc_profile: OpenCcProfile::S2t,
-        }
-    );
 
     update(backend.handle(1, attach()));
     for character in "kaixin".chars() {
@@ -2426,21 +2217,11 @@ fn apply_preserves_extension_resources_and_persists_extension_options() {
         .iter()
         .any(|candidate| candidate.text == "😁"));
 
-    let mut original_output = runtime_config(&["extensions"]);
-    original_output.key_mappings = default_engine_key_mappings();
-    original_output.extensions = ExtensionConfig {
-        emoji_enabled: true,
-        opencc_profile: OpenCcProfile::Unchanged,
-    };
-    assert_eq!(
-        backend.handle(1, EngineRequest::Apply(original_output)),
-        EngineResponse::Applied
-    );
+    drop(backend);
+    options.extensions = ExtensionConfig::default();
+    let mut backend =
+        Backend::open(options).expect("the restarted backend should reuse extension resources");
     backend.handle(1, hello());
-    assert_eq!(
-        root.read_runtime_config().unwrap().unwrap().extensions,
-        ExtensionConfig::default()
-    );
 
     update(backend.handle(1, attach()));
     for character in "kaixin".chars() {
@@ -2479,112 +2260,14 @@ fn apply_preserves_extension_resources_and_persists_extension_options() {
 }
 
 #[test]
-fn a_failed_configuration_keeps_live_sessions_and_persisted_settings() {
-    let path = temp_root("apply-failure");
-    let root = DataRoot::from_path(&path).unwrap();
-    let mut backend = Backend::open(BackendOptions {
-        parameters: test_parameters().into(),
-        ..BackendOptions::new(path)
-    })
-    .unwrap();
-    backend.handle(1, hello());
-    update(backend.handle(1, attach()));
-    assert!(matches!(
-        backend.handle(1, EngineRequest::Apply(runtime_config(&["missing"]))),
-        EngineResponse::Error(_)
-    ));
-    assert_eq!(backend.status().session_count, 1);
-    assert!(root.read_runtime_config().unwrap().is_none());
-    assert!(
-        update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s'))))).composing
-    );
-    backend.handle(2, hello());
-    assert_eq!(
-        backend.handle(2, EngineRequest::Apply(runtime_config(&[]))),
-        EngineResponse::Applied
-    );
-    backend.handle(2, hello());
-    let stored = root.read_runtime_config().unwrap();
-    assert!(matches!(
-        backend.handle(2, EngineRequest::Apply(runtime_config(&["missing"]))),
-        EngineResponse::Error(_)
-    ));
-    assert_eq!(root.read_runtime_config().unwrap(), stored);
-}
-
-#[test]
-#[cfg(windows)]
-fn failed_runtime_write_restores_engine_parameters_and_live_sessions() {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    for existing_engine_file in [false, true] {
-        let root = DataRoot::from_path(temp_root("apply-write-failure")).unwrap();
-        root.write_runtime_config(&StoredConfig::default()).unwrap();
-        let engine_bytes = serde_json::to_vec(&test_parameters()).unwrap();
-        if existing_engine_file {
-            std::fs::write(root.engine_parameters_path(), &engine_bytes).unwrap();
-        }
-        let config_bytes = std::fs::read(root.desired_config_path()).unwrap();
-        let mut backend = Backend::open(BackendOptions {
-            parameters: test_parameters().into(),
-            ..BackendOptions::new(root.path().to_owned())
-        })
-        .unwrap();
-        backend.handle(1, hello());
-        update(backend.handle(1, attach()));
-        let locked = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(root.desired_config_path())
-            .unwrap();
-        let mut config = runtime_config(&[]);
-        config.max_correction_edits = 2;
-
-        assert_eq!(
-            code_of(backend.handle(1, EngineRequest::Apply(config.clone()))),
-            error_code::INTERNAL
-        );
-        assert_eq!(
-            std::fs::read(root.desired_config_path()).unwrap(),
-            config_bytes
-        );
-        if existing_engine_file {
-            assert_eq!(
-                std::fs::read(root.engine_parameters_path()).unwrap(),
-                engine_bytes
-            );
-        } else {
-            assert!(!root.engine_parameters_path().exists());
-        }
-        assert_eq!(backend.status().session_count, 1);
-        assert!(
-            update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text('s'))))).composing
-        );
-        drop(locked);
-        assert_eq!(
-            backend.handle(1, EngineRequest::Apply(config)),
-            EngineResponse::Applied
-        );
-        assert_eq!(
-            root.read_engine_parameters()
-                .unwrap()
-                .unwrap()
-                .pinyin
-                .max_correction_edits,
-            2
-        );
-    }
-}
-
-#[test]
 fn settings_require_hello_and_learning_can_be_disabled_at_startup() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        ..BackendOptions::new(temp_root("apply-auth"))
+        ..BackendOptions::new(temp_root("settings-auth"))
     })
     .unwrap();
     assert_eq!(
-        code_of(backend.handle(1, EngineRequest::Apply(runtime_config(&[])))),
+        code_of(backend.handle(1, EngineRequest::Status)),
         error_code::HELLO_REQUIRED
     );
     assert_eq!(backend.shutdown().learning, LearningDrain::Drained);
@@ -2652,7 +2335,6 @@ fn composed_session_projects_preedit_candidates_and_cursor() {
     assert_eq!(view.cursor_utf16, 3);
     assert!(!view.end_composition);
     assert!(!view.candidates.is_empty());
-    assert_eq!(view.candidates[0].ordinal, 1);
 }
 
 #[test]
@@ -2822,19 +2504,16 @@ fn candidate_items_project_without_engine_kind_metadata() {
         vec![
             yivacy_ipc::CandidateItem {
                 id: 1,
-                ordinal: 1,
                 text: "一个句子".to_owned(),
                 annotation: None,
             },
             yivacy_ipc::CandidateItem {
                 id: 2,
-                ordinal: 2,
                 text: "一个词语".to_owned(),
                 annotation: None,
             },
             yivacy_ipc::CandidateItem {
                 id: 3,
-                ordinal: 3,
                 text: "字".to_owned(),
                 annotation: None,
             },

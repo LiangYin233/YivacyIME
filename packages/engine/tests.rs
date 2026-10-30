@@ -642,7 +642,6 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
             assert!(!session.candidates_current());
             assert!(session.snapshot().committed.is_none());
             assert!(!session.pending_text());
-            assert!(!session.candidate_query_pending());
 
             let before_key_up = session.snapshot().clone();
             let released = session

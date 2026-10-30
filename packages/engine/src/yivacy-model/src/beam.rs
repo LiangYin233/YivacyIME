@@ -101,7 +101,8 @@ impl BeamSearchSettings {
 }
 
 /// Decodes complete paths from one refresh analysis.
-pub fn beam_candidates_with_analysis(
+#[cfg(test)]
+pub(crate) fn beam_candidates_with_analysis(
     dictionary: &MemoryDictionary,
     analysis: &SegmentationAnalysis,
     search: BeamSearchSettings,

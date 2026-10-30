@@ -136,19 +136,16 @@ fn main() {
                             candidates: vec![
                                 yivacy_ipc::CandidateItem {
                                     id: 1,
-                                    ordinal: 1,
                                     text: "你好".to_owned(),
                                     annotation: Some("preview".to_owned()),
                                 },
                                 yivacy_ipc::CandidateItem {
                                     id: 2,
-                                    ordinal: 2,
                                     text: "中国".to_owned(),
                                     annotation: Some("preview".to_owned()),
                                 },
                                 yivacy_ipc::CandidateItem {
                                     id: 3,
-                                    ordinal: 3,
                                     text: "中".to_owned(),
                                     annotation: Some("preview".to_owned()),
                                 },

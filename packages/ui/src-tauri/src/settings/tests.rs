@@ -951,8 +951,8 @@ macro_rules! yivacy_tests {
             let reread = temporary.root.read_runtime_config().unwrap().unwrap();
             assert_eq!(reread.key_mappings, original_mappings);
             assert_eq!(
-                updated.key_mapping_json,
-                serde_json::to_string_pretty(&original_mappings).unwrap()
+                updated.key_mappings,
+                original_mappings
             );
         }
 
@@ -996,12 +996,12 @@ macro_rules! yivacy_tests {
             assert_eq!(reread.dictionary_ids, ["custom"]);
             assert_eq!(reread.key_mappings, defaults.key_mappings);
             assert_eq!(
-                updated.key_mapping_json,
-                serde_json::to_string_pretty(&defaults.key_mappings).unwrap()
+                updated.key_mappings,
+                defaults.key_mappings
             );
             assert_eq!(
-                settings.get().unwrap().key_mapping_json,
-                updated.key_mapping_json
+                settings.get().unwrap().key_mappings,
+                updated.key_mappings
             );
         }
 
@@ -1578,7 +1578,7 @@ macro_rules! yivacy_tests {
 
             assert_eq!(refreshed.toggle_input_shortcuts, [RIGHT_SHIFT]);
             assert_eq!(refreshed.custom_toggle_keys, ["Ctrl + ."]);
-            assert!(refreshed.key_mapping_json.contains("toggle_input_mode"));
+            assert!(refreshed.key_mappings.iter().any(|mapping| mapping.output == yivacy_ipc::engine::KeyOutput::ToggleInputMode));
         }
 
         #[test]

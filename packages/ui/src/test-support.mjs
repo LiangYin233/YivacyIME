@@ -1,5 +1,6 @@
 import { Window } from 'happy-dom';
 import { build } from 'esbuild';
+import { defaultRuntimeConfig } from '../default-config.mjs';
 
 export function installReactDom() {
   const window = new Window();
@@ -22,5 +23,5 @@ export function installReactDom() {
 }
 
 export function bundleReactComponent(options) {
-  return build({ bundle: true, write: false, format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external', ...options });
+  return build({ bundle: true, write: false, format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external', define: { __YIVACY_DEFAULT_KEY_MAPPINGS__: JSON.stringify(defaultRuntimeConfig.key_mappings) }, ...options });
 }

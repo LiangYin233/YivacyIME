@@ -33,8 +33,6 @@ pub(crate) fn settings_from_runtime_config(
         .map_err(UiError::new)?
         .unwrap_or_default();
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
-    let key_mapping_json =
-        serde_json::to_string_pretty(&config.key_mappings).unwrap_or_else(|_| "[]".to_owned());
     let (first_letter_abbreviation, retroflex_abbreviation) =
         abbreviations::selection(&engine.pinyin.abbreviations);
     let mut settings = SettingsState {
@@ -51,7 +49,7 @@ pub(crate) fn settings_from_runtime_config(
         dictionaries: None,
         octagram_models: None,
         user_dictionary_counts: None,
-        key_mapping_json,
+        key_mappings: config.key_mappings.clone(),
         paging_shortcuts: paging_shortcut::selection(&config.key_mappings),
     };
     if matches!(

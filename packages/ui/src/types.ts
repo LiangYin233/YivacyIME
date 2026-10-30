@@ -4,7 +4,6 @@ export type ScreenRect = { left: number; top: number; right: number; bottom: num
 
 export type CandidateItem = {
   id: number;
-  ordinal: number;
   text: string;
   annotation?: string | null;
 };
@@ -48,7 +47,6 @@ export type CandidateViewport = {
   page_starts: number[];
   navigation_id: number;
   page_index: number;
-  page_count: number;
   visible_ids: number[];
   selected_id?: number | null;
 };
@@ -121,6 +119,26 @@ export type ToggleShortcutKeyId = "left_shift" | "right_shift";
 export type PagingShortcutId = "page_up_down" | "minus_equals";
 export type AbbreviationPresetId = "first_letter" | "retroflex";
 
+export type KeyMapping = {
+  key: {
+    virtual_key: number;
+    modifiers: number;
+    scan_code?: number | null;
+    extended?: boolean | null;
+    unicode?: string | null;
+    input_mode?: "chinese" | "english" | null;
+    when_composing?: boolean | null;
+  };
+  trigger?: "down" | "tap";
+  output:
+    | { type: "insert_code" | "commit_text" | "commit_text_after_composition"; text: string }
+    | { type: "alternate_text_after_composition"; first: string; second: string }
+    | { type: "move_cursor"; delta: number }
+    | { type: "select_candidate_at"; ordinal: number }
+    | { type: "navigate"; nav: CandidateNav }
+    | { type: "backspace" | "delete" | "cancel" | "commit" | "select_candidate" | "toggle_input_mode" | "consume" | "pass_through" };
+};
+
 export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   extensions: ExtensionConfig;
@@ -133,8 +151,8 @@ export type SettingsState = {
   dictionaries: DictionaryItem[];
   octagram_models: OctagramModelItem[];
   user_dictionary_counts: UserDictionaryCounts | null;
-  /** Read-only serialized effective engine key mappings. */
-  key_mapping_json: string;
+  /** Effective engine key mappings. */
+  key_mappings: KeyMapping[];
   /** Enabled input-mode toggle preset key ids from config.json. */
   toggle_input_shortcuts: ToggleShortcutKeyId[];
   /** Display labels of expert-edited toggle mappings from config.json. */

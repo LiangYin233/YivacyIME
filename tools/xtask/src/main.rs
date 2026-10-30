@@ -33,6 +33,12 @@ fn main() -> ExitCode {
 fn run(args: Vec<String>) -> Result<i32, String> {
     let root = workspace_root()?;
     match args.as_slice() {
+        [command] if command == "default-config" => {
+            let config = serde_json::to_string(&yivacy_host::RuntimeConfig::default())
+                .map_err(|error| format!("could not serialize default configuration: {error}"))?;
+            println!("{config}");
+            Ok(0)
+        }
         [command] if command == "check" => check_workspace(&root),
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
@@ -141,7 +147,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }

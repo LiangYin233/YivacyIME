@@ -244,40 +244,8 @@ pub enum EngineRequest {
     UserDictionaryClear(UserDictionaryClearRequest),
     /// Writes a complete learning export to a caller-selected file.
     UserDataExport(UserDataExportRequest),
-    Apply(RuntimeConfig),
     Status,
     Shutdown,
-}
-
-/// Settings applied by the server.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeConfig {
-    pub dictionary_ids: Vec<String>,
-    pub learning_enabled: bool,
-    pub max_correction_edits: u8,
-    pub log_level: String,
-    #[serde(default)]
-    pub key_mappings: Vec<KeyMapping>,
-    #[serde(default)]
-    pub extensions: ExtensionConfig,
-}
-
-impl RuntimeConfig {
-    pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.dictionary_ids.len() > 65
-            || self.max_correction_edits > 2
-            || self
-                .dictionary_ids
-                .iter()
-                .any(|id| !crate::validate_identifier(id))
-            || !matches!(self.log_level.as_str(), "error" | "warn" | "info" | "debug")
-            || !validate_key_mappings(&self.key_mappings)
-        {
-            return Err(ProtocolErrorCode::InvalidEngineMessage);
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -313,7 +281,6 @@ pub enum EngineResponse {
     KeyDecision(KeyDecisionResponse),
     Error(ErrorResponse),
     Status(StatusResponse),
-    Applied,
     /// The request changed backend state without producing a session view.
     Ack,
     /// One bounded user dictionary page.
@@ -552,7 +519,6 @@ impl EngineRequest {
                     Ok(())
                 }
             }
-            Self::Apply(config) => config.validate(),
             Self::UserDictionaryClear(_)
             | Self::Detach
             | Self::ResetKeyState

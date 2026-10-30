@@ -61,46 +61,6 @@ export function getPreviewUserDictionaryPage(
   };
 }
 
-export const PREVIEW_KEY_MAPPING_JSON = JSON.stringify([
-  {
-    key: { virtual_key: 32, modifiers: 2 },
-    trigger: "tap",
-    output: { type: "toggle_input_mode" },
-  },
-  {
-    key: { virtual_key: 32, modifiers: 0, input_mode: "chinese" },
-    output: { type: "commit" },
-  },
-  {
-    key: { virtual_key: 13, modifiers: 0, input_mode: "chinese" },
-    output: { type: "commit" },
-  },
-  {
-    key: { virtual_key: 38, modifiers: 0, input_mode: "chinese" },
-    output: { type: "navigate", nav: { move: { delta: -1 } } },
-  },
-  {
-    key: { virtual_key: 40, modifiers: 0, input_mode: "chinese" },
-    output: { type: "navigate", nav: { move: { delta: 1 } } },
-  },
-  {
-    key: { virtual_key: 188, modifiers: 0, input_mode: "chinese" },
-    output: { type: "commit_text_after_composition", text: "，" },
-  },
-  {
-    key: { virtual_key: 222, unicode: "'", modifiers: 0, input_mode: "chinese", when_composing: true },
-    output: { type: "insert_code", text: "'" },
-  },
-  {
-    key: { virtual_key: 222, modifiers: 0, input_mode: "chinese", when_composing: false },
-    output: { type: "alternate_text_after_composition", first: "‘", second: "’" },
-  },
-  {
-    key: { virtual_key: 222, modifiers: 1, input_mode: "chinese" },
-    output: { type: "alternate_text_after_composition", first: "“", second: "”" },
-  },
-]);
-
 const previewDataDirectory = typeof __YIVACY_PREVIEW_DATA_DIR__ === "undefined"
   ? ""
   : __YIVACY_PREVIEW_DATA_DIR__;
@@ -125,7 +85,7 @@ const defaultSettings: SettingsState = {
   }],
   octagram_models: PREVIEW_OCTAGRAM_MODELS,
   user_dictionary_counts: PREVIEW_USER_DICTIONARY_COUNTS,
-  key_mapping_json: PREVIEW_KEY_MAPPING_JSON,
+  key_mappings: __YIVACY_DEFAULT_KEY_MAPPINGS__,
   toggle_input_shortcuts: ["left_shift", "right_shift"],
   custom_toggle_keys: [],
   paging_shortcuts: ["page_up_down"],
@@ -147,9 +107,7 @@ export function loadPreviewSettings(): SettingsState {
         merged.octagram_models = structuredClone(PREVIEW_OCTAGRAM_MODELS);
       }
       merged.user_dictionary_counts = { ...PREVIEW_USER_DICTIONARY_COUNTS };
-      if (!merged.key_mapping_json || merged.key_mapping_json === "[]") {
-        merged.key_mapping_json = PREVIEW_KEY_MAPPING_JSON;
-      }
+      merged.key_mappings = structuredClone(__YIVACY_DEFAULT_KEY_MAPPINGS__);
       return merged;
     }
   } catch {

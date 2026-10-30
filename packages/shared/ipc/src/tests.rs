@@ -31,7 +31,6 @@ macro_rules! yivacy_tests {
                 },
                 candidates: vec![CandidateItem {
                     id: 42,
-                    ordinal: 1,
                     text: "书".to_owned(),
                     annotation: Some("user".to_owned()),
                 }],
@@ -68,25 +67,21 @@ macro_rules! yivacy_tests {
             unrestricted.candidates = vec![
                 CandidateItem {
                     id: 0,
-                    ordinal: 9,
                     text: String::new(),
                     annotation: Some("x".repeat(1_025)),
                 },
                 CandidateItem {
                     id: 0,
-                    ordinal: 0,
                     text: "多字".to_owned(),
                     annotation: None,
                 },
                 CandidateItem {
                     id: 2,
-                    ordinal: 4,
                     text: "\u{7}".to_owned(),
                     annotation: None,
                 },
                 CandidateItem {
                     id: 2,
-                    ordinal: 1,
                     text: "many".repeat(257),
                     annotation: None,
                 },
@@ -95,7 +90,6 @@ macro_rules! yivacy_tests {
                 .candidates
                 .extend((4..=MAX_CANDIDATES).map(|index| CandidateItem {
                     id: 0,
-                    ordinal: 0,
                     text: format!("句子{index}"),
                     annotation: None,
                 }));
@@ -115,7 +109,6 @@ macro_rules! yivacy_tests {
                 item,
                 serde_json::json!({
                     "id": 42,
-                    "ordinal": 1,
                     "text": "书",
                     "annotation": "user"
                 })
@@ -128,7 +121,6 @@ macro_rules! yivacy_tests {
             state.candidates = (0..4_096)
                 .map(|index| CandidateItem {
                     id: index + 1,
-                    ordinal: (index + 1) as u16,
                     text: if index < 32 {
                         format!("词语{index}")
                     } else {
@@ -165,7 +157,6 @@ macro_rules! yivacy_tests {
                 page_starts: (0..4_096).step_by(7).collect(),
                 navigation_id: 1,
                 page_index: 585,
-                page_count: 586,
                 visible_ids: vec![4_096],
                 selected_id: Some(4_096),
             };
@@ -178,7 +169,6 @@ macro_rules! yivacy_tests {
             state.candidates = (1..=80)
                 .map(|id| CandidateItem {
                     id,
-                    ordinal: id as u16,
                     text: "\u{7}".repeat(1_024),
                     annotation: None,
                 })
@@ -255,7 +245,7 @@ macro_rules! yivacy_tests {
             let mut value = serde_json::json!({
                 "type": "viewport", "viewport": {
                     "page_starts": [0], "navigation_id": 0,
-                    "page_index": 0, "page_count": 1,
+                    "page_index": 0,
                     "visible_ids": [42], "selected_id": null
                 }
             });
@@ -273,7 +263,6 @@ macro_rules! yivacy_tests {
                 page_starts: vec![0],
                 navigation_id: 0,
                 page_index: 0,
-                page_count: 1,
                 visible_ids: vec![4, 5],
                 selected_id: Some(5),
             };
@@ -285,7 +274,6 @@ macro_rules! yivacy_tests {
             bad_pages.page_starts = vec![1];
             assert_eq!(bad_pages.validate(), Err(ProtocolErrorCode::InvalidCandidateViewport));
             bad_pages.page_starts = vec![0, 0];
-            bad_pages.page_count = 2;
             assert_eq!(bad_pages.validate(), Err(ProtocolErrorCode::InvalidCandidateViewport));
 
             let mut empty_page = good.clone();
@@ -303,7 +291,6 @@ macro_rules! yivacy_tests {
             );
 
             let mut page_out_of_range = good;
-            page_out_of_range.page_count = 1;
             page_out_of_range.page_index = 2;
             assert_eq!(
                 page_out_of_range.validate(),
@@ -337,7 +324,6 @@ macro_rules! yivacy_tests {
                         page_starts: vec![0],
                         navigation_id: 0,
                         page_index: 0,
-                        page_count: 1,
                         visible_ids: vec![42],
                         selected_id: None,
                     },
@@ -437,7 +423,6 @@ macro_rules! yivacy_tests {
                 candidate_update: CandidateUpdateKind::Replace,
                 candidates: vec![CandidateItem {
                     id: 4,
-                    ordinal: 1,
                     text: "书".to_owned(),
                     annotation: None,
                 }],
@@ -470,7 +455,6 @@ macro_rules! yivacy_tests {
             let response = EngineResponse::CandidatePage(CandidatePageResponse {
                 candidates: vec![CandidateItem {
                     id: 1,
-                    ordinal: 1,
                     text: "😊".to_owned(),
                     annotation: Some("label".repeat(MAX_ENGINE_FRAME_BYTES)),
                 }],
@@ -562,59 +546,7 @@ macro_rules! yivacy_tests {
             assert_eq!(reset.validate(), Ok(()));
         }
 
-        #[test]
-        fn runtime_settings_use_the_engine_request_response_channel() {
-            let config = RuntimeConfig {
-                dictionary_ids: vec!["custom-1".into()],
-                learning_enabled: false,
-                max_correction_edits: 2,
-                log_level: "warn".into(),
-                key_mappings: Vec::new(),
-                extensions: yivacy_rules::ExtensionConfig::default(),
-            };
-            let request = EngineRequest::Apply(config.clone());
-            assert_eq!(
-                decode_engine_request(&encode_engine_request(&request).unwrap()).unwrap(),
-                request
-            );
-            let response = EngineResponse::Applied;
-            assert_eq!(
-                decode_engine_response(&encode_engine_response(&response).unwrap()).unwrap(),
-                response
-            );
-            let mut invalid = config;
-            invalid.dictionary_ids = vec!["../outside".into()];
-            assert!(encode_engine_request(&EngineRequest::Apply(invalid)).is_err());
 
-            let mut maximum = RuntimeConfig {
-                dictionary_ids: (0..65).map(|index| format!("dictionary-{index}")).collect(),
-                learning_enabled: true,
-                max_correction_edits: 0,
-                log_level: "warn".into(),
-                key_mappings: Vec::new(),
-                extensions: yivacy_rules::ExtensionConfig::default(),
-            };
-            assert!(encode_engine_request(&EngineRequest::Apply(maximum.clone())).is_ok());
-            maximum.dictionary_ids.push("dictionary-overflow".into());
-            assert!(encode_engine_request(&EngineRequest::Apply(maximum)).is_err());
-        }
-
-        #[test]
-        fn older_runtime_config_without_extensions_uses_extension_defaults() {
-            let mut value = serde_json::to_value(RuntimeConfig {
-                dictionary_ids: Vec::new(),
-                learning_enabled: true,
-                max_correction_edits: 0,
-                log_level: "warn".into(),
-                key_mappings: Vec::new(),
-                extensions: yivacy_rules::ExtensionConfig::default(),
-            })
-            .unwrap();
-            value.as_object_mut().unwrap().remove("extensions");
-
-            let config: RuntimeConfig = serde_json::from_value(value).unwrap();
-            assert_eq!(config.extensions, yivacy_rules::ExtensionConfig::default());
-        }
 
         #[test]
         fn alternating_text_key_mappings_round_trip_and_validate() {
@@ -738,31 +670,7 @@ macro_rules! yivacy_tests {
             assert!(!validate_key_mappings(&[mapping]));
         }
 
-        #[test]
-        fn runtime_settings_validate_the_correction_limit() {
-            let config = RuntimeConfig {
-                dictionary_ids: Vec::new(),
-                learning_enabled: true,
-                max_correction_edits: 3,
-                log_level: "warn".into(),
-                key_mappings: Vec::new(),
-                extensions: yivacy_rules::ExtensionConfig::default(),
-            };
-            assert!(encode_engine_request(&EngineRequest::Apply(config)).is_err());
-        }
 
-        #[test]
-        fn runtime_settings_accept_debug_log_level() {
-            let config = RuntimeConfig {
-                dictionary_ids: Vec::new(),
-                learning_enabled: true,
-                max_correction_edits: 0,
-                log_level: "debug".into(),
-                key_mappings: Vec::new(),
-                extensions: yivacy_rules::ExtensionConfig::default(),
-            };
-            assert!(encode_engine_request(&EngineRequest::Apply(config)).is_ok());
-        }
 
         #[test]
         fn hello_and_status_frames_round_trip() {
@@ -893,7 +801,7 @@ macro_rules! yivacy_tests {
             );
 
             let mut invalid = view();
-            invalid.candidates[0].ordinal = 2;
+            invalid.candidates[0].id = u32::MAX;
             assert_eq!(invalid.validate(), Ok(()));
             let response = EngineResponse::Update(UpdateResponse { view: invalid });
             let encoded = encode_engine_response(&response).unwrap();
@@ -945,7 +853,6 @@ macro_rules! yivacy_tests {
             let response = |length| EngineResponse::CandidatePage(CandidatePageResponse {
                 candidates: vec![CandidateItem {
                     id: 1,
-                    ordinal: 1,
                     text: "x".repeat(length),
                     annotation: None,
                 }],
@@ -977,7 +884,6 @@ macro_rules! yivacy_tests {
         fn candidate_page_response_is_bounded_and_round_trips() {
             let item = |id| CandidateItem {
                 id,
-                ordinal: id as u16,
                 text: format!("词{id}"),
                 annotation: None,
             };

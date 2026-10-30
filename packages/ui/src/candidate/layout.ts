@@ -103,7 +103,7 @@ const ROW_WIDTH_CACHE_CAPACITY = 8192;
 /**
  * Keeps measured row widths across candidate lists.
  *
- * The key ignores ids, ordinals and selection because none of them change a
+ * The key ignores ids and selection because none of them change a
  * row's width, so the same text reuses its width in a later composition.
  * Insertion order doubles as recency: a hit moves its key to the back and the
  * least recently used key leaves once the cache is full.

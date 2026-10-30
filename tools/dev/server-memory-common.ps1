@@ -365,9 +365,6 @@ function Get-ConfigInfo {
         throw "Server did not create its runtime config at $configPath"
     }
     $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($config.default_dictionary_enabled -ne $true) {
-        throw "Default dictionary is not enabled in the isolated runtime config"
-    }
     if (@($config.dictionary_ids).Count -ne 0) { throw "The isolated runtime config selected user dictionaries" }
     if ($null -ne $config.octagram_model_id) { throw "The isolated runtime config selected an Octagram model" }
     $octagramDirectory = Join-Path $DataDirectory "octagram"

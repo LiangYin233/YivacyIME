@@ -43,7 +43,6 @@ pub(crate) fn settings_from_runtime_config(
         candidate_ui: ui_preferences::load(root).candidate_ui,
         extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
-        default_dictionary_enabled: config.default_dictionary_enabled,
         max_correction_edits: engine.pinyin.max_correction_edits,
         first_letter_abbreviation,
         retroflex_abbreviation,

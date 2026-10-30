@@ -379,7 +379,6 @@ fn connect(name: &str) -> PipeStream {
 fn config(ids: &[&str]) -> RuntimeConfig {
     RuntimeConfig {
         dictionary_ids: ids.iter().map(|id| (*id).into()).collect(),
-        default_dictionary_enabled: true,
         learning_enabled: false,
         max_correction_edits: 2,
         log_level: "warn".into(),
@@ -459,6 +458,7 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
     assert_eq!(server.0.id(), original_pid);
     assert!(server.0.try_wait().unwrap().is_none());
     let persisted = root.read_runtime_config().unwrap().unwrap();
+    assert_eq!(persisted.dictionary_ids, ["typo"]);
     assert_eq!(
         root.read_engine_parameters()
             .unwrap()
@@ -483,7 +483,10 @@ fn direct_settings_apply_is_transactional_and_survives_server_restart() {
 
     let mut restarted = Server::start(&name, &path);
     let mut fresh = connect(&name);
-    assert!(matches!(exchange(&mut fresh, EngineRequest::Status), EngineResponse::Status(_)));
+    assert!(matches!(
+        exchange(&mut fresh, EngineRequest::Status),
+        EngineResponse::Status(_)
+    ));
     let attached = exchange(&mut fresh, EngineRequest::Attach(AttachRequest {}));
     let mut view = match attached {
         EngineResponse::Update(update) => update.view,

@@ -58,7 +58,6 @@ fn main() {
             settings::commands::settings_set_max_correction_edits,
             settings::commands::settings_set_log_level,
             settings::commands::settings_set_dictionary_enabled,
-            settings::commands::settings_set_default_dictionary_enabled,
             settings::octagram::settings_set_octagram_model_enabled,
             settings::dictionaries::settings_import_dictionary,
             settings::octagram::settings_import_octagram_model,

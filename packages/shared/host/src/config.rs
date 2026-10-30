@@ -10,7 +10,8 @@ use yivacy_ipc::{
 use yivacy_rules::ExtensionConfig;
 
 pub const RUNTIME_CONFIG_VERSION: u16 = 1;
-pub const MAX_DICTIONARY_IDS: usize = 64;
+pub const MAX_DICTIONARY_IDS: usize = 65;
+pub const PRESET_DICTIONARY_ID: &str = "import-yivacyime";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, Validate)]
 #[serde(deny_unknown_fields)]
@@ -19,10 +20,6 @@ pub struct RuntimeConfig {
     pub protocol_version: u16,
     #[garde(length(max = MAX_DICTIONARY_IDS), inner(custom(valid_identifier)))]
     pub dictionary_ids: Vec<String>,
-    /// Whether the packaged product dictionary is included at runtime.
-    #[serde(default = "default_true")]
-    #[garde(skip)]
-    pub default_dictionary_enabled: bool,
     /// Optional Octagram `.gram` model selected for candidate reranking.
     #[serde(default)]
     #[garde(inner(custom(valid_identifier)))]
@@ -43,7 +40,6 @@ impl Default for RuntimeConfig {
         Self {
             protocol_version: RUNTIME_CONFIG_VERSION,
             dictionary_ids: Vec::new(),
-            default_dictionary_enabled: true,
             octagram_model_id: None,
             log_level: "warn".to_owned(),
             key_mappings: default_key_mappings(),
@@ -56,10 +52,6 @@ impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), DataError> {
         Validate::validate(self).map_err(|_| DataError::InvalidConfig)
     }
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 /// Returns and validates the canonical runtime configuration defaults.

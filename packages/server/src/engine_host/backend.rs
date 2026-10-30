@@ -16,9 +16,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode,
-    ExtensionResources, LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel,
-    UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
+    load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode, ExtensionResources,
+    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel, UserDictionaryClearScope,
+    UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, KeyRouteRequest,
@@ -36,13 +36,9 @@ use yivacy_host::{
 pub struct BackendOptions {
     /// Verified pack explicitly selected for this server; replaces all other dictionaries.
     pub pack: Option<PathBuf>,
-    /// Product pack loaded by default and retained when settings are applied.
-    pub default_pack: Option<PathBuf>,
-    /// Whether the packaged product dictionary participates in ordinary config.
-    pub default_dictionary_enabled: bool,
     /// User data root selected and supplied by the host.
     pub data_dir: PathBuf,
-    /// Installed dictionary ids to load on top of the built-in entries.
+    /// Installed dictionary ids to load.
     pub dictionary_ids: Vec<String>,
     /// Optional Octagram `.gram` model used for multi-word candidate reranking.
     pub octagram_model_id: Option<String>,
@@ -62,8 +58,6 @@ impl BackendOptions {
     pub fn new(data_dir: PathBuf) -> Self {
         Self {
             pack: None,
-            default_pack: None,
-            default_dictionary_enabled: true,
             data_dir,
             dictionary_ids: Vec::new(),
             octagram_model_id: None,
@@ -154,7 +148,7 @@ impl Backend {
 
     /// Builds the state from validated options.
     ///
-    /// The dictionary (a verified `.yvp` pack, the built-in entries, or both)
+    /// The dictionary (a verified `.yvp` pack or the configured dictionary ids)
     /// and the learning store are resolved here and never change afterwards.
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
@@ -319,8 +313,6 @@ impl Backend {
         parameters.pinyin.max_correction_edits = config.max_correction_edits;
         let options = BackendOptions {
             pack: None,
-            default_pack: self.options.default_pack.clone(),
-            default_dictionary_enabled: config.default_dictionary_enabled,
             data_dir: self.options.data_dir.clone(),
             dictionary_ids: config.dictionary_ids.clone(),
             octagram_model_id: self.options.octagram_model_id.clone(),
@@ -447,11 +439,11 @@ pub struct EngineShutdown {
     pub learning: LearningDrain,
 }
 
-/// Loads the selected pack, or the enabled product default plus installed dictionaries.
+/// Loads the selected pack or the configured installed dictionaries.
 ///
 /// An explicitly selected pack replaces all other dictionaries. The packaged
-/// default is included as the base only while enabled; an empty dictionary is
-/// valid when the default and every installed dictionary are disabled.
+/// data directory is the only source for configured dictionary ids; an empty
+/// dictionary is valid when no ids are enabled.
 fn load_dictionary(
     options: &BackendOptions,
     root: &DataRoot,
@@ -459,18 +451,10 @@ fn load_dictionary(
     if let Some(path) = &options.pack {
         return load_dictionary_pack(path).map_err(dictionary_error);
     }
-    let base = if options.default_dictionary_enabled {
-        match &options.default_pack {
-            Some(path) => load_dictionary_pack(path).map_err(dictionary_error)?,
-            None => built_in_entries(),
-        }
-    } else {
-        MemoryDictionary::new([])
-    };
     if options.dictionary_ids.is_empty() {
-        return Ok(base);
+        return Ok(MemoryDictionary::new([]));
     }
-    let mut entries: Vec<_> = base.entries().map(|entry| entry.to_owned()).collect();
+    let mut entries = Vec::new();
     for id in &options.dictionary_ids {
         let path = root
             .dictionary_pack(id)
@@ -482,17 +466,12 @@ fn load_dictionary(
 }
 
 fn loaded_pack_id(options: &BackendOptions) -> Option<String> {
-    let default_pack = if options.default_dictionary_enabled {
-        options.default_pack.as_ref()
-    } else {
-        None
-    };
     options
         .pack
         .as_ref()
-        .or(default_pack)
         .and_then(|path| path.file_stem())
         .map(|stem| stem.to_string_lossy().into_owned())
+        .or_else(|| (options.dictionary_ids.len() == 1).then(|| options.dictionary_ids[0].clone()))
 }
 
 fn dictionary_error(failure: YivacyError) -> BackendError {
@@ -562,7 +541,6 @@ impl ConfigTask {
         let stored = StoredConfig {
             protocol_version: RUNTIME_CONFIG_VERSION,
             dictionary_ids: options.dictionary_ids.clone(),
-            default_dictionary_enabled: options.default_dictionary_enabled,
             octagram_model_id: options.octagram_model_id.clone(),
             log_level: self.config.log_level,
             key_mappings: self.config.key_mappings,

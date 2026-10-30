@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use yivacy_host::{default_runtime_config, DataRoot};
+use yivacy_host::DataRoot;
 use yivacy_ipc::engine::EngineStatus;
 
 pub(crate) fn engine_server_path() -> Result<std::path::PathBuf, UiError> {
@@ -159,17 +159,15 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
 
 pub(crate) static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) fn reset_application_data_root(root: &DataRoot) -> Result<CandidateUiConfig, UiError> {
+pub(crate) fn reset_application_data_root(
+    root: &DataRoot,
+    package_root: &Path,
+) -> Result<CandidateUiConfig, UiError> {
     if root.clear_contents().is_err() {
         return Err(UiError::new("data_reset_clear_failed"));
     }
 
-    let defaults =
-        default_runtime_config().map_err(|_| UiError::new("runtime_config_reset_failed"))?;
-    root.ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    root.write_runtime_config(&defaults)
-        .map_err(|_| UiError::new("runtime_config_reset_failed"))?;
+    run_data_seed_script(root, package_root)?;
     root.write_engine_parameters(&yivacy_host::EngineParameters::default())
         .map_err(UiError::new)?;
     let preferences = UiPreferences::default();
@@ -177,6 +175,39 @@ pub(crate) fn reset_application_data_root(root: &DataRoot) -> Result<CandidateUi
         .map_err(|_| UiError::new("ui_preferences_reset_failed"))?;
 
     Ok(preferences.candidate_ui)
+}
+
+fn run_data_seed_script(root: &DataRoot, package_root: &Path) -> Result<(), UiError> {
+    let script_path = package_root.join("install.ps1");
+    let powershell = std::env::var_os("WINDIR")
+        .map(|windows_dir| {
+            Path::new(&windows_dir).join("System32/WindowsPowerShell/v1.0/powershell.exe")
+        })
+        .unwrap_or_else(|| Path::new("powershell.exe").to_path_buf());
+    let mut command = Command::new(powershell);
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script_path)
+        .arg("-SeedDataOnly")
+        .current_dir(package_root)
+        .env("YIVACY_DATA_DIR", root.path());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let output = command
+        .output()
+        .map_err(|_| UiError::new("data_reset_seed_failed"))?;
+    if !output.status.success() {
+        ui_debug(&format!(
+            "data reset seed script failed (status={}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+        return Err(UiError::new("data_reset_seed_failed"));
+    }
+    Ok(())
 }
 
 pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
@@ -187,7 +218,10 @@ pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
     stop_engine_for_lifecycle()?;
 
     let root = default_data_root();
-    let candidate_ui = reset_application_data_root(&root)?;
+    let package_root = server_path
+        .parent()
+        .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?;
+    let candidate_ui = reset_application_data_root(&root, package_root)?;
     if let Err(error) = app.emit("candidate-ui-changed", &candidate_ui) {
         ui_debug(&format!("candidate UI reset event failed: {error}"));
     }

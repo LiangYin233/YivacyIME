@@ -12,7 +12,8 @@ mod key_mappings;
 pub mod log_timestamp;
 
 pub use config::{
-    default_runtime_config, RuntimeConfig, MAX_DICTIONARY_IDS, RUNTIME_CONFIG_VERSION,
+    default_runtime_config, RuntimeConfig, MAX_DICTIONARY_IDS, PRESET_DICTIONARY_ID,
+    RUNTIME_CONFIG_VERSION,
 };
 pub use config_file::ConfigError;
 pub use data_root::{default_data_dir, DataRoot};

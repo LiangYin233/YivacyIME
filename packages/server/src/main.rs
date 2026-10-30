@@ -222,32 +222,21 @@ fn run(options: Options) -> ExitCode {
     let data_dir = options
         .data_dir
         .unwrap_or_else(yivacy_host::default_data_dir);
-    let executable = match std::env::current_exe() {
-        Ok(executable) => executable,
-        Err(error) => return runtime_settings_error(error),
-    };
-    let runtime_dir = executable
-        .parent()
-        .expect("the current executable path has a runtime directory");
     let root = match DataRoot::from_path(&data_dir) {
         Ok(root) => root,
         Err(error) => return runtime_settings_error(error),
     };
     let mut backend_options = BackendOptions {
         pack: options.pack,
-        default_pack: packaged_default_dictionary_path(runtime_dir),
         dictionary_ids: options.dictionary_ids,
         ..BackendOptions::new(data_dir.clone())
     };
     // The server owns persisted runtime settings; launchers only name the data root.
-    if backend_options.pack.is_none()
-        && backend_options.dictionary_ids.is_empty()
-    {
+    if backend_options.pack.is_none() && backend_options.dictionary_ids.is_empty() {
         match root.read_or_create_runtime_config() {
             Ok(config) => {
                 server_options.log_level = config.log_level.clone();
                 backend_options.dictionary_ids = config.dictionary_ids;
-                backend_options.default_dictionary_enabled = config.default_dictionary_enabled;
                 backend_options.octagram_model_id = config.octagram_model_id;
                 backend_options.key_mappings = config.key_mappings;
                 backend_options.extensions = config.extensions;
@@ -258,9 +247,8 @@ fn run(options: Options) -> ExitCode {
     if let Err(error) = root.ensure_layout() {
         return runtime_settings_error(error);
     }
-    let builtin_emoji_path = runtime_dir.join(BUILTIN_EMOJI_RESOURCE);
     backend_options.extension_resources =
-        match load_extension_resources(&builtin_emoji_path, &root.emoji_overrides_path()) {
+        match load_extension_resources(BUILTIN_EMOJI_JSON, &root.emoji_overrides_path()) {
             Ok(resources) => resources,
             Err(error) => return runtime_settings_error(error),
         };
@@ -295,7 +283,7 @@ fn run(options: Options) -> ExitCode {
             status.engine_version,
             status.engine_commit,
             status.dictionary_size,
-            status.pack_id.as_deref().unwrap_or("builtin"),
+            status.pack_id.as_deref().unwrap_or("none"),
             status.learning_available,
             status.learning_pending
         ))
@@ -312,39 +300,23 @@ fn run(options: Options) -> ExitCode {
     }
 }
 
-const DEFAULT_DICTIONARY_PACK: &str = "yivacyime.yvp";
-const BUILTIN_EMOJI_RESOURCE: &str = "assets/extensions/emoji.json";
+const BUILTIN_EMOJI_JSON: &str = include_str!("../../../assets/extensions/emoji.json");
 
 fn load_extension_resources(
-    builtin_path: &Path,
+    builtin_json: &str,
     user_path: &Path,
 ) -> Result<Arc<yivacy_engine::ExtensionResources>, String> {
-    let builtin_json = std::fs::read_to_string(builtin_path)
-        .map_err(|error| format!("{}: {error}", builtin_path.display()))?;
     let user_json = match std::fs::read_to_string(user_path) {
         Ok(contents) => Some(contents),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("{}: {error}", user_path.display())),
     };
-    let table = yivacy_engine::EmojiTable::from_json(&builtin_json, user_json.as_deref()).map_err(
-        |error| {
-            format!(
-                "{} / {}: {}",
-                builtin_path.display(),
-                user_path.display(),
-                error.code().as_u32()
-            )
-        },
-    )?;
+    let table = yivacy_engine::EmojiTable::from_json(builtin_json, user_json.as_deref())
+        .map_err(|error| format!("{}: {}", user_path.display(), error.code().as_u32()))?;
     Ok(Arc::new(yivacy_engine::ExtensionResources::new(
         table,
         yivacy_engine::ModeRegistry::default(),
     )))
-}
-
-fn packaged_default_dictionary_path(runtime_dir: &Path) -> Option<PathBuf> {
-    let path = runtime_dir.join(DEFAULT_DICTIONARY_PACK);
-    path.is_file().then_some(path)
 }
 
 #[cfg(not(windows))]

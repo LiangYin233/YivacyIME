@@ -314,11 +314,19 @@ macro_rules! tests {
         fn runtime_config_defaults_and_validates_storage_fields() {
             let defaults = RuntimeConfig::default();
             assert_eq!(default_runtime_config().unwrap(), defaults);
+            assert!(defaults.dictionary_ids.is_empty());
             assert_eq!(defaults.protocol_version, 1);
             assert_eq!(defaults.extensions, ExtensionConfig::default());
             assert_eq!(crate::EngineParameters::default().ranking.user_context_weight_percent, 20);
             assert_eq!(crate::EngineParameters::default().ranking.boundary_penalty_units, 32);
             assert_eq!(defaults.validate(), Ok(()));
+            let mut dictionary_limit = RuntimeConfig::default();
+            dictionary_limit.dictionary_ids = (0..MAX_DICTIONARY_IDS)
+                .map(|index| format!("dictionary-{index}"))
+                .collect();
+            assert_eq!(dictionary_limit.validate(), Ok(()));
+            dictionary_limit.dictionary_ids.push("dictionary-overflow".to_owned());
+            assert_eq!(dictionary_limit.validate(), Err(DataError::InvalidConfig));
             for ordinal in 1..=9 {
                 assert!(defaults.key_mappings.iter().any(|mapping| {
                     mapping.key.virtual_key == 0x30 + u16::from(ordinal)

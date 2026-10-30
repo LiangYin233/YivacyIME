@@ -345,7 +345,6 @@ mod connection_read_tests {
         let client_id = format!("query-owner-{label}");
         let mut backend = Backend::open(BackendOptions {
             pack: Some(pack_path),
-            default_dictionary_enabled: false,
             parameters: Arc::new(parameters),
             key_mappings: vec![mapping],
             ..BackendOptions::new(root.join("data"))
@@ -677,7 +676,6 @@ mod connection_read_tests {
         };
         let apply_config = RuntimeConfig {
             dictionary_ids: vec!["missing-pack".to_owned()],
-            default_dictionary_enabled: false,
             learning_enabled: false,
             max_correction_edits: 1,
             log_level: "info".to_owned(),
@@ -812,51 +810,25 @@ fn standalone_engine_configuration_validation_is_read_only() {
 }
     };
     (main) => {
-        use super::{
-            load_extension_resources, packaged_default_dictionary_path,
-            validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE,
-        };
-        use std::path::PathBuf;
+        use super::{load_extension_resources, validate_octagram_arguments, EXIT_OCTAGRAM, EXIT_USAGE};
         use std::process::ExitCode;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_GRAM: AtomicU64 = AtomicU64::new(1);
 
         #[test]
-        fn packaged_default_dictionary_is_optional_in_the_runtime_directory() {
-            let root = std::env::temp_dir().join(format!(
-                "yivacy-server-default-dictionary-{}-{}",
-                std::process::id(),
-                NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&root).expect("temporary directory should be created");
-            let pack = root.join("yivacyime.yvp");
-
-            assert_eq!(packaged_default_dictionary_path(&root), None);
-            std::fs::write(&pack, []).expect("pack marker should be written");
-            assert_eq!(packaged_default_dictionary_path(&root), Some(PathBuf::from(&pack)));
-
-            std::fs::remove_dir_all(root).expect("temporary directory should be removed");
-        }
-
-        #[test]
-        fn extension_resource_loading_uses_builtin_data_and_rejects_invalid_user_data() {
+        fn extension_resource_loading_uses_embedded_defaults_and_data_overrides() {
             let root = std::env::temp_dir().join(format!(
                 "yivacy-server-emoji-load-{}-{}",
                 std::process::id(),
                 NEXT_GRAM.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir_all(&root).unwrap();
-            let builtin = root.join("builtin.json");
             let user = root.join("user.json");
-            std::fs::write(
-                &builtin,
-                serde_json::json!([
+            let builtin = serde_json::json!([
                     {"codes":["kaixin"],"emoji":"😊","label":"开心"},
                     {"codes":["kaixin"],"emoji":"😄","label":"快乐"}
                 ])
-                .to_string(),
-            )
-            .unwrap();
+                .to_string();
 
             let resources = load_extension_resources(&builtin, &user)
                 .expect("a missing override should leave the built-in table active");
@@ -887,7 +859,6 @@ fn standalone_engine_configuration_validation_is_read_only() {
 
             std::fs::write(&user, "not json").unwrap();
             assert!(load_extension_resources(&builtin, &user).is_err());
-            assert!(load_extension_resources(&root.join("missing.json"), &user).is_err());
 
             std::fs::remove_dir_all(root).unwrap();
         }

@@ -254,8 +254,6 @@ pub enum EngineRequest {
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     pub dictionary_ids: Vec<String>,
-    #[serde(default = "default_true")]
-    pub default_dictionary_enabled: bool,
     pub learning_enabled: bool,
     pub max_correction_edits: u8,
     pub log_level: String,
@@ -265,13 +263,9 @@ pub struct RuntimeConfig {
     pub extensions: ExtensionConfig,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 impl RuntimeConfig {
     pub fn validate(&self) -> Result<(), ProtocolErrorCode> {
-        if self.dictionary_ids.len() > 64
+        if self.dictionary_ids.len() > 65
             || self.max_correction_edits > 2
             || self
                 .dictionary_ids

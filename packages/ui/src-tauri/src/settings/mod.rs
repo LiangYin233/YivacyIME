@@ -65,7 +65,6 @@ pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
     extensions: ExtensionConfig,
     learning_enabled: bool,
-    default_dictionary_enabled: bool,
     max_correction_edits: u8,
     first_letter_abbreviation: bool,
     retroflex_abbreviation: bool,

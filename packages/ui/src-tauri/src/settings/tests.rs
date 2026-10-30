@@ -25,11 +25,41 @@ macro_rules! yivacy_tests {
                     .expect("temporary data root should be created");
                 Self { path, root }
             }
+
+            pub(super) fn package_root(&self) -> PathBuf {
+                let package_root = self.path.with_extension("package");
+                let extension_dir = package_root.join("assets/extensions");
+                std::fs::create_dir_all(&extension_dir)
+                    .expect("package resources should be created");
+                std::fs::write(
+                    package_root.join("yivacyime.yvp"),
+                    valid_dictionary_pack(),
+                )
+                .expect("preset dictionary should be written");
+                std::fs::write(extension_dir.join("emoji.json"), b"[]")
+                    .expect("preset extension should be written");
+                let mut config = yivacy_host::RuntimeConfig::default();
+                config
+                    .dictionary_ids
+                    .push(yivacy_host::PRESET_DICTIONARY_ID.to_owned());
+                std::fs::write(
+                    package_root.join("config.default.json"),
+                    serde_json::to_vec_pretty(&config).unwrap(),
+                )
+                .expect("default runtime config should be written");
+                std::fs::write(
+                    package_root.join("install.ps1"),
+                    include_str!("../../../../../tools/packaging/install.ps1"),
+                )
+                .expect("installer should be written");
+                package_root
+            }
         }
 
         impl Drop for TemporaryDataRoot {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.path);
+                let _ = std::fs::remove_dir_all(self.path.with_extension("package"));
             }
         }
 
@@ -65,6 +95,7 @@ macro_rules! yivacy_tests {
         use sha2::Sha256;
         use yivacy_host::RuntimeConfig as StoredRuntimeConfig;
         use yivacy_host::MAX_DICTIONARY_IDS;
+        use yivacy_host::PRESET_DICTIONARY_ID;
         use yivacy_host::RUNTIME_CONFIG_VERSION;
 
         use crate::settings::tests::{dictionary_settings, valid_dictionary_pack, TemporaryDataRoot};
@@ -111,6 +142,51 @@ macro_rules! yivacy_tests {
             assert_eq!(rediscovered[0].source, "sample.yvp");
             assert_eq!(rediscovered[0].hash, updated.dictionaries.as_ref().unwrap()[0].hash);
             assert_eq!(rediscovered[0].license, "待确认");
+        }
+
+        #[test]
+        fn preset_dictionary_uses_the_imported_dictionary_controls() {
+            let temporary = TemporaryDataRoot::new();
+            let pack = temporary.root.dictionary_pack(PRESET_DICTIONARY_ID).unwrap();
+            std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+            std::fs::write(&pack, valid_dictionary_pack()).unwrap();
+            std::fs::write(
+                pack.with_file_name("metadata.json"),
+                r#"{"name":"Yivacy 默认词典","source":"随应用安装"}"#.as_bytes(),
+            )
+            .unwrap();
+            temporary
+                .root
+                .write_runtime_config(&StoredRuntimeConfig {
+                    dictionary_ids: vec![PRESET_DICTIONARY_ID.to_owned()],
+                    ..StoredRuntimeConfig::default()
+                })
+                .unwrap();
+
+            let settings = dictionary_settings(&temporary.root);
+            let listed = settings.get().unwrap();
+            let item = &listed.dictionaries.as_ref().unwrap()[0];
+            assert_eq!(item.id, PRESET_DICTIONARY_ID);
+            assert_eq!(item.name, "Yivacy 默认词典");
+            assert_eq!(item.source, "随应用安装");
+            assert_eq!(item.license, "随应用安装");
+            assert!(item.enabled);
+
+            let disabled = set_dictionary_enabled(&settings, PRESET_DICTIONARY_ID, false).unwrap();
+            assert!(!disabled.dictionaries.as_ref().unwrap()[0].enabled);
+            let enabled = set_dictionary_enabled(&settings, PRESET_DICTIONARY_ID, true).unwrap();
+            assert!(enabled.dictionaries.as_ref().unwrap()[0].enabled);
+
+            let removed = remove_dictionary(&temporary.root, PRESET_DICTIONARY_ID).unwrap();
+            assert!(removed.dictionaries.as_ref().unwrap().is_empty());
+            assert!(!pack.exists());
+            assert!(temporary
+                .root
+                .read_runtime_config()
+                .unwrap()
+                .unwrap()
+                .dictionary_ids
+                .is_empty());
         }
 
         #[test]
@@ -352,7 +428,6 @@ macro_rules! yivacy_tests {
                     dictionary_ids: (0..MAX_DICTIONARY_IDS)
                         .map(|index| format!("import-{index}"))
                         .collect(),
-                    default_dictionary_enabled: true,
                     log_level: "warn".to_owned(),
                     key_mappings: Vec::new(),
                     extensions: yivacy_host::ExtensionConfig::default(),
@@ -669,6 +744,7 @@ macro_rules! yivacy_tests {
         use crate::error::UiError;
         use crate::ui_preferences::UiPreferences;
         use yivacy_host::default_runtime_config;
+        use yivacy_host::PRESET_DICTIONARY_ID;
         use yivacy_host::RuntimeConfig as StoredRuntimeConfig;
 
         use crate::settings::lifecycle::reset_application_data_root;
@@ -723,7 +799,6 @@ macro_rules! yivacy_tests {
             let updated = settings
                 .update_runtime(|config, engine| {
                     engine.learning.enabled = false;
-                    config.default_dictionary_enabled = false;
                     engine.pinyin.max_correction_edits = 2;
                     engine.ranking.user_context_weight_percent = 37;
                     engine.ranking.boundary_penalty_units = 44;
@@ -753,7 +828,6 @@ macro_rules! yivacy_tests {
                 .expect("runtime settings should be readable")
                 .expect("runtime settings should exist");
             assert!(!temporary.root.read_engine_parameters().unwrap().unwrap().learning.enabled);
-            assert!(!stored.default_dictionary_enabled);
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().pinyin.max_correction_edits, 2);
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.user_context_weight_percent, 37);
             assert_eq!(temporary.root.read_engine_parameters().unwrap().unwrap().ranking.boundary_penalty_units, 44);
@@ -803,9 +877,11 @@ macro_rules! yivacy_tests {
             let before = settings.get().unwrap();
             assert_eq!(before.octagram_models.as_ref().unwrap().len(), 1);
             assert!(before.octagram_models.as_ref().unwrap()[0].enabled);
-            let candidate_ui = reset_application_data_root(&temporary.root)
+            let package_root = temporary.package_root();
+            let candidate_ui = reset_application_data_root(&temporary.root, &package_root)
                 .expect("the data directory should reset");
-            let defaults = default_runtime_config().unwrap();
+            let mut defaults = default_runtime_config().unwrap();
+            defaults.dictionary_ids.push(PRESET_DICTIONARY_ID.to_owned());
             let refreshed = settings.get().unwrap();
 
             assert_eq!(candidate_ui, CandidateUiConfig::default());
@@ -821,7 +897,18 @@ macro_rules! yivacy_tests {
             assert!(refreshed.learning_enabled);
             assert_eq!(refreshed.log_level, defaults.log_level);
             assert_eq!(refreshed.data_dir, temporary.path.to_string_lossy());
-            assert!(refreshed.dictionaries.as_ref().unwrap().is_empty());
+            let dictionaries = refreshed.dictionaries.as_ref().unwrap();
+            assert_eq!(dictionaries.len(), 1);
+            assert_eq!(dictionaries[0].id, "import-yivacyime");
+            assert!(dictionaries[0].enabled);
+            assert_eq!(
+                std::fs::read(temporary.root.dictionary_pack("import-yivacyime").unwrap()).unwrap(),
+                valid_dictionary_pack()
+            );
+            assert_eq!(
+                std::fs::read(temporary.root.emoji_overrides_path()).unwrap(),
+                b"[]"
+            );
             assert!(refreshed.octagram_models.as_ref().unwrap().is_empty());
             assert!(refreshed.user_dictionary_counts.is_none());
             assert!(!temporary.root.user_db().exists());
@@ -1051,13 +1138,11 @@ macro_rules! yivacy_tests {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, valid_dictionary_pack()).unwrap();
             let mut stored = StoredRuntimeConfig::default();
-            stored.default_dictionary_enabled = false;
             stored.log_level = "debug".into();
             stored.dictionary_ids = vec!["import-sample".into(), "manual-dictionary".into()];
             temporary.root.write_runtime_config(&stored).unwrap();
             let saved = std::fs::read(temporary.root.desired_config_path()).unwrap();
             let refreshed = settings.get().unwrap();
-            assert!(!refreshed.default_dictionary_enabled);
             assert_eq!(refreshed.log_level, "debug");
             assert!(refreshed.dictionaries.as_ref().unwrap()[0].enabled);
             assert_eq!(std::fs::read(temporary.root.desired_config_path()).unwrap(), saved);

@@ -210,17 +210,6 @@ pub(crate) async fn settings_set_dictionary_enabled(
 }
 
 #[tauri::command]
-pub(crate) fn settings_set_default_dictionary_enabled(
-    settings: State<'_, SettingsStateStore>,
-    enabled: bool,
-) -> Result<SettingsState, UiError> {
-    settings.update_runtime(|config, _| {
-        config.default_dictionary_enabled = enabled;
-        Ok(())
-    })
-}
-
-#[tauri::command]
 pub(crate) async fn settings_delete_user_entry(
     layer: UserDictionaryLayer,
     code: String,

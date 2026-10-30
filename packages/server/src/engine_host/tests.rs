@@ -9,12 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use yivacy_engine::{
-    built_in_entries, Action, Candidate, CandidateSource, ConfigInputMode, ConfigKeyMapping,
-    ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, DictionaryEntry, EmojiTable,
-    Engine, ErrorCode, ExtensionConfig, ExtensionResources, KeyStroke, LearningEvent,
-    LearningStore, LearningToken, MemoryDictionary, ModeCandidate, ModeProvider, ModeRegistry,
-    Modifiers, OpenCcProfile, Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
-    MAX_PREEDIT_UTF16,
+    Action, Candidate, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
+    ConfigKeyOutput, ConfigKeyPattern, DictionaryEntry, EmojiTable, Engine, ErrorCode,
+    ExtensionConfig, ExtensionResources, KeyStroke, LearningEvent, LearningStore, LearningToken,
+    MemoryDictionary, ModeCandidate, ModeProvider, ModeRegistry, Modifiers, OpenCcProfile,
+    Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredConfig};
 use yivacy_ipc::engine::{
@@ -141,15 +140,15 @@ fn update(response: EngineResponse) -> SessionView {
 }
 
 #[test]
-fn default_options_open_the_builtin_dictionary() {
+fn default_options_open_an_empty_dictionary() {
     let mut backend = Backend::open(BackendOptions::new(temp_root("builtin")))
-        .expect("the built-in dictionary always loads with a fresh data root");
+        .expect("an empty dictionary should load with a fresh data root");
 
     let status = backend.status();
     assert_eq!(status.pack_id, None);
     assert_eq!(status.engine_version, yivacy_engine::VERSION);
     assert_eq!(status.engine_commit, env!("YIVACY_ENGINE_COMMIT"));
-    assert_eq!(status.dictionary_size, built_in_entries().entries().count());
+    assert_eq!(status.dictionary_size, 0);
     assert_eq!(status.session_count, 0);
     assert!(status.clients.is_empty());
     backend.handle(1, hello());
@@ -164,24 +163,34 @@ fn default_options_open_the_builtin_dictionary() {
 }
 
 #[test]
-fn default_pack_is_loaded_and_survives_settings_apply() {
-    let root = temp_root("default-pack");
-    let pack_path = root.join("yivacyime.yvp");
+fn configured_dictionary_is_loaded_and_survives_settings_apply() {
+    let root = temp_root("configured-pack");
+    let data_root = DataRoot::from_path(&root).unwrap();
+    let pack_path = data_root.dictionary_pack("import-yivacyime").unwrap();
     write_pack(&pack_path);
     let mut backend = Backend::open(BackendOptions {
-        default_pack: Some(pack_path),
+        dictionary_ids: vec!["import-yivacyime".to_owned()],
         ..BackendOptions::new(root.clone())
     })
-    .expect("the packaged default dictionary should load");
+    .expect("the configured preset dictionary should load");
 
-    assert_eq!(backend.status().pack_id.as_deref(), Some("yivacyime"));
+    assert_eq!(
+        backend.status().pack_id.as_deref(),
+        Some("import-yivacyime")
+    );
     assert_eq!(backend.status().dictionary_size, 2);
     backend.handle(1, hello());
     assert_eq!(
-        backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
+        backend.handle(
+            1,
+            EngineRequest::Apply(runtime_config(&["import-yivacyime"]))
+        ),
         EngineResponse::Applied
     );
-    assert_eq!(backend.status().pack_id.as_deref(), Some("yivacyime"));
+    assert_eq!(
+        backend.status().pack_id.as_deref(),
+        Some("import-yivacyime")
+    );
     assert_eq!(backend.status().dictionary_size, 2);
 
     drop(backend);
@@ -189,54 +198,56 @@ fn default_pack_is_loaded_and_survives_settings_apply() {
 }
 
 #[test]
-fn default_pack_can_be_disabled_persisted_and_reenabled() {
-    let root_path = temp_root("default-pack-toggle");
-    let pack_path = root_path.join("yivacyime.yvp");
-    write_pack(&pack_path);
+fn configured_dictionary_can_be_disabled_persisted_and_reenabled() {
+    let root_path = temp_root("configured-pack-toggle");
     let root = DataRoot::from_path(&root_path).unwrap();
+    let pack_path = root.dictionary_pack("import-yivacyime").unwrap();
+    write_pack(&pack_path);
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_pack: Some(pack_path.clone()),
-        default_dictionary_enabled: false,
+        dictionary_ids: vec!["import-yivacyime".to_owned()],
         ..BackendOptions::new(root_path.clone())
     })
-    .expect("the engine should run with an empty dictionary");
+    .expect("the configured dictionary should load");
 
-    assert_eq!(backend.status().pack_id, None);
-    assert_eq!(backend.status().dictionary_size, 0);
-    backend.handle(1, hello());
-    let mut disabled = runtime_config(&[]);
-    disabled.default_dictionary_enabled = false;
     assert_eq!(
-        backend.handle(1, EngineRequest::Apply(disabled)),
+        backend.status().pack_id.as_deref(),
+        Some("import-yivacyime")
+    );
+    assert_eq!(backend.status().dictionary_size, 2);
+    backend.handle(1, hello());
+    assert_eq!(
+        backend.handle(1, EngineRequest::Apply(runtime_config(&[]))),
         EngineResponse::Applied
     );
-    assert!(
-        !root
-            .read_runtime_config()
-            .unwrap()
-            .unwrap()
-            .default_dictionary_enabled
-    );
+    assert!(root
+        .read_runtime_config()
+        .unwrap()
+        .unwrap()
+        .dictionary_ids
+        .is_empty());
     drop(backend);
 
     let stored = root.read_runtime_config().unwrap().unwrap();
     let mut reopened = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_pack: Some(pack_path),
-        default_dictionary_enabled: stored.default_dictionary_enabled,
+        dictionary_ids: stored.dictionary_ids,
         ..BackendOptions::new(root_path.clone())
     })
-    .expect("the disabled state should survive engine restart");
+    .expect("an empty dictionary list should survive engine restart");
     assert_eq!(reopened.status().dictionary_size, 0);
     reopened.handle(1, hello());
-    let mut enabled = runtime_config(&[]);
-    enabled.default_dictionary_enabled = true;
     assert_eq!(
-        reopened.handle(1, EngineRequest::Apply(enabled)),
+        reopened.handle(
+            1,
+            EngineRequest::Apply(runtime_config(&["import-yivacyime"])),
+        ),
         EngineResponse::Applied
     );
-    assert_eq!(reopened.status().pack_id.as_deref(), Some("yivacyime"));
+    assert_eq!(
+        reopened.status().pack_id.as_deref(),
+        Some("import-yivacyime")
+    );
     assert_eq!(reopened.status().dictionary_size, 2);
 
     drop(reopened);
@@ -244,11 +255,9 @@ fn default_pack_can_be_disabled_persisted_and_reenabled() {
 }
 
 #[test]
-fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
-    let root_path = temp_root("custom-with-default-disabled");
+fn configured_dictionary_loads_without_other_dictionaries() {
+    let root_path = temp_root("single-configured-dictionary");
     let root = DataRoot::from_path(&root_path).unwrap();
-    let default_pack = root_path.join("yivacyime.yvp");
-    write_pack(&default_pack);
     let custom_pack = root.dictionary_pack("custom").unwrap();
     write_pack_with_entries(
         &custom_pack,
@@ -257,14 +266,12 @@ fn installed_dictionary_loads_when_default_dictionary_is_disabled() {
 
     let backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_pack: Some(default_pack),
-        default_dictionary_enabled: false,
         dictionary_ids: vec!["custom".to_owned()],
         ..BackendOptions::new(root_path.clone())
     })
     .expect("an installed dictionary should load without the product default");
 
-    assert_eq!(backend.status().pack_id, None);
+    assert_eq!(backend.status().pack_id.as_deref(), Some("custom"));
     assert_eq!(backend.status().dictionary_size, 1);
     drop(backend);
     let _ = std::fs::remove_dir_all(root_path);
@@ -337,7 +344,6 @@ fn user_dictionary_ipc_manages_both_layers_when_learning_is_disabled() {
 
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_dictionary_enabled: false,
         ..BackendOptions::new(path.clone())
     })
     .expect("backend should open with learning disabled");
@@ -596,8 +602,6 @@ fn a_named_pack_replaces_the_builtin_entries_and_serves_input() {
     let pack = write_pack(&pack_path);
     let mut backend = Backend::open(BackendOptions {
         pack: Some(pack.to_path_buf()),
-        default_pack: Some(root.join("disabled-default.yvp")),
-        default_dictionary_enabled: false,
         ..BackendOptions::new(root)
     })
     .expect("a verified pack loads");
@@ -716,11 +720,11 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
 }
 
 #[test]
-fn default_and_installed_packs_merge_duplicate_entries() {
+fn configured_packs_merge_duplicate_entries() {
     let root_path = temp_root("merged-packs");
-    let default_pack = root_path.join("yivacyime.yvp");
-    write_pack(&default_pack);
     let root = DataRoot::from_path(&root_path).unwrap();
+    let preset_pack = root.dictionary_pack("import-yivacyime").unwrap();
+    write_pack(&preset_pack);
     let custom_pack = root.dictionary_pack("custom").unwrap();
     write_pack_with_entries(
         &custom_pack,
@@ -732,8 +736,7 @@ fn default_and_installed_packs_merge_duplicate_entries() {
 
     let backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_pack: Some(default_pack),
-        dictionary_ids: vec!["custom".to_owned()],
+        dictionary_ids: vec!["import-yivacyime".to_owned(), "custom".to_owned()],
         ..BackendOptions::new(root_path.clone())
     })
     .expect("both packs should load");
@@ -762,7 +765,6 @@ fn unsupported_version_inputs_fail_for_explicit_and_installed_dictionary_paths()
     let installed = BackendOptions {
         parameters: test_parameters().into(),
         dictionary_ids: vec!["import-1".to_owned()],
-        default_dictionary_enabled: false,
         ..BackendOptions::new(root_path.clone())
     };
     for options in [explicit, installed] {
@@ -1012,7 +1014,7 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
     };
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_pack: Some(pack_path),
+        pack: Some(pack_path),
         key_mappings: vec![mapping],
         ..BackendOptions::new(root.clone())
     })
@@ -1121,7 +1123,7 @@ fn backend_partial_selection_respects_preedit_budget_and_recovers_after_overflow
     );
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
-        default_pack: Some(pack_path),
+        pack: Some(pack_path),
         ..BackendOptions::new(root.clone())
     })
     .expect("the preedit boundary fixture should load");
@@ -1261,7 +1263,6 @@ fn backend_rejects_attach_and_shutdown_before_hello() {
 fn runtime_config(ids: &[&str]) -> yivacy_ipc::engine::RuntimeConfig {
     yivacy_ipc::engine::RuntimeConfig {
         dictionary_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
-        default_dictionary_enabled: true,
         learning_enabled: false,
         max_correction_edits: 1,
         log_level: "warn".to_owned(),
@@ -2324,10 +2325,7 @@ fn applying_settings_invalidates_old_connections_and_persists_settings() {
         EngineResponse::Applied
     );
     assert_eq!(backend.status().session_count, 0);
-    assert_eq!(
-        backend.status().dictionary_size,
-        built_in_entries().entries().count() + 1
-    );
+    assert_eq!(backend.status().dictionary_size, 1);
     assert_eq!(
         code_of(backend.handle(1, EngineRequest::Status)),
         error_code::HELLO_REQUIRED

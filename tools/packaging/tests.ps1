@@ -4,9 +4,15 @@ $ErrorActionPreference = "Stop"
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../build"))
 $fixtureRoot = Join-Path $buildRoot ("setup tests " + [guid]::NewGuid().ToString("N"))
 $null = [IO.Directory]::CreateDirectory($fixtureRoot)
+$originalDataRoot = [Environment]::GetEnvironmentVariable("YIVACY_DATA_DIR")
 foreach ($name in @("install.ps1", "uninstall.ps1")) {
     [IO.File]::Copy((Join-Path $PSScriptRoot $name), (Join-Path $fixtureRoot $name))
 }
+$extensionFixture = Join-Path $fixtureRoot "assets/extensions"
+$null = [IO.Directory]::CreateDirectory($extensionFixture)
+[IO.File]::WriteAllBytes((Join-Path $fixtureRoot "yivacyime.yvp"), [byte[]](1, 2, 3, 4))
+[IO.File]::WriteAllText((Join-Path $fixtureRoot "config.default.json"), '{"protocol_version":1,"dictionary_ids":["import-yivacyime"]}')
+[IO.File]::WriteAllText((Join-Path $extensionFixture "emoji.json"), '{"seeded":true}')
 
 function Test-Path {
     param($Path, $LiteralPath, $PathType)
@@ -14,6 +20,12 @@ function Test-Path {
     if ($candidate -like "HKCU:*") { return [bool]$global:SetupTestState.RegisteredDll }
     if ($global:SetupTestState.MissingCli -and $candidate -like "*yivacy.exe") { return $false }
     if ($global:SetupTestState.MissingDll -and $candidate -like "*yivacy_tsf.dll") { return $false }
+    if ($env:YIVACY_DATA_DIR) {
+        $dataRoot = [IO.Path]::GetFullPath($env:YIVACY_DATA_DIR)
+        if ($candidate.StartsWith($dataRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            return Microsoft.PowerShell.Management\Test-Path -LiteralPath $candidate -PathType $PathType
+        }
+    }
     return $true
 }
 
@@ -89,8 +101,11 @@ function New-Object {
 
 $fakeCli = {
     param($Domain, $Operation, $Dll)
-    if ($Domain -ne "tsf") { throw "Unexpected CLI domain: $Domain" }
-    $global:SetupTestState.CliCalls.Add($Operation)
+    if ($Domain -eq "tsf") {
+        $global:SetupTestState.CliCalls.Add($Operation)
+    } else {
+        throw "Unexpected CLI command: $Domain $Operation"
+    }
     $global:LASTEXITCODE = 0
     if ($global:SetupTestState.FailOperation -eq $Operation) {
         $global:LASTEXITCODE = 9
@@ -103,16 +118,18 @@ $cliFunctionPath = "Function:\" + (Join-Path $fixtureRoot "yivacy.exe")
 Set-Item -Path $cliFunctionPath -Value $fakeCli
 
 $cases = @(
-    @{ Name = "normal install waits, then activates"; Elevated = $false; Cli = "activate"; Elevations = 1; Restart = $true },
+    @{ Name = "normal install seeds resources, then activates"; Elevated = $false; Cli = "activate"; Elevations = 1; Restart = $true },
+    @{ Name = "resource seed failure prevents activation"; Elevated = $true; FailSeed = $true; Cli = "unregister,register"; Exit = 4; Elevations = 0 },
     @{ Name = "registration child failure propagates"; Elevated = $false; ChildExit = 9; Exit = 9; Elevations = 1 },
     @{ Name = "install UAC cancellation fails"; Elevated = $false; Cancel = $true; Exit = 1223; Elevations = 1 },
     @{ Name = "other-user registration cannot activate"; Elevated = $false; WrongUser = $true; Exit = 4; Elevations = 1 },
     @{ Name = "registration helper does not activate"; Params = @{ RegisterOnly = $true }; Cli = "unregister,register" },
     @{ Name = "administrator launch delegates activation"; Cli = "unregister,register"; Shells = 1 },
     @{ Name = "missing Explorer reports failure"; MissingDesktop = $true; Cli = "unregister,register"; Error = "*desktop is unavailable*" },
-    @{ Name = "activation-only skips registration"; Elevated = $false; Registered = $true; Params = @{ ActivateOnly = $true }; Cli = "activate"; Restart = $true },
+    @{ Name = "activation-only seeds resources"; Elevated = $false; Registered = $true; Params = @{ ActivateOnly = $true }; Cli = "activate"; Restart = $true },
     @{ Name = "elevated activation is rejected"; Params = @{ ActivateOnly = $true }; Exit = 4 },
     @{ Name = "activation failure propagates"; Elevated = $false; Registered = $true; Params = @{ ActivateOnly = $true }; FailOperation = "activate"; Cli = "activate"; Exit = 9; Restart = $true },
+    @{ Name = "seed-only restores data without registration"; Params = @{ SeedDataOnly = $true }; Cli = "" },
     @{ Name = "failed cleanup prevents registration"; FailOperation = "unregister"; Cli = "unregister"; Exit = 9 },
     @{ Name = "register failure prevents activation"; FailOperation = "register"; Cli = "unregister,register"; Exit = 9 },
     @{ Name = "incomplete package is rejected"; MissingDll = $true; Exit = 2 },
@@ -139,6 +156,9 @@ try {
         }
         foreach ($key in $case.Keys) { $global:SetupTestState[$key] = $case[$key] }
         if ($case.Registered) { $global:SetupTestState.RegisteredDll = Join-Path $fixtureRoot "yivacy_tsf.dll" }
+        $dataRoot = Join-Path $fixtureRoot ("user-data-" + [guid]::NewGuid().ToString("N"))
+        if ($case.FailSeed) { [IO.File]::WriteAllText($dataRoot, "not a directory") }
+        $env:YIVACY_DATA_DIR = $dataRoot
         $parameters = $global:SetupTestState.Params
         $caught = $null
         $caughtId = $null
@@ -156,9 +176,32 @@ try {
         if ($global:SetupTestState.HostRestarted -ne [bool]$case.Restart -or $global:SetupTestState.DeletedData -ne [bool]$case.Deleted) { throw "$($case.Name): unexpected restart or data deletion" }
         Write-Output "PASS: $($case.Name)"
     }
+
+    $env:YIVACY_DATA_DIR = Join-Path $fixtureRoot "seed-contract-data"
+    $seedRoot = $env:YIVACY_DATA_DIR
+    $seedScript = Join-Path $fixtureRoot "install.ps1"
+    $null = & $seedScript -SeedDataOnly -NoPause
+    $seedPack = Join-Path $seedRoot "dictionaries/import-yivacyime/pack.yvp"
+    $seedEmoji = Join-Path $seedRoot "extensions/emoji.json"
+    $seedConfig = Join-Path $seedRoot "config.json"
+    if (([IO.File]::ReadAllBytes($seedPack) -join ',') -ne '1,2,3,4') { throw "Initial seed did not install the packaged YVP" }
+    if ((Get-Content -LiteralPath $seedConfig -Raw | ConvertFrom-Json).dictionary_ids -notcontains "import-yivacyime") { throw "Initial seed did not enable the preset dictionary" }
+    [IO.File]::WriteAllText($seedPack, "local dictionary")
+    [IO.File]::WriteAllText($seedEmoji, "keep emoji")
+    [IO.File]::WriteAllText($seedConfig, "keep config")
+    $null = & $seedScript -SeedDataOnly -NoPause
+    if (([IO.File]::ReadAllBytes($seedPack) -join ',') -ne '1,2,3,4') { throw "Repeated seed did not replace the YVP" }
+    if ([IO.File]::ReadAllText($seedEmoji) -cne "keep emoji") { throw "Repeated seed changed the emoji override" }
+    if ([IO.File]::ReadAllText($seedConfig) -cne "keep config") { throw "Repeated seed changed the existing config" }
+    Write-Output "PASS: repeated seed replaces YVP and preserves existing emoji and config"
     Write-Output ("{0} setup checks passed on PowerShell {1}" -f $cases.Count, $PSVersionTable.PSVersion)
 } finally {
     Microsoft.PowerShell.Management\Remove-Item -LiteralPath $cliFunctionPath
+    if ($null -eq $originalDataRoot) {
+        Microsoft.PowerShell.Management\Remove-Item Env:YIVACY_DATA_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:YIVACY_DATA_DIR = $originalDataRoot
+    }
     $resolvedFixture = [IO.Path]::GetFullPath($fixtureRoot)
     if (-not $resolvedFixture.StartsWith($buildRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Unexpected fixture cleanup path: $resolvedFixture"

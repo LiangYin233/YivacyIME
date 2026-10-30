@@ -271,7 +271,6 @@
         "kind": "apply",
         "payload": {
           "dictionary_ids": [],
-          "default_dictionary_enabled": true,
           "learning_enabled": true,
           "extensions": {
             "emoji_enabled": true,
@@ -288,10 +287,7 @@
       "channel": "engine",
       "direction": "server -> client",
       "message": {
-        "kind": "applied",
-        "payload": {
-          "generation": 8
-        }
+        "kind": "applied"
       }
     },
     {
@@ -980,7 +976,6 @@
       "direction": "WebView invoke -> Rust",
       "arguments": {},
       "result": {
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,
@@ -1022,7 +1017,6 @@
         "path": "C:\\Models\\basic.gram"
       },
       "result": {
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,
@@ -1064,7 +1058,6 @@
         "enabled": true
       },
       "result": {
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,
@@ -1112,7 +1105,6 @@
         "id": "import-1"
       },
       "result": {
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,
@@ -1146,7 +1138,6 @@
         "boundaryPenaltyUnits": 32
       },
       "result": {
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,
@@ -1179,7 +1170,6 @@
       "arguments": {
         "request": {
           "dictionary_ids": [],
-          "default_dictionary_enabled": true,
           "learning_enabled": true,
           "extensions": {
             "emoji_enabled": true,
@@ -1395,7 +1385,6 @@
         }
       },
       "result": {
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,
@@ -1474,7 +1463,6 @@
         "generation": 8,
         "dictionary_ids": [],
         "octagram_model_id": null,
-        "default_dictionary_enabled": true,
         "learning_enabled": true,
         "extensions": {
           "emoji_enabled": true,

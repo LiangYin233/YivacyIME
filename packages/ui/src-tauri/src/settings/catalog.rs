@@ -7,7 +7,7 @@ use crate::settings::{DictionaryItem, DictionaryMetadata, OctagramMetadata, Octa
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
-use yivacy_host::DataRoot;
+use yivacy_host::{DataRoot, PRESET_DICTIONARY_ID};
 
 pub(crate) fn discover_imported_dictionaries(
     root: &DataRoot,
@@ -52,7 +52,11 @@ pub(crate) fn discover_imported_dictionaries(
             name: id.trim_start_matches("import-").to_owned(),
             entries,
             hash,
-            license: "待确认".to_owned(),
+            license: if id == PRESET_DICTIONARY_ID {
+                "随应用安装".to_owned()
+            } else {
+                "待确认".to_owned()
+            },
             enabled: enabled_ids.iter().any(|enabled_id| enabled_id == id),
             source: "本地导入".to_owned(),
         };

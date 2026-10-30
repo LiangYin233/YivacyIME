@@ -20,8 +20,8 @@ export function DictionariesPage() {
     if (importing) importOverlayRef.current?.focus();
   }, [importing]);
 
-  const enabledCount = settings.dictionaries.filter((item) => item.enabled).length + Number(settings.default_dictionary_enabled);
-  const dictionaryCount = settings.dictionaries.length + 1;
+  const enabledCount = settings.dictionaries.filter((item) => item.enabled).length;
+  const dictionaryCount = settings.dictionaries.length;
 
   const applyImportedDictionary = async (fileName: string, path?: string) => {
     setImporting(true);
@@ -92,7 +92,7 @@ export function DictionariesPage() {
     <>
       <div className="page-stack" aria-busy={importing} inert={importing}>
         <section className="section-band compact-band">
-          <div className="section-copy"><h2>已安装词库</h2><p>词库启用状态会在重启引擎后生效；默认词典随应用安装。</p></div>
+          <div className="section-copy"><h2>已安装词库</h2><p>词库启用状态会在重启引擎后生效。</p></div>
           {hasTauri ? (
             <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={importing} onClick={() => void chooseAndImport()}>
               <span><AddOutlinedIcon fontSize="inherit" /></span> 导入词库
@@ -107,20 +107,6 @@ export function DictionariesPage() {
             <div className="table-summary"><strong>{dictionaryCount}</strong> 个词库 <span>·</span> {enabledCount} 个已启用</div>
           </div>
           <div className="dictionary-list">
-            <div className="dictionary-row">
-              <div className="dictionary-symbol">Y</div>
-              <div className="dictionary-main"><strong>Yivacy 默认词典</strong><span>随应用安装 · 内置拼音词汇</span></div>
-              <div className="dictionary-details"><span>内置词库</span><span className="license">随应用安装</span></div>
-              <Toggle
-                className="compact-toggle"
-                checked={settings.default_dictionary_enabled}
-                ariaLabel="启用默认词典"
-                onChange={(enabled) => void update("settings_set_default_dictionary_enabled", { enabled }, (draft) => {
-                  draft.default_dictionary_enabled = enabled;
-                }, enabled ? "默认词典已启用，请重启引擎后生效" : "默认词典已停用，请重启引擎后生效")}
-              />
-              <div className="dictionary-actions" aria-hidden="true" />
-            </div>
             {settings.dictionaries.map((item) => (
               <DictionaryRow
                 key={item.id}

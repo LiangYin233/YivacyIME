@@ -566,7 +566,6 @@ macro_rules! yivacy_tests {
         fn runtime_settings_use_the_engine_request_response_channel() {
             let config = RuntimeConfig {
                 dictionary_ids: vec!["custom-1".into()],
-                default_dictionary_enabled: false,
                 learning_enabled: false,
                 max_correction_edits: 2,
                 log_level: "warn".into(),
@@ -586,13 +585,24 @@ macro_rules! yivacy_tests {
             let mut invalid = config;
             invalid.dictionary_ids = vec!["../outside".into()];
             assert!(encode_engine_request(&EngineRequest::Apply(invalid)).is_err());
+
+            let mut maximum = RuntimeConfig {
+                dictionary_ids: (0..65).map(|index| format!("dictionary-{index}")).collect(),
+                learning_enabled: true,
+                max_correction_edits: 0,
+                log_level: "warn".into(),
+                key_mappings: Vec::new(),
+                extensions: yivacy_rules::ExtensionConfig::default(),
+            };
+            assert!(encode_engine_request(&EngineRequest::Apply(maximum.clone())).is_ok());
+            maximum.dictionary_ids.push("dictionary-overflow".into());
+            assert!(encode_engine_request(&EngineRequest::Apply(maximum)).is_err());
         }
 
         #[test]
         fn older_runtime_config_without_extensions_uses_extension_defaults() {
             let mut value = serde_json::to_value(RuntimeConfig {
                 dictionary_ids: Vec::new(),
-                default_dictionary_enabled: true,
                 learning_enabled: true,
                 max_correction_edits: 0,
                 log_level: "warn".into(),
@@ -732,7 +742,6 @@ macro_rules! yivacy_tests {
         fn runtime_settings_validate_the_correction_limit() {
             let config = RuntimeConfig {
                 dictionary_ids: Vec::new(),
-                default_dictionary_enabled: true,
                 learning_enabled: true,
                 max_correction_edits: 3,
                 log_level: "warn".into(),
@@ -746,7 +755,6 @@ macro_rules! yivacy_tests {
         fn runtime_settings_accept_debug_log_level() {
             let config = RuntimeConfig {
                 dictionary_ids: Vec::new(),
-                default_dictionary_enabled: true,
                 learning_enabled: true,
                 max_correction_edits: 0,
                 log_level: "debug".into(),

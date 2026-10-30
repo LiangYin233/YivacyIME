@@ -1,4 +1,4 @@
-[CmdletBinding(DefaultParameterSetName = "Install")]
+﻿[CmdletBinding(DefaultParameterSetName = "Install")]
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute("PSUseShouldProcessForStateChangingFunctions", "", Justification = "These private helpers execute the install operation selected by the script caller.")]
 param(
     [Parameter(ParameterSetName = "Unregister")]
@@ -7,6 +7,8 @@ param(
     [switch]$ActivateOnly,
     [Parameter(ParameterSetName = "Register")]
     [switch]$RegisterOnly,
+    [Parameter(ParameterSetName = "SeedData")]
+    [switch]$SeedDataOnly,
     [switch]$NoPause
 )
 
@@ -18,6 +20,7 @@ $dllName = "yivacy_tsf.dll"
 $windowName = "yivacy-ui.exe"
 $dictionaryName = "yivacyime.yvp"
 $dictionaryLicensesName = "LICENSES"
+$defaultConfigName = "config.default.json"
 $logoIconName = "assets\logo.ico"
 $zhIconName = "assets\yivacy-zh.ico"
 $enIconName = "assets\yivacy-en.ico"
@@ -25,7 +28,83 @@ $emojiTableName = "assets\extensions\emoji.json"
 $extensionLicensesName = "assets\extensions\LICENSES"
 $uninstallName = "uninstall.ps1"
 $clsidKey = "HKCU:\Software\Classes\CLSID\{81071AD1-BCF4-4EE4-A598-93CC8954DC01}\InprocServer32"
-$packageFiles = @($serverName, $dllName, $windowName, $cliName, $dictionaryName, $dictionaryLicensesName, $logoIconName, $zhIconName, $enIconName, $emojiTableName, $extensionLicensesName, $uninstallName)
+$packageFiles = @($serverName, $dllName, $windowName, $cliName, $dictionaryName, $dictionaryLicensesName, $defaultConfigName, $logoIconName, $zhIconName, $enIconName, $emojiTableName, $extensionLicensesName, $uninstallName)
+
+function Get-ProductDataRoot {
+    param([string]$RuntimeRoot)
+    $path = [Environment]::GetEnvironmentVariable("YIVACY_DATA_DIR")
+    if ($null -eq $path) {
+        if ($env:LOCALAPPDATA) {
+            $path = Join-Path $env:LOCALAPPDATA "YivacyIME"
+        } else {
+            $path = Join-Path ([IO.Path]::GetTempPath()) "YivacyIME"
+        }
+    }
+    if ($path.Length -eq 0) { return [IO.Path]::GetFullPath($RuntimeRoot) }
+    if ([IO.Path]::IsPathRooted($path)) { return [IO.Path]::GetFullPath($path) }
+    return [IO.Path]::GetFullPath((Join-Path $RuntimeRoot $path))
+}
+
+function Copy-PackagedFile {
+    param(
+        [string]$Source,
+        [string]$Destination,
+        [switch]$IfMissing
+    )
+    if (-not [IO.File]::Exists($Source)) { throw "Packaged resource is missing: $Source" }
+    if ($IfMissing -and [IO.File]::Exists($Destination)) { return }
+
+    $parent = Split-Path -Parent $Destination
+    $null = [IO.Directory]::CreateDirectory($parent)
+    $temporaryName = [IO.Path]::GetFileName($Destination) + "." + [guid]::NewGuid().ToString("N")
+    $temporary = Join-Path $parent ($temporaryName + ".tmp")
+    $backup = Join-Path $parent ($temporaryName + ".bak")
+    try {
+        [IO.File]::Copy($Source, $temporary)
+        if ([IO.File]::Exists($Destination)) {
+            if ($IfMissing) { return }
+            [IO.File]::Replace($temporary, $Destination, $backup)
+        } else {
+            try {
+                [IO.File]::Move($temporary, $Destination)
+            } catch [IO.IOException] {
+                if (-not [IO.File]::Exists($Destination)) { throw }
+                if (-not $IfMissing) { [IO.File]::Replace($temporary, $Destination, $backup) }
+            }
+        }
+    } finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+        if ([IO.File]::Exists($backup)) { [IO.File]::Delete($backup) }
+    }
+}
+
+function Initialize-ProductData {
+    param([string]$RuntimeRoot)
+    $dataRoot = Get-ProductDataRoot -RuntimeRoot $RuntimeRoot
+    foreach ($name in @("dictionaries", "octagram", "extensions", "logs", "tmp")) {
+        $null = [IO.Directory]::CreateDirectory((Join-Path $dataRoot $name))
+    }
+
+    $presetDirectory = Join-Path $dataRoot "dictionaries\import-yivacyime"
+    $null = [IO.Directory]::CreateDirectory($presetDirectory)
+    $dictionarySource = Join-Path $RuntimeRoot $dictionaryName
+    $dictionaryDestination = Join-Path $presetDirectory "pack.yvp"
+    Copy-PackagedFile -Source $dictionarySource -Destination $dictionaryDestination
+
+    $metadataPath = Join-Path $presetDirectory "metadata.json"
+    if (-not [IO.File]::Exists($metadataPath)) {
+        $metadataValue = [ordered]@{ name = "Yivacy 默认词典"; source = "随应用安装" }
+        $metadata = ConvertTo-Json -InputObject $metadataValue -Compress
+        [IO.File]::WriteAllText($metadataPath, $metadata, [Text.UTF8Encoding]::new($false))
+    }
+
+    $emojiSource = Join-Path $RuntimeRoot $emojiTableName
+    $emojiDestination = Join-Path $dataRoot "extensions\emoji.json"
+    Copy-PackagedFile -Source $emojiSource -Destination $emojiDestination -IfMissing
+    $configSource = Join-Path $RuntimeRoot $defaultConfigName
+    $configDestination = Join-Path $dataRoot "config.json"
+    Copy-PackagedFile -Source $configSource -Destination $configDestination -IfMissing
+}
 
 function Test-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -55,7 +134,7 @@ if ($ActivateOnly -and (Test-Elevated)) {
     exit 4
 }
 
-if (-not $ActivateOnly -and -not (Test-Elevated)) {
+if (-not $ActivateOnly -and -not $SeedDataOnly -and -not (Test-Elevated)) {
     Write-Output "requesting administrator permission..."
     $setupExitCode = Start-ElevatedSetup
     if ($null -eq $setupExitCode) { throw "elevated setup did not report an exit code" }
@@ -141,6 +220,22 @@ if ($Unregister) {
 
 $runtimeRoot = $source
 
+if ($SeedDataOnly) {
+    foreach ($name in @($dictionaryName, $defaultConfigName, $emojiTableName)) {
+        if (-not [IO.File]::Exists((Join-Path $runtimeRoot $name))) {
+            Write-Output "$name is missing from $runtimeRoot"
+            exit 2
+        }
+    }
+    try {
+        Initialize-ProductData -RuntimeRoot $runtimeRoot
+    } catch {
+        Write-Output "yivacy data seed failed: $($_.Exception.Message)"
+        exit 4
+    }
+    exit 0
+}
+
 $cli = Join-Path $runtimeRoot $cliName
 $dll = Join-Path $runtimeRoot $dllName
 foreach ($name in $packageFiles) {
@@ -182,6 +277,13 @@ if (-not [string]::Equals($registeredAfter, $dll, [StringComparison]::OrdinalIgn
     exit 4
 }
 if ($RegisterOnly) { exit 0 }
+
+try {
+    Initialize-ProductData -RuntimeRoot $runtimeRoot
+} catch {
+    Write-Output "yivacy data seed failed: $($_.Exception.Message)"
+    exit 4
+}
 
 if (Test-Elevated) {
     Stop-ProductRuntime

@@ -125,7 +125,6 @@ export type SettingsState = {
   candidate_ui: CandidateUiConfig;
   extensions: ExtensionConfig;
   learning_enabled: boolean;
-  default_dictionary_enabled: boolean;
   max_correction_edits: number;
   first_letter_abbreviation: boolean;
   retroflex_abbreviation: boolean;

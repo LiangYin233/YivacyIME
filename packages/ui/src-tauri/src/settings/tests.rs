@@ -452,8 +452,6 @@ macro_rules! yivacy_tests {
             import_octagram_model_from_path, remove_octagram_model, set_octagram_model_enabled_at,
         };
         use crate::settings::SettingsState;
-        use sha2::Digest;
-        use sha2::Sha256;
 
         use crate::settings::tests::{dictionary_settings, valid_octagram_gram, TemporaryDataRoot};
 
@@ -484,7 +482,6 @@ macro_rules! yivacy_tests {
             assert_eq!(model.name, "sample");
             assert_eq!(model.bytes, contents.len() as u64);
             assert!(model.enabled);
-            assert_eq!(model.sha256, format!("{:x}", Sha256::digest(&contents)));
             let installed = temporary.root.octagram_model(&model.id).unwrap();
             assert_eq!(std::fs::read(&installed).unwrap(), contents);
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
@@ -551,7 +548,6 @@ macro_rules! yivacy_tests {
             let listed = discover_octagram_models(&temporary.root, Some("import-1"));
             assert_eq!(listed.len(), 1);
             assert_eq!(listed[0].id, "import-1");
-            assert_eq!(listed[0].sha256, format!("{:x}", Sha256::digest(b"invalid grammar")));
             assert!(listed[0].enabled);
 
             let removed = remove_octagram_model(&temporary.root, "import-1").unwrap();
@@ -587,7 +583,6 @@ macro_rules! yivacy_tests {
             let models = disabled.octagram_models.as_ref().unwrap();
             assert_eq!(models.len(), 1);
             assert!(!models[0].enabled);
-            assert_eq!(models[0].sha256, "无法验证");
             assert!(temporary
                 .root
                 .read_runtime_config()

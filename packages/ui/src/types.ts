@@ -65,7 +65,6 @@ export type OctagramModelItem = {
   id: string;
   name: string;
   bytes: number;
-  sha256: string;
   enabled: boolean;
 };
 

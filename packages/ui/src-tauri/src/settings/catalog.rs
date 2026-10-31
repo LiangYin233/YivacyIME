@@ -5,7 +5,6 @@ use crate::error::UiError;
 use crate::settings::lifecycle::engine_server_path;
 use crate::settings::{DictionaryItem, DictionaryMetadata, OctagramMetadata, OctagramModelItem};
 use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::path::Path;
 use yivacy_host::{DataRoot, PRESET_DICTIONARY_ID};
 
@@ -107,12 +106,10 @@ pub(crate) fn discover_octagram_models(
             .map(|metadata| metadata.name)
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| id.trim_start_matches("import-").to_owned());
-        let sha256 = sha256_file_hex(&model_path).unwrap_or_else(|_| "无法验证".to_owned());
         models.push(OctagramModelItem {
             id: id.to_owned(),
             name,
             bytes: metadata.map_or(0, |metadata| metadata.len()),
-            sha256,
             enabled: active_id == Some(id),
         });
     }
@@ -127,20 +124,6 @@ pub(crate) fn imported_dictionary_is_valid(root: &DataRoot, id: &str) -> bool {
     std::fs::read(pack)
         .ok()
         .is_some_and(|contents| yivacy_dict::pack::decode(&contents).is_ok())
-}
-
-pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, std::io::Error> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 #[cfg(not(test))]

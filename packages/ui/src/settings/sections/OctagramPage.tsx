@@ -41,7 +41,6 @@ export function OctagramPage() {
             id: `octagram-preview-${Date.now()}`,
             name: fileName.replace(/\.[^.]+$/, ""),
             bytes,
-            sha256: "预览模式",
             enabled: true,
           });
         },
@@ -180,14 +179,12 @@ function OctagramModelRow({
   onToggle: (enabled: boolean) => void;
   onRemove: () => void;
 }) {
-  const shortHash = item.sha256.length > 16 ? `${item.sha256.slice(0, 12)}…` : item.sha256;
-
   return (
     <div className={`octagram-row ${item.enabled ? "octagram-row-enabled" : ""}`}>
       <div className="octagram-symbol"><HubOutlinedIcon fontSize="inherit" /></div>
       <div className="octagram-main">
         <strong>{item.name}</strong>
-        <span>{formatFileSize(item.bytes)} · SHA-256 <code title={item.sha256}>{shortHash}</code></span>
+        <span>{formatFileSize(item.bytes)}</span>
       </div>
       <span className={`octagram-status ${item.enabled ? "is-enabled" : ""}`}>{item.enabled ? "使用中" : "未启用"}</span>
       <Toggle ariaLabel={`${item.name} 启用 Octagram 模型`} checked={item.enabled} onChange={onToggle} disabled={disabled} className="compact-toggle" />

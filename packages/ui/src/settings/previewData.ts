@@ -12,14 +12,12 @@ export const PREVIEW_OCTAGRAM_MODELS: OctagramModelItem[] = [
     id: "preview-octagram-daily",
     name: "日常表达搭配",
     bytes: 3_187_456,
-    sha256: "6e3a4b1d9f2c7a8051e6d3b4c9f2a7e06e3a4b1d9f2c7a8051e6d3b4c9f2a7e0",
     enabled: true,
   },
   {
     id: "preview-octagram-news",
     name: "新闻语料搭配",
     bytes: 8_460_288,
-    sha256: "a24d7c0e5b1f9386d0a4c2e7f5b1d9a0a24d7c0e5b1f9386d0a4c2e7f5b1d9a0",
     enabled: false,
   },
 ];

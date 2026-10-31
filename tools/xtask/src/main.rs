@@ -58,26 +58,6 @@ fn run(args: Vec<String>) -> Result<i32, String> {
                 "golden_fixture_matches_final_snapshot_contract",
             ],
         ),
-        [command, rest @ ..] if command == "tsf-harness" => {
-            let (flag, script) = if let Some(script) = argument_value(rest, "--tsf-script") {
-                ("--tsf-script", script)
-            } else {
-                (
-                    "--script",
-                    argument_value(rest, "--script")
-                        .unwrap_or_else(|| "tests/fixtures/empty.json".to_owned()),
-                )
-            };
-            run_cargo(&root, &[
-                "run",
-                "--offline",
-                "--package",
-                "yivacy-harness",
-                "--",
-                flag,
-                &script,
-            ])
-        }
         [command] if command == "build-pack" => {
             let input = "tests/fixtures/dictionary.jsonl";
             let output = root.join("build").join("base.yvp");
@@ -147,7 +127,7 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, tsf-harness, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
@@ -185,12 +165,6 @@ fn run_workspace_cargo(root: &Path, arguments: &[&str]) -> Result<i32, String> {
         }
     }
     Ok(0)
-}
-
-fn argument_value(args: &[String], key: &str) -> Option<String> {
-    args.windows(2)
-        .find(|pair| pair[0] == key)
-        .map(|pair| pair[1].clone())
 }
 
 fn ensure_windows(task: &str) -> Result<(), String> {

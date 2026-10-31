@@ -7,21 +7,161 @@ use super::candidate_merge::{
     merge_decoded_beam_results,
 };
 use super::engine::CandidateStageTimings;
-use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
+use super::extensions::{CandidateMetadata, ExtensionResources, LearningPolicy, ModeMatch};
 use super::selection::{selected_token_context, CandidateReadingCache};
 use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_types::{
-    Candidate, CandidateSource, ErrorCode, LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
-    MAX_PREEDIT_UTF16,
+    Candidate, CandidateSource, ErrorCode, HandleResult, LearningSink, LearningToken, Segment,
+    SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 type DictionaryContextRanks =
     BTreeMap<(bool, String), BTreeMap<String, (i32, Vec<CandidateAttribute>)>>;
+
+pub(super) struct CandidateContext {
+    dictionary: Arc<MemoryDictionary>,
+    extension_resources: Arc<ExtensionResources>,
+    extension_config: yivacy_rules::ExtensionConfig,
+    octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
+    learning_sink: Option<Arc<dyn LearningSink>>,
+    max_correction_edits: u8,
+    user_context_weight_percent: u8,
+    boundary_penalty_units: u8,
+}
+
+pub(super) struct CandidateInput {
+    code: String,
+    selection_history: Vec<PartialSelection>,
+    analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+    next_candidate_id: u32,
+}
+
+pub(super) struct CandidateComputation {
+    pub(super) ranked: RankedCandidates,
+    pub(super) analysis_cache: Option<Arc<yivacy_model::SegmentationAnalysis>>,
+}
+
+impl Session {
+    pub(super) fn candidate_context(&self) -> CandidateContext {
+        CandidateContext {
+            dictionary: Arc::clone(&self.dictionary),
+            extension_resources: Arc::clone(&self.extension_resources),
+            extension_config: self.extension_config,
+            octagram_model: self.octagram_model.clone(),
+            learning_sink: self.learning_sink.clone(),
+            max_correction_edits: self.max_correction_edits,
+            user_context_weight_percent: self.user_context_weight_percent,
+            boundary_penalty_units: self.boundary_penalty_units,
+        }
+    }
+
+    pub(super) fn candidate_input(
+        &self,
+        code: String,
+        selection_history: &[PartialSelection],
+    ) -> CandidateInput {
+        CandidateInput {
+            code,
+            selection_history: selection_history.to_vec(),
+            analysis_cache: self.analysis_cache.clone(),
+            next_candidate_id: self.next_candidate_id,
+        }
+    }
+
+    pub(super) fn apply_candidates(
+        &mut self,
+        result: CandidateComputation,
+        status: Option<SnapshotStatus>,
+    ) -> HandleResult {
+        let CandidateComputation {
+            ranked,
+            analysis_cache,
+        } = result;
+        let status = status.unwrap_or_else(|| {
+            if self.input.is_empty() && self.selected_text.is_empty() {
+                SnapshotStatus::Idle
+            } else if self.input.is_empty() || ranked.candidates.is_empty() {
+                SnapshotStatus::Composing
+            } else {
+                SnapshotStatus::CandidateVisible
+            }
+        });
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.last_candidate_timings = ranked.timings;
+        }
+        let snapshot =
+            yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
+                super::session::make_snapshot(
+                    &self.selected_text,
+                    &self.input,
+                    ranked.segments,
+                    ranked.candidates,
+                    status,
+                    None,
+                )
+            });
+        self.next_candidate_id = ranked.next_candidate_id;
+        self.candidate_paths = ranked.candidate_paths;
+        self.analysis_cache = analysis_cache;
+        self.candidates_current = true;
+        self.snapshot = snapshot.clone();
+        HandleResult {
+            snapshot,
+            committed: None,
+        }
+    }
+}
+
+impl CandidateContext {
+    pub(super) fn compute(
+        &self,
+        input: &CandidateInput,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Option<CandidateComputation>, YivacyError> {
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        let (ranked, analysis) = if input.code.is_empty() {
+            (
+                RankedCandidates {
+                    #[cfg(feature = "benchmark-timings")]
+                    timings: CandidateStageTimings::default(),
+                    segments: Vec::new(),
+                    candidates: Vec::new(),
+                    next_candidate_id: input.next_candidate_id,
+                    candidate_paths: BTreeMap::new(),
+                },
+                None,
+            )
+        } else {
+            let Some(result) = self.rank_candidates_with_cancellation(
+                &input.code,
+                input.next_candidate_id,
+                &input.selection_history,
+                input.analysis_cache.as_deref(),
+                cancellation,
+            )?
+            else {
+                return Ok(None);
+            };
+            result
+        };
+        if is_cancelled(cancellation) {
+            return Ok(None);
+        }
+        Ok(Some(CandidateComputation {
+            ranked,
+            analysis_cache: analysis.map(Arc::new),
+        }))
+    }
+}
 
 pub(super) struct RankedCandidates {
     #[cfg(feature = "benchmark-timings")]
@@ -151,8 +291,8 @@ pub(super) fn candidate_has_learning_preference(
         })
 }
 
-impl Session {
-    pub(super) fn rank_extension_candidates(
+impl CandidateContext {
+    fn rank_extension_candidates(
         &self,
         mode: &ModeMatch<'_>,
         code: &str,
@@ -217,24 +357,7 @@ impl Session {
         }))
     }
 
-    pub(super) fn rank_candidates(
-        &self,
-        code: &str,
-        next_candidate_id: u32,
-        prior_selections: &[PartialSelection],
-        previous_analysis: Option<&yivacy_model::SegmentationAnalysis>,
-    ) -> Result<(RankedCandidates, Option<yivacy_model::SegmentationAnalysis>), YivacyError> {
-        self.rank_candidates_with_cancellation(
-            code,
-            next_candidate_id,
-            prior_selections,
-            previous_analysis,
-            None,
-        )?
-        .ok_or_else(|| YivacyError::new(ErrorCode::Internal))
-    }
-
-    pub(super) fn rank_candidates_with_cancellation(
+    fn rank_candidates_with_cancellation(
         &self,
         code: &str,
         next_candidate_id: u32,
@@ -296,7 +419,7 @@ impl Session {
         Ok(Some((ranked, Some(analysis))))
     }
 
-    pub(super) fn rank_candidates_inner(
+    fn rank_candidates_inner(
         &self,
         code: &str,
         mut next_candidate_id: u32,

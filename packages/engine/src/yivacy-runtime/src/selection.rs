@@ -2,6 +2,7 @@
 
 use yivacy_types::CandidateAttribute;
 
+use super::candidates::CandidateComputation;
 use super::extensions::{CandidateMetadata, LearningPolicy};
 use super::session::{is_cancelled, make_snapshot, PartialSelection, Session};
 use std::collections::BTreeMap;
@@ -182,6 +183,12 @@ enum CommitSelection<'a> {
     LiteralText(String),
 }
 
+struct CandidateView<'a> {
+    candidates: &'a [Candidate],
+    paths: &'a BTreeMap<u32, CandidateMetadata>,
+    next_candidate_id: u32,
+}
+
 struct PreparedCommit {
     commit: CommitResult,
     next_candidate_id: u32,
@@ -194,13 +201,30 @@ impl Session {
         extension_mode: bool,
         suffix: &str,
     ) -> Result<HandleResult, YivacyError> {
+        let prepared = self.prepare_default_commit(extension_mode, self.candidate_view())?;
+        self.finish_commit(prepared, suffix)
+    }
+
+    fn candidate_view(&self) -> CandidateView<'_> {
+        CandidateView {
+            candidates: &self.snapshot.candidates,
+            paths: &self.candidate_paths,
+            next_candidate_id: self.next_candidate_id,
+        }
+    }
+
+    fn prepare_default_commit(
+        &self,
+        extension_mode: bool,
+        view: CandidateView<'_>,
+    ) -> Result<PreparedCommit, YivacyError> {
         if self.input.is_empty() && self.selected_text.is_empty() {
             return Err(YivacyError::new(ErrorCode::NoComposition));
         }
         let candidate = if extension_mode {
-            self.snapshot.candidates.first()
+            view.candidates.first()
         } else {
-            default_commit_candidate(&self.snapshot.candidates, self.input.len())
+            default_commit_candidate(view.candidates, self.input.len())
         };
         let selection = if let Some(candidate) = candidate {
             CommitSelection::Candidate(candidate)
@@ -209,8 +233,30 @@ impl Session {
         } else {
             CommitSelection::RawInput
         };
-        let prepared = self.prepare_commit(selection)?;
-        self.finish_commit(prepared, suffix)
+        self.prepare_commit(selection, view)
+    }
+
+    pub(super) fn commit_computed_candidates(
+        &mut self,
+        computation: CandidateComputation,
+        suffix: &str,
+    ) -> Result<HandleResult, YivacyError> {
+        let extension_mode = self.is_extension_mode();
+        if extension_mode && computation.ranked.candidates.is_empty() {
+            return Ok(self.apply_candidates(computation, None));
+        }
+        let view = CandidateView {
+            candidates: &computation.ranked.candidates,
+            paths: &computation.ranked.candidate_paths,
+            next_candidate_id: computation.ranked.next_candidate_id,
+        };
+        let prepared = self.prepare_default_commit(extension_mode, view)?;
+        let result = self.finish_commit(prepared, suffix)?;
+        #[cfg(feature = "benchmark-timings")]
+        {
+            self.last_candidate_timings = computation.ranked.timings;
+        }
+        Ok(result)
     }
 
     pub(super) fn commit_literal_text(
@@ -221,15 +267,17 @@ impl Session {
         if text.is_empty() {
             return Err(YivacyError::new(ErrorCode::InvalidInput));
         }
-        let prepared = self.prepare_commit(CommitSelection::LiteralText(text))?;
+        let prepared =
+            self.prepare_commit(CommitSelection::LiteralText(text), self.candidate_view())?;
         self.finish_commit(prepared, suffix)
     }
 
     fn prepare_commit(
         &self,
         selection: CommitSelection<'_>,
+        view: CandidateView<'_>,
     ) -> Result<PreparedCommit, YivacyError> {
-        let mut next_candidate_id = self.next_candidate_id;
+        let mut next_candidate_id = view.next_candidate_id;
         let mut canonical_text: String = self
             .selection_history
             .iter()
@@ -248,14 +296,13 @@ impl Session {
         let mut token_path = Vec::new();
         let commit = match selection {
             CommitSelection::Candidate(candidate) => {
-                let metadata = self.candidate_metadata(candidate.id)?;
+                let metadata = view
+                    .paths
+                    .get(&candidate.id)
+                    .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?;
                 selection_signals.push(
-                    candidate_selection_signal(
-                        &self.snapshot.candidates,
-                        candidate.id,
-                        self.input.len(),
-                    )
-                    .expect("committed candidate is in the current candidate list"),
+                    candidate_selection_signal(view.candidates, candidate.id, self.input.len())
+                        .expect("committed candidate is in the current candidate list"),
                 );
                 skip_learning |= metadata.learning_policy == LearningPolicy::Skip;
                 canonical_text.push_str(&metadata.canonical_text);
@@ -436,7 +483,10 @@ impl Session {
         }
 
         if consumed_len == remaining_len {
-            let prepared = self.prepare_commit(CommitSelection::Candidate(&candidate))?;
+            let prepared = self.prepare_commit(
+                CommitSelection::Candidate(&candidate),
+                self.candidate_view(),
+            )?;
             return self.finish_commit(prepared, commit_suffix);
         }
 
@@ -455,8 +505,6 @@ impl Session {
         {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
-        let mut next_candidate_id = self.next_candidate_id;
-        let mut analysis_update = None;
         let mut selected_text = self.selected_text.clone();
         selected_text.push_str(&candidate.text);
         let mut selected_code = self.selected_code.clone();
@@ -476,52 +524,35 @@ impl Session {
                     .attributes
                     .contains(&CandidateAttribute::Correction),
         });
-        let suffix = draft_input.as_string();
-        let ranked = if refresh {
-            let (ranked, analysis) = self.rank_candidates(
-                &suffix,
-                next_candidate_id,
-                &selection_history,
-                self.analysis_cache.as_deref(),
-            )?;
-            analysis_update = analysis;
-            Some(ranked)
+        let computation = if refresh {
+            let input = self.candidate_input(draft_input.as_string(), &selection_history);
+            Some(
+                self.candidate_context()
+                    .compute(&input, None)?
+                    .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
+            )
         } else {
             None
         };
-        #[cfg(feature = "benchmark-timings")]
-        {
-            if let Some(ranked) = &ranked {
-                self.last_candidate_timings = ranked.timings;
-            }
-        }
-        let (segments, candidates, paths) = if let Some(ranked) = ranked {
-            next_candidate_id = ranked.next_candidate_id;
-            (ranked.segments, ranked.candidates, ranked.candidate_paths)
-        } else {
-            (Vec::new(), Vec::new(), BTreeMap::new())
-        };
-        let snapshot = make_snapshot(
-            &selected_text,
-            &draft_input,
-            segments,
-            candidates,
-            SnapshotStatus::CandidateVisible,
-            None,
-        );
         self.input = draft_input;
         self.selected_text = selected_text;
         self.selected_code = selected_code;
         self.selection_history = selection_history;
-        self.candidate_paths = paths;
-        self.next_candidate_id = next_candidate_id;
-        self.candidates_current = refresh;
-        if let Some(analysis) = analysis_update {
-            self.analysis_cache = Some(std::sync::Arc::new(analysis));
-        }
         self.input_changed();
+        if let Some(result) = computation {
+            return Ok(self.apply_candidates(result, Some(SnapshotStatus::CandidateVisible)));
+        }
+        let snapshot = make_snapshot(
+            &self.selected_text,
+            &self.input,
+            Vec::new(),
+            Vec::new(),
+            SnapshotStatus::CandidateVisible,
+            None,
+        );
+        self.candidate_paths.clear();
+        self.candidates_current = false;
         self.snapshot = snapshot.clone();
-
         Ok(HandleResult {
             snapshot,
             committed: None,

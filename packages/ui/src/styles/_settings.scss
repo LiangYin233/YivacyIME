@@ -242,10 +242,6 @@ code { padding: 3px 5px; border-radius: 5px; color: tokens.$text-secondary; back
   > span { padding: 4px 8px; border-radius: 9px; color: #fff; background: tokens.$brand-strong; font-size: tokens.$text-xs; }
 }
 .rail-copy { margin: 10px 0 12px; color: tokens.$text-secondary; font-size: tokens.$text-sm; line-height: 1.7; }
-.rail-detail {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: 9px; color: tokens.$text-muted; font-size: tokens.$text-xs;
-  strong { color: tokens.$text-primary; font-size: tokens.$text-lg; font-weight: 600; }
-}
 .sync-callout {
   display: flex; align-items: center; gap: 9px; padding: 11px 13px; border: 0; border-radius: 11px; color: tokens.$text-accent; background: #e1f2e7; text-align: left;
   > span { font-size: 17px; }

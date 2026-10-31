@@ -13,9 +13,6 @@ test('input preference switches serialize saves, preserve failed values, and sur
       max_correction_edits: 1,
       first_letter_abbreviation: true,
       retroflex_abbreviation: true,
-      dictionaries: [],
-      octagram_models: [],
-      user_dictionary_counts: { frequency_count: 1, permanent_count: 2 },
       toggle_input_shortcuts: ['left_shift', 'right_shift'],
       custom_toggle_keys: [],
       paging_shortcuts: ['page_up_down'],
@@ -46,6 +43,8 @@ test('input preference switches serialize saves, preserve failed values, and sur
     root = createRoot(document.body);
     const render = () => root.render(react.createElement(OverviewPage));
     await act(async () => render());
+    assert.doesNotMatch(document.body.textContent, /已安装词库|永久层|调频层/);
+    assert.match(document.body.textContent, /输入方案全拼/);
     const toggle = id => document.getElementById(`toggle-shortcut-${id}`);
     assert.equal(toggle('left_shift').checked, true);
     assert.equal(toggle('right_shift').checked, true);

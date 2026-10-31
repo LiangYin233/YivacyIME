@@ -223,75 +223,14 @@ impl Session {
         {
             self.last_candidate_timings = CandidateStageTimings::default();
         }
-        if cancellation.load(AtomicOrdering::Acquire) {
+        let input = self.candidate_input(self.input.as_string(), &self.selection_history);
+        let Some(result) = self
+            .candidate_context()
+            .compute(&input, Some(cancellation))?
+        else {
             return Ok(None);
-        }
-        let code = self.input.as_string();
-        let mut analysis_update = None;
-        let (segments, candidates, next_candidate_id, candidate_paths) = if code.is_empty() {
-            (
-                Vec::new(),
-                Vec::new(),
-                self.next_candidate_id,
-                BTreeMap::new(),
-            )
-        } else {
-            let Some((ranked, analysis)) = self.rank_candidates_with_cancellation(
-                &code,
-                self.next_candidate_id,
-                &self.selection_history,
-                self.analysis_cache.as_deref(),
-                Some(cancellation),
-            )?
-            else {
-                return Ok(None);
-            };
-            analysis_update = analysis;
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.last_candidate_timings = ranked.timings;
-            }
-            (
-                ranked.segments,
-                ranked.candidates,
-                ranked.next_candidate_id,
-                ranked.candidate_paths,
-            )
         };
-        if cancellation.load(AtomicOrdering::Acquire) {
-            return Ok(None);
-        }
-        let status = if code.is_empty() {
-            if self.selected_text.is_empty() {
-                SnapshotStatus::Idle
-            } else {
-                SnapshotStatus::Composing
-            }
-        } else if candidates.is_empty() {
-            SnapshotStatus::Composing
-        } else {
-            SnapshotStatus::CandidateVisible
-        };
-        let result = yivacy_rules::measure_stage!(&mut self.last_candidate_timings, snapshot_ns, {
-            let snapshot = make_snapshot(
-                &self.selected_text,
-                &self.input,
-                segments,
-                candidates,
-                status,
-                None,
-            );
-            self.next_candidate_id = next_candidate_id;
-            self.candidate_paths = candidate_paths;
-            self.analysis_cache = analysis_update.map(Arc::new);
-            self.candidates_current = true;
-            self.snapshot = snapshot.clone();
-            HandleResult {
-                snapshot,
-                committed: None,
-            }
-        });
-        Ok(Some(result))
+        Ok(Some(self.apply_candidates(result, None)))
     }
 
     /// Applies a candidate commit as one state transition.
@@ -355,7 +294,6 @@ impl Session {
         let mut selected_text = self.selected_text.clone();
         let mut selected_code = self.selected_code.clone();
         let mut selection_history = self.selection_history.clone();
-        let mut next_candidate_id = self.next_candidate_id;
 
         match action {
             Action::Key(stroke) => {
@@ -415,7 +353,7 @@ impl Session {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
         let composing = !code.is_empty() || !selected_text.is_empty();
-        let mut analysis_update = None;
+        let mut computation = None;
         let (segments, candidates, candidates_current, candidate_paths) = if exits_extension_mode {
             (Vec::new(), Vec::new(), false, Some(BTreeMap::new()))
         } else if !composing {
@@ -441,25 +379,22 @@ impl Session {
             let segments = self.snapshot.segments.clone();
             (segments, self.snapshot.candidates.clone(), true, None)
         } else {
-            let (ranked, analysis) = self.rank_candidates(
-                &code,
-                next_candidate_id,
-                &selection_history,
-                self.analysis_cache.as_deref(),
-            )?;
-            analysis_update = analysis;
-            #[cfg(feature = "benchmark-timings")]
-            {
-                self.last_candidate_timings = ranked.timings;
-            }
-            next_candidate_id = ranked.next_candidate_id;
-            (
-                ranked.segments,
-                ranked.candidates,
-                true,
-                Some(ranked.candidate_paths),
-            )
+            let input = self.candidate_input(code.clone(), &selection_history);
+            computation = Some(
+                self.candidate_context()
+                    .compute(&input, None)?
+                    .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
+            );
+            (Vec::new(), Vec::new(), true, None)
         };
+        self.input = draft_input;
+        self.selected_text = selected_text;
+        self.selected_code = selected_code;
+        self.selection_history = selection_history;
+        self.input_changed();
+        if let Some(result) = computation {
+            return Ok(self.apply_candidates(result, None));
+        }
         let status = if !composing {
             SnapshotStatus::Idle
         } else if code.is_empty() || candidates.is_empty() {
@@ -468,38 +403,28 @@ impl Session {
             SnapshotStatus::CandidateVisible
         };
         let snapshot = make_snapshot(
-            &selected_text,
-            &draft_input,
+            &self.selected_text,
+            &self.input,
             segments,
             candidates,
             status,
             None,
         );
-        self.input = draft_input;
-        self.selected_text = selected_text;
-        self.selected_code = selected_code;
-        self.selection_history = selection_history;
-        self.next_candidate_id = next_candidate_id;
         self.candidates_current = candidates_current;
         if let Some(candidate_paths) = candidate_paths {
             self.candidate_paths = candidate_paths;
         }
-        if exits_extension_mode {
+        if exits_extension_mode
+            || (refresh_candidates
+                && (code.is_empty()
+                    || self
+                        .extension_resources
+                        .mode_registry
+                        .resolve(&code)
+                        .is_some()))
+        {
             self.analysis_cache = None;
-        } else if refresh_candidates {
-            if let Some(analysis) = analysis_update {
-                self.analysis_cache = Some(Arc::new(analysis));
-            } else if code.is_empty()
-                || self
-                    .extension_resources
-                    .mode_registry
-                    .resolve(&code)
-                    .is_some()
-            {
-                self.analysis_cache = None;
-            }
         }
-        self.input_changed();
         self.snapshot = snapshot.clone();
 
         Ok(HandleResult {

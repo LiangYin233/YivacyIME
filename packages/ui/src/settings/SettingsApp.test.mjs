@@ -3,14 +3,141 @@ import test from 'node:test';
 import { bundleReactComponent, installReactDom } from '../test-support.mjs';
 import { writeFile, unlink } from 'node:fs/promises';
 
-test('settings saves merge supplied fields while full refresh reports unavailable counts', async () => {
+test('user dictionary actions refresh counts and pages without loading resource catalogs', async () => {
+  const dom = installReactDom();
+  dom.window.confirm = () => true;
+  const dictionaries = [{ id: 'import-1' }];
+  const models = [{ id: 'model-1' }];
+  let rows = Array.from({ length: 9 }, (_, index) => ({ code: `p${index}`, text: `词条${index}`, frequency: 1 }));
+  let available = true;
+  let mutationSucceeds = true;
+  const commands = [];
+  globalThis.userDictionaryTest = async (command, args) => {
+    commands.push([command, args]);
+    switch (command) {
+      case 'settings_get_state': return { data_dir: 'test', dictionaries, octagram_models: models };
+      case 'settings_get_user_dictionary_counts': return available ? { permanent_count: rows.length, frequency_count: 0 } : null;
+      case 'settings_get_user_dictionary_page': {
+        const entries = args.layer === 'permanent' ? rows : [];
+        return { layer: args.layer, offset: args.offset, total_count: entries.length, entries: entries.slice(args.offset, args.offset + args.pageSize) };
+      }
+      case 'settings_delete_user_entry':
+        if (mutationSucceeds) rows = rows.filter(row => row.code !== args.code);
+        return mutationSucceeds;
+      case 'settings_clear_user_dictionary':
+        if (mutationSucceeds) rows = [];
+        return mutationSucceeds;
+      case 'settings_restart_engine': return {};
+      case 'settings_get_engine_status': return {};
+      case 'settings_reset_application_data': rows = []; return true;
+      default: assert.fail(command);
+    }
+  };
+  const modulePath = new URL(`./.user-dictionary-test-${process.pid}.mjs`, import.meta.url);
+  let root;
+  let act;
+  try {
+    const bundled = await bundleReactComponent({
+      stdin: {
+        contents: 'import { UserPage } from "./src/settings/sections/UserPage"; export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; import { createElement } from "react"; export function Probe() { const view = useSettings(); globalThis.userDictionaryView = view; return view.activeSection === "user" ? createElement(UserPage) : null; }',
+        resolveDir: process.cwd(),
+      },
+      plugins: [{ name: 'user-dictionary', setup(builder) {
+        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'user-dictionary' }));
+        builder.onLoad({ filter: /.*/, namespace: 'user-dictionary' }, () => ({
+          contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.userDictionaryTest(...args);',
+        }));
+      }}],
+    });
+    await writeFile(modulePath, bundled.outputFiles[0].text);
+    const react = await import('react');
+    act = react.act;
+    const { createRoot } = await import('react-dom/client');
+    const { SettingsProvider, Probe } = await import(modulePath.href);
+    root = createRoot(document.body);
+    await act(async () => root.render(react.createElement(SettingsProvider, null, react.createElement(Probe))));
+    const current = () => globalThis.userDictionaryView;
+    assert.deepEqual(commands.map(([command]) => command), ['settings_get_state']);
+
+    commands.length = 0;
+    await act(async () => current().setActiveSection('user'));
+    assert.deepEqual(commands.map(([command]) => command), [
+      'settings_get_user_dictionary_counts', 'settings_get_user_dictionary_page', 'settings_get_user_dictionary_page',
+    ]);
+    assert.equal(current().settings.dictionaries, dictionaries);
+    assert.equal(current().settings.octagram_models, models);
+    const permanentTable = () => document.querySelector('table[aria-label="永久层词条"]');
+    await act(async () => document.querySelector('[aria-label="下一页：永久层"]').click());
+    assert.match(permanentTable().textContent, /词条8/);
+
+    mutationSucceeds = false;
+    commands.length = 0;
+    await act(async () => document.querySelector('[aria-label="删除永久层词条 词条8"]').click());
+    assert.deepEqual(commands.map(([command]) => command), ['settings_delete_user_entry']);
+    assert.match(permanentTable().textContent, /词条8/);
+    await act(async () => current().clearUserDictionary());
+    assert.equal(current().settings.user_dictionary_counts.permanent_count, 9);
+
+    mutationSucceeds = true;
+    commands.length = 0;
+    await act(async () => document.querySelector('[aria-label="删除永久层词条 词条8"]').click());
+    assert.equal(current().settings.user_dictionary_counts.permanent_count, 8);
+    assert.match(permanentTable().textContent, /词条0/);
+    assert.doesNotMatch(permanentTable().textContent, /词条8/);
+    assert.ok(commands.some(([command, args]) => command === 'settings_get_user_dictionary_page' && args.layer === 'permanent' && args.offset === 0));
+    assert.ok(commands.every(([command]) => command !== 'settings_get_state'));
+
+    commands.length = 0;
+    await act(async () => current().clearUserDictionary());
+    assert.match(permanentTable().textContent, /暂无永久词条/);
+    assert.equal(current().settings.user_dictionary_counts.permanent_count, 0);
+    assert.ok(commands.every(([command]) => command !== 'settings_get_state'));
+
+    available = false;
+    await act(async () => current().refreshUserDictionaryCounts());
+    assert.match(document.body.textContent, /引擎服务不可用/);
+    available = true;
+    rows = [{ code: 'ni', text: '你' }];
+    commands.length = 0;
+    await act(async () => [...document.querySelectorAll('button')].find(button => button.textContent === '重新连接').click());
+    assert.equal(current().settings.user_dictionary_counts.permanent_count, 1);
+    assert.ok(commands.every(([command]) => command !== 'settings_get_state'));
+
+    // A restart must reload pages even when the new database has the same counts.
+    rows = [{ code: 'hao', text: '好' }];
+    await act(async () => current().restartEngine());
+    assert.match(permanentTable().textContent, /好/);
+    assert.doesNotMatch(permanentTable().textContent, /你/);
+    await act(async () => current().resetApplicationData());
+    assert.equal(current().settings.user_dictionary_counts.permanent_count, 0);
+    assert.match(permanentTable().textContent, /暂无永久词条/);
+
+    await act(async () => current().setActiveSection('overview'));
+    commands.length = 0;
+    await act(async () => current().restartEngine());
+    assert.equal(current().settings.user_dictionary_counts, null);
+    assert.ok(commands.every(([command]) => command !== 'settings_get_user_dictionary_counts'));
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    delete globalThis.userDictionaryTest;
+    delete globalThis.userDictionaryView;
+    await dom.restore();
+  }
+});
+
+test('settings and user counts refresh independently and preserve other state', async () => {
   const dom = installReactDom();
   const dictionaries = [{ id: 'import-1' }];
   const models = [{ id: 'import-2' }];
   const counts = { frequency_count: 3, permanent_count: 5 };
-  let state = { data_dir: 'test', learning_enabled: true, dictionaries, octagram_models: models, user_dictionary_counts: counts };
+  let state = { data_dir: 'test', learning_enabled: true, dictionaries, octagram_models: models };
   let response;
-  globalThis.settingsPatchTest = (command) => Promise.resolve(command === 'settings_get_state' ? state : response);
+  const commands = [];
+  globalThis.settingsPatchTest = (command) => {
+    commands.push(command);
+    return Promise.resolve(command === 'settings_get_state' ? state : response);
+  };
   const modulePath = new URL(`./.settings-state-test-${process.pid}.mjs`, import.meta.url);
   let root;
   let act;
@@ -37,6 +164,12 @@ test('settings saves merge supplied fields while full refresh reports unavailabl
     const current = () => globalThis.settingsPatchView;
     const save = () => current().update('settings_set_learning', { enabled: false }, () => assert.fail('desktop saves use the server response'));
 
+    assert.deepEqual(commands, ['settings_get_state']);
+    assert.equal(current().settings.user_dictionary_counts, null);
+    response = counts;
+    await act(async () => current().refreshUserDictionaryCounts());
+    assert.equal(commands.at(-1), 'settings_get_user_dictionary_counts');
+    assert.equal(current().settings.user_dictionary_counts, counts);
     response = { learning_enabled: false };
     await act(async () => save());
     assert.equal(current().settings.learning_enabled, false);
@@ -59,7 +192,12 @@ test('settings saves merge supplied fields while full refresh reports unavailabl
     state = { data_dir: 'test', learning_enabled: true, dictionaries, octagram_models: models };
     await act(async () => current().refresh());
     assert.equal(current().settings.learning_enabled, true);
+    assert.equal(current().settings.user_dictionary_counts, counts);
+    response = null;
+    await act(async () => current().refreshUserDictionaryCounts());
     assert.equal(current().settings.user_dictionary_counts, null);
+    assert.equal(current().settings.dictionaries, dictionaries);
+    assert.equal(current().settings.octagram_models, models);
   } finally {
     if (root) await act(async () => root.unmount());
     await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -74,7 +212,7 @@ test('engine restart shows the import modal, disables settings, and restores foc
   const { window } = dom;
   const pending = [];
   globalThis.settingsRestartTest = (command, _args, onError) => {
-    if (command === 'settings_get_state') return Promise.resolve({ user_dictionary_counts: null, data_dir: 'test' });
+    if (command === 'settings_get_state') return Promise.resolve({ data_dir: 'test' });
     if (command !== 'settings_restart_engine') return Promise.resolve(null);
     return new Promise(resolve => pending.push(success => {
       if (!success) onError('引擎重启失败');
@@ -112,6 +250,7 @@ test('engine restart shows the import modal, disables settings, and restores foc
     const { SettingsApp, SettingsProvider } = await import(modulePath.href);
     root = createRoot(document.body);
     await act(async () => root.render(react.createElement(SettingsProvider, null, react.createElement(SettingsApp))));
+    assert.equal(document.querySelector('.settings-nav .nav-count'), null);
     const button = () => document.getElementById('restart-engine');
     const shell = () => document.querySelector('.settings-shell');
     assert.equal(document.querySelector('[role="dialog"]'), null);

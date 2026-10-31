@@ -204,14 +204,155 @@ fn a_replaced_query_cannot_publish_or_consume_candidate_ids() {
     assert!(session.apply_candidate_query(result).unwrap().is_some());
 }
 
+fn assert_candidate_state_matches(direct: &crate::Session, background: &crate::Session) {
+    assert_eq!(direct.snapshot(), background.snapshot());
+    assert_eq!(direct.candidate_paths, background.candidate_paths);
+    assert_eq!(direct.next_candidate_id, background.next_candidate_id);
+    assert_eq!(direct.candidates_current(), background.candidates_current());
+    assert_eq!(direct.analysis_cache, background.analysis_cache);
+    assert_eq!(direct.selected_code, background.selected_code);
+}
+
+fn run_background_refresh(session: &mut crate::Session) {
+    let query = session
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = std::thread::spawn(move || query.run().unwrap().unwrap())
+        .join()
+        .unwrap();
+    session.apply_candidate_query(result).unwrap().unwrap();
+}
+
+#[test]
+fn direct_edits_and_partial_selections_match_background_computation() {
+    for profile in [
+        OpenCcProfile::Unchanged,
+        OpenCcProfile::S2t,
+        OpenCcProfile::T2s,
+    ] {
+        let engine = engine_with_emoji_json(
+            MemoryDictionary::new([
+                DictionaryEntry::from_syllables("开心", ["kai", "xin"], 200),
+                DictionaryEntry::from_syllables("开", ["kai"], 100),
+                DictionaryEntry::from_syllables("心", ["xin"], 100),
+            ]),
+            r#"[{"codes":["kaixin"],"emoji":"😊"}]"#,
+            ExtensionConfig {
+                emoji_enabled: true,
+                opencc_profile: profile,
+            },
+        );
+        let mut direct = engine.new_session().unwrap();
+        let mut background = engine.new_session().unwrap();
+        run_background_refresh(&mut background);
+        assert_candidate_state_matches(&direct, &background);
+        for action in [
+            Action::Key(KeyStroke::text('k')),
+            Action::InsertText("aixin".into()),
+        ] {
+            direct.handle(action.clone()).unwrap();
+            background.edit(action).unwrap();
+            run_background_refresh(&mut background);
+            assert_candidate_state_matches(&direct, &background);
+        }
+        assert!(emoji_candidate(&direct).is_some());
+        let partial_id = direct
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.consumed_code_len == 3)
+            .unwrap()
+            .id;
+        direct.commit_candidate(partial_id).unwrap();
+        background.select_candidate_deferred(partial_id).unwrap();
+        run_background_refresh(&mut background);
+        assert_candidate_state_matches(&direct, &background);
+
+        direct.handle(Action::MoveCursor { delta: -3 }).unwrap();
+        background.edit(Action::MoveCursor { delta: -3 }).unwrap();
+        assert_candidate_state_matches(&direct, &background);
+        direct.handle(Action::Backspace).unwrap();
+        background.edit(Action::Backspace).unwrap();
+        run_background_refresh(&mut background);
+        assert_candidate_state_matches(&direct, &background);
+        assert!(direct.selected_text.is_empty());
+
+        for action in [Action::Delete, Action::Backspace] {
+            direct.handle(action.clone()).unwrap();
+            background.edit(action).unwrap();
+            run_background_refresh(&mut background);
+            assert_candidate_state_matches(&direct, &background);
+        }
+        direct.handle(Action::Cancel).unwrap();
+        background.handle(Action::Cancel).unwrap();
+        assert_candidate_state_matches(&direct, &background);
+    }
+}
+
+#[test]
+fn query_suffix_commit_matches_direct_commit_and_records_learning_once() {
+    let sink = Arc::new(RecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([
+        DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
+        DictionaryEntry::from_syllables("你", ["ni"], 100),
+        DictionaryEntry::from_syllables("好", ["hao"], 100),
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
+    let mut direct = engine.new_session().unwrap();
+    let mut background = engine.new_session().unwrap();
+    direct.handle(Action::InsertText("nihao".into())).unwrap();
+    background.edit(Action::InsertText("nihao".into())).unwrap();
+    let query = background
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let computed = query.run().unwrap().unwrap();
+    let expected = direct.commit_with_suffix("，").unwrap();
+    let actual = background
+        .apply_candidate_query_with_suffix(computed, "，")
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual, expected);
+    assert_candidate_state_matches(&direct, &background);
+    let events = sink.0.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0], events[1]);
+}
+
+#[test]
+fn cancelled_background_queries_preserve_candidates_cache_and_ids() {
+    let mut session = dictionary_engine().new_session().unwrap();
+    type_code(&mut session, "shu");
+    let before = session.snapshot().clone();
+    let paths = session.candidate_paths.clone();
+    let cache = session.analysis_cache.clone();
+    let next_id = session.next_candidate_id;
+    let token = Arc::new(AtomicBool::new(true));
+    let query = session.prepare_candidate_query(Arc::clone(&token)).unwrap();
+    assert!(query.run().unwrap().is_none());
+    let token = Arc::new(AtomicBool::new(false));
+    let query = session.prepare_candidate_query(Arc::clone(&token)).unwrap();
+    let result = query.run().unwrap().unwrap();
+    token.store(true, Ordering::Release);
+    assert!(session
+        .apply_candidate_query_with_suffix(result, "，")
+        .unwrap()
+        .is_none());
+    assert_eq!(session.snapshot(), &before);
+    assert_eq!(session.candidate_paths, paths);
+    assert_eq!(session.analysis_cache, cache);
+    assert_eq!(session.next_candidate_id, next_id);
+}
+
 #[test]
 fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
+    let sink = Arc::new(RecordingSink::default());
     let prefix = "x".repeat(253);
     let suffix = "y".repeat(771);
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_literal_code(&prefix, "ni", 100),
         DictionaryEntry::from_literal_code(&suffix, "hao", 90),
-    ]));
+    ]))
+    .with_learning_sink(Arc::clone(&sink));
     let mut session = engine.new_session().unwrap();
     type_code(&mut session, "nihao");
     let partial_id = session
@@ -247,6 +388,7 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
     assert_eq!(session.next_candidate_id, before_next_id);
     assert_eq!(session.revision, before_revision);
     assert!(session.refresh_cancellation.is_none());
+    assert!(sink.0.lock().unwrap().is_empty());
 
     session.refresh_candidates().unwrap();
     assert!(session.candidates_current());
@@ -265,6 +407,7 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
         .unwrap();
     assert_eq!(committed.text, format!("{prefix}{suffix}"));
     assert_eq!(committed.text.encode_utf16().count(), 1024);
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
 }
 
 #[test]
@@ -767,6 +910,25 @@ fn cancellation_during_shared_beam_preserves_the_snapshot() {
     assert!(context.nonempty_history_calls.load(Ordering::Acquire) > 0);
     assert_eq!(session.snapshot(), &before);
     assert_eq!(session.candidates_current(), current_before);
+
+    cancellation.store(false, Ordering::Release);
+    context
+        .cancel_on_next_nonempty_history
+        .store(true, Ordering::Release);
+    let paths = session.candidate_paths.clone();
+    let cache = session.analysis_cache.clone();
+    let next_id = session.next_candidate_id;
+    let query = session
+        .prepare_candidate_query(Arc::clone(&cancellation))
+        .unwrap();
+    assert!(std::thread::spawn(move || query.run().unwrap())
+        .join()
+        .unwrap()
+        .is_none());
+    assert_eq!(session.snapshot(), &before);
+    assert_eq!(session.candidate_paths, paths);
+    assert_eq!(session.analysis_cache, cache);
+    assert_eq!(session.next_candidate_id, next_id);
 }
 
 #[test]
@@ -5406,6 +5568,7 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
         .snapshot;
     assert_eq!(async_snapshot, sync_snapshot);
     assert_eq!(asynchronous.candidate_paths, synchronous.candidate_paths);
+    assert_candidate_state_matches(&synchronous, &asynchronous);
 
     let mut no_results = mode_test_engine().new_session().unwrap();
     let result = no_results
@@ -5416,6 +5579,19 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
     let result = no_results.handle(Action::Commit).unwrap();
     assert!(result.committed.is_none());
     assert_eq!(result.snapshot.preedit, "time\\none");
+    let before = no_results.snapshot().clone();
+    let next_id = no_results.next_candidate_id;
+    let query = no_results
+        .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
+        .unwrap();
+    let result = query.run().unwrap().unwrap();
+    let applied = no_results
+        .apply_candidate_query_with_suffix(result, "，")
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.snapshot, before);
+    assert!(applied.committed.is_none());
+    assert_eq!(no_results.next_candidate_id, next_id);
 }
 
 #[test]

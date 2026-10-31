@@ -17,7 +17,6 @@ const PAGING_SHORTCUTS: { id: PagingShortcutId; label: string }[] = [
 
 export function OverviewPage() {
   const { settings, update, refresh, refreshEngineStatus, setActiveSection } = useSettings();
-  const dictionaryCounts = settings.user_dictionary_counts;
   const [savingInputPreference, setSavingInputPreference] = useState(false);
 
   const saveInputPreference = async (...args: Parameters<typeof update>) => {
@@ -183,7 +182,7 @@ export function OverviewPage() {
       </div>
       <aside className="overview-rail">
         <section className="rail-panel"><div className="rail-heading"><strong>隐私边界</strong><span>本机处理</span></div><p className="rail-copy">Yivacy 不联网。输入内容只在当前会话内存中处理，学习数据保存在本机用户目录。</p><button className="text-button" onClick={() => setActiveSection("system")}>管理数据 <ArrowForwardOutlinedIcon fontSize="inherit" /></button></section>
-        <section className="rail-panel"><div className="rail-heading"><strong>输入方案</strong><span>全拼</span></div><div className="rail-detail"><span>已安装词库</span><strong>{settings.dictionaries.length}</strong></div><div className="rail-detail"><span>永久层</span><strong>{dictionaryCounts?.permanent_count.toLocaleString() ?? "—"}</strong></div><div className="rail-detail"><span>调频层</span><strong>{dictionaryCounts?.frequency_count.toLocaleString() ?? "—"}</strong></div></section>
+        <section className="rail-panel"><div className="rail-heading"><strong>输入方案</strong><span>全拼</span></div></section>
         <button className="sync-callout" onClick={() => { void refresh(); void refreshEngineStatus(); }}><span><RefreshOutlinedIcon fontSize="inherit" /></span><div><strong>刷新设置状态</strong><small>从本地设置服务重新读取当前状态</small></div><b><ArrowForwardOutlinedIcon fontSize="inherit" /></b></button>
       </aside>
     </div>

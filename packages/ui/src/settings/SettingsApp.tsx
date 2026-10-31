@@ -33,8 +33,7 @@ const SECTIONS: Record<SettingsSection, {
 };
 
 export function SettingsApp() {
-  const { settings, activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
-  const dictionaryCounts = settings.user_dictionary_counts;
+  const { activeSection, setActiveSection, refreshEngineStatus, engineStatus, restartEngine, restartingEngine, toast } = useSettings();
   const { title, Page } = SECTIONS[activeSection];
   const restartButtonRef = useRef<HTMLButtonElement>(null);
   const restartOverlayRef = useRef<HTMLDivElement>(null);
@@ -77,9 +76,6 @@ export function SettingsApp() {
               return <button key={section} className={`nav-item ${activeSection === section ? "active" : ""}`} aria-current={activeSection === section ? "page" : undefined} onClick={() => setActiveSection(section)}>
                 <span className="nav-icon"><Icon fontSize="inherit" /></span>
                 <span>{title}</span>
-                {section === "user" ? <span className="nav-count" title="永久层 / 调频层" aria-label={`永久层 ${dictionaryCounts?.permanent_count ?? "不可用"} 条，调频层 ${dictionaryCounts?.frequency_count ?? "不可用"} 条`}>
-                  {dictionaryCounts ? `${dictionaryCounts.permanent_count.toLocaleString()} / ${dictionaryCounts.frequency_count.toLocaleString()}` : "— / —"}
-                </span> : null}
               </button>;
             })}
           </nav>

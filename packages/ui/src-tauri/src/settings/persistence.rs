@@ -48,7 +48,6 @@ pub(crate) fn settings_from_runtime_config(
         log_level: config.log_level.clone(),
         dictionaries: None,
         octagram_models: None,
-        user_dictionary_counts: None,
         key_mappings: config.key_mappings.clone(),
         paging_shortcuts: paging_shortcut::selection(&config.key_mappings),
     };

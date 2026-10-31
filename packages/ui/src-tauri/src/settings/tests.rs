@@ -766,6 +766,7 @@ macro_rules! yivacy_tests {
             let current =
                 serde_json::to_value(settings.get().expect("settings should be readable"))
                     .unwrap();
+            assert!(current.get("user_dictionary_counts").is_none());
             let partial = serde_json::to_value(&updated).unwrap();
             for field in ["dictionaries", "octagram_models", "user_dictionary_counts"] {
                 assert!(partial.get(field).is_none(), "{field} should be omitted");
@@ -857,7 +858,6 @@ macro_rules! yivacy_tests {
                 .exists());
             assert!(!temporary.root.emoji_overrides_path().exists());
             assert!(refreshed.octagram_models.as_ref().unwrap().is_empty());
-            assert!(refreshed.user_dictionary_counts.is_none());
             assert!(!temporary.root.user_db().exists());
             assert!(!dictionary_dir.exists());
             assert!(!model_dir.exists());

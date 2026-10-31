@@ -11,6 +11,7 @@ import type {
   SettingsSection,
   SettingsState,
   UserDictionaryLayer,
+  UserDictionaryCounts,
   UserDictionaryPage,
 } from "../types";
 
@@ -24,6 +25,7 @@ export type SettingsContextValue = {
   setActiveSection: (section: SettingsSection) => void;
   engineStatus: EngineRuntimeStatus | null | undefined;
   refresh: () => Promise<void>;
+  refreshUserDictionaryCounts: () => Promise<void>;
   refreshEngineStatus: () => Promise<void>;
   restartEngine: () => Promise<void>;
   restartingEngine: boolean;
@@ -66,9 +68,24 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     if (!hasTauri) return;
-    const remote = await invokeSettings<SettingsState>("settings_get_state", undefined, (message) => showToast(message, "error"));
-    if (remote) setSettings({ ...remote, user_dictionary_counts: remote.user_dictionary_counts ?? null });
+    const remote = await invokeSettings<Omit<SettingsState, "user_dictionary_counts">>("settings_get_state", undefined, (message) => showToast(message, "error"));
+    if (remote) setSettings((current) => ({ ...remote, user_dictionary_counts: current?.user_dictionary_counts ?? null }));
   }, [showToast]);
+
+  const refreshUserDictionaryCounts = useCallback(async () => {
+    if (!hasTauri) return;
+    const counts = await invokeSettings<UserDictionaryCounts>(
+      "settings_get_user_dictionary_counts",
+      undefined,
+      (message) => showToast(message, "error"),
+    );
+    setSettings((current) => ({ ...current!, user_dictionary_counts: counts }));
+  }, [showToast]);
+
+  const invalidateUserDictionary = useCallback(async () => {
+    setSettings((current) => ({ ...current!, user_dictionary_counts: null }));
+    if (activeSection === "user") await refreshUserDictionaryCounts();
+  }, [activeSection, refreshUserDictionaryCounts]);
 
   const refreshEngineStatus = useCallback(async () => {
     if (!hasTauri) {
@@ -106,12 +123,13 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       if (!status) return;
       setEngineStatus(status);
       await refresh();
+      await invalidateUserDictionary();
       showToast("引擎已重启");
     } finally {
       restartInFlight.current = false;
       setRestartingEngine(false);
     }
-  }, [refresh, showToast]);
+  }, [refresh, invalidateUserDictionary, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {
@@ -152,9 +170,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       (message) => showToast(message, "error"),
     );
     if (!deleted) return false;
-    await refresh();
+    await refreshUserDictionaryCounts();
     return true;
-  }, [refresh, showToast]);
+  }, [refreshUserDictionaryCounts, showToast]);
 
   const clearUserDictionary = useCallback(async () => {
     if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
@@ -164,9 +182,9 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       (message) => showToast(message, "error"),
     );
     if (!cleared) return;
-    await refresh();
+    await refreshUserDictionaryCounts();
     showToast("用户词典已清空");
-  }, [refresh, showToast]);
+  }, [refreshUserDictionaryCounts, showToast]);
 
   const resetApplicationData = useCallback(async () => {
     if (!hasTauri) {
@@ -189,9 +207,10 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     } finally {
       await refresh();
       await refreshEngineStatus();
+      await invalidateUserDictionary();
     }
     if (reset) showToast("应用数据已重置，默认设置已恢复");
-  }, [settings?.data_dir, refresh, refreshEngineStatus, showToast]);
+  }, [settings?.data_dir, refresh, refreshEngineStatus, invalidateUserDictionary, showToast]);
 
   const exportUserData = useCallback(async () => {
     try {
@@ -216,8 +235,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   useEffect(() => { void refresh(); }, [refresh]);
 
   const value = useMemo<SettingsContextValue | null>(
-    () => settings ? ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast }) : null,
-    [settings, activeSection, engineStatus, refresh, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast],
+    () => settings ? ({ settings, activeSection, setActiveSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast }) : null,
+    [settings, activeSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast],
   );
 
   return value ? <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider> : <p role="status">{toast?.message ?? "正在读取设置…"}</p>;

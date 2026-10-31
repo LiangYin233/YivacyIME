@@ -4,13 +4,13 @@ import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import CloseOutlinedIcon from "@mui/icons-material/CloseOutlined";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
 import { USER_DICTIONARY_PAGE_SIZE, useSettings } from "../store";
-import type { UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
+import type { UserDictionaryCounts, UserDictionaryLayer, UserDictionaryPage as UserDictionaryPageData } from "../../types";
 
 export function UserPage() {
-  const { settings, clearUserDictionary, exportUserData, refresh } = useSettings();
+  const { settings, clearUserDictionary, exportUserData, refreshUserDictionaryCounts } = useSettings();
   const counts = settings.user_dictionary_counts;
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refreshUserDictionaryCounts(); }, [refreshUserDictionaryCounts]);
 
   return (
     <div className="page-stack">
@@ -24,13 +24,13 @@ export function UserPage() {
 
       {counts ? (
         <>
-          <DictionaryLayerTable layer="permanent" totalCount={counts.permanent_count} />
-          <DictionaryLayerTable layer="frequency" totalCount={counts.frequency_count} />
+          <DictionaryLayerTable layer="permanent" counts={counts} />
+          <DictionaryLayerTable layer="frequency" counts={counts} />
         </>
       ) : (
         <section className="panel empty-state" role="status">
           <div>引擎服务不可用，无法读取或管理用户词典。</div>
-          <button className="text-button" onClick={() => void refresh()}>重新连接</button>
+          <button className="text-button" onClick={() => void refreshUserDictionaryCounts()}>重新连接</button>
         </section>
       )}
 
@@ -42,7 +42,8 @@ export function UserPage() {
   );
 }
 
-function DictionaryLayerTable({ layer, totalCount }: { layer: UserDictionaryLayer; totalCount: number }) {
+function DictionaryLayerTable({ layer, counts }: { layer: UserDictionaryLayer; counts: UserDictionaryCounts }) {
+  const totalCount = layer === "permanent" ? counts.permanent_count : counts.frequency_count;
   const { getUserDictionaryPage, deleteUserDictionaryEntry, showToast } = useSettings();
   const [pageIndex, setPageIndex] = useState(0);
   const [page, setPage] = useState<UserDictionaryPageData | null>(null);
@@ -52,8 +53,8 @@ function DictionaryLayerTable({ layer, totalCount }: { layer: UserDictionaryLaye
   const description = layer === "permanent" ? "分段合并后最终上屏的词条，不衰减。" : "沿用现有频次、上下文与衰减逻辑。";
 
   useEffect(() => {
-    if (pageIndex >= pageCount && pageCount > 0) {
-      setPageIndex(pageCount - 1);
+    if (pageIndex > Math.max(0, pageCount - 1)) {
+      setPageIndex(Math.max(0, pageCount - 1));
       return;
     }
     let active = true;
@@ -64,7 +65,7 @@ function DictionaryLayerTable({ layer, totalCount }: { layer: UserDictionaryLaye
       setLoading(false);
     });
     return () => { active = false; };
-  }, [getUserDictionaryPage, layer, pageCount, pageIndex, totalCount]);
+  }, [getUserDictionaryPage, layer, pageCount, pageIndex, counts]);
 
   const deleteEntry = async (code: string, text: string) => {
     const deleted = await deleteUserDictionaryEntry(layer, code, text);

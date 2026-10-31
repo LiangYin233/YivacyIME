@@ -43,6 +43,7 @@ fn main() {
             candidate_window::candidate_action,
             candidate_window::candidate_viewport,
             settings::commands::settings_get_state,
+            settings::commands::settings_get_user_dictionary_counts,
             settings::commands::settings_open_data_directory,
             settings::commands::settings_get_engine_status,
             settings::commands::settings_restart_engine,

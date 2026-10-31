@@ -14,23 +14,23 @@ members = [
 exclude = ["packages/engine", "packages/engine/src/*", "packages/server"]
 
 [workspace.package]
-version = "0.12.4"
+version = "0.12.5"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT"
 
 [workspace.dependencies]
 yivacy-rules = { path = "packages/engine/src/yivacy-rules" }
-yivacy-host = { path = "packages/shared/host", version = "0.12.4" }
+yivacy-host = { path = "packages/shared/host", version = "0.12.5" }
 yivacy-types = { path = "packages/engine/src/yivacy-types" }
 yivacy-pinyin = { path = "packages/engine/src/yivacy-pinyin" }
 yivacy-dict = { path = "packages/engine/src/yivacy-dict" }
 yivacy-user = { path = "packages/engine/src/yivacy-user" }
 yivacy-engine = { path = "packages/engine" }
-yivacy-tsf = { path = "packages/tsf", version = "0.12.4" }
-yivacy-ipc = { path = "packages/shared/ipc", version = "0.12.4" }
-yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.12.4" }
-yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.12.4" }
+yivacy-tsf = { path = "packages/tsf", version = "0.12.5" }
+yivacy-ipc = { path = "packages/shared/ipc", version = "0.12.5" }
+yivacy-winpipe = { path = "packages/shared/winpipe", version = "0.12.5" }
+yivacy-rime-import = { path = "tools/yivacy-rime-import", version = "0.12.5" }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.149" }
 serde_yaml = "=0.9.34"

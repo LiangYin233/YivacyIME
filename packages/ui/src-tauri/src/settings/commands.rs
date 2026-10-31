@@ -9,7 +9,7 @@ use crate::settings::abbreviations::AbbreviationPreset;
 use crate::settings::dictionaries::set_dictionary_enabled;
 use crate::settings::lifecycle::{reset_application_data, restart_engine};
 use crate::settings::paging_shortcut::PagingShortcut;
-use crate::settings::{SettingsState, SettingsStateStore};
+use crate::settings::{SettingsState, SettingsStateStore, UserDictionaryCounts};
 use crate::ui_preferences::CandidateUiConfig;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
@@ -25,14 +25,17 @@ pub(crate) async fn settings_get_state(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let user_dictionary_counts = query_user_dictionary_counts().ok();
-        let mut state = settings.get()?;
-        state.user_dictionary_counts = user_dictionary_counts;
-        Ok(state)
-    })
-    .await
-    .map_err(|_| UiError::new("settings_state_task_failed"))?
+    tauri::async_runtime::spawn_blocking(move || settings.get())
+        .await
+        .map_err(|_| UiError::new("settings_state_task_failed"))?
+}
+
+#[tauri::command]
+pub(crate) async fn settings_get_user_dictionary_counts(
+) -> Result<Option<UserDictionaryCounts>, UiError> {
+    tauri::async_runtime::spawn_blocking(|| query_user_dictionary_counts().ok())
+        .await
+        .map_err(|_| UiError::new("user_dictionary_counts_task_failed"))
 }
 
 #[tauri::command]

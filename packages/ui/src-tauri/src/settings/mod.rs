@@ -73,8 +73,6 @@ pub(crate) struct SettingsState {
     dictionaries: Option<Vec<DictionaryItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     octagram_models: Option<Vec<OctagramModelItem>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    user_dictionary_counts: Option<UserDictionaryCounts>,
     /// Effective key mappings parsed from the expert-edited config.json.
     key_mappings: Vec<yivacy_ipc::engine::KeyMapping>,
     /// Enabled input-mode toggle preset key ids from config.json.

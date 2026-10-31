@@ -670,7 +670,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-dict"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "crc32fast",
  "memmap2",
@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-engine"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "yivacy-dict",
  "yivacy-model",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-model"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "memmap2",
  "yivacy-dict",
@@ -725,14 +725,14 @@ dependencies = [
 
 [[package]]
 name = "yivacy-pinyin"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "yivacy-rules",
 ]
 
 [[package]]
 name = "yivacy-rules"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "garde",
  "serde",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-runtime"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "opencc-fmmseg",
  "serde",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-server"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "serde_json",
  "yivacy-dict",
@@ -768,7 +768,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-types"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "yivacy-user"
-version = "0.9.2"
+version = "0.9.3"
 dependencies = [
  "rusqlite",
  "serde",

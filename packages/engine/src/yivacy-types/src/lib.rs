@@ -161,6 +161,16 @@ pub enum CandidateSource {
     Generated,
 }
 
+/// Engine-owned candidate properties, ordered by their display-label ordering.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateAttribute {
+    Abbreviation,
+    Gram,
+    User,
+    Correction,
+}
+
 /// A value candidate, valid only in the snapshot that produced it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Candidate {
@@ -176,7 +186,9 @@ pub struct Candidate {
     pub source: CandidateSource,
     /// Quantized diagnostic ranking score; not a probability.
     pub score_q16: i32,
-    /// Optional local-only diagnostic annotation.
+    /// Ordered, unique engine properties used by ranking, selection, and learning.
+    pub attributes: Vec<CandidateAttribute>,
+    /// Optional free-form display text supplied by an extension.
     pub annotation: Option<String>,
 }
 

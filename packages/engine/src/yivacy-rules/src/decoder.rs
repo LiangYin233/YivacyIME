@@ -29,7 +29,6 @@ pub struct DecoderRules {
     pub default_user_context_weight_percent: u8,
     pub max_user_context_weight_percent: u8,
     pub q16_score_unit: i32,
-    pub octagram_annotation: &'static str,
     pub unknown_context_penalty_q16: i32,
 }
 
@@ -61,7 +60,6 @@ pub const DECODER_RULES: DecoderRules = DecoderRules {
     default_user_context_weight_percent: 20,
     max_user_context_weight_percent: 50,
     q16_score_unit: 4_096,
-    octagram_annotation: "gram",
     unknown_context_penalty_q16: -196_608,
 };
 
@@ -94,5 +92,3 @@ pub const DEFAULT_LENGTH_BONUS_PER_CHARACTER_Q16: i32 =
 pub const DEFAULT_USER_CONTEXT_WEIGHT_PERCENT: u8 =
     DECODER_RULES.default_user_context_weight_percent;
 pub const Q16_SCORE_UNIT: i32 = DECODER_RULES.q16_score_unit;
-/// Candidate label for paths that received a net positive Octagram contribution.
-pub const OCTAGRAM_ANNOTATION: &str = DECODER_RULES.octagram_annotation;

@@ -17,8 +17,8 @@ pub use yivacy_runtime::{
     ModeRegistry, OpenCcProfile, Session, TeardownPolicy,
 };
 pub use yivacy_types::{
-    Action, Candidate, CandidateNav as ConfigCandidateNav, CandidateSource, CommitResult,
-    ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,
+    Action, Candidate, CandidateAttribute, CandidateNav as ConfigCandidateNav, CandidateSource,
+    CommitResult, ContextScoreSnapshot, ErrorCode, HandleResult, InputMode as ConfigInputMode,
     KeyMapping as ConfigKeyMapping, KeyMappingTrigger as ConfigKeyMappingTrigger,
     KeyModifiers as ConfigKeyModifiers, KeyOutput as ConfigKeyOutput,
     KeyPattern as ConfigKeyPattern, KeyStroke, LearningEvent, LearningSelectionSignal,

@@ -4,8 +4,8 @@
 //! lengths or visibility from internal structures.
 
 use yivacy_engine::{
-    Action, Candidate, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase, KeyStroke, Modifiers,
-    PhysicalKeyStroke, Snapshot, SnapshotStatus,
+    Action, Candidate, CandidateAttribute, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase,
+    KeyStroke, Modifiers, PhysicalKeyStroke, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     CandidateUpdateKind, EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase,
@@ -59,16 +59,25 @@ fn candidate_item(candidate: &Candidate) -> yivacy_ipc::CandidateItem {
     yivacy_ipc::CandidateItem {
         id: candidate.id,
         text: candidate.text.clone(),
-        annotation: display_annotation(candidate.annotation.as_deref()),
+        annotation: display_annotation(candidate),
     }
 }
 
-/// Hides the engine-internal abbreviation label from the candidate window.
-fn display_annotation(annotation: Option<&str>) -> Option<String> {
-    let labels: Vec<&str> = annotation?
-        .split(" · ")
-        .filter(|label| *label != "abbrev")
+/// Formats engine properties at the display boundary.
+fn display_annotation(candidate: &Candidate) -> Option<String> {
+    let mut labels: Vec<&str> = candidate
+        .attributes
+        .iter()
+        .filter_map(|attribute| match attribute {
+            CandidateAttribute::Abbreviation => None,
+            CandidateAttribute::Correction => Some("纠错"),
+            CandidateAttribute::Gram => Some("gram"),
+            CandidateAttribute::User => Some("user"),
+        })
         .collect();
+    if let Some(annotation) = candidate.annotation.as_deref() {
+        labels.push(annotation);
+    }
     (!labels.is_empty()).then(|| labels.join(" · "))
 }
 

@@ -1,13 +1,9 @@
 //! Thread-owned composition state and foreground input edits.
 
-use super::candidate_merge::has_annotation;
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
 use super::extensions::{CandidateMetadata, ExtensionResources, LearningPolicy, TeardownPolicy};
 use super::input::InputBuffer;
-use super::selection::{
-    candidate_selection_signal, default_commit_candidate, record_candidate_learning,
-};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -16,11 +12,10 @@ use std::thread::ThreadId;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{is_single_vowel_syllable, split_pinyin};
 use yivacy_rules::ExtensionConfig;
-use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
     LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
-    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 
 pub(super) fn is_single_final_query(code: &str, canonical_code: &str) -> bool {
@@ -355,20 +350,12 @@ impl Session {
         if matches!(action, Action::Commit) && !self.candidates_current {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
-        let should_learn_commit = !matches!(&action, Action::CommitText(_));
 
         let mut draft_input = self.input.clone();
         let mut selected_text = self.selected_text.clone();
         let mut selected_code = self.selected_code.clone();
         let mut selection_history = self.selection_history.clone();
-        let mut learning_selection_signals = Vec::new();
         let mut next_candidate_id = self.next_candidate_id;
-        let mut committed = None;
-        let mut committed_is_correction = false;
-        let mut permanent_learning = false;
-        let mut learning_token_path = Vec::new();
-        let mut skip_learning = false;
-        let mut canonical_learning_text = String::new();
 
         match action {
             Action::Key(stroke) => {
@@ -407,114 +394,10 @@ impl Session {
                 selection_history.clear();
             }
             Action::Commit => {
-                if draft_input.is_empty() && selected_text.is_empty() {
-                    return Err(YivacyError::new(ErrorCode::NoComposition));
-                }
-                learning_selection_signals.extend(
-                    selection_history
-                        .iter()
-                        .map(|selection| selection.selection_signal),
-                );
-                permanent_learning = !selection_history.is_empty();
-                skip_learning = selection_history
-                    .iter()
-                    .any(|selection| selection.learning_policy == LearningPolicy::Skip);
-                canonical_learning_text = selection_history
-                    .iter()
-                    .map(|selection| selection.canonical_text.as_str())
-                    .collect();
-                let input_code = draft_input.as_string();
-                // Provider results consume the full query. Ordinary input uses
-                // the first complete, non-correction candidate.
-                let selected = if mode.is_some() {
-                    self.snapshot.candidates.first()
-                } else {
-                    default_commit_candidate(&self.snapshot.candidates, draft_input.len())
-                };
-                if let Some(selected) = selected {
-                    learning_selection_signals.push(
-                        candidate_selection_signal(
-                            &self.snapshot.candidates,
-                            selected.id,
-                            draft_input.len(),
-                        )
-                        .expect("default candidate is in the current candidate list"),
-                    );
-                    committed_is_correction = selected.source == CandidateSource::Dictionary
-                        && has_annotation(
-                            selected.annotation.as_deref(),
-                            ENGINE_RULES.runtime.correction_annotation,
-                        );
-                    committed_is_correction |= selection_history
-                        .iter()
-                        .any(|selection| selection.is_correction);
-                    let metadata = self.candidate_metadata(selected.id)?;
-                    skip_learning |= metadata.learning_policy == LearningPolicy::Skip;
-                    canonical_learning_text.push_str(&metadata.canonical_text);
-                    if !committed_is_correction {
-                        learning_token_path.extend(
-                            selection_history
-                                .iter()
-                                .flat_map(|selection| selection.token_path.clone()),
-                        );
-                        learning_token_path.extend(metadata.token_path.clone());
-                    }
-                    committed = Some(CommitResult {
-                        text: format!("{}{}", selected_text, selected.text),
-                        source: selected.source,
-                        candidate_id: selected.id,
-                    });
-                } else if input_code.is_empty() {
-                    let last_selection = selection_history.last();
-                    committed_is_correction = selection_history
-                        .iter()
-                        .any(|selection| selection.is_correction);
-                    if !committed_is_correction {
-                        learning_token_path.extend(
-                            selection_history
-                                .iter()
-                                .flat_map(|selection| selection.token_path.clone()),
-                        );
-                    }
-                    committed = Some(CommitResult {
-                        text: selected_text.clone(),
-                        source: last_selection
-                            .map_or(CandidateSource::Fallback, |step| step.source),
-                        candidate_id: last_selection
-                            .map_or(next_candidate_id, |step| step.candidate_id),
-                    });
-                } else {
-                    committed = Some(CommitResult {
-                        text: format!("{}{}", selected_text, input_code),
-                        source: CandidateSource::Fallback,
-                        candidate_id: next_candidate_id,
-                    });
-                    canonical_learning_text.push_str(&input_code);
-                    next_candidate_id = next_candidate_id
-                        .checked_add(1)
-                        .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-                }
-                draft_input.clear();
-                selected_text.clear();
-                selected_code.clear();
-                selection_history.clear();
+                return self.commit_default_candidate(mode.is_some(), commit_suffix);
             }
             Action::CommitText(text) => {
-                if text.is_empty() {
-                    return Err(YivacyError::new(ErrorCode::InvalidInput));
-                }
-                committed = Some(CommitResult {
-                    text,
-                    source: CandidateSource::Fallback,
-                    candidate_id: next_candidate_id,
-                });
-                next_candidate_id = next_candidate_id
-                    .checked_add(1)
-                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
-                draft_input.clear();
-                selected_text.clear();
-                selected_code.clear();
-                selection_history.clear();
+                return self.commit_literal_text(text, commit_suffix);
             }
         }
 
@@ -530,14 +413,6 @@ impl Session {
         let code = draft_input.as_string();
         if selected_text.encode_utf16().count() + code.encode_utf16().count() > MAX_PREEDIT_UTF16 {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
-        }
-        if let Some(commit) = committed.as_mut() {
-            if commit.text.encode_utf16().count() + commit_suffix.encode_utf16().count()
-                > MAX_COMMIT_UTF16
-            {
-                return Err(YivacyError::new(ErrorCode::ResourceLimit));
-            }
-            commit.text.push_str(commit_suffix);
         }
         let composing = !code.is_empty() || !selected_text.is_empty();
         let mut analysis_update = None;
@@ -598,15 +473,8 @@ impl Session {
             segments,
             candidates,
             status,
-            committed.clone(),
+            None,
         );
-        let code_before_action =
-            if should_learn_commit && committed.is_some() && self.learning_sink.is_some() {
-                Some(format!("{}{}", self.selected_code, raw_input))
-            } else {
-                None
-            };
-
         self.input = draft_input;
         self.selected_text = selected_text;
         self.selected_code = selected_code;
@@ -634,27 +502,9 @@ impl Session {
         self.input_changed();
         self.snapshot = snapshot.clone();
 
-        record_candidate_learning(
-            self.learning_sink.as_deref(),
-            code_before_action,
-            committed.as_ref(),
-            CandidateMetadata {
-                canonical_text: canonical_learning_text,
-                token_path: learning_token_path,
-                learning_policy: if skip_learning {
-                    LearningPolicy::Skip
-                } else {
-                    LearningPolicy::Learn
-                },
-            },
-            learning_selection_signals,
-            permanent_learning,
-            committed_is_correction,
-        );
-
         Ok(HandleResult {
             snapshot,
-            committed,
+            committed: None,
         })
     }
 

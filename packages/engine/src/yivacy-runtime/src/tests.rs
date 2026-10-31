@@ -1,6 +1,4 @@
-use crate::candidate_merge::{
-    append_correction_candidates, candidate_order, has_annotation, merge_candidates,
-};
+use crate::candidate_merge::{append_correction_candidates, candidate_order, merge_candidates};
 use crate::engine::{Engine, EngineParameters};
 use crate::extensions::{CandidateTextConverter, LearningPolicy};
 use crate::input::InputBuffer;
@@ -11,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
 use yivacy_rules::ENGINE_RULES;
 use yivacy_rules::{ExtensionConfig, OpenCcProfile};
+use yivacy_types::CandidateAttribute;
 use yivacy_types::{
     Action, Candidate, CandidateSource, ContextScoreSnapshot, ErrorCode, KeyStroke, LearningEvent,
     LearningSink, LearningToken, Modifiers, SnapshotStatus,
@@ -297,6 +296,7 @@ fn refresh_reading_cache_matches_single_candidate_resolution_across_readings() {
                     consumed_code_len,
                     source: CandidateSource::Dictionary,
                     score_q16: 0,
+                    attributes: Vec::new(),
                     annotation: None,
                 };
                 assert_eq!(
@@ -304,7 +304,9 @@ fn refresh_reading_cache_matches_single_candidate_resolution_across_readings() {
                     crate::selection::candidate_learning_path(&candidate, &dictionary)
                 );
                 let corrected = Candidate {
-                    annotation: Some("纠错".into()),
+                    attributes: vec![CandidateAttribute::Correction],
+
+                    annotation: None,
                     ..candidate.clone()
                 };
                 assert!(cache.path(&corrected, None).unwrap().is_empty());
@@ -333,6 +335,7 @@ fn cancelled_reading_bucket_can_be_resolved_by_the_next_live_query() {
         consumed_code_len: 2,
         source: CandidateSource::Dictionary,
         score_q16: 0,
+        attributes: Vec::new(),
         annotation: None,
     };
     let mut cache = crate::selection::CandidateReadingCache::new(&dictionary);
@@ -457,7 +460,7 @@ impl ModeProvider for FixedModeProvider {
         }
         Ok(vec![ModeCandidate {
             text: format!("provider:{query}"),
-            annotation: Some(ENGINE_RULES.runtime.correction_annotation.to_owned()),
+            annotation: Some("纠错".to_owned()),
         }])
     }
 }
@@ -567,6 +570,7 @@ fn candidate_budget_keeps_low_ranked_characters_and_distinct_consumed_lengths() 
             code: "abcde".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 10_000 - index as i32,
+            attributes: Vec::new(),
             annotation: None,
         })
         .collect::<Vec<_>>();
@@ -577,6 +581,7 @@ fn candidate_budget_keeps_low_ranked_characters_and_distinct_consumed_lengths() 
         code: "abcde".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: 100 - index as i32,
+        attributes: Vec::new(),
         annotation: None,
     }));
     candidates.extend([1, 2].into_iter().map(|consumed_code_len| Candidate {
@@ -586,6 +591,7 @@ fn candidate_budget_keeps_low_ranked_characters_and_distinct_consumed_lengths() 
         code: "abcde".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: -(consumed_code_len as i32),
+        attributes: Vec::new(),
         annotation: None,
     }));
 
@@ -627,7 +633,11 @@ fn candidates_share_one_score_order_and_receive_fresh_ids() {
     let candidates = &session.snapshot().candidates;
     let regular = candidates
         .iter()
-        .filter(|candidate| candidate.annotation.as_deref() != Some("纠错"))
+        .filter(|candidate| {
+            !candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+        })
         .collect::<Vec<_>>();
     assert!(regular
         .iter()
@@ -1061,13 +1071,19 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     let candidates = &explicit.snapshot().candidates;
     let correction_index = candidates
         .iter()
-        .position(|candidate| candidate.annotation.as_deref() == Some("纠错"))
+        .position(|candidate| {
+            candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+        })
         .unwrap_or_else(|| panic!("the adjacent-key path should be shown: {candidates:?}"));
     assert_eq!(candidates[correction_index].text, "是");
     assert_eq!(candidates[correction_index].code, "sji");
-    assert!(candidates
-        .iter()
-        .any(|candidate| { candidate.annotation.as_deref() != Some("纠错") }));
+    assert!(candidates.iter().any(|candidate| {
+        !candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
+    }));
     let correction_id = candidates[correction_index].id;
 
     let corrected = explicit
@@ -1094,6 +1110,7 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
             code: "ni".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 10,
+            attributes: Vec::new(),
             annotation: None,
         },
         Candidate {
@@ -1103,7 +1120,8 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
             code: "nhao".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 9,
-            annotation: Some("纠错".to_owned()),
+            attributes: vec![CandidateAttribute::Correction],
+            annotation: None,
         },
         Candidate {
             id: 9,
@@ -1112,6 +1130,7 @@ fn candidate_selection_signal_falls_back_to_first_non_correction_without_full_sp
             code: "nih".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 8,
+            attributes: Vec::new(),
             annotation: None,
         },
     ];
@@ -1220,7 +1239,9 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
         .find(|candidate| {
             candidate.text == "中"
                 && candidate.consumed_code_len == 5
-                && candidate.annotation.as_deref() != Some("纠错")
+                && !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
         })
         .expect("first word should be selectable")
         .id;
@@ -1261,7 +1282,9 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
         .find(|candidate| {
             candidate.text == "中"
                 && candidate.consumed_code_len == 5
-                && candidate.annotation.as_deref() != Some("纠错")
+                && !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
         })
         .expect("first word should be selectable")
         .id;
@@ -1330,7 +1353,9 @@ fn correction_after_a_partial_selection_does_not_enter_either_learning_layer() {
         .find(|candidate| {
             candidate.text == "中"
                 && candidate.consumed_code_len == 5
-                && candidate.annotation.as_deref() != Some("纠错")
+                && !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
         })
         .expect("first segment should be selectable")
         .id;
@@ -1341,7 +1366,12 @@ fn correction_after_a_partial_selection_does_not_enter_either_learning_layer() {
         .snapshot()
         .candidates
         .iter()
-        .find(|candidate| candidate.text == "是" && candidate.annotation.as_deref() == Some("纠错"))
+        .find(|candidate| {
+            candidate.text == "是"
+                && candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+        })
         .expect("final suffix should have a correction candidate")
         .id;
     let commit = session
@@ -1365,7 +1395,9 @@ fn correction_limit_zero_disables_correction_candidates() {
         .snapshot()
         .candidates
         .iter()
-        .all(|candidate| candidate.annotation.as_deref() != Some("纠错")));
+        .all(|candidate| !candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)));
 }
 
 #[test]
@@ -1392,7 +1424,9 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
             .candidates
             .iter()
             .find(|candidate| {
-                crate::candidate_merge::has_annotation(candidate.annotation.as_deref(), "纠错")
+                candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
             })
             .expect("a corrected sentence should be available");
         assert_eq!(candidate.text, expected);
@@ -1516,7 +1550,7 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
             let candidate = &snapshot.candidates[0];
             assert_eq!(candidate.text, target, "{input}");
             assert_eq!(usize::from(candidate.consumed_code_len), code.len());
-            assert!(!has_annotation(candidate.annotation.as_deref(), "user"));
+            assert!(!candidate.attributes.contains(&CandidateAttribute::User));
             let discount = if code == "nihao" {
                 2 * ENGINE_RULES.runtime.multi_syllable_length_discount_q16
             } else {
@@ -1933,6 +1967,7 @@ fn candidate_merge_deduplicates_text_and_consumption_length_and_keeps_the_best_p
         code: "shu".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: 10,
+        attributes: Vec::new(),
         annotation: None,
     };
     let prefix = Candidate {
@@ -1944,7 +1979,8 @@ fn candidate_merge_deduplicates_text_and_consumption_length_and_keeps_the_best_p
     let abbreviation = Candidate {
         id: 3,
         code: "sh".to_owned(),
-        annotation: Some("abbrev".to_owned()),
+        attributes: vec![CandidateAttribute::Abbreviation],
+        annotation: None,
         ..exact.clone()
     };
     let other_prefix = Candidate {
@@ -2031,7 +2067,7 @@ fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
 }
 
 #[test]
-fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels() {
+fn gram_attribute_tracks_positive_score_contribution_and_preserves_other_attributes() {
     let base = Candidate {
         id: 1,
         text: "甲乙".to_owned(),
@@ -2039,39 +2075,40 @@ fn gram_annotation_tracks_positive_score_contribution_and_preserves_other_labels
         code: "ab".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: 10,
+        attributes: Vec::new(),
         annotation: None,
     };
     let lower_gram = Candidate {
         score_q16: 9,
-        annotation: Some("gram".to_owned()),
+        attributes: vec![CandidateAttribute::Gram],
+        annotation: None,
         ..base.clone()
     };
     let merged = merge_candidates(vec![base.clone(), lower_gram], "ab", 8);
-    assert_eq!(merged[0].annotation, None);
+    assert!(merged[0].attributes.is_empty());
 
     let tied_gram = Candidate {
         score_q16: 10,
-        annotation: Some("gram".to_owned()),
+        attributes: vec![CandidateAttribute::Gram],
+        annotation: None,
         ..base.clone()
     };
     let merged = merge_candidates(vec![base, tied_gram], "ab", 8);
-    assert_eq!(merged[0].annotation.as_deref(), Some("gram"));
+    assert_eq!(merged[0].attributes, vec![CandidateAttribute::Gram]);
 
-    let combined = crate::candidate_merge::append_annotation(Some("user"), "gram");
-    assert_eq!(combined.as_deref(), Some("gram · user"));
-    assert!(crate::candidate_merge::has_annotation(
-        combined.as_deref(),
-        "gram"
-    ));
-    assert!(crate::candidate_merge::has_annotation(
-        combined.as_deref(),
-        "user"
-    ));
-    let abbreviation = crate::candidate_merge::append_annotation(Some("abbrev"), "gram");
-    assert!(crate::candidate_merge::has_annotation(
-        abbreviation.as_deref(),
-        "abbrev"
-    ));
+    let mut combined = vec![CandidateAttribute::User];
+    crate::candidate_merge::append_attribute(&mut combined, CandidateAttribute::Gram);
+    crate::candidate_merge::append_attribute(&mut combined, CandidateAttribute::Gram);
+    assert_eq!(
+        combined,
+        vec![CandidateAttribute::Gram, CandidateAttribute::User]
+    );
+    let mut abbreviation = vec![CandidateAttribute::Abbreviation];
+    crate::candidate_merge::append_attribute(&mut abbreviation, CandidateAttribute::Gram);
+    assert_eq!(
+        abbreviation,
+        vec![CandidateAttribute::Abbreviation, CandidateAttribute::Gram]
+    );
 }
 
 #[test]
@@ -2084,6 +2121,7 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 64 - index as i32,
+            attributes: Vec::new(),
             annotation: None,
         })
         .collect();
@@ -2095,7 +2133,8 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 65 - index as i32,
-            annotation: Some("纠错".to_owned()),
+            attributes: vec![CandidateAttribute::Correction],
+            annotation: None,
         })
         .collect();
 
@@ -2116,7 +2155,9 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
     assert_eq!(
         combined
             .iter()
-            .filter(|candidate| has_annotation(candidate.annotation.as_deref(), "纠错"))
+            .filter(|candidate| candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction))
             .count(),
         8
     );
@@ -2153,6 +2194,7 @@ fn correction_word_limit_does_not_discard_single_character_candidates() {
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 100,
+            attributes: Vec::new(),
             annotation: None,
         },
         Candidate {
@@ -2162,6 +2204,7 @@ fn correction_word_limit_does_not_discard_single_character_candidates() {
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 0,
+            attributes: Vec::new(),
             annotation: None,
         },
     ];
@@ -2173,7 +2216,8 @@ fn correction_word_limit_does_not_discard_single_character_candidates() {
             code: "input".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 12 - index as i32,
-            annotation: Some("纠错".to_owned()),
+            attributes: vec![CandidateAttribute::Correction],
+            annotation: None,
         })
         .collect();
 
@@ -2205,7 +2249,8 @@ fn abbreviation_scores_participate_in_correction_cutoff() {
             code: "shurufa".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 100_000,
-            annotation: Some("abbrev".to_owned()),
+            attributes: vec![CandidateAttribute::Abbreviation],
+            annotation: None,
         },
         Candidate {
             id: 2,
@@ -2214,6 +2259,7 @@ fn abbreviation_scores_participate_in_correction_cutoff() {
             code: "srf".to_owned(),
             source: CandidateSource::Dictionary,
             score_q16: 50_000,
+            attributes: Vec::new(),
             annotation: None,
         },
     ];
@@ -2224,7 +2270,8 @@ fn abbreviation_scores_participate_in_correction_cutoff() {
         code: "srf".to_owned(),
         source: CandidateSource::Dictionary,
         score_q16: 60_000,
-        annotation: Some("纠错".to_owned()),
+        attributes: vec![CandidateAttribute::Correction],
+        annotation: None,
     };
 
     let candidates =
@@ -2257,7 +2304,11 @@ fn configured_correction_word_limit_reaches_the_final_candidate_list() {
                 .snapshot
                 .candidates
                 .iter()
-                .filter(|candidate| { has_annotation(candidate.annotation.as_deref(), "纠错") })
+                .filter(|candidate| {
+                    candidate
+                        .attributes
+                        .contains(&CandidateAttribute::Correction)
+                })
                 .count(),
             limit
         );
@@ -2276,6 +2327,7 @@ fn correction_cutoff_uses_the_configured_edit_penalty() {
             code: "input".into(),
             source: CandidateSource::Dictionary,
             score_q16: score,
+            attributes: Vec::new(),
             annotation: None,
         })
         .collect();
@@ -2283,7 +2335,8 @@ fn correction_cutoff_uses_the_configured_edit_penalty() {
         id: 3,
         text: "纠错候选".into(),
         score_q16: 60,
-        annotation: Some("纠错".into()),
+        attributes: vec![CandidateAttribute::Correction],
+        annotation: None,
         ..ordinary[0].clone()
     };
     for (penalty, expected) in [(40, false), (41, true)] {
@@ -2401,7 +2454,11 @@ fn composed_candidates_share_the_word_budget_and_score_order() {
     let candidates = &session.snapshot().candidates;
     let regular = candidates
         .iter()
-        .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
+        .filter(|candidate| {
+            !candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+        })
         .collect::<Vec<_>>();
     assert_word_candidate_budget(candidates);
     assert!(regular
@@ -2571,7 +2628,7 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
         .iter()
         .find(|candidate| candidate.text == "第二")
         .expect("the learned phrase should remain selectable");
-    assert!(!has_annotation(learned.annotation.as_deref(), "user"));
+    assert!(!learned.attributes.contains(&CandidateAttribute::User));
 }
 
 #[test]
@@ -2771,7 +2828,9 @@ fn cascade_keeps_partial_candidates_until_the_suffix_is_filled() {
     assert_word_candidate_budget(candidates);
     assert!(candidates
         .iter()
-        .filter(|candidate| !has_annotation(candidate.annotation.as_deref(), "纠错"))
+        .filter(|candidate| !candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction))
         .collect::<Vec<_>>()
         .windows(2)
         .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
@@ -2885,6 +2944,179 @@ fn learning_sink_receives_only_successful_commit_events() {
     assert_eq!(events[0].code, "shu");
     assert_eq!(events[0].text, "书");
     assert!(!events[0].permanent);
+}
+
+#[test]
+fn default_and_explicit_full_commits_share_cleanup_and_learning() {
+    for partial in [false, true] {
+        let mut results = Vec::new();
+        let mut events = Vec::new();
+        for explicit in [false, true] {
+            let sink = Arc::new(RecordingSink::default());
+            let engine = Engine::with_dictionary(MemoryDictionary::new([
+                DictionaryEntry::from_syllables("你", ["ni"], 100),
+                DictionaryEntry::from_syllables("好", ["hao"], 100),
+                DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
+            ]))
+            .with_learning_sink(Arc::clone(&sink));
+            let mut session = engine.new_session().unwrap();
+            type_code(&mut session, "nihao");
+            if partial {
+                let id = session
+                    .snapshot()
+                    .candidates
+                    .iter()
+                    .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
+                    .unwrap()
+                    .id;
+                assert!(session.commit_candidate(id).unwrap().committed.is_none());
+            }
+            let id = crate::selection::default_commit_candidate(
+                &session.snapshot().candidates,
+                session.input.len(),
+            )
+            .unwrap()
+            .id;
+            let cancellation = Arc::new(AtomicBool::new(false));
+            let _query = session
+                .prepare_candidate_query(Arc::clone(&cancellation))
+                .unwrap();
+            let revision = session.revision;
+            let next_id = session.next_candidate_id;
+            let result = if explicit {
+                session
+                    .select_candidate_deferred_with_suffix(id, "😀")
+                    .unwrap()
+            } else {
+                session.commit_with_suffix("😀").unwrap()
+            };
+            assert_eq!(result.committed.as_ref().unwrap().text, "你好😀");
+            assert!(session.input.is_empty());
+            assert!(session.selected_text.is_empty());
+            assert!(session.selected_code.is_empty());
+            assert!(session.selection_history.is_empty());
+            assert!(session.candidate_paths.is_empty());
+            assert!(session.analysis_cache.is_none());
+            assert!(session.candidates_current());
+            assert_eq!(session.revision, revision + 1);
+            assert_eq!(session.next_candidate_id, next_id);
+            assert!(cancellation.load(Ordering::Acquire));
+            assert!(session.refresh_cancellation.is_none());
+            let recorded = sink.0.lock().unwrap();
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].text, "你好");
+            assert_eq!(recorded[0].code, "nihao");
+            assert_eq!(recorded[0].permanent, partial);
+            assert_eq!(
+                recorded[0].selection_signals.len(),
+                if partial { 2 } else { 1 }
+            );
+            results.push(result);
+            events.push(recorded[0].clone());
+        }
+        assert_eq!(results[0], results[1]);
+        assert_eq!(events[0], events[1]);
+    }
+}
+
+#[test]
+fn selected_text_commits_after_the_remaining_code_is_deleted() {
+    for delete_at_cursor in [false, true] {
+        let sink = Arc::new(RecordingSink::default());
+        let engine = Engine::with_dictionary(MemoryDictionary::new([
+            DictionaryEntry::from_syllables("你", ["ni"], 100),
+            DictionaryEntry::from_syllables("好", ["hao"], 100),
+        ]))
+        .with_learning_sink(Arc::clone(&sink));
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "nihao");
+        let selected = session
+            .snapshot()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.text == "你" && candidate.consumed_code_len == 2)
+            .unwrap()
+            .clone();
+        session.commit_candidate(selected.id).unwrap();
+        if delete_at_cursor {
+            session.handle(Action::MoveCursor { delta: -3 }).unwrap();
+        }
+        for _ in 0..3 {
+            session
+                .handle(if delete_at_cursor {
+                    Action::Delete
+                } else {
+                    Action::Backspace
+                })
+                .unwrap();
+        }
+        assert!(session.input.is_empty());
+        assert_eq!(session.snapshot().preedit, "你");
+        assert!(session.snapshot().candidates.is_empty());
+        assert_eq!(session.selection_history.len(), 1);
+        let next_id = session.next_candidate_id;
+        let result = session.commit_with_suffix("，").unwrap();
+        let commit = result.committed.unwrap();
+        assert_eq!(commit.text, "你，");
+        assert_eq!(commit.source, selected.source);
+        assert_eq!(commit.candidate_id, selected.id);
+        assert_eq!(session.next_candidate_id, next_id);
+        assert_eq!(result.snapshot.status, SnapshotStatus::Idle);
+        assert!(session.selection_history.is_empty());
+        let events = sink.0.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].code, "ni");
+        assert_eq!(events[0].text, "你");
+        assert!(events[0].permanent);
+        assert_eq!(events[0].selection_signals.len(), 1);
+        assert_eq!(events[0].token_path.len(), 1);
+        assert_eq!(events[0].token_path[0].text, "你");
+    }
+}
+
+#[test]
+fn full_commit_suffix_overflow_preserves_state_and_pending_query() {
+    for explicit in [false, true] {
+        let sink = Arc::new(RecordingSink::default());
+        let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
+        let mut session = engine.new_session().unwrap();
+        type_code(&mut session, "shu");
+        let id = crate::selection::default_commit_candidate(&session.snapshot().candidates, 3)
+            .unwrap()
+            .id;
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let _query = session
+            .prepare_candidate_query(Arc::clone(&cancellation))
+            .unwrap();
+        let snapshot = session.snapshot().clone();
+        let input = session.input.clone();
+        let paths = session.candidate_paths.clone();
+        let revision = session.revision;
+        let next_id = session.next_candidate_id;
+        let suffix = "😀".repeat(512);
+        let error = if explicit {
+            session
+                .select_candidate_deferred_with_suffix(id, &suffix)
+                .unwrap_err()
+        } else {
+            session.commit_with_suffix(&suffix).unwrap_err()
+        };
+        assert_eq!(error.code(), ErrorCode::ResourceLimit);
+        assert_eq!(*session.snapshot(), snapshot);
+        assert_eq!(session.input, input);
+        assert_eq!(session.candidate_paths, paths);
+        assert_eq!(session.revision, revision);
+        assert_eq!(session.next_candidate_id, next_id);
+        assert!(session.candidates_current());
+        assert!(!cancellation.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(
+            session.refresh_cancellation.as_ref().unwrap(),
+            &cancellation
+        ));
+        assert!(sink.0.lock().unwrap().is_empty());
+        session.commit_candidate(id).unwrap();
+        assert_eq!(sink.0.lock().unwrap().len(), 1);
+    }
 }
 
 #[test]
@@ -3222,7 +3454,9 @@ fn corrected_sentences_follow_the_user_context_weight() {
             .candidates
             .iter()
             .find(|candidate| {
-                crate::candidate_merge::has_annotation(candidate.annotation.as_deref(), "纠错")
+                candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
             })
             .expect("a corrected sentence should be available");
         assert_eq!(corrected.text, expected);
@@ -3321,8 +3555,8 @@ fn abbreviation_inputs_recall_and_commit_hello() {
         type_code(&mut session, input);
         assert_eq!(session.snapshot().candidates[0].text, "你好");
         assert_eq!(
-            session.snapshot().candidates[0].annotation.as_deref(),
-            Some("abbrev")
+            session.snapshot().candidates[0].attributes,
+            vec![CandidateAttribute::Abbreviation]
         );
         let result = session
             .handle(Action::Commit)
@@ -3402,7 +3636,7 @@ fn retroflex_digraph_abbreviations_recall_city() {
             .iter()
             .find(|candidate| candidate.text == "城市")
             .expect("two-letter retroflex initials should recall the word");
-        assert_eq!(candidate.annotation.as_deref(), Some("abbrev"));
+        assert_eq!(candidate.attributes, vec![CandidateAttribute::Abbreviation]);
     }
 }
 
@@ -3430,7 +3664,9 @@ fn shorthand_collision_and_literal_prefix_keep_distinct_completion_scores() {
         .iter()
         .find(|candidate| candidate.text == "学习")
         .expect("the complete shorthand candidate should be available");
-    assert!(has_annotation(abbreviated.annotation.as_deref(), "abbrev"));
+    assert!(abbreviated
+        .attributes
+        .contains(&CandidateAttribute::Abbreviation));
     assert!(
         abbreviated.score_q16 > literal.score_q16,
         "a complete shorthand match must keep its own score"
@@ -3498,9 +3734,9 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
             assert!(candidates
                 .iter()
                 .any(|candidate| candidate.text == "精确候选"));
-            assert!(candidates
-                .iter()
-                .any(|candidate| candidate.annotation.as_deref() == Some("abbrev")));
+            assert!(candidates.iter().any(|candidate| candidate
+                .attributes
+                .contains(&CandidateAttribute::Abbreviation)));
         }
     }
 }
@@ -3786,8 +4022,8 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
 
     assert_eq!(ranked.snapshot().candidates[0].text, "甲乙");
     assert_eq!(
-        ranked.snapshot().candidates[0].annotation.as_deref(),
-        Some("gram")
+        ranked.snapshot().candidates[0].attributes,
+        vec![CandidateAttribute::Gram]
     );
 
     let mut whole_input = Engine::with_dictionary(MemoryDictionary::new([
@@ -3802,8 +4038,8 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     type_code(&mut whole_input, "jiayi");
     assert_eq!(whole_input.snapshot().candidates[0].text, "甲乙");
     assert_eq!(
-        whole_input.snapshot().candidates[0].annotation.as_deref(),
-        Some("gram")
+        whole_input.snapshot().candidates[0].attributes,
+        vec![CandidateAttribute::Gram]
     );
     assert!(whole_input
         .snapshot()
@@ -3973,10 +4209,15 @@ fn normal_nihao_survives_correction_score_cutoff_and_remains_default_commit() {
     assert!(candidates.iter().any(|candidate| {
         candidate.text == "你好"
             && usize::from(candidate.consumed_code_len) == "nihao".len()
-            && !has_annotation(candidate.annotation.as_deref(), "纠错")
+            && !candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
     }));
     assert!(!candidates.iter().any(|candidate| {
-        candidate.text == "米好" && has_annotation(candidate.annotation.as_deref(), "纠错")
+        candidate.text == "米好"
+            && candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
     }));
 
     let committed = session
@@ -4539,6 +4780,7 @@ fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_
                         candidate.source,
                         candidate.consumed_code_len,
                         candidate.score_q16,
+                        candidate.attributes.clone(),
                         candidate.annotation.clone(),
                     )
                 })
@@ -4863,10 +5105,9 @@ fn correction_candidates_do_not_match_a_canonical_emoji_code() {
     type_code(&mut session, "sji");
     assert!(session.snapshot().candidates.iter().any(|candidate| {
         candidate.text == "是"
-            && has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            )
+            && candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
     }));
     assert!(emoji_candidate(&session).is_none());
 }

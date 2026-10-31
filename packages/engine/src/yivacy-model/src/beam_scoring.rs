@@ -1,9 +1,11 @@
 //! Dictionary, Octagram, and user-context scores with per-query caches.
 
+use yivacy_types::CandidateAttribute;
+
 use super::analysis::SegmentEdge;
 use super::beam::BeamSearchSettings;
 use super::beam_path::{
-    candidate_annotations, octagram_score_q16_with_scale, HistorySnapshot, PartialPath,
+    candidate_attributes, octagram_score_q16_with_scale, HistorySnapshot, PartialPath,
 };
 use super::learned::{PreparedBeamBucket, PreparedBeamEntry};
 use super::octagram::{
@@ -715,7 +717,7 @@ pub fn score_dictionary_entry_with_context(
     octagram: Option<&OctagramModel>,
     initial_context: &[LearningToken],
     user_context: Option<&dyn ContextScoreSnapshot>,
-) -> (i32, Option<String>) {
+) -> (i32, Vec<CandidateAttribute>) {
     let scoring = BeamScoringContext {
         octagram,
         initial_context,
@@ -728,7 +730,7 @@ pub fn score_dictionary_entry_with_context(
     let base_score = parts.base;
     (
         score.saturating_sub(base_score),
-        candidate_annotations(
+        candidate_attributes(
             octagram_score,
             user_context
                 .is_some_and(|model| model.is_permanent_phrase(&entry.code(), entry.text())),

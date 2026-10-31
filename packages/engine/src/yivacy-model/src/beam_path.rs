@@ -1,5 +1,7 @@
 //! Shared beam paths, text history, and path pruning.
 
+use yivacy_types::CandidateAttribute;
+
 use super::analysis::{is_cancelled, SegmentEdge};
 use super::beam::BeamSearchSettings;
 use super::beam_scoring::PreparedEntryMetadata;
@@ -8,7 +10,6 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
-use yivacy_rules::decoder::OCTAGRAM_ANNOTATION;
 use yivacy_types::{ContextScoreSnapshot, LearningToken, SegmentKind};
 
 #[derive(Clone, Debug)]
@@ -299,22 +300,22 @@ pub(super) fn octagram_score_q16_with_scale(score: f64, q16_per_score_point: f64
     scaled.round() as i32
 }
 
-pub(super) fn candidate_annotations(
+pub(super) fn candidate_attributes(
     octagram_score_q16: i32,
     permanent_user_entry: bool,
     abbreviation_used: bool,
-) -> Option<String> {
-    let mut annotations = Vec::with_capacity(3);
+) -> Vec<CandidateAttribute> {
+    let mut attributes = Vec::with_capacity(3);
     if octagram_score_q16 > 0 {
-        annotations.push(OCTAGRAM_ANNOTATION);
+        attributes.push(CandidateAttribute::Gram);
     }
     if permanent_user_entry {
-        annotations.push("user");
+        attributes.push(CandidateAttribute::User);
     }
     if abbreviation_used {
-        annotations.push("abbrev");
+        attributes.push(CandidateAttribute::Abbreviation);
     }
-    (!annotations.is_empty()).then(|| annotations.join(" · "))
+    attributes
 }
 
 fn path_has_permanent_user_entry(

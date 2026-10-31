@@ -1,4 +1,6 @@
-//! Candidate deduplication, merging, annotations, and final ordering.
+//! Candidate deduplication, merging, properties, and final ordering.
+
+use yivacy_types::CandidateAttribute;
 
 use super::candidates::{
     candidate_has_learning_preference, cap_completion_score, CandidateRankingContext,
@@ -6,7 +8,6 @@ use super::candidates::{
 use std::cmp::Ordering;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
-use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{Candidate, LearningToken};
 
 pub(super) use yivacy_model::candidate_order;
@@ -30,10 +31,10 @@ pub(super) fn merge_decoded_beam_results(
             || decoded.token_path.len() == 1
         {
             let mut decoded_candidate = decoded.candidate;
-            if !has_annotation(
-                decoded_candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            ) {
+            if !decoded_candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+            {
                 if let [token] = decoded.token_path.as_slice() {
                     decoded_candidate.code = token.code.clone();
                 }
@@ -106,16 +107,15 @@ pub(super) fn merge_candidates(
     let mut merged = BTreeMap::<(u16, String), (Candidate, bool, Option<i32>)>::new();
     for candidate in candidates {
         let committable = candidate.code == input_code
-            || has_annotation(candidate.annotation.as_deref(), "abbrev");
+            || candidate
+                .attributes
+                .contains(&CandidateAttribute::Abbreviation);
         let identity = (candidate.consumed_code_len, candidate.text.clone());
         match merged.entry(identity) {
             Entry::Occupied(mut entry) => {
                 let (current, can_commit, gram_score) = entry.get_mut();
                 *can_commit |= committable;
-                if has_annotation(
-                    candidate.annotation.as_deref(),
-                    yivacy_model::OCTAGRAM_ANNOTATION,
-                ) {
+                if candidate.attributes.contains(&CandidateAttribute::Gram) {
                     *gram_score = Some(
                         gram_score
                             .map_or(candidate.score_q16, |score| score.max(candidate.score_q16)),
@@ -126,11 +126,10 @@ pub(super) fn merge_candidates(
                 }
             }
             Entry::Vacant(entry) => {
-                let gram_score = has_annotation(
-                    candidate.annotation.as_deref(),
-                    yivacy_model::OCTAGRAM_ANNOTATION,
-                )
-                .then_some(candidate.score_q16);
+                let gram_score = candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Gram)
+                    .then_some(candidate.score_q16);
                 entry.insert((candidate, committable, gram_score));
             }
         }
@@ -143,10 +142,7 @@ pub(super) fn merge_candidates(
                 candidate.code = input_code.to_owned();
             }
             if gram_score.is_some_and(|score| score >= candidate.score_q16) {
-                candidate.annotation = append_annotation(
-                    candidate.annotation.as_deref(),
-                    yivacy_model::OCTAGRAM_ANNOTATION,
-                );
+                append_attribute(&mut candidate.attributes, CandidateAttribute::Gram);
             }
             candidate
         })
@@ -164,21 +160,14 @@ fn same_candidate_path(left: &Candidate, right: &Candidate) -> bool {
     left.consumed_code_len == right.consumed_code_len && left.text == right.text
 }
 
-pub(super) fn has_annotation(annotation: Option<&str>, label: &str) -> bool {
-    annotation.is_some_and(|annotation| annotation.split(" · ").any(|item| item == label))
-}
-
-pub(super) fn append_annotation(annotation: Option<&str>, label: &str) -> Option<String> {
-    let mut labels = annotation
-        .unwrap_or_default()
-        .split(" · ")
-        .filter(|item| !item.is_empty())
-        .collect::<Vec<_>>();
-    if !labels.contains(&label) {
-        labels.push(label);
+pub(super) fn append_attribute(
+    attributes: &mut Vec<CandidateAttribute>,
+    attribute: CandidateAttribute,
+) {
+    if !attributes.contains(&attribute) {
+        attributes.push(attribute);
     }
-    labels.sort_unstable();
-    Some(labels.join(" · "))
+    attributes.sort_unstable();
 }
 
 pub(super) fn append_correction_candidates(
@@ -191,11 +180,14 @@ pub(super) fn append_correction_candidates(
         ranked
             .iter()
             .fold((None, None), |(floor, best), candidate| {
-                if has_annotation(
-                    candidate.annotation.as_deref(),
-                    ENGINE_RULES.runtime.correction_annotation,
-                ) || (!has_annotation(candidate.annotation.as_deref(), "abbrev")
-                    && usize::from(candidate.consumed_code_len) != candidate.code.chars().count())
+                if candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+                    || (!candidate
+                        .attributes
+                        .contains(&CandidateAttribute::Abbreviation)
+                        && usize::from(candidate.consumed_code_len)
+                            != candidate.code.chars().count())
                 {
                     return (floor, best);
                 }

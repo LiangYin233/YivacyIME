@@ -89,6 +89,31 @@ fn action_json_is_versionable_and_round_trips() {
 }
 
 #[test]
+fn candidate_json_keeps_properties_separate_from_extension_text() {
+    use super::{Candidate, CandidateAttribute, CandidateSource};
+    let candidate = Candidate {
+        id: 1,
+        text: "你好".into(),
+        consumed_code_len: 2,
+        code: "nh".into(),
+        source: CandidateSource::Dictionary,
+        score_q16: 10,
+        attributes: vec![CandidateAttribute::Abbreviation, CandidateAttribute::User],
+        annotation: None,
+    };
+    let json = serde_json::to_value(&candidate).unwrap();
+    assert_eq!(
+        json["attributes"],
+        serde_json::json!(["abbreviation", "user"])
+    );
+    assert!(json["annotation"].is_null());
+    assert_eq!(
+        serde_json::from_value::<Candidate>(json).unwrap(),
+        candidate
+    );
+}
+
+#[test]
 fn shortcut_modifiers_are_not_consumed_by_default() {
     assert!(!Modifiers(Modifiers::SHIFT).has_host_shortcut());
     assert!(Modifiers(Modifiers::CONTROL).has_host_shortcut());

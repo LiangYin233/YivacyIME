@@ -1,6 +1,7 @@
 //! Partial and full candidate selection with commit learning signals.
 
-use super::candidate_merge::has_annotation;
+use yivacy_types::CandidateAttribute;
+
 use super::extensions::{CandidateMetadata, LearningPolicy};
 use super::session::{is_cancelled, make_snapshot, PartialSelection, Session};
 use std::collections::BTreeMap;
@@ -8,11 +9,10 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::{DictionaryEntryView, MemoryDictionary};
-use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult, LearningEvent,
-    LearningSelectionSignal, LearningSink, LearningToken, SnapshotStatus, YivacyError,
-    MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    LearningSelectionSignal, LearningToken, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16,
+    MAX_PREEDIT_UTF16,
 };
 
 /// Resolves authoritative readings once per homophone bucket during a refresh.
@@ -43,10 +43,9 @@ impl<'a> CandidateReadingCache<'a> {
         cancellation: Option<&AtomicBool>,
     ) -> Option<Vec<LearningToken>> {
         if candidate.source != CandidateSource::Dictionary
-            || has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            )
+            || candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
         {
             return Some(Vec::new());
         }
@@ -100,10 +99,9 @@ pub(super) fn candidate_learning_path(
     dictionary: &MemoryDictionary,
 ) -> Vec<LearningToken> {
     if candidate.source == CandidateSource::Dictionary
-        && !has_annotation(
-            candidate.annotation.as_deref(),
-            ENGINE_RULES.runtime.correction_annotation,
-        )
+        && !candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
     {
         let mut readings = dictionary
             .lookup(&candidate.code, usize::MAX)
@@ -147,10 +145,9 @@ pub(super) fn default_commit_candidate(
     candidates.iter().find(|candidate| {
         usize::from(candidate.consumed_code_len) == input_code_len
             && candidate.source != CandidateSource::Generated
-            && !has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            )
+            && !candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
     })
 }
 
@@ -166,10 +163,9 @@ pub(super) fn candidate_selection_signal(
     let default_candidate_id = default_commit_candidate(candidates, input_code_len)
         .or_else(|| {
             candidates.iter().find(|candidate| {
-                !has_annotation(
-                    candidate.annotation.as_deref(),
-                    ENGINE_RULES.runtime.correction_annotation,
-                )
+                !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
             })
         })
         .map(|candidate| candidate.id);
@@ -179,29 +175,211 @@ pub(super) fn candidate_selection_signal(
     })
 }
 
-pub(super) fn record_candidate_learning(
-    sink: Option<&dyn LearningSink>,
-    code: Option<String>,
-    commit: Option<&CommitResult>,
-    metadata: CandidateMetadata,
-    selection_signals: Vec<LearningSelectionSignal>,
-    permanent: bool,
-    committed_is_correction: bool,
-) {
-    if metadata.learning_policy == LearningPolicy::Skip || committed_is_correction {
-        return;
-    }
-    let (Some(sink), Some(code), Some(commit)) = (sink, code, commit) else {
-        return;
-    };
-    let mut event = LearningEvent::from_commit_with_tokens(code, commit, metadata.token_path);
-    event.text = metadata.canonical_text;
-    event.selection_signals = selection_signals;
-    event.permanent = permanent;
-    let _ = sink.record(event);
+enum CommitSelection<'a> {
+    Candidate(&'a Candidate),
+    RawInput,
+    SelectedText,
+    LiteralText(String),
+}
+
+struct PreparedCommit {
+    commit: CommitResult,
+    next_candidate_id: u32,
+    learning_event: Option<LearningEvent>,
 }
 
 impl Session {
+    pub(super) fn commit_default_candidate(
+        &mut self,
+        extension_mode: bool,
+        suffix: &str,
+    ) -> Result<HandleResult, YivacyError> {
+        if self.input.is_empty() && self.selected_text.is_empty() {
+            return Err(YivacyError::new(ErrorCode::NoComposition));
+        }
+        let candidate = if extension_mode {
+            self.snapshot.candidates.first()
+        } else {
+            default_commit_candidate(&self.snapshot.candidates, self.input.len())
+        };
+        let selection = if let Some(candidate) = candidate {
+            CommitSelection::Candidate(candidate)
+        } else if self.input.is_empty() {
+            CommitSelection::SelectedText
+        } else {
+            CommitSelection::RawInput
+        };
+        let prepared = self.prepare_commit(selection)?;
+        self.finish_commit(prepared, suffix)
+    }
+
+    pub(super) fn commit_literal_text(
+        &mut self,
+        text: String,
+        suffix: &str,
+    ) -> Result<HandleResult, YivacyError> {
+        if text.is_empty() {
+            return Err(YivacyError::new(ErrorCode::InvalidInput));
+        }
+        let prepared = self.prepare_commit(CommitSelection::LiteralText(text))?;
+        self.finish_commit(prepared, suffix)
+    }
+
+    fn prepare_commit(
+        &self,
+        selection: CommitSelection<'_>,
+    ) -> Result<PreparedCommit, YivacyError> {
+        let mut next_candidate_id = self.next_candidate_id;
+        let mut canonical_text: String = self
+            .selection_history
+            .iter()
+            .map(|step| step.canonical_text.as_str())
+            .collect();
+        let mut selection_signals: Vec<_> = self
+            .selection_history
+            .iter()
+            .map(|step| step.selection_signal)
+            .collect();
+        let mut skip_learning = self
+            .selection_history
+            .iter()
+            .any(|step| step.learning_policy == LearningPolicy::Skip);
+        let mut is_correction = false;
+        let mut token_path = Vec::new();
+        let commit = match selection {
+            CommitSelection::Candidate(candidate) => {
+                let metadata = self.candidate_metadata(candidate.id)?;
+                selection_signals.push(
+                    candidate_selection_signal(
+                        &self.snapshot.candidates,
+                        candidate.id,
+                        self.input.len(),
+                    )
+                    .expect("committed candidate is in the current candidate list"),
+                );
+                skip_learning |= metadata.learning_policy == LearningPolicy::Skip;
+                canonical_text.push_str(&metadata.canonical_text);
+                is_correction = (candidate.source == CandidateSource::Dictionary
+                    && candidate
+                        .attributes
+                        .contains(&CandidateAttribute::Correction))
+                    || self.selection_history.iter().any(|step| step.is_correction);
+                if !is_correction {
+                    token_path.extend(
+                        self.selection_history
+                            .iter()
+                            .flat_map(|step| step.token_path.clone()),
+                    );
+                    token_path.extend(metadata.token_path.iter().cloned());
+                }
+                CommitResult {
+                    text: format!("{}{}", self.selected_text, candidate.text),
+                    source: candidate.source,
+                    candidate_id: candidate.id,
+                }
+            }
+            CommitSelection::SelectedText => {
+                is_correction = self.selection_history.iter().any(|step| step.is_correction);
+                if !is_correction {
+                    token_path.extend(
+                        self.selection_history
+                            .iter()
+                            .flat_map(|step| step.token_path.clone()),
+                    );
+                }
+                let last = self
+                    .selection_history
+                    .last()
+                    .expect("selected text has selection history");
+                CommitResult {
+                    text: self.selected_text.clone(),
+                    source: last.source,
+                    candidate_id: last.candidate_id,
+                }
+            }
+            CommitSelection::RawInput => {
+                let code = self.input.as_string();
+                canonical_text.push_str(&code);
+                let commit = CommitResult {
+                    text: format!("{}{}", self.selected_text, code),
+                    source: CandidateSource::Fallback,
+                    candidate_id: next_candidate_id,
+                };
+                next_candidate_id = next_candidate_id
+                    .checked_add(1)
+                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                commit
+            }
+            CommitSelection::LiteralText(text) => {
+                skip_learning = true;
+                let commit = CommitResult {
+                    text,
+                    source: CandidateSource::Fallback,
+                    candidate_id: next_candidate_id,
+                };
+                next_candidate_id = next_candidate_id
+                    .checked_add(1)
+                    .ok_or_else(|| YivacyError::new(ErrorCode::ResourceLimit))?;
+                commit
+            }
+        };
+        let learning_event = if !skip_learning && !is_correction && self.learning_sink.is_some() {
+            let code = format!("{}{}", self.selected_code, self.input.as_string());
+            let mut event = LearningEvent::from_commit_with_tokens(code, &commit, token_path);
+            event.text = canonical_text;
+            event.selection_signals = selection_signals;
+            event.permanent = !self.selection_history.is_empty();
+            Some(event)
+        } else {
+            None
+        };
+        Ok(PreparedCommit {
+            commit,
+            next_candidate_id,
+            learning_event,
+        })
+    }
+
+    fn finish_commit(
+        &mut self,
+        mut prepared: PreparedCommit,
+        suffix: &str,
+    ) -> Result<HandleResult, YivacyError> {
+        if prepared.commit.text.encode_utf16().count() + suffix.encode_utf16().count()
+            > MAX_COMMIT_UTF16
+        {
+            return Err(YivacyError::new(ErrorCode::ResourceLimit));
+        }
+        prepared.commit.text.push_str(suffix);
+        self.input.clear();
+        self.selected_text.clear();
+        self.selected_code.clear();
+        self.selection_history.clear();
+        self.candidate_paths.clear();
+        self.analysis_cache = None;
+        self.next_candidate_id = prepared.next_candidate_id;
+        self.candidates_current = true;
+        let committed = Some(prepared.commit);
+        let snapshot = make_snapshot(
+            &self.selected_text,
+            &self.input,
+            Vec::new(),
+            Vec::new(),
+            SnapshotStatus::Idle,
+            committed.clone(),
+        );
+        self.input_changed();
+        self.snapshot = snapshot.clone();
+        if let (Some(sink), Some(event)) = (self.learning_sink.as_deref(), prepared.learning_event)
+        {
+            let _ = sink.record(event);
+        }
+        Ok(HandleResult {
+            snapshot,
+            committed,
+        })
+    }
+
     pub(super) fn candidate_metadata(
         &self,
         candidate_id: u32,
@@ -251,198 +429,102 @@ impl Session {
             .find(|candidate| candidate.id == candidate_id)
             .cloned()
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-        let candidate_metadata = self.candidate_metadata(candidate.id)?;
-        let selection_signal =
-            candidate_selection_signal(&self.snapshot.candidates, candidate.id, self.input.len())
-                .expect("selected candidate is in the current candidate list");
-        let committed_is_correction = (candidate.source == CandidateSource::Dictionary
-            && has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            ))
-            || self
-                .selection_history
-                .iter()
-                .any(|selection| selection.is_correction);
         let remaining_len = self.input.len();
         let consumed_len = usize::from(candidate.consumed_code_len);
-        let permanent_learning = consumed_len == remaining_len
-            && !self.selection_history.is_empty()
-            && !committed_is_correction;
         if consumed_len == 0 || consumed_len > remaining_len {
             return Err(YivacyError::new(ErrorCode::CandidateOutOfRange));
         }
 
+        if consumed_len == remaining_len {
+            let prepared = self.prepare_commit(CommitSelection::Candidate(&candidate))?;
+            return self.finish_commit(prepared, commit_suffix);
+        }
+
+        let candidate_metadata = self.candidate_metadata(candidate.id)?;
+        let selection_signal =
+            candidate_selection_signal(&self.snapshot.candidates, candidate.id, remaining_len)
+                .expect("selected candidate is in the current candidate list");
         let mut draft_input = self.input.clone();
         let consumed_code = draft_input
             .consume_prefix(consumed_len)
             .ok_or_else(|| YivacyError::new(ErrorCode::CandidateOutOfRange))?;
-        let selected_utf16 = self.selected_text.encode_utf16().count();
-        let candidate_utf16 = candidate.text.encode_utf16().count();
-        let limit_exceeded = if draft_input.is_empty() {
-            selected_utf16 + candidate_utf16 + commit_suffix.encode_utf16().count()
-                > MAX_COMMIT_UTF16
-        } else {
-            selected_utf16 + candidate_utf16 + draft_input.as_string().encode_utf16().count()
-                > MAX_PREEDIT_UTF16
-        };
-        if limit_exceeded {
+        if self.selected_text.encode_utf16().count()
+            + candidate.text.encode_utf16().count()
+            + draft_input.as_string().encode_utf16().count()
+            > MAX_PREEDIT_UTF16
+        {
             return Err(YivacyError::new(ErrorCode::ResourceLimit));
         }
-        let original_code = format!("{}{}", self.selected_code, self.input.as_string());
-        let mut learning_token_path: Vec<_> = self
-            .selection_history
-            .iter()
-            .flat_map(|selection| selection.token_path.clone())
-            .collect();
-        learning_token_path.extend(candidate_metadata.token_path.iter().cloned());
-        let mut learning_selection_signals: Vec<_> = self
-            .selection_history
-            .iter()
-            .map(|selection| selection.selection_signal)
-            .collect();
-        learning_selection_signals.push(selection_signal);
-        let skip_learning = candidate_metadata.learning_policy == LearningPolicy::Skip
-            || self
-                .selection_history
-                .iter()
-                .any(|selection| selection.learning_policy == LearningPolicy::Skip);
-        let canonical_learning_text = format!(
-            "{}{}",
-            self.selection_history
-                .iter()
-                .map(|selection| selection.canonical_text.as_str())
-                .collect::<String>(),
-            candidate_metadata.canonical_text,
-        );
         let mut next_candidate_id = self.next_candidate_id;
         let mut analysis_update = None;
-        let (
-            selected_text,
-            selected_code,
-            selection_history,
-            segments,
-            candidates,
-            candidate_paths,
-            status,
-            commit,
-        ) = if consumed_len == remaining_len {
-            let commit = CommitResult {
-                text: format!("{}{}{}", self.selected_text, candidate.text, commit_suffix),
-                source: candidate.source,
-                candidate_id: candidate.id,
-            };
-            (
-                String::new(),
-                String::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                BTreeMap::new(),
-                SnapshotStatus::Idle,
-                Some(commit),
-            )
+        let mut selected_text = self.selected_text.clone();
+        selected_text.push_str(&candidate.text);
+        let mut selected_code = self.selected_code.clone();
+        selected_code.push_str(&consumed_code);
+        let mut selection_history = self.selection_history.clone();
+        selection_history.push(PartialSelection {
+            canonical_text: candidate_metadata.canonical_text.clone(),
+            rendered_text: candidate.text.clone(),
+            code: consumed_code,
+            source: candidate.source,
+            candidate_id: candidate.id,
+            token_path: candidate_metadata.token_path.clone(),
+            learning_policy: candidate_metadata.learning_policy,
+            selection_signal,
+            is_correction: candidate.source == CandidateSource::Dictionary
+                && candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction),
+        });
+        let suffix = draft_input.as_string();
+        let ranked = if refresh {
+            let (ranked, analysis) = self.rank_candidates(
+                &suffix,
+                next_candidate_id,
+                &selection_history,
+                self.analysis_cache.as_deref(),
+            )?;
+            analysis_update = analysis;
+            Some(ranked)
         } else {
-            let mut selected_text = self.selected_text.clone();
-            selected_text.push_str(&candidate.text);
-            let mut selected_code = self.selected_code.clone();
-            selected_code.push_str(&consumed_code);
-            let mut selection_history = self.selection_history.clone();
-            selection_history.push(PartialSelection {
-                canonical_text: candidate_metadata.canonical_text.clone(),
-                rendered_text: candidate.text.clone(),
-                code: consumed_code,
-                source: candidate.source,
-                candidate_id: candidate.id,
-                token_path: candidate_metadata.token_path.clone(),
-                learning_policy: candidate_metadata.learning_policy,
-                selection_signal,
-                is_correction: candidate.source == CandidateSource::Dictionary
-                    && has_annotation(
-                        candidate.annotation.as_deref(),
-                        ENGINE_RULES.runtime.correction_annotation,
-                    ),
-            });
-            let suffix = draft_input.as_string();
-            let ranked = if refresh {
-                let (ranked, analysis) = self.rank_candidates(
-                    &suffix,
-                    next_candidate_id,
-                    &selection_history,
-                    self.analysis_cache.as_deref(),
-                )?;
-                analysis_update = analysis;
-                Some(ranked)
-            } else {
-                None
-            };
-            #[cfg(feature = "benchmark-timings")]
-            {
-                if let Some(ranked) = &ranked {
-                    self.last_candidate_timings = ranked.timings;
-                }
+            None
+        };
+        #[cfg(feature = "benchmark-timings")]
+        {
+            if let Some(ranked) = &ranked {
+                self.last_candidate_timings = ranked.timings;
             }
-            let (segments, candidates, paths) = if let Some(ranked) = ranked {
-                next_candidate_id = ranked.next_candidate_id;
-                (ranked.segments, ranked.candidates, ranked.candidate_paths)
-            } else {
-                (Vec::new(), Vec::new(), BTreeMap::new())
-            };
-            (
-                selected_text,
-                selected_code,
-                selection_history,
-                segments,
-                candidates,
-                paths,
-                SnapshotStatus::CandidateVisible,
-                None,
-            )
+        }
+        let (segments, candidates, paths) = if let Some(ranked) = ranked {
+            next_candidate_id = ranked.next_candidate_id;
+            (ranked.segments, ranked.candidates, ranked.candidate_paths)
+        } else {
+            (Vec::new(), Vec::new(), BTreeMap::new())
         };
         let snapshot = make_snapshot(
             &selected_text,
             &draft_input,
             segments,
             candidates,
-            status,
-            commit.clone(),
+            SnapshotStatus::CandidateVisible,
+            None,
         );
         self.input = draft_input;
         self.selected_text = selected_text;
         self.selected_code = selected_code;
         self.selection_history = selection_history;
-        self.candidate_paths = candidate_paths;
+        self.candidate_paths = paths;
         self.next_candidate_id = next_candidate_id;
-        self.candidates_current = commit.is_some() || refresh;
+        self.candidates_current = refresh;
         if let Some(analysis) = analysis_update {
             self.analysis_cache = Some(std::sync::Arc::new(analysis));
-        } else if self.input.is_empty() {
-            self.analysis_cache = None;
         }
         self.input_changed();
         self.snapshot = snapshot.clone();
 
-        record_candidate_learning(
-            self.learning_sink.as_deref(),
-            commit.as_ref().map(|_| original_code),
-            commit.as_ref(),
-            CandidateMetadata {
-                canonical_text: canonical_learning_text,
-                token_path: learning_token_path,
-                learning_policy: if skip_learning {
-                    LearningPolicy::Skip
-                } else {
-                    LearningPolicy::Learn
-                },
-            },
-            learning_selection_signals,
-            permanent_learning,
-            committed_is_correction,
-        );
-
         Ok(HandleResult {
             snapshot,
-            committed: commit,
+            committed: None,
         })
     }
 }

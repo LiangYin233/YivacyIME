@@ -2488,6 +2488,7 @@ fn candidate_items_project_without_engine_kind_metadata() {
                 code: "a".to_owned(),
                 source: CandidateSource::Dictionary,
                 score_q16: 0,
+                attributes: Vec::new(),
                 annotation: None,
             })
             .collect(),
@@ -2520,6 +2521,49 @@ fn candidate_items_project_without_engine_kind_metadata() {
         ]
     );
     assert!(view.validate().is_ok());
+}
+
+#[test]
+fn candidate_properties_are_formatted_only_for_the_window() {
+    use yivacy_engine::CandidateAttribute::{Abbreviation, Correction, Gram, User};
+    for (attributes, note, expected) in [
+        (vec![Abbreviation], None, None),
+        (vec![Correction, User], None, Some("纠错 · user")),
+        (
+            vec![Abbreviation, Gram, User, Correction],
+            None,
+            Some("gram · user · 纠错"),
+        ),
+        (Vec::new(), Some("abbrev · 纠错"), Some("abbrev · 纠错")),
+    ] {
+        let snapshot = Snapshot {
+            preedit: "ni".into(),
+            cursor_utf16: 2,
+            segments: Vec::new(),
+            candidates: vec![Candidate {
+                id: 1,
+                text: "你".into(),
+                consumed_code_len: 2,
+                code: "ni".into(),
+                source: if note.is_some() {
+                    CandidateSource::Generated
+                } else {
+                    CandidateSource::Dictionary
+                },
+                score_q16: 0,
+                attributes,
+                annotation: note.map(str::to_owned),
+            }],
+            status: SnapshotStatus::CandidateVisible,
+            committed: None,
+        };
+        let view = session_view(
+            &snapshot,
+            true,
+            yivacy_engine::TeardownPolicy::CommitPreedit,
+        );
+        assert_eq!(view.candidates[0].annotation.as_deref(), expected);
+    }
 }
 
 #[test]

@@ -1,8 +1,10 @@
 //! Candidate refresh, ranking stages, and contextual adjustments.
 
+use yivacy_types::CandidateAttribute;
+
 use super::candidate_merge::{
-    append_annotation, append_correction_candidates, candidate_path_key, has_annotation,
-    merge_candidates, merge_decoded_beam_results,
+    append_attribute, append_correction_candidates, candidate_path_key, merge_candidates,
+    merge_decoded_beam_results,
 };
 use super::engine::CandidateStageTimings;
 use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
@@ -13,13 +15,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
-use yivacy_rules::ENGINE_RULES;
 use yivacy_types::{
     Candidate, CandidateSource, ErrorCode, LearningToken, Segment, YivacyError, MAX_COMMIT_UTF16,
     MAX_PREEDIT_UTF16,
 };
 
-type DictionaryContextRanks = BTreeMap<(bool, String), BTreeMap<String, (i32, Option<String>)>>;
+type DictionaryContextRanks =
+    BTreeMap<(bool, String), BTreeMap<String, (i32, Vec<CandidateAttribute>)>>;
 
 pub(super) struct RankedCandidates {
     #[cfg(feature = "benchmark-timings")]
@@ -58,7 +60,7 @@ fn apply_dictionary_context_rank(
     // it once instead of rescanning every row for every visible text.
     let cache_key = (ends_input, candidate.code.clone());
     let ranks = cache.entry(cache_key).or_insert_with(|| {
-        let mut ranks = BTreeMap::<String, (i32, Option<String>)>::new();
+        let mut ranks = BTreeMap::<String, (i32, Vec<CandidateAttribute>)>::new();
         for entry in dictionary.lookup(&candidate.code, usize::MAX) {
             if is_cancelled(cancellation) {
                 break;
@@ -83,12 +85,10 @@ fn apply_dictionary_context_rank(
         }
         ranks
     });
-    if let Some((context_adjustment, annotation)) = ranks.get(&candidate.text) {
+    if let Some((context_adjustment, attributes)) = ranks.get(&candidate.text) {
         candidate.score_q16 = candidate.score_q16.saturating_add(*context_adjustment);
-        if let Some(annotation) = annotation {
-            for label in annotation.split(" · ").filter(|label| !label.is_empty()) {
-                candidate.annotation = append_annotation(candidate.annotation.as_deref(), label);
-            }
+        for attribute in attributes {
+            append_attribute(&mut candidate.attributes, *attribute);
         }
     }
 }
@@ -191,6 +191,7 @@ impl Session {
                 code: code.to_owned(),
                 source: CandidateSource::Generated,
                 score_q16: 0,
+                attributes: Vec::new(),
                 annotation: result.annotation,
             };
             candidate_paths.insert(
@@ -430,10 +431,10 @@ impl Session {
             kinds[&candidate.text]
         };
         let mut full_spelling_score = |candidate: &Candidate, path: Option<&[LearningToken]>| {
-            (!has_annotation(
-                candidate.annotation.as_deref(),
-                ENGINE_RULES.runtime.correction_annotation,
-            ) && match_kind(candidate, path) == yivacy_model::CandidateMatchKind::FullSpelling)
+            (!candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+                && match_kind(candidate, path) == yivacy_model::CandidateMatchKind::FullSpelling)
                 .then_some(candidate.score_q16)
         };
         let best_complete_score = yivacy_rules::measure_stage!(
@@ -544,9 +545,11 @@ impl Session {
             }
         });
         supplemental_candidates.extend(abbreviations);
-        let complete_code_exists = exact_candidates
-            .iter()
-            .any(|candidate| !has_annotation(candidate.annotation.as_deref(), "abbrev"));
+        let complete_code_exists = exact_candidates.iter().any(|candidate| {
+            !candidate
+                .attributes
+                .contains(&CandidateAttribute::Abbreviation)
+        });
         let Some(prefixes) = yivacy_rules::measure_stage!(&mut timings, prefix_recall_ns, {
             yivacy_model::prefix_candidates(
                 &self.dictionary,
@@ -592,7 +595,9 @@ impl Session {
         });
         if single_final_query {
             exact_candidates.retain(|candidate| {
-                !has_annotation(candidate.annotation.as_deref(), "abbrev")
+                !candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Abbreviation)
                     || candidate_has_learning_preference(
                         candidate,
                         decoded_paths
@@ -619,6 +624,7 @@ impl Session {
                 code: code.to_owned(),
                 source: CandidateSource::Fallback,
                 score_q16: i32::MIN,
+                attributes: Vec::new(),
                 annotation: None,
             });
         }
@@ -645,10 +651,9 @@ impl Session {
             all_candidates.extend(partial_candidates);
             let (ranked_corrections, regular_candidates): (Vec<_>, Vec<_>) =
                 all_candidates.into_iter().partition(|candidate| {
-                    has_annotation(
-                        candidate.annotation.as_deref(),
-                        ENGINE_RULES.runtime.correction_annotation,
-                    )
+                    candidate
+                        .attributes
+                        .contains(&CandidateAttribute::Correction)
                 });
             let regular = merge_candidates(
                 regular_candidates,
@@ -684,10 +689,10 @@ impl Session {
                     }
                     let canonical_text = candidate.text.clone();
                     let mut token_path = Vec::new();
-                    if !has_annotation(
-                        candidate.annotation.as_deref(),
-                        ENGINE_RULES.runtime.correction_annotation,
-                    ) && candidate.source == CandidateSource::Dictionary
+                    if !candidate
+                        .attributes
+                        .contains(&CandidateAttribute::Correction)
+                        && candidate.source == CandidateSource::Dictionary
                     {
                         token_path = match decoded_paths
                             .get(&(candidate.consumed_code_len, canonical_text.clone()))
@@ -757,6 +762,7 @@ impl Session {
                                 code: code.to_owned(),
                                 source: CandidateSource::Generated,
                                 score_q16: 0,
+                                attributes: Vec::new(),
                                 annotation: value.label.clone(),
                             },
                             CandidateMetadata {

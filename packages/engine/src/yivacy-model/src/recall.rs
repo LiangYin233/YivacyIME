@@ -1,5 +1,7 @@
 //! Exact, abbreviation, and prefix candidate recall.
 
+use yivacy_types::CandidateAttribute;
+
 use super::analysis::{is_cancelled, lookup_edge_entries, SegmentationAnalysis};
 use super::weights::entry_score_q16;
 use std::cmp::Ordering;
@@ -46,8 +48,12 @@ pub fn exact_candidates_with_analysis(
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(edge.penalty_q16),
-                annotation: (edge.penalty_q16 > 0 && edge.correction_edits == 0)
-                    .then(|| "abbrev".to_owned()),
+                attributes: if edge.penalty_q16 > 0 && edge.correction_edits == 0 {
+                    vec![CandidateAttribute::Abbreviation]
+                } else {
+                    Vec::new()
+                },
+                annotation: None,
             };
             rank(&mut candidate);
             candidates.push(candidate);
@@ -130,7 +136,8 @@ pub fn abbreviation_candidates(
                         source: CandidateSource::Dictionary,
                         score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                             .saturating_sub(spelling_penalty),
-                        annotation: Some("abbrev".to_owned()),
+                        attributes: vec![CandidateAttribute::Abbreviation],
+                        annotation: None,
                     };
                     rank(&mut candidate);
                     candidates.push(candidate);
@@ -174,7 +181,8 @@ pub fn abbreviation_candidates(
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(spelling_penalty),
-                annotation: Some("abbrev".to_owned()),
+                attributes: vec![CandidateAttribute::Abbreviation],
+                annotation: None,
             };
             rank(&mut candidate);
             candidates.push(candidate);
@@ -241,6 +249,7 @@ pub fn prefix_candidates(
                                     .prefix_completion_penalty_per_letter_q16,
                             ),
                     ),
+                attributes: Vec::new(),
                 annotation: None,
             };
             rank(&mut candidate);
@@ -290,6 +299,7 @@ pub fn prefix_unit_candidates_with_ranking(
                 source: CandidateSource::Dictionary,
                 score_q16: entry_score_q16(dictionary, entry.weight(), entry.text())
                     .saturating_sub(edge.penalty_q16),
+                attributes: Vec::new(),
                 annotation: None,
             };
             rank(&mut candidate);
@@ -396,5 +406,5 @@ pub fn candidate_order(left: &Candidate, right: &Candidate) -> Ordering {
         .then_with(|| right.code.chars().count().cmp(&left.code.chars().count()))
         .then_with(|| left.text.cmp(&right.text))
         .then_with(|| left.code.cmp(&right.code))
-        .then_with(|| left.annotation.cmp(&right.annotation))
+        .then_with(|| left.attributes.cmp(&right.attributes))
 }

@@ -1,8 +1,10 @@
 //! Beam-search configuration and candidate decoding.
 
+use yivacy_types::CandidateAttribute;
+
 use super::analysis::{edge_order, is_cancelled, SegmentEdge, SegmentationAnalysis};
 use super::beam_path::{
-    candidate_annotations, candidate_has_permanent_user_entry, expand_beam_entry, path_order,
+    candidate_attributes, candidate_has_permanent_user_entry, expand_beam_entry, path_order,
     prune_paths, PartialPath, PruneScratch,
 };
 use super::beam_ranking::{rank_edge_entries, BeamRankCache, RankEdgeScratch};
@@ -374,19 +376,18 @@ pub fn beam_candidates_with_analysis_and_timings(
                     code: code.to_owned(),
                     source: CandidateSource::Dictionary,
                     score_q16: path.score_q16,
-                    annotation: candidate_annotations(
-                        path.octagram_score_q16,
-                        permanent_user_entry,
-                        path.abbreviation_used,
-                    )
-                    .map(|annotation| {
+                    attributes: {
+                        let mut attributes = candidate_attributes(
+                            path.octagram_score_q16,
+                            permanent_user_entry,
+                            path.abbreviation_used,
+                        );
                         if path.correction_edits > 0 {
-                            format!("纠错 · {annotation}")
-                        } else {
-                            annotation
+                            attributes.insert(0, CandidateAttribute::Correction);
                         }
-                    })
-                    .or_else(|| (path.correction_edits > 0).then(|| "纠错".to_owned())),
+                        attributes
+                    },
+                    annotation: None,
                 },
                 token_path,
             });

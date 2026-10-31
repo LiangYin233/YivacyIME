@@ -1,5 +1,6 @@
 macro_rules! yivacy_tests {
     (model) => {
+        use yivacy_types::CandidateAttribute;
         use crate::analysis::{SegmentationAnalysis, prune_mixed_segment_edges, CandidateMatchKind};
         use crate::recall::{prefix_unit_candidates_with_ranking};
         use crate::beam::{BeamSearchSettings};
@@ -21,6 +22,42 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn attribute_tie_breakers_preserve_label_sequence_ordering() {
+            use yivacy_types::{Candidate, CandidateSource};
+            let labels = [
+                (CandidateAttribute::Abbreviation, "abbrev"),
+                (CandidateAttribute::Gram, "gram"),
+                (CandidateAttribute::User, "user"),
+                (CandidateAttribute::Correction, "纠错"),
+            ];
+            let mut cases = Vec::new();
+            for mask in 0..16 {
+                for order in [[0, 1, 2, 3], [3, 1, 2, 0]] {
+                    let selected: Vec<_> = order.into_iter().filter(|index| mask & (1 << index) != 0)
+                        .map(|index| labels[index]).collect();
+                    let annotation = (!selected.is_empty()).then(|| selected.iter()
+                        .map(|(_, label)| *label).collect::<Vec<_>>().join(" · "));
+                    cases.push((Candidate {
+                        id: 1, text: "你好".into(), code: "nihao".into(), consumed_code_len: 5,
+                        source: CandidateSource::Dictionary, score_q16: 10,
+                        attributes: selected.iter().map(|(attribute, _)| *attribute).collect(),
+                        annotation: None,
+                    }, annotation));
+                }
+            }
+            for (left, left_label) in &cases {
+                for (right, right_label) in &cases {
+                    assert_eq!(crate::candidate_order(left, right), left_label.cmp(right_label));
+                }
+                for annotation in [None, Some("扩展说明".into()), Some("纠错 · abbrev".into())] {
+                    let mut displayed = left.clone();
+                    displayed.annotation = annotation;
+                    assert_eq!(crate::candidate_order(left, &displayed), std::cmp::Ordering::Equal);
+                }
+            }
+        }
+
+        #[test]
         fn streaming_recall_matches_full_sort_for_duplicates_ties_and_word_budgets() {
             use crate::recall::RecallSelection;
             use yivacy_types::{Candidate, CandidateSource};
@@ -33,7 +70,8 @@ macro_rules! yivacy_tests {
                 consumed_code_len: (index % 4 + 1) as u16,
                 source: CandidateSource::Dictionary,
                 score_q16: [i32::MIN, -10, 0, 10, i32::MAX][index as usize % 5],
-                annotation: (index % 2 == 0).then(|| "abbrev".into()),
+                attributes: if index % 2 == 0 { vec![CandidateAttribute::Abbreviation] } else { Vec::new() },
+                annotation: None,
             }).collect();
             for offset in [0, 1, 71, 301] {
                 let mut input = rows.clone();
@@ -297,7 +335,7 @@ macro_rules! yivacy_tests {
                 assert!(!decode(code, 0).iter().any(|row| row.candidate.text == "书入"));
                 let corrected = decode(code, 1).into_iter().find(|row| row.candidate.text == "书入")
                     .expect("a learned word must match the correction graph");
-                assert!(corrected.candidate.annotation.as_deref().unwrap().contains("纠错"));
+                assert!(corrected.candidate.attributes.contains(&CandidateAttribute::Correction));
                 assert_eq!(corrected.token_path, normal.token_path);
                 assert_eq!(corrected.candidate.score_q16, normal.candidate.score_q16 - crate::CORRECTION_EDIT_PENALTY_Q16);
             }
@@ -335,7 +373,7 @@ macro_rules! yivacy_tests {
                 .iter()
                 .find(|candidate| candidate.candidate.text == "你好")
                 .expect("permanent learned phrase should be decoded");
-            assert_eq!(learned.candidate.annotation.as_deref(), Some("user"));
+            assert_eq!(learned.candidate.attributes, vec![CandidateAttribute::User]);
         }
 
         #[test]
@@ -366,7 +404,7 @@ macro_rules! yivacy_tests {
             ]);
 
             for input_code in ["nihao", "ni'hao"] {
-                for (permanent, expected_annotation) in [(true, Some("user")), (false, None)] {
+                for (permanent, expected_attributes) in [(true, vec![CandidateAttribute::User]), (false, Vec::new())] {
                     let snapshot = SplitPathSnapshot(LearnedWordSnapshot(
                         yivacy_types::LearnedWordIndex::new(vec![yivacy_types::LearnedWord {
                             code: "nihao".to_owned(),
@@ -393,7 +431,7 @@ macro_rules! yivacy_tests {
 
                     assert_eq!(phrase.token_path.len(), 2);
                     assert_eq!(phrase.candidate.code, input_code);
-                    assert_eq!(phrase.candidate.annotation.as_deref(), expected_annotation);
+                    assert_eq!(phrase.candidate.attributes, expected_attributes);
                 }
             }
         }
@@ -425,7 +463,7 @@ macro_rules! yivacy_tests {
                 .iter()
                 .find(|candidate| candidate.candidate.text == "你好")
                 .expect("frequency learned phrase should remain available");
-            assert_eq!(learned.candidate.annotation, None);
+            assert!(learned.candidate.attributes.is_empty());
 
             let neutral_snapshot = LearnedWordSnapshot(yivacy_types::LearnedWordIndex::new(vec![
                 yivacy_types::LearnedWord {
@@ -970,7 +1008,7 @@ macro_rules! yivacy_tests {
             )]);
             let candidates = crate::abbreviation_candidates(&dictionary, "nh", 16, |_| {}, None).unwrap();
             assert_eq!(candidates[0].text, "你好");
-            assert_eq!(candidates[0].annotation.as_deref(), Some("abbrev"));
+            assert_eq!(candidates[0].attributes, vec![CandidateAttribute::Abbreviation]);
             assert!(candidates[0].score_q16 < i32::MAX);
         }
 
@@ -991,7 +1029,7 @@ macro_rules! yivacy_tests {
                 .find(|candidate| candidate.text == "今天吃什么")
                 .expect("mixed spelling should recall the sentence");
             assert_eq!(mixed_candidate.code, "jintianchishenme");
-            assert_eq!(mixed_candidate.annotation.as_deref(), Some("abbrev"));
+            assert_eq!(mixed_candidate.attributes, vec![CandidateAttribute::Abbreviation]);
             assert_eq!(
                 mixed_candidate.score_q16,
                 crate::weights::entry_score_q16(&dictionary, 100_000, "今天吃什么")
@@ -2974,6 +3012,7 @@ macro_rules! yivacy_tests {
         }
     };
     (octagram) => {
+        use yivacy_types::CandidateAttribute;
         use super::super::octagram::OctagramScoreCache;
         use super::super::{
             validate_octagram_file, BeamSearchSettings,
@@ -3050,7 +3089,7 @@ macro_rules! yivacy_tests {
             })
             .unwrap();
             assert_eq!(corrected[0].text, "乙丙");
-            assert_eq!(corrected[0].annotation.as_deref(), Some("纠错 · gram"));
+            assert_eq!(corrected[0].attributes, vec![CandidateAttribute::Correction, CandidateAttribute::Gram]);
         }
 
         #[test]
@@ -3422,7 +3461,7 @@ macro_rules! yivacy_tests {
                     .saturating_add(expected_octagram_delta),
                 "the beam adds the model's three applicable edge scores"
             );
-            assert_eq!(scored[0].annotation.as_deref(), Some("gram"));
+            assert_eq!(scored[0].attributes, vec![CandidateAttribute::Gram]);
         }
 
         #[test]
@@ -3508,7 +3547,7 @@ macro_rules! yivacy_tests {
             .map(|decoded| decoded.candidate)
             .collect::<Vec<_>>();
             assert_eq!(candidates[0].text, "甲乙");
-            assert_eq!(candidates[0].annotation, None);
+            assert!(candidates[0].attributes.is_empty());
         }
 
         #[test]

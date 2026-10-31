@@ -3,10 +3,14 @@ use super::*;
 /// Activates the registered Yivacy profile for the current TSF session.
 pub fn activate_current_user() -> windows::core::Result<()> {
     with_ole(|| {
-        let profiles: ITfInputProcessorProfileMgr = unsafe {
-            CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)?
-        };
-        unsafe {
+        // RegisterProfile installs the service. InstallLayoutOrTip also adds it
+        // to the interactive user's enabled input methods on modern Windows.
+        set_current_user_profile_enabled(true)?;
+        let profiles: ITfInputProcessorProfileMgr =
+            registration_step("create activation ITfInputProcessorProfileMgr", unsafe {
+                CoCreateInstance(&CLSID_TF_InputProcessorProfiles, None, CLSCTX_INPROC_SERVER)
+            })?;
+        registration_step("activate current-user profile for session", unsafe {
             profiles.ActivateProfile(
                 windows::Win32::UI::TextServices::TF_PROFILETYPE_INPUTPROCESSOR,
                 LANG_CHINESE_SIMPLIFIED,
@@ -17,8 +21,63 @@ pub fn activate_current_user() -> windows::core::Result<()> {
                     | windows::Win32::UI::TextServices::TF_IPPMF_ENABLEPROFILE
                     | TF_IPPMF_FORSESSION,
             )
-        }
+        })
     })
+}
+
+fn current_user_profile_list() -> Vec<u16> {
+    format!(
+        "0x{LANG_CHINESE_SIMPLIFIED:04X}:{}{}",
+        guid_registry_text(&CLSID_YIVACY_IME),
+        guid_registry_text(&GUID_YIVACY_PINYIN_PROFILE)
+    )
+    .encode_utf16()
+    .chain(Some(0))
+    .collect()
+}
+
+fn set_current_user_profile_enabled(enabled: bool) -> windows::core::Result<()> {
+    use windows::core::{s, w, BOOL, PCWSTR};
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+
+    // Input.dll has no import library for InstallLayoutOrTip.
+    let module = registration_step("load system Input.dll", unsafe {
+        LoadLibraryExW(w!("input.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    })?;
+    let result = (|| {
+        let address = registration_step(
+            "resolve InstallLayoutOrTip",
+            unsafe { GetProcAddress(module, s!("InstallLayoutOrTip")) }
+                .ok_or_else(windows::core::Error::from_thread),
+        )?;
+        // SAFETY: the system export has this documented signature and remains
+        // loaded until after the call below.
+        let install: unsafe extern "system" fn(PCWSTR, u32) -> BOOL =
+            unsafe { std::mem::transmute(address) };
+        let list = current_user_profile_list();
+        const ILOT_UNINSTALL: u32 = 0x00000001;
+        let flags = if enabled { 0 } else { ILOT_UNINSTALL };
+        // The API documents FALSE as unspecified failure, not a last-error code.
+        let result = if unsafe { install(PCWSTR(list.as_ptr()), flags) }.as_bool() {
+            Ok(())
+        } else {
+            Err(windows::core::Error::from_hresult(E_FAIL))
+        };
+        registration_step(
+            if enabled {
+                "InstallLayoutOrTip enable current-user profile"
+            } else {
+                "InstallLayoutOrTip remove current-user profile"
+            },
+            result,
+        )
+    })();
+    // SAFETY: this call releases the reference acquired by LoadLibraryExW.
+    let _ = unsafe { FreeLibrary(module) };
+    result
 }
 /// Categories registered for the Yivacy text service in both directions.
 const TSF_CATEGORIES: [windows::core::GUID; 10] = [
@@ -239,7 +298,9 @@ fn registration_step<T>(name: &str, result: windows::core::Result<T>) -> windows
             );
         }
     }
-    result
+    result.map_err(|error| {
+        windows::core::Error::new(error.code(), format!("{name} failed: {}", error.message()))
+    })
 }
 
 fn ignore_already_exists(result: windows::core::Result<()>) -> windows::core::Result<()> {
@@ -285,6 +346,7 @@ fn unregister_user_class_inner() -> windows::core::Result<()> {
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
 
+    set_current_user_profile_enabled(false)?;
     let clsid = guid_registry_text(&CLSID_YIVACY_IME);
     for subkey in [
         format!(r"Software\Microsoft\CTF\TIP\{clsid}"),
@@ -362,7 +424,7 @@ pub fn unregister_current_user() -> windows::core::Result<()> {
 
 fn with_ole<T>(action: impl FnOnce() -> windows::core::Result<T>) -> windows::core::Result<T> {
     use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    unsafe { OleInitialize(None)? };
+    registration_step("OleInitialize", unsafe { OleInitialize(None) })?;
     let result = action();
     unsafe { OleUninitialize() };
     result
@@ -383,4 +445,10 @@ pub(super) fn guid_registry_text(guid: &GUID) -> String {
         guid.data4[6],
         guid.data4[7]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(registration);
 }

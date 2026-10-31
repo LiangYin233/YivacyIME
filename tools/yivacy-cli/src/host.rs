@@ -69,7 +69,7 @@ pub(super) fn tsf_activate() -> i32 {
             }
             Err(error) => {
                 eprintln!(
-                    "TSF profile activation failed (HRESULT 0x{:08x})",
+                    "TSF profile activation failed (HRESULT 0x{:08x}): {error}",
                     error.code().0 as u32
                 );
                 4

@@ -11,6 +11,30 @@ macro_rules! not_implemented_range_methods {
 }
 
 macro_rules! yivacy_tests {
+    (registration) => {
+        use super::*;
+
+        #[test]
+        fn input_settings_profile_list_uses_the_registered_language_and_guids() {
+            let list = current_user_profile_list();
+            assert_eq!(list.last(), Some(&0));
+            assert_eq!(
+                String::from_utf16(&list[..list.len() - 1]).unwrap(),
+                "0x0804:{81071AD1-BCF4-4EE4-A598-93CC8954DC01}{D2A68C89-6CC1-4CFF-B287-3824632B346A}"
+            );
+        }
+
+        #[test]
+        fn failed_profile_steps_retain_the_hresult_and_identify_the_api() {
+            let error = registration_step::<()>(
+                "ActivateProfile",
+                Err(windows::core::Error::new(E_FAIL, "profile fixture failure")),
+            )
+            .unwrap_err();
+            assert_eq!(error.code(), E_FAIL);
+            assert_eq!(error.message(), "ActivateProfile failed: profile fixture failure");
+        }
+    };
     (display_attributes) => {
         use super::*;
 

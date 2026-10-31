@@ -843,6 +843,25 @@ macro_rules! tests {
         use super::*;
 
         #[test]
+        fn shell_launches_an_ordinary_executable_and_returns_its_process() {
+            let image = std::env::current_exe().unwrap();
+            let process = launch_shell_process(&image, OsStr::new("--list"), "open").unwrap();
+            assert_eq!(
+                unsafe { WaitForSingleObject(raw_handle(&process), 5000) },
+                WAIT_OBJECT_0
+            );
+            let mut exit_code = u32::MAX;
+            unsafe {
+                windows::Win32::System::Threading::GetExitCodeProcess(
+                    raw_handle(&process),
+                    &mut exit_code,
+                )
+            }
+            .unwrap();
+            assert_eq!(exit_code, 0);
+        }
+
+        #[test]
         fn worker_and_move_arguments_round_trip_through_windows_parsing() {
             use windows::Win32::{
                 Foundation::{LocalFree, HLOCAL},

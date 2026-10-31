@@ -505,7 +505,7 @@ fn package_default_runtime_config_enables_the_preset_dictionary() {
 #[test]
 fn default_package_does_not_require_or_stage_external_grammar_models() {
     let artifacts = super::packaged_artifacts("release");
-    assert!(artifacts.iter().any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_PACK_NAME));
+    assert!(artifacts.iter().any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_PACK_ASSET_PATH));
     assert!(artifacts
         .iter()
         .all(|artifact| !artifact.name.ends_with(".gram")));
@@ -527,6 +527,12 @@ fn default_package_does_not_require_or_stage_external_grammar_models() {
         b"license fixture",
     )
     .expect("license fixture should be written");
+
+    std::fs::write(
+        dictionary.join(super::DEFAULT_DICTIONARY_METADATA_NAME),
+        br#"{"name":"fixture"}"#,
+    )
+    .expect("metadata fixture should be written");
 
     assert!(super::ensure_default_dictionary_payload(&root).is_ok());
     assert!(!root.join("assets/models").exists());
@@ -551,6 +557,12 @@ fn default_package_rejects_an_unsupported_dictionary_version() {
         b"license fixture",
     )
     .expect("license fixture should be written");
+
+    std::fs::write(
+        dictionary.join(super::DEFAULT_DICTIONARY_METADATA_NAME),
+        br#"{"name":"fixture"}"#,
+    )
+    .expect("metadata fixture should be written");
 
     assert!(super::ensure_default_dictionary_payload(&root)
         .expect_err("unsupported default payload should be rejected")

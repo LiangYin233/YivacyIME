@@ -179,7 +179,7 @@ mod windows_platform {
                 OsString::from(&pipe_name),
                 OsString::from(parent_pid.to_string()),
             ]);
-            let worker_process = launch_elevated_worker(&executable, &parameters)?;
+            let worker_process = launch_shell_process(&executable, &parameters, "runas")?;
             let worker_pid = unsafe { GetProcessId(raw_handle(&worker_process)) };
             if worker_pid == 0 {
                 return Err(io::Error::last_os_error());
@@ -239,7 +239,7 @@ mod windows_platform {
         pub fn unregister(&mut self) -> io::Result<()> {
             self.request(WorkerPacket::Unregister)?;
             yivacy_tsf::unregister_user_class()
-                .map_err(|error| tsf_error("remove current-user TSF class registration", error))
+                .map_err(|error| tsf_error("remove current-user TSF registration", error))
         }
 
         pub fn register(&mut self, dll: &Path) -> io::Result<()> {
@@ -272,12 +272,9 @@ mod windows_platform {
             for process in &processes {
                 stop_process(process, Duration::from_millis(0))?;
             }
-            Command::new(&system_ctfmon)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map(|_| ())
+            // ctfmon requests UIAccess. Let the shell obtain its token instead
+            // of inheriting the installer's ordinary token via CreateProcess.
+            launch_shell_process(&system_ctfmon, OsStr::new(""), "open").map(|_| ())
         }
 
         pub fn verify(&mut self, dll: &Path) -> io::Result<()> {
@@ -449,10 +446,14 @@ mod windows_platform {
         result
     }
 
-    fn launch_elevated_worker(executable: &Path, parameters: &OsStr) -> io::Result<OwnedHandle> {
+    fn launch_shell_process(
+        executable: &Path,
+        parameters: &OsStr,
+        verb: &str,
+    ) -> io::Result<OwnedHandle> {
         use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS};
 
-        let verb = wide("runas");
+        let verb = wide(verb);
         let file = wide_os(executable.as_os_str());
         let params = wide_os(parameters);
         let directory = wide_os(
@@ -474,10 +475,15 @@ mod windows_platform {
         unsafe { OleInitialize(None) }.map_err(win_error)?;
         let launch_result = unsafe { ShellExecuteExW(&mut info) };
         unsafe { OleUninitialize() };
-        launch_result.map_err(win_error)?;
+        launch_result.map_err(|error| {
+            io::Error::other(format!(
+                "ShellExecuteExW could not start {}: {error}",
+                executable.display()
+            ))
+        })?;
         if info.hProcess.is_invalid() {
             return Err(io::Error::other(
-                "ShellExecuteExW did not return the elevated worker process handle",
+                "ShellExecuteExW did not return a process handle",
             ));
         }
         // SAFETY: ShellExecuteExW returned an owned process handle.
@@ -907,11 +913,10 @@ mod windows_platform {
                 "the Windows directory is unavailable",
             )
         })?;
-        std::fs::canonicalize(
-            PathBuf::from(windows_directory)
-                .join("System32")
-                .join(CTFMON_EXE),
-        )
+        // ShellExecuteExW takes a DOS path; canonicalize adds a verbatim prefix.
+        Ok(PathBuf::from(windows_directory)
+            .join("System32")
+            .join(CTFMON_EXE))
     }
 
     fn quote_arguments(args: &[OsString]) -> OsString {

@@ -388,9 +388,9 @@ function Initialize-ServerMeasurement {
     param([string]$ServerPath, [string]$ReportDirectory)
     $resolvedServerPath = (Resolve-Path $ServerPath).Path
     $serverDirectory = Split-Path -Parent $resolvedServerPath
-    $packPath = Join-Path $serverDirectory "yivacyime.yvp"
+    $packPath = Join-Path $serverDirectory "assets/dictionaries/import-yivacyime/yivacyime.yvp"
     if (-not (Test-Path -LiteralPath $packPath -PathType Leaf)) {
-        throw "The default dictionary pack must be beside the server: $packPath"
+        throw "The default dictionary pack must be under assets/dictionaries/import-yivacyime beside the server: $packPath"
     }
     $resolvedReportDirectory = [System.IO.Path]::GetFullPath($ReportDirectory)
     if (Test-Path -LiteralPath $resolvedReportDirectory) {

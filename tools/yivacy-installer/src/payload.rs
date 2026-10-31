@@ -9,11 +9,14 @@ use std::path::{Component, Path, PathBuf};
 use yivacy_host::{files as host_files, DataRoot, PRESET_DICTIONARY_ID};
 
 const MANIFEST_FILE: &str = "manifest.json";
-pub(crate) const REQUIRED_FILES: [&str; 13] = [
+const DEFAULT_DICTIONARY_PACK_PATH: &str = "assets/dictionaries/import-yivacyime/yivacyime.yvp";
+const DEFAULT_DICTIONARY_METADATA_PATH: &str = "assets/dictionaries/import-yivacyime/metadata.json";
+pub(crate) const REQUIRED_FILES: [&str; 14] = [
     "installer.exe",
     "yivacy-server.exe",
-    "yivacyime.yvp",
-    "LICENSES",
+    DEFAULT_DICTIONARY_PACK_PATH,
+    "assets/dictionaries/import-yivacyime/LICENSES",
+    DEFAULT_DICTIONARY_METADATA_PATH,
     "yivacy_tsf.dll",
     "yivacy-ui.exe",
     "yivacy.exe",
@@ -62,7 +65,7 @@ impl Package {
         if manifest.files.len() != REQUIRED_FILES.len() {
             return Err(invalid_path(
                 &manifest_path,
-                "manifest must contain exactly the 13 shipped payload files",
+                "manifest must contain exactly the 14 shipped payload files",
             ));
         }
 
@@ -169,10 +172,10 @@ impl Package {
 
     /// Installs the preset pack and seeds missing configuration and emoji files.
     pub fn install_default_resources(&self, root: &DataRoot) -> io::Result<()> {
-        let dictionary_source = self.payload_path("yivacyime.yvp")?;
+        let dictionary_source = self.payload_path(DEFAULT_DICTIONARY_PACK_PATH)?;
         let dictionary_bytes = std::fs::read(&dictionary_source)
             .map_err(|error| path_error(&dictionary_source, "read preset dictionary", error))?;
-        let dictionary_entry = self.entry("yivacyime.yvp")?;
+        let dictionary_entry = self.entry(DEFAULT_DICTIONARY_PACK_PATH)?;
         verify_bytes(&dictionary_source, &dictionary_bytes, dictionary_entry)?;
         let dictionary_destination =
             root.dictionary_pack(PRESET_DICTIONARY_ID)
@@ -198,17 +201,7 @@ impl Package {
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let metadata = serde_json::json!({
-                    "name": "Yivacy 默认词典",
-                    "source": "随应用安装",
-                });
-                yivacy_host::atomic_write_json(&metadata_path, &metadata).map_err(|error| {
-                    path_error(
-                        &metadata_path,
-                        "write preset metadata",
-                        format!("{error:?}"),
-                    )
-                })?;
+                self.copy_if_absent(DEFAULT_DICTIONARY_METADATA_PATH, &metadata_path)?;
             }
             Err(error) => return Err(path_error(&metadata_path, "inspect preset metadata", error)),
         }

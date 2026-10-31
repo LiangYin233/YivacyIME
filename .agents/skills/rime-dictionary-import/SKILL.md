@@ -1,6 +1,6 @@
 ---
 name: rime-dictionary-import
-description: Use when importing, checking, or verifying a Rime dictionary for YivacyIME - a .dict.yaml file or a directory of them becoming a .yvp pack, a pre-import check, a failed or partial import, a warning that blocks packing, or a pack-to-manifest verification. Trigger on Rime, dict.yaml, 词库, 词典导入, import-rime.ps1, dict check, dict import-rime, --strict, --allow-invalid, pack verify --source, sidecar, manifest.json, "why did rows disappear", or "the pack has fewer entries than the source". Covers check-versus-import strictness, sidecar naming and hashing, source provenance and licensing, and the parser's column, delimiter, weight, deduplication, and literal-code rules.
+description: Use when importing or checking a Rime dictionary for YivacyIME - a .dict.yaml file or a directory of them becoming a .yvp pack, a pre-import check, a failed or partial import, or a warning that blocks packing. Trigger on Rime, dict.yaml, 词库, 词典导入, import-rime.ps1, dict check, dict import-rime, --strict, --allow-invalid, sidecar, manifest.json, "why did rows disappear", or "the pack has fewer entries than the source". Covers check-versus-import strictness, sidecar naming and source metadata, provenance and licensing, and the parser's column, delimiter, weight, deduplication, and literal-code rules.
 ---
 
 # Rime Dictionary Import
@@ -48,12 +48,11 @@ The sidecar is written beside the pack with the pack's extension replaced, so `b
 
 ```powershell
 cargo run --offline --locked --package yivacy-cli -- pack verify build\my-dictionary.yvp
-cargo run --offline --locked --package yivacy-cli -- pack verify build\my-dictionary.yvp --source build\my-dictionary.manifest.json
 ```
 
 `pack verify` decodes the container and prints `{"candidate_count":<n>}`. It fails with `pack verification failed: <name> (<code>)`, exit code 4 for I/O and 5 for a corrupt, unsupported, or invalid pack.
 
-`--source` checks one thing: the SHA-256 of the sidecar's raw bytes against the hash embedded in the pack header. It does not parse the sidecar, so it does not verify `entry_count`, `warning_count`, or any other field. A pass means the pack was built from that exact sidecar, nothing more.
+The sidecar records source file names, sizes, and SHA-256 values. The pack header retains a SHA-256 of the generated sidecar as lineage metadata; `pack verify` does not compare that value with a sidecar. Pack verification checks the YVP container and compiled image.
 
 Do not expect the sidecar's `entry_count` to equal the number `pack verify` prints. Erased spellings such as `hm`, `m`, `n`, and `ng` are dropped when the pack is loaded, so the loaded count can be smaller than the parsed count. Compare by a difference you can explain, not with `=`.
 

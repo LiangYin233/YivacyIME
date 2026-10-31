@@ -221,9 +221,8 @@ macro_rules! tests {
             serde_json::from_slice(&manifest_bytes).expect("manifest should be JSON");
         assert!(manifest.get("format_version").is_none());
         assert!(manifest.get("importer_version").is_none());
-        let manifest_hash: [u8; 32] = sha2::Sha256::digest(&manifest_bytes).into();
-        let dictionary = yivacy_dict::pack::load_file_with_manifest(Some(manifest_hash), &output)
-            .expect("new YVP layout should verify with the Rime manifest");
+        let dictionary = yivacy_dict::pack::load_file(&output)
+            .expect("new YVP layout should load without a sidecar comparison");
         assert_eq!(dictionary.candidate_count(), 1);
 
         let _ = std::fs::remove_dir_all(root);

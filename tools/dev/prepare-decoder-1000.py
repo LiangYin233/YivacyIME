@@ -320,7 +320,7 @@ def build_cases(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pack", type=Path, default=Path("artifacts/yivacyime.yvp"))
+    parser.add_argument("--pack", type=Path, default=Path("artifacts/assets/dictionaries/import-yivacyime/yivacyime.yvp"))
     parser.add_argument("--sentences", type=Path, default=Path("tests/fixtures/decoder-sentences.json"))
     parser.add_argument("--current-events", type=Path, default=Path("tests/fixtures/decoder-current-events.json"))
     parser.add_argument("--sentence-calibration", type=Path, default=Path("tests/fixtures/decoder-sentence-calibration.json"))

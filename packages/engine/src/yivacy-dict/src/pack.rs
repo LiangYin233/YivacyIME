@@ -31,7 +31,7 @@ pub fn compile_with_manifest(
     dictionary: &MemoryDictionary,
 ) -> Result<Vec<u8>, YivacyError> {
     let bytes = encode_with_manifest(source_manifest_hash, dictionary);
-    decode_with_manifest(Some(source_manifest_hash), &bytes)?;
+    decode(&bytes)?;
     Ok(bytes)
 }
 
@@ -59,28 +59,12 @@ pub fn encode_with_manifest(
 
 /// Validates a memory pack and opens its compiled dictionary image.
 pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
-    decode_with_manifest(None, bytes)
-}
-
-/// Validates a pack and, when supplied, its exact source-manifest hash.
-pub fn decode_with_manifest(
-    expected_manifest_hash: Option<[u8; 32]>,
-    bytes: &[u8],
-) -> Result<MemoryDictionary, YivacyError> {
-    let image = parse_header(expected_manifest_hash, bytes)?;
+    let image = parse_header(bytes)?;
     MemoryDictionary::from_bytes(image.to_vec())
 }
 
 /// Opens a pack file through a read-only memory map and validates its image.
 pub fn load_file(path: &std::path::Path) -> Result<MemoryDictionary, YivacyError> {
-    load_file_with_manifest(None, path)
-}
-
-/// Opens and validates a mapped pack and optionally checks its source hash.
-pub fn load_file_with_manifest(
-    expected_manifest_hash: Option<[u8; 32]>,
-    path: &std::path::Path,
-) -> Result<MemoryDictionary, YivacyError> {
     let file = std::fs::File::open(path).map_err(|_| YivacyError::new(ErrorCode::Io))?;
     let metadata = file
         .metadata()
@@ -95,16 +79,13 @@ pub fn load_file_with_manifest(
             .map(&file)
             .map_err(|_| YivacyError::new(ErrorCode::Io))?
     };
-    let image = parse_header(expected_manifest_hash, &mapping)?;
+    let image = parse_header(&mapping)?;
     let range = HEADER_SIZE..image.len() + HEADER_SIZE;
     let backing: Arc<dyn DictionaryBacking> = Arc::new(MappedImageBacking { mapping, range });
     MemoryDictionary::from_backing(backing)
 }
 
-fn parse_header(
-    expected_manifest_hash: Option<[u8; 32]>,
-    bytes: &[u8],
-) -> Result<&[u8], YivacyError> {
+fn parse_header(bytes: &[u8]) -> Result<&[u8], YivacyError> {
     if bytes.len() < HEADER_SIZE || bytes.get(..4) != Some(MAGIC.as_slice()) {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
@@ -118,14 +99,7 @@ fn parse_header(
     }
     let image_length = usize::try_from(read_u64(bytes, 12)?)
         .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-    let embedded_manifest_hash: [u8; 32] = bytes
-        .get(20..52)
-        .ok_or_else(|| YivacyError::new(ErrorCode::CorruptPack))?
-        .try_into()
-        .map_err(|_| YivacyError::new(ErrorCode::CorruptPack))?;
-    if expected_manifest_hash.is_some_and(|expected| expected != embedded_manifest_hash)
-        || bytes.get(52..HEADER_SIZE) != Some(&[0u8; 12])
-    {
+    if bytes.get(52..HEADER_SIZE) != Some(&[0u8; 12]) {
         return Err(YivacyError::new(ErrorCode::CorruptPack));
     }
     if image_length == 0 || image_length != bytes.len() - HEADER_SIZE {

@@ -93,8 +93,9 @@ macro_rules! yivacy_tests {
             )
             .expect("imported pack should be readable");
             assert_eq!(installed, contents);
-            yivacy_dict::pack::decode_with_manifest(Some(manifest_hash), &installed)
-                .expect("imported pack should retain its source manifest hash");
+            assert_eq!(&installed[20..52], &manifest_hash);
+            yivacy_dict::pack::decode(&installed)
+                .expect("imported pack should remain readable");
             let hash = format!("{:x}", Sha256::digest(&installed));
             assert_eq!(
                 updated.dictionaries.as_ref().unwrap()[0].hash,

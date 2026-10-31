@@ -12,7 +12,6 @@ Use --check to verify the committed table without rewriting it.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -25,26 +24,11 @@ from pypinyin import Style, lazy_pinyin
 ROOT = Path(__file__).resolve().parents[2]
 CLDR = "https://raw.githubusercontent.com/unicode-org/cldr/release-49/common"
 SOURCES = {
-    "emoji-test.txt": (
-        "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt",
-        "8f3735cda1f92a779d78af67cf86066bb1f07143dc22f2ac29394d9bc57ab21a",
-    ),
-    "zh.xml": (
-        f"{CLDR}/annotations/zh.xml",
-        "820de5034133077d2baa31464de0c91e748ae3c659880c2918bf6a55e560a282",
-    ),
-    "zh_Hant.xml": (
-        f"{CLDR}/annotations/zh_Hant.xml",
-        "af3512dfbb82e71d2d4dc2ca2fa42c62d689cc5457639fabca84b4f555e7cda7",
-    ),
-    "zh-derived.xml": (
-        f"{CLDR}/annotationsDerived/zh.xml",
-        "4fff4592df54051e4b8ebe49f17e3b6bd9c951303f99abeb989446b80ef64a1f",
-    ),
-    "zh_Hant-derived.xml": (
-        f"{CLDR}/annotationsDerived/zh_Hant.xml",
-        "b8864433bc633715239a8bd93834f322b10fb97561746148ebe74ce548b0d3e5",
-    ),
+    "emoji-test.txt": "https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt",
+    "zh.xml": f"{CLDR}/annotations/zh.xml",
+    "zh_Hant.xml": f"{CLDR}/annotations/zh_Hant.xml",
+    "zh-derived.xml": f"{CLDR}/annotationsDerived/zh.xml",
+    "zh_Hant-derived.xml": f"{CLDR}/annotationsDerived/zh_Hant.xml",
 }
 
 # Everyday aliases take precedence over CLDR names.
@@ -356,7 +340,7 @@ PINYIN_OVERRIDES = {
 
 
 def read_source(directory: Path, filename: str) -> str:
-    url, expected_hash = SOURCES[filename]
+    url = SOURCES[filename]
     path = directory / filename
     if path.exists():
         data = path.read_bytes()
@@ -365,8 +349,6 @@ def read_source(directory: Path, filename: str) -> str:
             data = response.read()
         directory.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
-    if hashlib.sha256(data).hexdigest() != expected_hash:
-        raise ValueError(f"source hash does not match: {path}")
     return data.decode("utf-8")
 
 

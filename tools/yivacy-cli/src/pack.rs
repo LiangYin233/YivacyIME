@@ -24,36 +24,6 @@ pub(super) fn verify_pack(path: &Path) -> i32 {
     }
 }
 
-pub(super) fn verify_pack_with_source(path: &Path, manifest: &Path) -> i32 {
-    let bytes = match std::fs::read(manifest) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            eprintln!("source manifest could not be read");
-            return 4;
-        }
-    };
-    use sha2::{Digest, Sha256};
-    let expected: [u8; 32] = Sha256::digest(bytes).into();
-    match yivacy_dict::pack::load_file_with_manifest(Some(expected), path) {
-        Ok(dictionary) => {
-            println!("{{\"candidate_count\":{}}}", dictionary.candidate_count());
-            0
-        }
-        Err(error) => {
-            eprintln!(
-                "pack verification failed: {} ({})",
-                format_error(error.code()),
-                error.code().as_u32()
-            );
-            if error.code() == ErrorCode::Io {
-                4
-            } else {
-                5
-            }
-        }
-    }
-}
-
 pub(super) fn inspect_pack(path: &Path) -> i32 {
     match load_pack(path) {
         Ok(dictionary) => {

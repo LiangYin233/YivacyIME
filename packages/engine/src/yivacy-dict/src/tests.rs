@@ -755,7 +755,7 @@ fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
 
     };
     (pack) => {
-use super::{decode, decode_with_manifest, encode, encode_with_manifest, load_file, HEADER_SIZE};
+use super::{decode, encode, encode_with_manifest, load_file, HEADER_SIZE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::{DictionaryEntry, MemoryDictionary};
@@ -879,19 +879,12 @@ fn packs_with_unsupported_versions_are_rejected_as_unsupported() {
 }
 
 #[test]
-fn source_manifest_hash_is_embedded_and_checked_when_requested() {
+fn source_manifest_hash_metadata_does_not_gate_pack_loading() {
     let dictionary = test_dictionary();
-    let expected = [7u8; 32];
-    let bytes = encode_with_manifest(expected, &dictionary);
-    let decoded = decode_with_manifest(Some(expected), &bytes)
-        .expect("matching source manifest should decode");
+    let mut bytes = encode_with_manifest([7u8; 32], &dictionary);
+    bytes[20..52].copy_from_slice(&[8u8; 32]);
+    let decoded = decode(&bytes).expect("source metadata should not gate pack loading");
     assert_eq!(decoded.to_image_bytes(), dictionary.to_image_bytes());
-    assert_eq!(
-        decode_with_manifest(Some([8u8; 32]), &bytes)
-            .err()
-            .map(|error| error.code()),
-        Some(ErrorCode::CorruptPack)
-    );
 }
 
 #[test]

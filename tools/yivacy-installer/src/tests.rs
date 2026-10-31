@@ -514,7 +514,11 @@ macro_rules! tests {
             let mut entries = Vec::new();
             let mut contents = BTreeMap::new();
             for path in REQUIRED_FILES {
-                let bytes = format!("payload fixture: {path}").into_bytes();
+                let bytes = if path == "assets/dictionaries/import-yivacyime/metadata.json" {
+                    r#"{"name":"Yivacy 默认词典","source":"随应用安装"}"#.as_bytes().to_vec()
+                } else {
+                    format!("payload fixture: {path}").into_bytes()
+                };
                 let file = root.join(path);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(&file, &bytes).unwrap();
@@ -655,7 +659,7 @@ macro_rules! tests {
             let metadata_path = dictionary.with_file_name("metadata.json");
             assert_eq!(
                 std::fs::read(&dictionary).unwrap(),
-                contents["yivacyime.yvp"]
+                contents["assets/dictionaries/import-yivacyime/yivacyime.yvp"]
             );
             assert_eq!(
                 std::fs::read(root.desired_config_path()).unwrap(),
@@ -678,7 +682,7 @@ macro_rules! tests {
 
             assert_eq!(
                 std::fs::read(&dictionary).unwrap(),
-                contents["yivacyime.yvp"]
+                contents["assets/dictionaries/import-yivacyime/yivacyime.yvp"]
             );
             assert_eq!(
                 std::fs::read(root.desired_config_path()).unwrap(),

@@ -11,11 +11,24 @@ use std::process::Command;
 const ARTIFACTS_DIR: &str = "artifacts";
 /// Script files removed from an existing artifact folder when it is repackaged.
 const RETIRED_SETUP_SCRIPTS: [&str; 2] = ["install.ps1", "uninstall.ps1"];
+const RETIRED_DICTIONARY_ARTIFACTS: [&str; 4] = [
+    "yivacyime.yvp",
+    "LICENSES",
+    "assets/dictionary/yivacyime.yvp",
+    "assets/dictionary/LICENSES",
+];
 const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
 const DEFAULT_DICTIONARY_SOURCE_DIR: &str = "assets/dictionary";
 const DEFAULT_DICTIONARY_PACK_NAME: &str = "yivacyime.yvp";
 const DEFAULT_DICTIONARY_LICENSES_NAME: &str = "LICENSES";
+const DEFAULT_DICTIONARY_METADATA_NAME: &str = "metadata.json";
+const DEFAULT_DICTIONARY_PACK_ASSET_PATH: &str =
+    "assets/dictionaries/import-yivacyime/yivacyime.yvp";
+const DEFAULT_DICTIONARY_LICENSES_ASSET_PATH: &str =
+    "assets/dictionaries/import-yivacyime/LICENSES";
+const DEFAULT_DICTIONARY_METADATA_ASSET_PATH: &str =
+    "assets/dictionaries/import-yivacyime/metadata.json";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -89,6 +102,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     }
 
     remove_stale_setup_scripts(&output_dir)?;
+    remove_relocated_dictionary_artifacts(&output_dir)?;
 
     let (git_head, git_dirty) = git_state(root);
     let built_ms = now_ms();
@@ -123,6 +137,23 @@ fn remove_stale_setup_scripts(output_dir: &Path) -> Result<(), String> {
             Err(error) => {
                 return Err(format!(
                     "could not remove stale package file {}: {error}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_relocated_dictionary_artifacts(output_dir: &Path) -> Result<(), String> {
+    for name in RETIRED_DICTIONARY_ARTIFACTS {
+        let path = output_dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => println!("removed relocated package file {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "could not remove relocated package file {}: {error}",
                     path.display()
                 ));
             }
@@ -279,6 +310,7 @@ fn ensure_default_dictionary_payload(root: &Path) -> Result<(), String> {
     for name in [
         DEFAULT_DICTIONARY_PACK_NAME,
         DEFAULT_DICTIONARY_LICENSES_NAME,
+        DEFAULT_DICTIONARY_METADATA_NAME,
     ] {
         let path = source_dir.join(name);
         if !path.is_file() {
@@ -334,13 +366,18 @@ fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
         },
         Artifact {
             part: "dictionary",
-            name: DEFAULT_DICTIONARY_PACK_NAME,
+            name: DEFAULT_DICTIONARY_PACK_ASSET_PATH,
             source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_PACK_NAME),
         },
         Artifact {
             part: "dictionary-license",
-            name: DEFAULT_DICTIONARY_LICENSES_NAME,
+            name: DEFAULT_DICTIONARY_LICENSES_ASSET_PATH,
             source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_LICENSES_NAME),
+        },
+        Artifact {
+            part: "dictionary-metadata",
+            name: DEFAULT_DICTIONARY_METADATA_ASSET_PATH,
+            source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_METADATA_NAME),
         },
         Artifact {
             part: "tsf",

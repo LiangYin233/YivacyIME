@@ -103,4 +103,29 @@ macro_rules! rules_tests {
             }
         }
     };
+    (key_mapping) => {
+        use super::*;
+
+        #[test]
+        fn windows_generic_modifier_events_match_their_sided_virtual_keys() {
+            for (generic, side, scan_code, extended) in [
+                (0x10, 0xa0, 0x2a, false),
+                (0x10, 0xa1, 0x36, false),
+                (0x11, 0xa2, 0x1d, false),
+                (0x11, 0xa3, 0x1d, true),
+                (0x12, 0xa4, 0x38, false),
+                (0x12, 0xa5, 0x38, true),
+            ] {
+                assert!(virtual_key_matches(side, generic, scan_code, extended));
+                assert!(virtual_key_matches(generic, side, scan_code, extended));
+                assert!(!virtual_key_matches(
+                    side,
+                    generic,
+                    scan_code,
+                    !extended
+                ));
+            }
+        }
+
+    };
 }

@@ -1777,6 +1777,37 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
 }
 
 #[test]
+fn idle_backspace_passes_both_edges_before_and_after_text_commit() {
+    let mut host = host();
+    host.handle(1, hello());
+    host.handle(1, attach());
+
+    for after_commit in [false, true] {
+        if after_commit {
+            host.handle(1, input(EngineAction::Key(KeyStrokeView::text('s'))));
+            let committed = update(host.handle(1, input(EngineAction::Commit)));
+            assert!(committed.commit_utf16.is_some());
+            assert!(!committed.composing);
+        }
+        for mode in [InputMode::Chinese, InputMode::English] {
+            for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+                let EngineRequest::RouteKeyEvent(mut route) =
+                    routed_key_phase(0x08, Some('\u{8}'), KeyModifiers(0), None, phase)
+                else {
+                    unreachable!();
+                };
+                route.context.input_mode = mode;
+                assert!(!host.key_requires_candidates(1, &route));
+                let decision = key_decision(host.handle(1, EngineRequest::RouteKeyEvent(route)));
+                assert_eq!(decision.disposition, KeyDisposition::PassThrough);
+                assert!(decision.view.is_none());
+                assert!(decision.effect.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn unmapped_english_keys_pass_through_without_changing_the_preedit() {
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
@@ -2048,18 +2079,20 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
     .unwrap();
     backend.handle(1, hello());
     backend.handle(1, attach());
-    let _ = backend.handle(
-        1,
-        routed_key(u16::from(b'S'), Some('s'), KeyModifiers(0), None),
-    );
-    let _ = backend.handle(
-        1,
-        routed_key(u16::from(b'H'), Some('h'), KeyModifiers(0), None),
-    );
-    let _ = backend.handle(
-        1,
-        routed_key(u16::from(b'U'), Some('u'), KeyModifiers(0), None),
-    );
+    for letter in ['s', 'h', 'u'] {
+        for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
+            let _ = backend.handle(
+                1,
+                routed_key_phase(
+                    letter.to_ascii_uppercase() as u16,
+                    Some(letter),
+                    KeyModifiers(0),
+                    None,
+                    phase,
+                ),
+            );
+        }
+    }
     let _ = backend.handle(1, refresh());
 
     let shifted_down = key_decision(backend.handle(
@@ -2072,7 +2105,7 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
         1,
         routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
-    assert_eq!(shifted_up.disposition, KeyDisposition::Consume);
+    assert_eq!(shifted_up.disposition, shifted_down.disposition);
     assert!(matches!(
         shifted_up.effect,
         Some(yivacy_ipc::engine::KeyEffect::ToggleInputMode)

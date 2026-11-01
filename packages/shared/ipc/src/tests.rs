@@ -619,6 +619,65 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn sided_modifier_aliases_validate_only_real_conflicts() {
+            let mapping = |virtual_key, output| KeyMapping {
+                key: KeyPattern {
+                    virtual_key,
+                    scan_code: None,
+                    extended: None,
+                    unicode: None,
+                    modifiers: KeyModifiers(0),
+                    input_mode: None,
+                    when_composing: None,
+                },
+                trigger: KeyMappingTrigger::Tap,
+                output,
+            };
+
+            let toggle = KeyOutput::ToggleInputMode;
+            assert!(validate_key_mappings(&[
+                mapping(0x10, toggle.clone()),
+                mapping(0xa0, toggle.clone()),
+                mapping(0xa1, toggle.clone()),
+            ]));
+            assert!(!validate_key_mappings(&[
+                mapping(0x10, toggle.clone()),
+                mapping(0xa0, KeyOutput::Consume),
+            ]));
+            assert!(validate_key_mappings(&[
+                mapping(0xa0, toggle.clone()),
+                mapping(0xa1, KeyOutput::Consume),
+            ]));
+
+            for (generic, left, right) in [
+                (0x11, 0xa2, 0xa3),
+                (0x12, 0xa4, 0xa5),
+            ] {
+                assert!(!validate_key_mappings(&[
+                    mapping(generic, toggle.clone()),
+                    mapping(left, KeyOutput::Consume),
+                ]));
+                assert!(validate_key_mappings(&[
+                    mapping(left, toggle.clone()),
+                    mapping(right, KeyOutput::Consume),
+                ]));
+            }
+
+            let mut left_control_filter = mapping(0x11, toggle.clone());
+            left_control_filter.key.extended = Some(false);
+            assert!(!validate_key_mappings(&[
+                left_control_filter,
+                mapping(0xa2, KeyOutput::Consume),
+            ]));
+            let mut right_control = mapping(0x11, toggle);
+            right_control.key.extended = Some(true);
+            assert!(validate_key_mappings(&[
+                right_control,
+                mapping(0xa2, KeyOutput::Consume),
+            ]));
+        }
+
+        #[test]
         fn cursor_move_key_mappings_round_trip_and_reject_zero_delta() {
             let mapping = KeyMapping {
                 key: KeyPattern {

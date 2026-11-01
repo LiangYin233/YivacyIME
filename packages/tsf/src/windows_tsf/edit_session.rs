@@ -137,6 +137,7 @@ impl windows::Win32::UI::TextServices::ITfCompositionSink_Impl for CompositionSi
                 .is_some_and(|current| Interface::as_raw(current) == Interface::as_raw(terminated));
             if is_current {
                 slot.composition = None;
+                slot.generation = slot.generation.wrapping_add(1);
             }
             is_current
         } else {
@@ -160,13 +161,91 @@ struct EditSession {
     anchor: Rc<RefCell<RECT>>,
     state: Weak<SharedState>,
     context_key: usize,
+    composition_generation: u64,
+    pending: Option<Rc<PendingEditCompletion>>,
     _lifetime: ObjectLifetime,
+}
+
+struct PendingEditCompletion {
+    state: Weak<SharedState>,
+    pending: Cell<bool>,
+}
+
+impl PendingEditCompletion {
+    fn begin(state: Weak<SharedState>) -> Rc<Self> {
+        if let Some(state) = state.upgrade() {
+            state.begin_pending_edit();
+        }
+        Rc::new(Self {
+            state,
+            pending: Cell::new(true),
+        })
+    }
+
+    fn finish(&self) {
+        if self.pending.replace(false) {
+            if let Some(state) = self.state.upgrade() {
+                state.finish_pending_edit();
+            }
+        }
+    }
+}
+
+impl Drop for PendingEditCompletion {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 impl ITfEditSession_Impl for EditSession_Impl {
     fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
         tsf_debug("DoEditSession entered");
-        apply_update(ec, self)
+        let run_edit = self.pending.as_ref().is_none_or(|_| {
+            self.state.upgrade().is_some_and(|state| {
+                state.should_run_async_edit(
+                    self.context_key,
+                    &self.composition,
+                    self.composition_generation,
+                    self.require_existing_composition,
+                )
+            })
+        });
+        let result = if run_edit {
+            apply_update(ec, self)
+        } else {
+            Ok(())
+        };
+        if let Some(pending) = &self.pending {
+            if let Some(state) = self.state.upgrade().filter(|_| run_edit) {
+                let repair = state.complete_async_edit(
+                    self.context_key,
+                    &self.composition,
+                    self.composition_generation,
+                    &self.update,
+                    *self.anchor.borrow(),
+                    result.is_ok(),
+                );
+                if let Some(commit) = repair {
+                    let current = self.composition.borrow().composition.clone();
+                    if let Some(current) = current {
+                        if let Err(error) = commit_composition(
+                            ec,
+                            &self.context,
+                            &self.composition,
+                            &current,
+                            commit,
+                        ) {
+                            tsf_error("commit repair", &error);
+                        }
+                    }
+                }
+            }
+            if let Err(error) = &result {
+                tsf_error("asynchronous edit session", error);
+            }
+            pending.finish();
+        }
+        result
     }
 }
 
@@ -180,8 +259,15 @@ pub(super) fn request_update(
     require_existing_composition: bool,
     state: Weak<SharedState>,
     context_key: usize,
+    force_async: bool,
 ) -> windows::core::Result<RECT> {
     cursor.set(preedit_cursor_offset(update.cursor_utf16, &update.preedit_utf16) as u32);
+    let asynchronous = force_async
+        || state
+            .upgrade()
+            .is_some_and(|state| state.has_pending_edits());
+    let pending = asynchronous.then(|| PendingEditCompletion::begin(state.clone()));
+    let composition_generation = composition.borrow().generation;
     let edit_session: ITfEditSession = EditSession {
         context: context.clone(),
         update: update.clone(),
@@ -190,20 +276,35 @@ pub(super) fn request_update(
         anchor: Rc::clone(&anchor),
         state,
         context_key,
+        composition_generation,
+        pending: pending.clone(),
         _lifetime: ObjectLifetime::new(),
     }
     .into();
-    unsafe {
-        let request_result =
-            context.RequestEditSession(thread_id, &edit_session, TF_ES_SYNC | TF_ES_READWRITE);
-        let session_result = request_result?;
-        if session_result.is_err() {
-            tsf_error(
-                "RequestEditSession edit session",
-                &windows::core::Error::from_hresult(session_result),
-            );
-            session_result.ok()?;
+    let flags = if asynchronous {
+        TF_ES_ASYNC | TF_ES_READWRITE
+    } else {
+        TF_ES_SYNC | TF_ES_READWRITE
+    };
+    let request_result = unsafe { context.RequestEditSession(thread_id, &edit_session, flags) };
+    let session_result = match request_result {
+        Ok(result) => result,
+        Err(error) => {
+            if let Some(pending) = &pending {
+                pending.finish();
+            }
+            return Err(error);
         }
+    };
+    if session_result.is_err() {
+        tsf_error(
+            "RequestEditSession edit session",
+            &windows::core::Error::from_hresult(session_result),
+        );
+        if let Some(pending) = &pending {
+            pending.finish();
+        }
+        session_result.ok()?;
     }
     let rect = *anchor.borrow();
     Ok(rect)
@@ -219,26 +320,42 @@ pub(super) fn request_cancellation(
     context: &ITfContext,
     thread_id: u32,
     composition: Rc<RefCell<CompositionSlot>>,
+    state: Weak<SharedState>,
+    context_key: usize,
 ) -> windows::core::Result<()> {
+    let has_pending_edits = state
+        .upgrade()
+        .is_some_and(|state| state.has_pending_edits());
+    let pending = PendingEditCompletion::begin(state.clone());
+    let composition_generation = composition.borrow().generation;
     let session: ITfEditSession = EditSession {
         context: context.clone(),
         update: ended_view(),
         composition,
         require_existing_composition: true,
         anchor: Rc::new(RefCell::new(RECT::default())),
-        state: Weak::new(),
-        context_key: context_key(context),
+        state,
+        context_key,
+        composition_generation,
+        pending: Some(Rc::clone(&pending)),
         _lifetime: ObjectLifetime::new(),
     }
     .into();
-    unsafe {
-        context.RequestEditSession(
-            thread_id,
-            &session,
-            TF_ES_READWRITE | windows::Win32::UI::TextServices::TF_ES_ASYNCDONTCARE,
-        )?
+    let flags = TF_ES_READWRITE
+        | if has_pending_edits {
+            TF_ES_ASYNC
+        } else {
+            windows::Win32::UI::TextServices::TF_ES_ASYNCDONTCARE
+        };
+    let request = unsafe { context.RequestEditSession(thread_id, &session, flags) };
+    let result = match request {
+        Ok(result) => result.ok(),
+        Err(error) => Err(error),
+    };
+    if result.is_err() {
+        pending.finish();
     }
-    .ok()
+    result
 }
 
 fn apply_display_attribute(
@@ -249,9 +366,7 @@ fn apply_display_attribute(
     use std::mem::ManuallyDrop;
     use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 
-    let category: ITfCategoryMgr =
-        unsafe { CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)? };
-    let atom = unsafe { category.RegisterGUID(&GUID_YIVACY_COMPOSITION_ATTRIBUTE)? };
+    let atom = register_composition_attribute()?;
     let property: ITfProperty = unsafe { context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
     let value = VARIANT {
         Anonymous: VARIANT_0 {
@@ -266,6 +381,19 @@ fn apply_display_attribute(
     };
     unsafe { property.SetValue(ec, range, &value)? };
     Ok(())
+}
+
+/// Registers the composition attribute through TSF's COM-independent manager.
+fn register_composition_attribute() -> windows::core::Result<u32> {
+    #[link(name = "msctf", kind = "raw-dylib")]
+    unsafe extern "system" {
+        #[link_name = "TF_CreateCategoryMgr"]
+        fn create_category(category: *mut *mut std::ffi::c_void) -> windows::core::HRESULT;
+    }
+    let mut raw_category = std::ptr::null_mut();
+    unsafe { create_category(&mut raw_category) }.ok()?;
+    let category: ITfCategoryMgr = unsafe { Interface::from_raw(raw_category) };
+    unsafe { category.RegisterGUID(&GUID_YIVACY_COMPOSITION_ATTRIBUTE) }
 }
 
 pub(super) fn should_skip_edit_without_composition(
@@ -330,21 +458,11 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
         started
     };
 
-    let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
     if let Some(commit) = &update.commit_utf16 {
-        unsafe { range.SetText(ec, 0, commit)? };
-        unsafe { current.EndComposition(ec)? };
-        composition.borrow_mut().composition = None;
-        tsf_result("Range.Collapse(commit)", unsafe {
-            range.Collapse(ec, TF_ANCHOR_END)
-        })?;
-        tsf_result(
-            "Context.SetSelection(commit)",
-            set_selection_range(range, |selection| unsafe {
-                context.SetSelection(ec, std::slice::from_ref(selection))
-            }),
-        )?;
-    } else if update.end_composition {
+        return commit_composition(ec, context, composition, &current, commit);
+    }
+    let range: ITfRange = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
+    if update.end_composition {
         unsafe {
             range.SetText(ec, 0, &[])?;
             current.EndComposition(ec)?;
@@ -386,6 +504,30 @@ fn apply_update(ec: u32, session: &EditSession) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+fn commit_composition(
+    ec: u32,
+    context: &ITfContext,
+    composition: &RefCell<CompositionSlot>,
+    current: &ITfComposition,
+    commit: &[u16],
+) -> windows::core::Result<()> {
+    let range = tsf_result("Composition.GetRange", unsafe { current.GetRange() })?;
+    unsafe {
+        range.SetText(ec, 0, commit)?;
+        current.EndComposition(ec)?;
+    }
+    composition.borrow_mut().composition = None;
+    tsf_result("Range.Collapse(commit)", unsafe {
+        range.Collapse(ec, TF_ANCHOR_END)
+    })?;
+    tsf_result(
+        "Context.SetSelection(commit)",
+        set_selection_range(range, |selection| unsafe {
+            context.SetSelection(ec, std::slice::from_ref(selection))
+        }),
+    )
 }
 
 fn set_selection_range(

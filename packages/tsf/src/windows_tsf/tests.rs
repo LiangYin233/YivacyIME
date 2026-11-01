@@ -599,6 +599,49 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn async_edit_completion_balances_explicit_finish_and_drop() {
+            let state = SharedState::new("edit-scheduling".into());
+            assert!(!state.has_pending_edits());
+
+            let pending = PendingEditCompletion::begin(Rc::downgrade(&state));
+            let dropped = PendingEditCompletion::begin(Rc::downgrade(&state));
+
+            pending.finish();
+            pending.finish();
+            assert!(state.has_pending_edits());
+
+            drop(dropped);
+            drop(pending);
+            assert!(!state.has_pending_edits());
+        }
+
+        #[test]
+        fn display_attribute_category_registration_needs_no_com_initialization() {
+            let (before, atom, after) = std::thread::spawn(|| {
+                use windows::Win32::System::Com::{
+                    CoGetApartmentType, APTTYPE, APTTYPEQUALIFIER,
+                };
+
+                let mut apartment = APTTYPE(0);
+                let mut qualifier = APTTYPEQUALIFIER(0);
+                let before = unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) }
+                    .unwrap_err()
+                    .code();
+                let atom = register_composition_attribute().unwrap();
+                let after = unsafe { CoGetApartmentType(&mut apartment, &mut qualifier) }
+                    .unwrap_err()
+                    .code();
+                (before, atom, after)
+            })
+            .join()
+            .unwrap();
+
+            assert_eq!(before, windows::Win32::Foundation::CO_E_NOTINITIALIZED);
+            assert_ne!(atom, 0);
+            assert_eq!(after, windows::Win32::Foundation::CO_E_NOTINITIALIZED);
+        }
+
+        #[test]
         fn preedit_cursor_offset_uses_utf16_units_and_clamps_to_text() {
             let text = "a😀b".encode_utf16().collect::<Vec<_>>();
             assert_eq!(text.len(), 4);
@@ -716,6 +759,28 @@ macro_rules! yivacy_tests {
             view
         }
 
+        fn edit_test_context_state(
+            context: ITfContext,
+            key: usize,
+            view: yivacy_ipc::engine::SessionView,
+            composition: Rc<RefCell<CompositionSlot>>,
+        ) -> ContextState {
+            ContextState {
+                key,
+                layout_source: context.cast().unwrap(),
+                _context: context,
+                document_manager: None,
+                attached: true,
+                view: Some(view),
+                viewport: None,
+                navigation: CandidateNavigation::default(),
+                composition,
+                anchor: Rc::new(RefCell::new(RECT::default())),
+                cursor_utf16: Rc::new(Cell::new(0)),
+                layout_sink_cookie: 0,
+            }
+        }
+
         #[implement(ITfSource)]
         struct ResourceLimitRouteTestSource {
             unadvised: Rc<Cell<u32>>,
@@ -745,11 +810,15 @@ macro_rules! yivacy_tests {
             }
         }
 
-        struct ActiveThreadManager(ITfThreadMgr);
+        struct ActiveThreadManager {
+            manager: ITfThreadMgr,
+            client_id: u32,
+            _document: ITfDocumentMgr,
+        }
 
         impl Drop for ActiveThreadManager {
             fn drop(&mut self) {
-                let _ = unsafe { self.0.Deactivate() };
+                let _ = unsafe { self.manager.Deactivate() };
             }
         }
 
@@ -770,8 +839,7 @@ macro_rules! yivacy_tests {
                 )?
             };
             let client_id = unsafe { manager.Activate()? };
-            let manager = ActiveThreadManager(manager);
-            let document = unsafe { manager.0.CreateDocumentMgr()? };
+            let document = unsafe { manager.CreateDocumentMgr()? };
             let mut context = None;
             let mut edit_cookie = 0;
             unsafe {
@@ -785,7 +853,7 @@ macro_rules! yivacy_tests {
             }
             Ok((
                 apartment,
-                manager,
+                ActiveThreadManager { manager, client_id, _document: document },
                 context.expect("CreateContext should return an ITfContext"),
             ))
         }
@@ -804,6 +872,148 @@ macro_rules! yivacy_tests {
                 }
             }
             assert!(done(), "the expected wake was not delivered");
+        }
+
+        #[test]
+        fn external_closed_mode_passes_both_key_edges_without_attaching() {
+            use windows::Win32::Foundation::{LPARAM, WPARAM};
+            use windows::Win32::System::Variant::VARIANT;
+            use windows::Win32::UI::TextServices::GUID_COMPARTMENT_KEYBOARD_OPENCLOSE;
+
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let (_apartment, manager, context) = create_tsf_context().unwrap();
+            let compartments: ITfCompartmentMgr = manager.manager.cast().unwrap();
+            let conversion = unsafe {
+                compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)
+            }.unwrap();
+            let open = unsafe {
+                compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
+            }.unwrap();
+            let state = SharedState::new("external-closed-mode".into());
+            state.mode.reset(manager.client_id, conversion.clone(), open.clone());
+            unsafe {
+                conversion.SetValue(manager.client_id, &VARIANT::from(0i32)).unwrap();
+                open.SetValue(manager.client_id, &VARIANT::from(0i32)).unwrap();
+            }
+            let sink: ITfKeyEventSink = TextService {
+                state: Rc::clone(&state), notifier: RefCell::new(None),
+                _lifetime: ObjectLifetime::new(),
+            }.into();
+            unsafe {
+                assert!(!sink.OnTestKeyDown(&context, WPARAM(0x08), LPARAM(0x000e0001)).unwrap().as_bool());
+                assert!(!sink.OnKeyDown(&context, WPARAM(0x08), LPARAM(0x000e0001)).unwrap().as_bool());
+                assert!(!sink.OnTestKeyUp(&context, WPARAM(0x08), LPARAM(0xc00e0001)).unwrap().as_bool());
+                assert!(!sink.OnKeyUp(&context, WPARAM(0x08), LPARAM(0xc00e0001)).unwrap().as_bool());
+            }
+            assert_eq!(state.mode.mode(), crate::InputMode::English);
+            assert!(!state.mode.input_open());
+            assert!(state.active_context.borrow().is_none());
+        }
+
+        #[test]
+        fn host_termination_forgets_preedit_and_ignores_an_unrelated_context() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let (_apartment, _thread_manager, context) = create_tsf_context().unwrap();
+            let key = edit_session::context_key(&context);
+            let state = SharedState::new("host-termination".into());
+            state.active_context.borrow_mut().replace(edit_test_context_state(
+                context, key,
+                teardown_test_view("nihao", yivacy_ipc::engine::TeardownPolicy::CommitPreedit),
+                Rc::new(RefCell::new(CompositionSlot::default())),
+            ));
+            let mut refresh = state.candidate_refresh.get();
+            refresh.schedule();
+            state.candidate_refresh.set(refresh);
+
+            state.on_composition_terminated(key.wrapping_add(1));
+            assert!(state.composing(key));
+            assert!(state.candidate_refresh.get().pending());
+
+            state.on_composition_terminated(key);
+            let active = state.active_context.borrow();
+            let active = active.as_ref().unwrap();
+            assert!(!active.attached);
+            assert!(active.view.is_none());
+            assert!(!state.candidate_refresh.get().pending());
+            assert!(!state.candidate_visibility.get().is_visible());
+        }
+
+        #[test]
+        fn deferred_edits_preserve_commit_order_and_reject_terminated_compositions() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let (_apartment, _thread_manager, context) = create_tsf_context().unwrap();
+            let key = edit_session::context_key(&context);
+            let state = SharedState::new("deferred-composition-identity".into());
+            let composition = Rc::new(RefCell::new(CompositionSlot::default()));
+            state.active_context.borrow_mut().replace(edit_test_context_state(
+                context,
+                key,
+                teardown_test_view(
+                    "ni",
+                    yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+                ),
+                Rc::clone(&composition),
+            ));
+
+            // A queued commit can clear the slot before the following queued
+            // key runs; the slot generation stays stable for service edits.
+            assert!(state.should_run_async_edit(key, &composition, 0, false));
+            composition.borrow_mut().composition = None;
+            assert!(state.should_run_async_edit(key, &composition, 0, false));
+
+            // The host's termination sink advances the generation, making
+            // queued edits from the terminated composition stale.
+            composition.borrow_mut().generation = 1;
+            assert!(!state.should_run_async_edit(key, &composition, 0, false));
+            assert!(!state.should_run_async_edit(key, &composition, 0, true));
+            assert!(state.should_run_async_edit(key, &composition, 1, false));
+
+            let replacement = Rc::new(RefCell::new(CompositionSlot::default()));
+            state
+                .active_context
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .composition = replacement;
+            assert!(!state.should_run_async_edit(key, &composition, 1, false));
+            assert!(state.should_run_async_edit(key, &composition, 1, true));
+        }
+
+        #[test]
+        fn stale_async_failure_does_not_detach_a_newer_view() {
+            let _guard = COM_TEST_LOCK.lock().unwrap();
+            let (_apartment, _thread_manager, context) = create_tsf_context().unwrap();
+            let key = edit_session::context_key(&context);
+            let state = SharedState::new("stale-async-failure".into());
+            let composition = Rc::new(RefCell::new(CompositionSlot::default()));
+            let newer = teardown_test_view(
+                "nihao",
+                yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+            );
+            state.active_context.borrow_mut().replace(edit_test_context_state(
+                context,
+                key,
+                newer.clone(),
+                Rc::clone(&composition),
+            ));
+            let stale = teardown_test_view(
+                "ni",
+                yivacy_ipc::engine::TeardownPolicy::CommitPreedit,
+            );
+
+            assert!(state.complete_async_edit(
+                key,
+                &composition,
+                0,
+                &stale,
+                RECT::default(),
+                false,
+            ).is_none());
+
+            let active = state.active_context.borrow();
+            let active = active.as_ref().unwrap();
+            assert!(active.attached);
+            assert_eq!(active.view.as_ref(), Some(&newer));
         }
 
         #[test]

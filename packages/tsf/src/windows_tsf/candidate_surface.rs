@@ -218,7 +218,7 @@ impl SharedState {
         };
         match response {
             Ok(EngineResponse::Update(update)) => {
-                let _ = self.apply_view(key, update.view);
+                let _ = self.apply_view_with_query(key, update.view, false);
             }
             Ok(EngineResponse::Error(error)) => {
                 tsf_debug(&format!("candidate action rejected ({})", error.code));

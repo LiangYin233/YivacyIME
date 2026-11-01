@@ -638,73 +638,85 @@ mod connection_read_tests {
 
     #[test]
     fn candidate_dependent_key_replays_before_shutdown() {
-        let (mut backend, root, client_id) = backend_with_mapping(
-            "key-replay",
-            mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate),
-        );
-        edit_code(&mut backend, "shu");
-        let route = route(0x20, Some(' '), None);
-        assert!(backend.key_requires_candidates(1, &route));
-        let result = query_result(&mut backend, &client_id);
+        for trigger in [
+            yivacy_engine::ConfigKeyMappingTrigger::Down,
+            yivacy_engine::ConfigKeyMappingTrigger::Tap,
+        ] {
+            let mut key_mapping = mapping(0x20, yivacy_engine::ConfigKeyOutput::SelectCandidate);
+            key_mapping.trigger = trigger;
+            let (mut backend, root, client_id) = backend_with_mapping(
+                "key-replay",
+                key_mapping,
+            );
+            edit_code(&mut backend, "shu");
+            let mut route = route(0x20, Some(' '), None);
+            if trigger == yivacy_engine::ConfigKeyMappingTrigger::Tap {
+                let response = backend.handle(1, EngineRequest::RouteKeyEvent(route.clone()));
+                assert!(matches!(response, EngineResponse::KeyDecision(_)));
+                route.phase = KeyEventPhase::Up;
+            }
+            assert!(backend.key_requires_candidates(1, &route));
+            let result = query_result(&mut backend, &client_id);
 
-        let (pipe, _client_pipe) = pipe_pair();
-        let (key_tx, key_rx) = mpsc::channel();
-        let (shutdown_tx, shutdown_rx) = mpsc::channel();
-        let (host_tx, host_rx) = mpsc::channel();
-        let completion_tx = host_tx.clone();
-        let host_reply = |sender| HostReply {
-            sender,
-            stream: pipe.clone(),
-        };
-        host_tx
-            .send(HostMessage::QueryComplete {
-                client_id,
-                result: Ok(Some(result)),
-                reply: None,
-                resume_key: Some(PendingKeyRoute {
-                    connection: 1,
-                    route,
-                    reply: host_reply(key_tx),
-                }),
-            })
-            .unwrap();
-
-        let shutdown_sender = host_tx.clone();
-        let shutdown_reply = host_reply(shutdown_tx);
-        let driver = thread::spawn(move || {
-            let key_response = key_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            shutdown_sender
-                .send(HostMessage::Request {
-                    connection: 1,
-                    request: EngineRequest::Shutdown,
-                    refresh_cancellation: None,
-                    reply: shutdown_reply,
-                    shutdown_written: None,
+            let (pipe, _client_pipe) = pipe_pair();
+            let (key_tx, key_rx) = mpsc::channel();
+            let (shutdown_tx, shutdown_rx) = mpsc::channel();
+            let (host_tx, host_rx) = mpsc::channel();
+            let completion_tx = host_tx.clone();
+            let host_reply = |sender| HostReply {
+                sender,
+                stream: pipe.clone(),
+            };
+            host_tx
+                .send(HostMessage::QueryComplete {
+                    client_id,
+                    result: Ok(Some(result)),
+                    reply: None,
+                    resume_key: Some(PendingKeyRoute {
+                        connection: 1,
+                        route,
+                        reply: host_reply(key_tx),
+                    }),
                 })
                 .unwrap();
-            let shutdown_response = shutdown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-            (key_response, shutdown_response)
-        });
 
-        assert!(run_backend(
-            yivacy_host::ServerParameters::default(),
-            backend,
-            host_rx,
-            Logger::new(None, "error"),
-            completion_tx,
-        ));
-        let (key_response, shutdown_response) = driver.join().unwrap();
-        let EngineResponse::KeyDecision(decision) = key_response else {
-            panic!("the deferred key is replayed");
-        };
-        assert_eq!(decision.disposition, KeyDisposition::Consume);
-        assert_eq!(
-            decision.view.unwrap().commit_utf16,
-            Some("书".encode_utf16().collect())
-        );
-        assert!(matches!(shutdown_response, EngineResponse::Shutdown));
-        drop(pipe);
-        std::fs::remove_dir_all(root).unwrap();
+            let shutdown_sender = host_tx.clone();
+            let shutdown_reply = host_reply(shutdown_tx);
+            let driver = thread::spawn(move || {
+                let key_response = key_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                shutdown_sender
+                    .send(HostMessage::Request {
+                        connection: 1,
+                        request: EngineRequest::Shutdown,
+                        refresh_cancellation: None,
+                        reply: shutdown_reply,
+                        shutdown_written: None,
+                    })
+                    .unwrap();
+                let shutdown_response = shutdown_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                (key_response, shutdown_response)
+            });
+
+            assert!(run_backend(
+                yivacy_host::ServerParameters::default(),
+                backend,
+                host_rx,
+                Logger::new(None, "error"),
+                completion_tx,
+            ));
+            let (key_response, shutdown_response) = driver.join().unwrap();
+            let EngineResponse::KeyDecision(decision) = key_response else {
+                panic!("the deferred key is replayed");
+            };
+            assert_eq!(decision.disposition, KeyDisposition::Consume);
+            assert_eq!(
+                decision.view.unwrap().commit_utf16,
+                Some("书".encode_utf16().collect())
+            );
+            assert!(matches!(shutdown_response, EngineResponse::Shutdown));
+            drop(pipe);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

@@ -542,9 +542,10 @@ pub fn validate_key_mappings(mappings: &[KeyMapping]) -> bool {
             || key.virtual_key > 0xff
             || key.scan_code.is_some_and(|scan| scan > 0xff)
             || !key.modifiers.is_valid()
-            || mappings[..index]
-                .iter()
-                .any(|prior| key_patterns_overlap(&prior.key, &key))
+            || mappings[..index].iter().any(|prior| {
+                key_patterns_overlap(&prior.key, &key)
+                    && !identical_modifier_alias_mappings(prior, mapping)
+            })
         {
             return false;
         }
@@ -577,7 +578,30 @@ fn valid_mapped_text(text: &str) -> bool {
 }
 
 fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
-    left.virtual_key == right.virtual_key
+    let modifier_overlap = [
+        (0x10, 0x2a, false),
+        (0x10, 0x36, false),
+        (0x11, 0x1d, false),
+        (0x11, 0x1d, true),
+        (0x12, 0x38, false),
+        (0x12, 0x38, true),
+    ]
+    .into_iter()
+    .any(|(virtual_key, scan_code, extended)| {
+        yivacy_rules::virtual_key_matches(left.virtual_key, virtual_key, scan_code, extended)
+            && yivacy_rules::virtual_key_matches(
+                right.virtual_key,
+                virtual_key,
+                scan_code,
+                extended,
+            )
+            && left.scan_code.is_none_or(|value| value == scan_code)
+            && right.scan_code.is_none_or(|value| value == scan_code)
+            && left.extended.is_none_or(|value| value == extended)
+            && right.extended.is_none_or(|value| value == extended)
+    });
+
+    (left.virtual_key == right.virtual_key || modifier_overlap)
         && left.modifiers == right.modifiers
         && left
             .scan_code
@@ -596,6 +620,15 @@ fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
             .input_mode
             .zip(right.input_mode)
             .is_none_or(|(a, b)| a == b)
+}
+
+fn identical_modifier_alias_mappings(left: &KeyMapping, right: &KeyMapping) -> bool {
+    let mut left_key = left.key;
+    left_key.virtual_key = right.key.virtual_key;
+    left.key.virtual_key != right.key.virtual_key
+        && left_key == right.key
+        && left.trigger == right.trigger
+        && left.output == right.output
 }
 
 /// Returns true when a client identifier is bounded and path-safe.

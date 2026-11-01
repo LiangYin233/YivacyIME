@@ -235,7 +235,7 @@ fn configured_shift_mapping_toggles_mode_on_release() {
     let up = session
         .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
         .unwrap();
-    assert_eq!(up.disposition, KeyDisposition::Consume);
+    assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
     assert!(up.snapshot.is_none());
 }
@@ -284,8 +284,74 @@ fn configured_tap_mapping_runs_on_release_for_any_key() {
     let up = session
         .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
         .unwrap();
-    assert_eq!(up.disposition, KeyDisposition::Consume);
+    assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
+}
+
+#[test]
+fn tap_toggle_does_not_consume_key_up_when_another_key_was_already_held() {
+    let mut shift = key_mapping(
+        0x10,
+        ConfigKeyMappingTrigger::Tap,
+        ConfigKeyOutput::ToggleInputMode,
+    );
+    shift.key.modifiers = ConfigKeyModifiers(1);
+    shift.key.input_mode = None;
+    let mut session = routed_session(vec![
+        shift,
+        key_mapping(
+            0x70,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::PassThrough,
+        ),
+    ]);
+    let context = routing_context();
+
+    let held = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+        .unwrap();
+    assert_eq!(held.disposition, KeyDisposition::PassThrough);
+
+    let down = session
+        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
+        .unwrap();
+    assert_eq!(down.disposition, KeyDisposition::PassThrough);
+    assert_eq!(down.effect, None);
+
+    let up = session
+        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .unwrap();
+    assert_eq!(up.disposition, KeyDisposition::PassThrough);
+    assert_eq!(up.effect, None);
+}
+
+#[test]
+fn tap_candidate_key_up_waits_for_stale_candidates_without_consuming_the_gesture() {
+    let mut session = routed_session(vec![key_mapping(
+        0x70,
+        ConfigKeyMappingTrigger::Tap,
+        ConfigKeyOutput::Commit,
+    )]);
+    session.handle(Action::InsertText("shi".into())).unwrap();
+    session.edit(Action::InsertText("x".into())).unwrap();
+    assert!(!session.candidates_current());
+
+    let context = routing_context();
+    let down = key_event(KeyEventPhase::Down, 0x70, None, 0);
+    assert!(!session.key_requires_candidates(down, &context));
+    assert_eq!(
+        session.route_key_event(down, &context).unwrap().disposition,
+        KeyDisposition::PassThrough
+    );
+
+    let up = key_event(KeyEventPhase::Up, 0x70, None, 0);
+    assert!(session.key_requires_candidates(up, &context));
+    assert!(session.key_requires_candidates(up, &context));
+    session.refresh_candidates().unwrap();
+
+    let committed = session.route_key_event(up, &context).unwrap();
+    assert_eq!(committed.disposition, KeyDisposition::Consume);
+    assert!(committed.snapshot.is_some());
 }
 
 #[test]

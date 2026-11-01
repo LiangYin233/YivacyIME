@@ -5,6 +5,7 @@ use super::super::bridge::ended_view;
 use super::super::bridge::literal_commit_view;
 use super::edit_session;
 use super::{tsf_debug, tsf_error, ContextState, SharedState, ViewApplyResult};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use yivacy_ipc::engine::{CandidateUpdateKind, SessionView, TeardownPolicy};
@@ -17,6 +18,14 @@ fn teardown_update(view: &SessionView) -> SessionView {
         }
         TeardownPolicy::CancelComposition => ended_view(),
     }
+}
+
+fn same_text_update(left: &SessionView, right: &SessionView) -> bool {
+    left.composing == right.composing
+        && left.preedit_utf16 == right.preedit_utf16
+        && left.cursor_utf16 == right.cursor_utf16
+        && left.commit_utf16 == right.commit_utf16
+        && left.end_composition == right.end_composition
 }
 
 /// Chooses the composition text to preserve if applying an engine view fails.
@@ -129,9 +138,59 @@ impl SharedState {
             true,
             self.self_weak.clone(),
             key,
+            true,
         ) {
             tsf_error("composition teardown edit session", &error);
         }
+    }
+
+    pub(super) fn complete_async_edit<'view>(
+        &self,
+        key: usize,
+        composition: &Rc<RefCell<super::CompositionSlot>>,
+        generation: u64,
+        update: &'view SessionView,
+        anchor: windows::Win32::Foundation::RECT,
+        succeeded: bool,
+    ) -> Option<&'view [u16]> {
+        let current = {
+            let active = self.active_context.borrow();
+            let Some(state) = active
+                .as_ref()
+                .filter(|state| state.key == key && Rc::ptr_eq(&state.composition, composition))
+            else {
+                return None;
+            };
+            if composition.borrow().generation != generation {
+                return None;
+            }
+            let Some(current) = state.view.as_ref() else {
+                return None;
+            };
+            current.clone()
+        };
+        let same_update = same_text_update(&current, update);
+
+        if succeeded {
+            if same_update && current.composing {
+                self.send_candidate_anchor_if_current(key, anchor);
+            }
+            return None;
+        }
+
+        if !same_update {
+            if update.commit_utf16.is_some() && composition.borrow().composition.is_some() {
+                return update.commit_utf16.as_deref();
+            }
+            return None;
+        }
+
+        if let Some(teardown) = failed_update_teardown(Some(&current), update.clone()) {
+            self.request_teardown_update(key, "asynchronous_edit_session_failed", teardown);
+        }
+        self.publish_ended_view(key, "asynchronous_edit_session_failed");
+        self.detach_context_for_key(key);
+        None
     }
 
     /// Publishes the owning context's ended view so the candidate window
@@ -211,7 +270,7 @@ impl SharedState {
 
     /// Applies one backend view to the host composition and the candidate window.
     pub(super) fn apply_view(&self, key: usize, view: SessionView) -> ViewApplyResult {
-        self.apply_view_with_query(key, view, false)
+        self.apply_view_with_schedule(key, view, false, false)
     }
 
     pub(super) fn apply_view_with_query(
@@ -219,6 +278,16 @@ impl SharedState {
         key: usize,
         view: SessionView,
         query_pending: bool,
+    ) -> ViewApplyResult {
+        self.apply_view_with_schedule(key, view, query_pending, true)
+    }
+
+    fn apply_view_with_schedule(
+        &self,
+        key: usize,
+        view: SessionView,
+        query_pending: bool,
+        force_async: bool,
     ) -> ViewApplyResult {
         let prepared = {
             let active = self.active_context.borrow();
@@ -250,6 +319,7 @@ impl SharedState {
                 false,
                 self.self_weak.clone(),
                 key,
+                force_async,
             )
         } else {
             Ok(*anchor.borrow())

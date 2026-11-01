@@ -101,6 +101,28 @@ impl KeyModifiers {
     }
 }
 
+/// Returns true when a configured modifier key can match the event reported by
+/// Windows, which may use a generic virtual key and identify the side by scan
+/// code or the extended-key flag.
+pub fn virtual_key_matches(pattern: u16, event: u16, scan_code: u16, extended: bool) -> bool {
+    if pattern == event {
+        return true;
+    }
+
+    match pattern {
+        0x10 => !extended && matches!((event, scan_code), (0xa0, 0x2a) | (0xa1, 0x36)),
+        0xa0 => event == 0x10 && scan_code == 0x2a && !extended,
+        0xa1 => event == 0x10 && scan_code == 0x36 && !extended,
+        0x11 => event == if extended { 0xa3 } else { 0xa2 } && scan_code == 0x1d,
+        0xa2 => event == 0x11 && scan_code == 0x1d && !extended,
+        0xa3 => event == 0x11 && scan_code == 0x1d && extended,
+        0x12 => event == if extended { 0xa5 } else { 0xa4 } && scan_code == 0x38,
+        0xa4 => event == 0x12 && scan_code == 0x38 && !extended,
+        0xa5 => event == 0x12 && scan_code == 0x38 && extended,
+        _ => false,
+    }
+}
+
 impl CandidateNav {
     /// Returns false when the intent would move nowhere.
     pub const fn is_valid(self) -> bool {
@@ -109,4 +131,10 @@ impl CandidateNav {
         };
         delta != 0
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    rules_tests!(key_mapping);
 }

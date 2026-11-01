@@ -22,9 +22,11 @@ pub(crate) struct LanguageBarRegistration {
 
 pub(crate) struct LanguageBarState {
     mode: Cell<InputMode>,
+    input_open: Cell<bool>,
     generation: Cell<u64>,
     thread_id: Cell<u32>,
     compartment: RefCell<Option<ITfCompartment>>,
+    open_compartment: RefCell<Option<ITfCompartment>>,
     sink: RefCell<Option<ITfLangBarItemSink>>,
 }
 
@@ -32,9 +34,11 @@ impl Default for LanguageBarState {
     fn default() -> Self {
         Self {
             mode: Cell::new(InputMode::Chinese),
+            input_open: Cell::new(true),
             generation: Cell::new(0),
             thread_id: Cell::new(0),
             compartment: RefCell::new(None),
+            open_compartment: RefCell::new(None),
             sink: RefCell::new(None),
         }
     }
@@ -44,18 +48,74 @@ impl LanguageBarState {
     pub(crate) fn mode(&self) -> InputMode {
         self.mode.get()
     }
+    pub(crate) fn input_open(&self) -> bool {
+        self.input_open.get()
+    }
     pub(crate) fn generation(&self) -> u64 {
         self.generation.get()
     }
-    pub(crate) fn reset(&self, thread_id: u32, compartment: ITfCompartment) {
+    pub(crate) fn reset(
+        &self,
+        thread_id: u32,
+        compartment: ITfCompartment,
+        open_compartment: ITfCompartment,
+    ) {
         self.thread_id.set(thread_id);
         self.compartment.borrow_mut().replace(compartment);
+        self.open_compartment.borrow_mut().replace(open_compartment);
         self.mode.set(InputMode::Chinese);
+        self.input_open.set(true);
         self.generation.set(self.generation.get().wrapping_add(1));
+        self.refresh();
     }
+
+    /// Refreshes input state changed by the text host or another text service.
+    pub(crate) fn refresh(&self) {
+        let conversion = self
+            .compartment
+            .borrow()
+            .as_ref()
+            .and_then(compartment_value);
+        let open = self
+            .open_compartment
+            .borrow()
+            .as_ref()
+            .and_then(compartment_value);
+        if self.update_from_values(conversion, open) {
+            self.notify_item_updated();
+        }
+    }
+
+    fn update_from_values(&self, conversion: Option<i32>, open: Option<i32>) -> bool {
+        let mode = conversion.map_or(self.mode.get(), |value| {
+            if value & TF_CONVERSIONMODE_NATIVE as i32 != 0 {
+                InputMode::Chinese
+            } else {
+                InputMode::English
+            }
+        });
+        let input_open = open.map_or(self.input_open.get(), |value| value != 0);
+        let changed = mode != self.mode.get() || input_open != self.input_open.get();
+        if changed {
+            self.mode.set(mode);
+            self.input_open.set(input_open);
+            self.generation.set(self.generation.get().wrapping_add(1));
+        }
+        changed
+    }
+
+    fn notify_item_updated(&self) {
+        if let Some(sink) = self.sink.borrow().as_ref() {
+            if let Err(error) = unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON) } {
+                tsf_debug(&format!("language bar mode update failed: {error}"));
+            }
+        }
+    }
+
     pub(crate) fn clear(&self) {
         self.thread_id.set(0);
         self.compartment.borrow_mut().take();
+        self.open_compartment.borrow_mut().take();
         self.sink.borrow_mut().take();
     }
     pub(crate) fn toggle(&self) -> windows::core::Result<()> {
@@ -84,11 +144,16 @@ impl LanguageBarState {
         }
         self.mode.set(next);
         self.generation.set(self.generation.get().wrapping_add(1));
-        if let Some(sink) = self.sink.borrow().as_ref() {
-            unsafe { sink.OnUpdate(TF_LBI_STATUS | TF_LBI_ICON)? };
-        }
+        self.notify_item_updated();
         Ok(())
     }
+}
+
+fn compartment_value(compartment: &ITfCompartment) -> Option<i32> {
+    let value = unsafe { compartment.GetValue().ok()? };
+    (value.vt() == VT_I4)
+        .then(|| i32::try_from(&value).ok())
+        .flatten()
 }
 
 #[implement(ITfLangBarItemButton, ITfSource)]
@@ -217,4 +282,10 @@ impl ITfSource_Impl for LanguageBarItem_Impl {
             Err(E_INVALIDARG.into())
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(language_bar);
 }

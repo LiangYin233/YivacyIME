@@ -25,6 +25,10 @@ impl SharedState {
         let Some(context) = context else {
             return false;
         };
+        if !self.mode.input_open() {
+            self.cancel_disabled_input();
+            return false;
+        }
         if !input_context::is_disabled(context) {
             return true;
         }
@@ -62,6 +66,8 @@ impl SharedState {
             &state._context,
             self.thread_id.get(),
             state.composition.clone(),
+            self.self_weak.clone(),
+            state.key,
         ) {
             tsf_error("disabled context composition cancellation", &error);
         }
@@ -75,12 +81,23 @@ impl SharedState {
     }
 
     pub(super) fn reconcile_input_mode(&self) {
+        self.mode.refresh();
         let generation = self.mode.generation();
         if generation == self.observed_mode_generation.get() {
             return;
         }
         self.observed_mode_generation.set(generation);
-        self.degrade_all("input_mode_changed", false);
+        let context_disabled = self
+            .active_context
+            .borrow()
+            .as_ref()
+            .map(|state| state._context.clone())
+            .is_some_and(|context| input_context::is_disabled(&context));
+        if self.mode.input_open() && !context_disabled {
+            self.degrade_all("input_mode_changed", false);
+        } else {
+            self.cancel_disabled_input();
+        }
         tsf_debug(&format!(
             "input mode changed to {}",
             match self.mode.mode() {
@@ -111,26 +128,26 @@ impl SharedState {
         }
     }
 
-    /// Matches the reference behavior when the host terminates a TSF
-    /// composition: a live backend composition keeps its candidate state;
-    /// an ended view hides the surface immediately.
+    /// Drops backend composition state when the host ends the TSF composition.
     pub(super) fn on_composition_terminated(&self, key: usize) {
         if !self.is_active_context(key) {
             return;
         }
-        let composing = self.composing(key);
         let mut visibility = self.candidate_visibility.get();
-        visibility.on_composition_terminated(composing);
+        visibility.on_composition_terminated(false);
         self.candidate_visibility.set(visibility);
-        if composing {
-            return;
+        self.clear_candidate_refresh();
+        if let Some(transport) = self.transport.borrow().as_ref() {
+            transport.drain_actions();
+            transport.drain_viewports();
         }
         self.publish_ended_view(key, "host_composition_terminated");
         self.detach_context(key);
-        tsf_debug("host terminated an inactive composition; session detached");
+        tsf_debug("host terminated the composition; session detached");
     }
 
     pub(super) fn on_document_focus(&self, focus: Option<&ITfDocumentMgr>) {
+        self.reconcile_input_mode();
         let context = focus.and_then(|document| unsafe { document.GetTop() }.ok());
         if context.is_some() && !self.allow_input_context(context.as_ref()) {
             return;

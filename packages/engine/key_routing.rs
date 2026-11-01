@@ -8,6 +8,7 @@ use crate::{
     ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, ErrorCode, HandleResult, Session,
     Snapshot, YivacyError,
 };
+use yivacy_types::virtual_key_matches;
 
 /// Which edge of a physical key press is being routed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -123,7 +124,12 @@ struct TapMappingGesture {
 }
 
 impl TapMappingGesture {
-    fn on_key_down(&mut self, stroke: PhysicalKeyStroke, mapping_index: Option<usize>) {
+    fn on_key_down(
+        &mut self,
+        stroke: PhysicalKeyStroke,
+        mapping_index: Option<usize>,
+        other_keys_down: bool,
+    ) {
         let identity = KeyIdentity::from(stroke);
         if let Some((candidate, _)) = self.tap_candidate {
             if identity != candidate || stroke.repeat {
@@ -134,18 +140,23 @@ impl TapMappingGesture {
         if !stroke.repeat {
             if let Some(mapping_index) = mapping_index {
                 self.tap_candidate = Some((identity, mapping_index));
-                self.chorded = false;
+                self.chorded = other_keys_down;
             }
         }
     }
 
+    fn mapping_on_key_up(&self, stroke: PhysicalKeyStroke) -> Option<usize> {
+        let (candidate, mapping_index) = self.tap_candidate?;
+        (candidate == KeyIdentity::from(stroke) && !self.chorded).then_some(mapping_index)
+    }
+
     fn on_key_up(&mut self, stroke: PhysicalKeyStroke) -> Option<usize> {
         let identity = KeyIdentity::from(stroke);
-        let (candidate, mapping_index) = self.tap_candidate?;
+        let (candidate, _) = self.tap_candidate?;
         if candidate != identity {
             return None;
         }
-        let mapping_index = (!self.chorded).then_some(mapping_index);
+        let mapping_index = self.mapping_on_key_up(stroke);
         self.tap_candidate = None;
         self.chorded = false;
         mapping_index
@@ -203,16 +214,17 @@ impl EngineSession {
         event: KeyInputEvent,
         context: &KeyRoutingContext,
     ) -> bool {
-        match self.resolve_key_intent(event, context) {
+        match self.key_intent_for_preflight(event, context) {
             KeyIntent::ExtensionEntry => false,
             _ if self.pending_text.is_some() => true,
             KeyIntent::Mapping {
-                trigger: ConfigKeyMappingTrigger::Down,
-                output,
-                ..
+                trigger, output, ..
             } => {
-                event.phase == KeyEventPhase::Down
-                    && self.is_composing()
+                matches!(
+                    (event.phase, trigger),
+                    (KeyEventPhase::Down, ConfigKeyMappingTrigger::Down)
+                        | (KeyEventPhase::Up, ConfigKeyMappingTrigger::Tap)
+                ) && self.is_composing()
                     && !self.session.candidates_current()
                     && (is_candidate_action(&output)
                         || matches!(
@@ -221,8 +233,27 @@ impl EngineSession {
                                 | ConfigKeyOutput::AlternateTextAfterComposition { .. }
                         ))
             }
-            KeyIntent::Mapping { .. } | KeyIntent::Unmapped => false,
+            KeyIntent::Unmapped => false,
         }
+    }
+
+    fn key_intent_for_preflight(
+        &self,
+        event: KeyInputEvent,
+        context: &KeyRoutingContext,
+    ) -> KeyIntent {
+        if event.phase == KeyEventPhase::Up {
+            return self
+                .tap_mapping_gesture
+                .mapping_on_key_up(event.stroke)
+                .and_then(|index| self.key_mappings.get(index).map(|mapping| (index, mapping)))
+                .map_or(KeyIntent::Unmapped, |(index, mapping)| KeyIntent::Mapping {
+                    index,
+                    trigger: ConfigKeyMappingTrigger::Tap,
+                    output: mapping.output.clone(),
+                });
+        }
+        self.resolve_key_intent(event, context)
     }
 
     /// Resolves a key once for both candidate preflight and stateful routing.
@@ -331,8 +362,12 @@ impl EngineSession {
             } => Some(*index),
             _ => None,
         };
+        let other_keys_down = self
+            .key_dispositions
+            .keys()
+            .any(|pressed| *pressed != identity);
         self.tap_mapping_gesture
-            .on_key_down(stroke, tap_mapping_index);
+            .on_key_down(stroke, tap_mapping_index, other_keys_down);
 
         let decision = match intent {
             KeyIntent::ExtensionEntry => {
@@ -379,7 +414,12 @@ impl EngineSession {
         let Some(mapping) = self.key_mappings.get(mapping_index).cloned() else {
             return Ok(self.decision(disposition, None, None));
         };
-        self.apply_key_output(mapping_index, mapping.output, context, stroke)
+        let toggle_input_mode = matches!(mapping.output, ConfigKeyOutput::ToggleInputMode);
+        let mut decision = self.apply_key_output(mapping_index, mapping.output, context, stroke)?;
+        if toggle_input_mode {
+            decision.disposition = disposition;
+        }
+        Ok(decision)
     }
 
     fn apply_key_output(
@@ -722,13 +762,12 @@ fn key_matches(
     mode: ConfigInputMode,
     composing: bool,
 ) -> bool {
-    // Windows reports both Shift keys as VK_SHIFT and identifies the side by scan code.
-    (key.virtual_key == stroke.virtual_key
-        || matches!(
-            (key.virtual_key, stroke.virtual_key, stroke.scan_code),
-            (0xa0, 0x10, 0x2a) | (0xa1, 0x10, 0x36)
-        ))
-        && key.scan_code.is_none_or(|value| value == stroke.scan_code)
+    virtual_key_matches(
+        key.virtual_key,
+        stroke.virtual_key,
+        stroke.scan_code,
+        stroke.extended,
+    ) && key.scan_code.is_none_or(|value| value == stroke.scan_code)
         && key.extended.is_none_or(|value| value == stroke.extended)
         && key
             .unicode

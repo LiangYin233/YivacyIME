@@ -135,6 +135,8 @@ impl Drop for ObjectLifetime {
 #[derive(Default)]
 struct CompositionSlot {
     composition: Option<ITfComposition>,
+    /// Invalidates deferred edits when the host terminates this composition.
+    generation: u64,
 }
 
 #[implement(
@@ -184,6 +186,8 @@ struct SharedState {
     /// edit session.
     busy: Cell<bool>,
     key_deadline: Cell<Option<std::time::Instant>>,
+    /// Number of asynchronous edit sessions still ordered ahead of new writes.
+    pending_edit_sessions: Cell<u32>,
 }
 
 /// Clears the busy flag when the callback that set it returns.
@@ -265,7 +269,40 @@ impl SharedState {
             language_bar: RefCell::new(None),
             busy: Cell::new(false),
             key_deadline: Cell::new(None),
+            pending_edit_sessions: Cell::new(0),
         })
+    }
+
+    pub(super) fn begin_pending_edit(&self) {
+        self.pending_edit_sessions
+            .set(self.pending_edit_sessions.get() + 1);
+    }
+
+    pub(super) fn finish_pending_edit(&self) {
+        self.pending_edit_sessions
+            .set(self.pending_edit_sessions.get().saturating_sub(1));
+    }
+
+    pub(super) fn has_pending_edits(&self) -> bool {
+        self.pending_edit_sessions.get() != 0
+    }
+
+    pub(super) fn should_run_async_edit(
+        &self,
+        context_key: usize,
+        composition: &Rc<RefCell<CompositionSlot>>,
+        generation: u64,
+        require_existing_composition: bool,
+    ) -> bool {
+        let slot_is_current = composition.borrow().generation == generation;
+        let active_slot_is_current = require_existing_composition
+            || self
+                .active_context
+                .borrow()
+                .as_ref()
+                .filter(|state| state.key == context_key)
+                .is_none_or(|state| Rc::ptr_eq(&state.composition, composition));
+        slot_is_current && active_slot_is_current
     }
 
     fn set_action_waker(&self, waker: Option<ThreadWaker>) {
@@ -327,7 +364,12 @@ impl SharedState {
         let compartment = unsafe {
             compartment_manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)?
         };
-        self.mode.reset(thread_id, compartment);
+        let open_compartment = unsafe {
+            compartment_manager.GetCompartment(
+                &windows::Win32::UI::TextServices::GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+            )?
+        };
+        self.mode.reset(thread_id, compartment, open_compartment);
         let button: ITfLangBarItemButton = LanguageBarItem {
             state: Rc::clone(&self.mode),
             _lifetime: ObjectLifetime::new(),

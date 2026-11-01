@@ -12,10 +12,10 @@ impl SharedState {
         self.key_deadline.set(Some(
             std::time::Instant::now() + super::super::engine_client::KEY_ROUTE_TIMEOUT,
         ));
+        self.reconcile();
         if !self.allow_input_context(context.ok().ok()) {
             return Ok(false.into());
         }
-        self.reconcile();
         self.apply_pending_candidate_actions();
         let event = normalize_key(wparam, lparam);
         let context = context.ok()?.clone();
@@ -195,7 +195,9 @@ impl windows::Win32::UI::TextServices::ITfTextInputProcessorEx_Impl for TextServ
 
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, foreground: windows::core::BOOL) -> windows::core::Result<()> {
-        if !foreground.as_bool() {
+        if foreground.as_bool() {
+            self.reconcile();
+        } else {
             self.on_service_focus_lost();
         }
         Ok(())
@@ -209,10 +211,10 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
     ) -> windows::core::Result<windows::core::BOOL> {
         // Route enabled-context keys in OnKeyDown without probing the engine here.
         let _busy = self.enter_callback();
+        self.reconcile();
         if !self.allow_input_context(context.ok().ok()) {
             return Ok(false.into());
         }
-        self.reconcile();
         let _ = (wparam, lparam);
         Ok(true.into())
     }
@@ -224,6 +226,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         _lparam: windows::Win32::Foundation::LPARAM,
     ) -> windows::core::Result<windows::core::BOOL> {
         let _busy = self.enter_callback();
+        self.reconcile();
         Ok(self.allow_input_context(context.ok().ok()).into())
     }
 
@@ -273,11 +276,13 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     }
 
     fn OnPushContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
+        self.reconcile();
         self.allow_input_context(self.focused_context().as_ref());
         Ok(())
     }
 
     fn OnPopContext(&self, _context: Ref<ITfContext>) -> windows::core::Result<()> {
+        self.reconcile();
         self.allow_input_context(self.focused_context().as_ref());
         Ok(())
     }

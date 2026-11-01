@@ -69,7 +69,7 @@ impl Selection {
                     PlanStep::EnsureDataLayout,
                     PlanStep::InstallDefaultResources,
                     PlanStep::RegisterTsf,
-                    PlanStep::ActivateCurrentUser,
+                    PlanStep::EnableCurrentUser,
                     PlanStep::VerifyInstallation,
                 ]);
                 if moving {
@@ -98,7 +98,7 @@ pub enum PlanStep {
     EnsureDataLayout,
     InstallDefaultResources,
     RegisterTsf,
-    ActivateCurrentUser,
+    EnableCurrentUser,
     VerifyInstallation,
     RefreshInputServices,
     FinishMove,
@@ -116,7 +116,7 @@ impl PlanStep {
             Self::EnsureDataLayout => "创建数据目录结构",
             Self::InstallDefaultResources => "安装默认资源",
             Self::RegisterTsf => "注册输入法",
-            Self::ActivateCurrentUser => "激活当前用户的输入法",
+            Self::EnableCurrentUser => "启用当前用户的输入法",
             Self::VerifyInstallation => "检查安装结果",
             Self::RefreshInputServices => "刷新系统输入服务",
             Self::FinishMove => "切换到目标安装器并清理源程序文件",

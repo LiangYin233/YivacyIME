@@ -1,5 +1,10 @@
 use super::*;
 
+/// Adds the registered Yivacy profile to the current user's enabled input methods.
+pub fn enable_current_user() -> windows::core::Result<()> {
+    with_ole(|| set_current_user_profile_enabled(true))
+}
+
 /// Activates the registered Yivacy profile for the current TSF session.
 pub fn activate_current_user() -> windows::core::Result<()> {
     with_ole(|| {

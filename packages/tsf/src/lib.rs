@@ -34,7 +34,7 @@ mod windows_tsf;
 
 #[cfg(windows)]
 pub use windows_tsf::{
-    activate_current_user, register_current_user, register_current_user_at,
+    activate_current_user, enable_current_user, register_current_user, register_current_user_at,
     register_privileged_profile_and_categories, register_user_class, registered_dll,
     unregister_current_user, unregister_privileged_profile_and_categories, unregister_user_class,
     DllCanUnloadNow, DllGetClassObject,

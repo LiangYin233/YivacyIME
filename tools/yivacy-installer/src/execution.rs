@@ -178,9 +178,9 @@ fn execute_inner<S: Session>(
     )?;
     perform(
         progress,
-        PlanStep::ActivateCurrentUser,
+        PlanStep::EnableCurrentUser,
         "启用当前用户的输入法并刷新输入服务",
-        || session.activate(),
+        || session.enable(),
     )?;
     perform(
         progress,
@@ -286,7 +286,7 @@ trait Session {
     fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()>;
     fn unregister(&mut self) -> io::Result<()>;
     fn register(&mut self, dll: &Path) -> io::Result<()>;
-    fn activate(&mut self) -> io::Result<()>;
+    fn enable(&mut self) -> io::Result<()>;
     fn verify(&mut self, dll: &Path) -> io::Result<()>;
     fn refresh(&mut self) -> io::Result<()>;
     fn finish(&mut self) -> io::Result<()>;
@@ -302,8 +302,8 @@ impl Session for PlatformSession {
     fn register(&mut self, dll: &Path) -> io::Result<()> {
         self.register(dll)
     }
-    fn activate(&mut self) -> io::Result<()> {
-        self.activate()
+    fn enable(&mut self) -> io::Result<()> {
+        self.enable()
     }
     fn verify(&mut self, dll: &Path) -> io::Result<()> {
         self.verify(dll)

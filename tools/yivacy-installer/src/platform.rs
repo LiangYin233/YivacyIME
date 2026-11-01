@@ -256,9 +256,9 @@ mod windows_platform {
             })
         }
 
-        pub fn activate(&mut self) -> io::Result<()> {
-            yivacy_tsf::activate_current_user()
-                .map_err(|error| tsf_error("activate current-user TSF profile", error))?;
+        pub fn enable(&mut self) -> io::Result<()> {
+            yivacy_tsf::enable_current_user()
+                .map_err(|error| tsf_error("enable current-user TSF profile", error))?;
             self.refresh()
         }
 
@@ -1042,7 +1042,7 @@ impl PlatformSession {
         unsupported()
     }
 
-    pub fn activate(&mut self) -> io::Result<()> {
+    pub fn enable(&mut self) -> io::Result<()> {
         unsupported()
     }
 

@@ -64,7 +64,7 @@ macro_rules! tests {
                         PlanStep::EnsureDataLayout,
                         PlanStep::InstallDefaultResources,
                         PlanStep::RegisterTsf,
-                        PlanStep::ActivateCurrentUser,
+                        PlanStep::EnableCurrentUser,
                         PlanStep::VerifyInstallation,
                         PlanStep::FinishMove,
                     ],
@@ -94,7 +94,7 @@ macro_rules! tests {
                     PlanStep::EnsureDataLayout,
                     PlanStep::InstallDefaultResources,
                     PlanStep::RegisterTsf,
-                    PlanStep::ActivateCurrentUser,
+                    PlanStep::EnableCurrentUser,
                     PlanStep::VerifyInstallation,
                 ]
             );
@@ -173,7 +173,7 @@ macro_rules! tests {
         struct MockSession {
             calls: Rc<RefCell<Vec<&'static str>>>,
             data: PathBuf,
-            fail_register: bool,
+            fail_step: Option<PlanStep>,
         }
 
         impl Session for MockSession {
@@ -196,13 +196,16 @@ macro_rules! tests {
                     .dictionary_pack(yivacy_host::PRESET_DICTIONARY_ID)
                     .unwrap()
                     .is_file());
-                if self.fail_register {
+                if self.fail_step == Some(PlanStep::RegisterTsf) {
                     return Err(io::Error::other("registration fixture failure"));
                 }
                 Ok(())
             }
-            fn activate(&mut self) -> io::Result<()> {
-                self.calls.borrow_mut().push("activate");
+            fn enable(&mut self) -> io::Result<()> {
+                self.calls.borrow_mut().push("enable");
+                if self.fail_step == Some(PlanStep::EnableCurrentUser) {
+                    return Err(io::Error::other("enable fixture failure"));
+                }
                 Ok(())
             }
             fn verify(&mut self, _: &Path) -> io::Result<()> {
@@ -314,7 +317,7 @@ macro_rules! tests {
             let session = MockSession {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
-                fail_register: false,
+                fail_step: None,
             };
             let result = execute_inner(
                 paths.clone(),
@@ -330,7 +333,7 @@ macro_rules! tests {
                     "stop",
                     "unregister",
                     "register",
-                    "activate",
+                    "enable",
                     "verify",
                     "finish"
                 ]
@@ -353,7 +356,7 @@ macro_rules! tests {
             let session = MockSession {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
-                fail_register: false,
+                fail_step: None,
             };
             let result = execute_inner(
                 paths.clone(),
@@ -393,7 +396,7 @@ macro_rules! tests {
             let session = MockSession {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
-                fail_register: false,
+                fail_step: None,
             };
             let mut paths = paths;
             paths.registered_program_dir = Some(registered.clone());
@@ -417,27 +420,40 @@ macro_rules! tests {
         }
 
         #[test]
-        fn registration_error_keeps_source_and_does_not_claim_install_success() {
-            let directory = TemporaryDirectory::new();
-            let paths = fixture_paths(&directory);
-            make_package(&paths.package_dir);
-            let calls = Rc::new(RefCell::new(Vec::new()));
-            let session = MockSession {
-                calls: calls.clone(),
-                data: paths.data_dir.clone(),
-                fail_register: true,
-            };
-            let error = execute_inner(
-                paths.clone(),
-                Selection::default(),
-                || Ok(session),
-                &mut |_| {},
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains(PlanStep::RegisterTsf.label()));
-            assert!(error.to_string().contains("registration fixture failure"));
-            assert_eq!(*calls.borrow(), ["stop", "unregister", "register"]);
-            assert!(paths.package_dir.join("installer.exe").exists());
+        fn registration_and_enable_errors_keep_source_and_stop_before_verification() {
+            for (step, message, expected_calls) in [
+                (
+                    PlanStep::RegisterTsf,
+                    "registration fixture failure",
+                    &["stop", "unregister", "register"][..],
+                ),
+                (
+                    PlanStep::EnableCurrentUser,
+                    "enable fixture failure",
+                    &["stop", "unregister", "register", "enable"][..],
+                ),
+            ] {
+                let directory = TemporaryDirectory::new();
+                let paths = fixture_paths(&directory);
+                make_package(&paths.package_dir);
+                let calls = Rc::new(RefCell::new(Vec::new()));
+                let session = MockSession {
+                    calls: calls.clone(),
+                    data: paths.data_dir.clone(),
+                    fail_step: Some(step),
+                };
+                let error = execute_inner(
+                    paths.clone(),
+                    Selection::default(),
+                    || Ok(session),
+                    &mut |_| {},
+                )
+                .unwrap_err();
+                assert!(error.to_string().contains(step.label()));
+                assert!(error.to_string().contains(message));
+                assert_eq!(calls.borrow().as_slice(), expected_calls);
+                assert!(paths.package_dir.join("installer.exe").exists());
+            }
         }
 
         #[cfg(windows)]
@@ -457,7 +473,7 @@ macro_rules! tests {
             let session = MockSession {
                 calls: calls.clone(),
                 data: paths.data_dir.clone(),
-                fail_register: false,
+                fail_step: None,
             };
             let result = execute_inner(
                 paths.clone(),

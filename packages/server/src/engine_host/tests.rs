@@ -16,6 +16,7 @@ use yivacy_engine::{
     Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredConfig};
+use yivacy_ipc::engine::key_codes::*;
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
     EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyContext,
@@ -923,7 +924,7 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
             when_composing: Some(true),
-            virtual_key: 0x7c,
+            virtual_key: VK_F13,
             scan_code: None,
             extended: None,
             unicode: None,
@@ -955,7 +956,7 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
         .id;
 
     assert_eq!(
-        code_of(backend.handle(1, routed_key(0x7c, None, KeyModifiers(0), None),)),
+        code_of(backend.handle(1, routed_key(VK_F13, None, KeyModifiers(0), None),)),
         error_code::RESOURCE_LIMIT
     );
 
@@ -1328,12 +1329,13 @@ fn candidate_selection_is_consumed_while_its_viewport_is_pending() {
     assert!(view.composing);
     let ignored = key_decision(host.handle(
         1,
-        routed_key_while_navigation_pending(13, Some('\r'), KeyModifiers(0), None),
+        routed_key_while_navigation_pending(VK_RETURN, Some('\r'), KeyModifiers(0), None),
     ));
     assert_eq!(ignored.disposition, KeyDisposition::Consume);
     assert!(ignored.effect.is_none());
     assert!(ignored.view.is_none());
-    let released = key_decision(host.handle(1, routed_key_up(13, Some('\r'), KeyModifiers(0))));
+    let released =
+        key_decision(host.handle(1, routed_key_up(VK_RETURN, Some('\r'), KeyModifiers(0))));
     assert_eq!(released.disposition, KeyDisposition::Consume);
     assert!(released.view.is_none());
     let candidate = view.candidates.first().unwrap();
@@ -1343,14 +1345,14 @@ fn candidate_selection_is_consumed_while_its_viewport_is_pending() {
     };
     let committed = key_decision(host.handle(
         1,
-        routed_key(13, Some('\r'), KeyModifiers(0), Some(viewport)),
+        routed_key(VK_RETURN, Some('\r'), KeyModifiers(0), Some(viewport)),
     ));
     assert_eq!(
         committed.view.unwrap().commit_utf16,
         Some(candidate.text.encode_utf16().collect())
     );
     let committed_key_release =
-        key_decision(host.handle(1, routed_key_up(13, Some('\r'), KeyModifiers(0))));
+        key_decision(host.handle(1, routed_key_up(VK_RETURN, Some('\r'), KeyModifiers(0))));
     assert_eq!(committed_key_release.disposition, KeyDisposition::Consume);
     assert!(committed_key_release.view.is_none());
 }
@@ -1363,7 +1365,7 @@ fn default_page_key_mappings_navigate_on_down_and_pair_up() {
     for letter in "shu".chars() {
         host.handle(1, input(EngineAction::Key(KeyStrokeView::text(letter))));
     }
-    for (virtual_key, delta) in [(0x21, -1), (0x22, 1)] {
+    for (virtual_key, delta) in [(VK_PRIOR, -1), (VK_NEXT, 1)] {
         for modifiers in [0, KeyModifiers::SHIFT] {
             for pending in [false, true] {
                 for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
@@ -1411,7 +1413,7 @@ fn mapped_digit_selects_its_ordinal_from_the_reported_page() {
     };
     let decision = key_decision(host.handle(
         1,
-        routed_key(0x31, Some('1'), KeyModifiers(0), Some(viewport)),
+        routed_key(VK_1, Some('1'), KeyModifiers(0), Some(viewport)),
     ));
     assert_eq!(decision.disposition, KeyDisposition::Consume);
     assert_eq!(
@@ -1502,9 +1504,9 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
     let mut backend = Backend::open(BackendOptions {
         parameters: test_parameters().into(),
         key_mappings: vec![
-            map(0x7c, ConfigKeyOutput::InsertCode { text: "shu".into() }),
+            map(VK_F13, ConfigKeyOutput::InsertCode { text: "shu".into() }),
             map(
-                0x7b,
+                VK_F12,
                 ConfigKeyOutput::CommitText {
                     text: "直接文本".into(),
                 },
@@ -1516,14 +1518,15 @@ fn configured_insert_code_and_commit_text_work_without_an_existing_composition()
     backend.handle(1, hello());
     backend.handle(1, attach());
 
-    let inserted = key_decision(backend.handle(1, routed_key(0x7c, None, KeyModifiers(0), None)));
+    let inserted = key_decision(backend.handle(1, routed_key(VK_F13, None, KeyModifiers(0), None)));
     assert_eq!(inserted.disposition, KeyDisposition::Consume);
     assert_eq!(
         String::from_utf16(&inserted.view.unwrap().preedit_utf16).unwrap(),
         "shu"
     );
 
-    let committed = key_decision(backend.handle(1, routed_key(0x7b, None, KeyModifiers(0), None)));
+    let committed =
+        key_decision(backend.handle(1, routed_key(VK_F12, None, KeyModifiers(0), None)));
     assert_eq!(committed.disposition, KeyDisposition::Consume);
     let view = committed.view.unwrap();
     assert!(!view.composing);
@@ -1556,7 +1559,13 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
 
     let opening_single = key_decision(backend.handle(
         1,
-        routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Down),
+        routed_key_phase(
+            VK_OEM_7,
+            Some('\''),
+            KeyModifiers(0),
+            None,
+            KeyEventPhase::Down,
+        ),
     ));
     assert_eq!(opening_single.disposition, KeyDisposition::Consume);
     assert_eq!(
@@ -1572,12 +1581,18 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     );
     let opening_single_up = key_decision(backend.handle(
         1,
-        routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Up),
+        routed_key_phase(
+            VK_OEM_7,
+            Some('\''),
+            KeyModifiers(0),
+            None,
+            KeyEventPhase::Up,
+        ),
     ));
     assert_eq!(opening_single_up.disposition, KeyDisposition::Consume);
 
     let closing_single =
-        key_decision(backend.handle(1, routed_key(0xde, Some('\''), KeyModifiers(0), None)));
+        key_decision(backend.handle(1, routed_key(VK_OEM_7, Some('\''), KeyModifiers(0), None)));
     assert_eq!(closing_single.disposition, KeyDisposition::Consume);
     assert_eq!(
         String::from_utf16(&closing_single.view.unwrap().commit_utf16.unwrap()).unwrap(),
@@ -1585,7 +1600,13 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     );
     let closing_single_up = key_decision(backend.handle(
         1,
-        routed_key_phase(0xde, Some('\''), KeyModifiers(0), None, KeyEventPhase::Up),
+        routed_key_phase(
+            VK_OEM_7,
+            Some('\''),
+            KeyModifiers(0),
+            None,
+            KeyEventPhase::Up,
+        ),
     ));
     assert_eq!(closing_single_up.disposition, KeyDisposition::Consume);
 
@@ -1606,7 +1627,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     let shift_down = key_decision(backend.handle(
         1,
         routed_key_phase(
-            0x10,
+            VK_SHIFT,
             None,
             KeyModifiers(KeyModifiers::SHIFT),
             None,
@@ -1616,7 +1637,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     assert_eq!(shift_down.disposition, KeyDisposition::PassThrough);
     let opening = key_decision(backend.handle(
         1,
-        routed_key(0xde, Some('"'), KeyModifiers(KeyModifiers::SHIFT), None),
+        routed_key(VK_OEM_7, Some('"'), KeyModifiers(KeyModifiers::SHIFT), None),
     ));
     assert_eq!(opening.disposition, KeyDisposition::Consume);
     assert_eq!(
@@ -1626,7 +1647,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     let opening_up = key_decision(backend.handle(
         1,
         routed_key_phase(
-            0xde,
+            VK_OEM_7,
             Some('"'),
             KeyModifiers(KeyModifiers::SHIFT),
             None,
@@ -1636,14 +1657,14 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     assert_eq!(opening_up.disposition, KeyDisposition::Consume);
     let shift_up = key_decision(backend.handle(
         1,
-        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+        routed_key_phase(VK_SHIFT, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
     assert!(shift_up.effect.is_none());
 
     let shift_down = key_decision(backend.handle(
         1,
         routed_key_phase(
-            0x10,
+            VK_SHIFT,
             None,
             KeyModifiers(KeyModifiers::SHIFT),
             None,
@@ -1653,7 +1674,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     assert_eq!(shift_down.disposition, KeyDisposition::PassThrough);
     let closing = key_decision(backend.handle(
         1,
-        routed_key(0xde, Some('"'), KeyModifiers(KeyModifiers::SHIFT), None),
+        routed_key(VK_OEM_7, Some('"'), KeyModifiers(KeyModifiers::SHIFT), None),
     ));
     assert_eq!(closing.disposition, KeyDisposition::Consume);
     assert_eq!(
@@ -1663,7 +1684,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     let closing_up = key_decision(backend.handle(
         1,
         routed_key_phase(
-            0xde,
+            VK_OEM_7,
             Some('"'),
             KeyModifiers(KeyModifiers::SHIFT),
             None,
@@ -1673,7 +1694,7 @@ fn default_quote_key_mappings_alternate_chinese_single_and_double_quotes() {
     assert_eq!(closing_up.disposition, KeyDisposition::Consume);
     let shift_up = key_decision(backend.handle(
         1,
-        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+        routed_key_phase(VK_SHIFT, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
     assert!(shift_up.effect.is_none());
     let _ = std::fs::remove_dir_all(root);
@@ -1698,7 +1719,7 @@ fn default_apostrophe_mapping_keeps_preedit_and_refreshes_segmented_candidates()
     backend.handle(1, attach());
 
     for (virtual_key, character, expected) in
-        [(0x44, 'd', "d"), (0xde, '\'', "d'"), (0x45, 'e', "d'e")]
+        [(VK_D, 'd', "d"), (VK_OEM_7, '\'', "d'"), (VK_E, 'e', "d'e")]
     {
         let decision = key_decision(backend.handle(
             1,
@@ -1742,7 +1763,7 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
     let shift_down = key_decision(backend.handle(
         1,
         routed_key_phase(
-            0x10,
+            VK_SHIFT,
             None,
             KeyModifiers(KeyModifiers::SHIFT),
             None,
@@ -1755,7 +1776,7 @@ fn reset_key_state_clears_pending_pairs_without_ending_composition() {
         EngineResponse::Ack
     );
 
-    let shift_up = key_decision(backend.handle(1, routed_key_up(0x10, None, KeyModifiers(0))));
+    let shift_up = key_decision(backend.handle(1, routed_key_up(VK_SHIFT, None, KeyModifiers(0))));
     assert_eq!(shift_up.disposition, KeyDisposition::PassThrough);
     assert!(shift_up.effect.is_none());
     let first_up = key_decision(backend.handle(
@@ -1792,7 +1813,7 @@ fn idle_backspace_passes_both_edges_before_and_after_text_commit() {
         for mode in [InputMode::Chinese, InputMode::English] {
             for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
                 let EngineRequest::RouteKeyEvent(mut route) =
-                    routed_key_phase(0x08, Some('\u{8}'), KeyModifiers(0), None, phase)
+                    routed_key_phase(VK_BACK, Some('\u{8}'), KeyModifiers(0), None, phase)
                 else {
                     unreachable!();
                 };
@@ -1850,7 +1871,7 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
     let mut mappings = default_engine_key_mappings();
     mappings
         .iter_mut()
-        .find(|mapping| mapping.key.virtual_key == 0xbc && mapping.key.modifiers.0 == 0)
+        .find(|mapping| mapping.key.virtual_key == VK_OEM_COMMA && mapping.key.modifiers.0 == 0)
         .unwrap()
         .output = ConfigKeyOutput::PassThrough;
     let mut backend = Backend::open(BackendOptions {
@@ -1881,7 +1902,10 @@ fn route_key_preserves_composition_for_shortcuts_and_flushes_it_for_host_text() 
         "shortcuts must not commit the pre-edit"
     );
 
-    let text = key_decision(backend.handle(1, routed_key(0xbc, Some(','), KeyModifiers(0), None)));
+    let text = key_decision(backend.handle(
+        1,
+        routed_key(VK_OEM_COMMA, Some(','), KeyModifiers(0), None),
+    ));
     assert_eq!(text.disposition, KeyDisposition::PassThrough);
     let view = text.view.expect("host text ends the pre-edit first");
     assert!(!view.composing);
@@ -1897,7 +1921,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
     key_mappings.push(ConfigKeyMapping {
         key: ConfigKeyPattern {
             when_composing: None,
-            virtual_key: 0x71,
+            virtual_key: VK_F2,
             scan_code: None,
             extended: None,
             unicode: None,
@@ -1934,7 +1958,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
 
     let function_key = key_decision(backend.handle(
         1,
-        routed_key_while_navigation_pending(0x70, None, KeyModifiers(0), None),
+        routed_key_while_navigation_pending(VK_F1, None, KeyModifiers(0), None),
     ));
     assert_eq!(function_key.disposition, KeyDisposition::PassThrough);
     assert!(
@@ -1944,7 +1968,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
 
     let backspace = key_decision(backend.handle(
         1,
-        routed_key_while_navigation_pending(0x08, None, KeyModifiers(0), None),
+        routed_key_while_navigation_pending(VK_BACK, None, KeyModifiers(0), None),
     ));
     assert_eq!(backspace.disposition, KeyDisposition::Consume);
     assert_eq!(
@@ -1958,7 +1982,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
     );
     let enter = key_decision(backend.handle(
         1,
-        routed_key_while_navigation_pending(0x0d, Some('\r'), KeyModifiers(0), None),
+        routed_key_while_navigation_pending(VK_RETURN, Some('\r'), KeyModifiers(0), None),
     ));
     assert_eq!(enter.disposition, KeyDisposition::Consume);
     assert!(
@@ -1967,7 +1991,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
     );
 
     let mut tap_down_request =
-        routed_key_phase(0x71, None, KeyModifiers(0), None, KeyEventPhase::Down);
+        routed_key_phase(VK_F2, None, KeyModifiers(0), None, KeyEventPhase::Down);
     let EngineRequest::RouteKeyEvent(tap_down_route) = &mut tap_down_request else {
         unreachable!();
     };
@@ -1976,7 +2000,8 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
     assert_eq!(tap_down.disposition, KeyDisposition::Consume);
     assert!(tap_down.view.is_none());
 
-    let mut tap_up_request = routed_key_phase(0x71, None, KeyModifiers(0), None, KeyEventPhase::Up);
+    let mut tap_up_request =
+        routed_key_phase(VK_F2, None, KeyModifiers(0), None, KeyEventPhase::Up);
     let EngineRequest::RouteKeyEvent(tap_up_route) = &mut tap_up_request else {
         unreachable!();
     };
@@ -1991,7 +2016,7 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
     );
     let escape = key_decision(backend.handle(
         1,
-        routed_key_while_navigation_pending(0x1b, Some('\u{1b}'), KeyModifiers(0), None),
+        routed_key_while_navigation_pending(VK_ESCAPE, Some('\u{1b}'), KeyModifiers(0), None),
     ));
     assert_eq!(escape.disposition, KeyDisposition::Consume);
     assert!(!escape.view.unwrap().composing);
@@ -2000,9 +2025,9 @@ fn pending_navigation_routes_non_candidate_keys_and_never_uses_stale_selection()
 #[test]
 fn mapped_shortcuts_obey_the_mapping_in_both_input_modes() {
     for (virtual_key, unicode, modifiers) in [
-        (0x20, Some(' '), KeyModifiers::CONTROL),
-        (0x41, Some('a'), KeyModifiers::ALT | KeyModifiers::SHIFT),
-        (0x7b, None, KeyModifiers::SUPER),
+        (VK_SPACE, Some(' '), KeyModifiers::CONTROL),
+        (VK_A, Some('a'), KeyModifiers::ALT | KeyModifiers::SHIFT),
+        (VK_F12, None, KeyModifiers::SUPER),
     ] {
         for output in [
             ConfigKeyOutput::ToggleInputMode,
@@ -2097,13 +2122,18 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
 
     let shifted_down = key_decision(backend.handle(
         1,
-        routed_key_while_navigation_pending(0x10, None, KeyModifiers(KeyModifiers::SHIFT), None),
+        routed_key_while_navigation_pending(
+            VK_SHIFT,
+            None,
+            KeyModifiers(KeyModifiers::SHIFT),
+            None,
+        ),
     ));
     assert_eq!(shifted_down.disposition, KeyDisposition::PassThrough);
     assert!(shifted_down.effect.is_none());
     let shifted_up = key_decision(backend.handle(
         1,
-        routed_key_phase(0x10, None, KeyModifiers(0), None, KeyEventPhase::Up),
+        routed_key_phase(VK_SHIFT, None, KeyModifiers(0), None, KeyEventPhase::Up),
     ));
     assert_eq!(shifted_up.disposition, shifted_down.disposition);
     assert!(matches!(
@@ -2113,7 +2143,7 @@ fn pending_navigation_still_allows_input_mode_and_candidate_navigation_effects()
 
     let navigation = key_decision(backend.handle(
         1,
-        routed_key_while_navigation_pending(0x28, None, KeyModifiers(0), None),
+        routed_key_while_navigation_pending(VK_DOWN, None, KeyModifiers(0), None),
     ));
     assert_eq!(
         navigation.disposition,
@@ -2165,7 +2195,7 @@ fn candidate_navigation_stays_an_intent_and_numbered_selection_uses_the_acknowle
 
     let navigation = key_decision(backend.handle(
         1,
-        routed_key(0x28, None, KeyModifiers(0), Some(viewport.clone())),
+        routed_key(VK_DOWN, None, KeyModifiers(0), Some(viewport.clone())),
     ));
     assert_eq!(navigation.disposition, KeyDisposition::Consume);
     assert!(matches!(
@@ -2280,7 +2310,7 @@ fn restarted_backends_use_extension_options_and_shared_resources() {
         update(backend.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
     }
     let EngineResponse::KeyDecision(entry) =
-        backend.handle(1, routed_key(0xdc, Some('\\'), KeyModifiers(0), None))
+        backend.handle(1, routed_key(VK_OEM_5, Some('\\'), KeyModifiers(0), None))
     else {
         panic!("extension separator should be routed");
     };
@@ -2340,15 +2370,6 @@ fn internal_error_codes_match_the_wire_mirror() {
 }
 
 #[test]
-fn modifier_bits_match_the_internal_model() {
-    assert_eq!(KeyModifiers::SHIFT, Modifiers::SHIFT);
-    assert_eq!(KeyModifiers::CONTROL, Modifiers::CONTROL);
-    assert_eq!(KeyModifiers::ALT, Modifiers::ALT);
-    assert_eq!(KeyModifiers::SUPER, Modifiers::SUPER);
-    assert!(KeyModifiers(Modifiers::CONTROL).has_host_shortcut());
-}
-
-#[test]
 fn composed_session_projects_preedit_candidates_and_cursor() {
     let engine = test_engine();
     let mut session = engine.new_session().expect("session should create");
@@ -2386,7 +2407,7 @@ fn extension_teardown_policy_is_projected_to_the_session_view() {
     }
 
     let EngineResponse::KeyDecision(entered) =
-        host.handle(1, routed_key(0xdc, Some('\\'), KeyModifiers(0), None))
+        host.handle(1, routed_key(VK_OEM_5, Some('\\'), KeyModifiers(0), None))
     else {
         panic!("extension entry should be routed as a key decision");
     };
@@ -2407,7 +2428,7 @@ fn extension_teardown_policy_is_projected_to_the_session_view() {
     );
 
     let EngineResponse::KeyDecision(edited) =
-        host.handle(1, routed_key(0x41, Some('a'), KeyModifiers(0), None))
+        host.handle(1, routed_key(VK_A, Some('a'), KeyModifiers(0), None))
     else {
         panic!("extension query edit should be routed as a key decision");
     };
@@ -2426,7 +2447,7 @@ fn extension_teardown_policy_is_projected_to_the_session_view() {
     );
 
     let EngineResponse::KeyDecision(query_cleared) =
-        host.handle(1, routed_key(0x08, None, KeyModifiers(0), None))
+        host.handle(1, routed_key(VK_BACK, None, KeyModifiers(0), None))
     else {
         panic!("query backspace should be routed as a key decision");
     };
@@ -2444,7 +2465,7 @@ fn extension_teardown_policy_is_projected_to_the_session_view() {
         yivacy_ipc::engine::TeardownPolicy::CancelComposition
     );
     let EngineResponse::KeyDecision(exited) =
-        host.handle(1, routed_key(0x08, None, KeyModifiers(0), None))
+        host.handle(1, routed_key(VK_BACK, None, KeyModifiers(0), None))
     else {
         panic!("empty-query backspace should be routed as a key decision");
     };
@@ -2480,7 +2501,7 @@ fn edit_backspace_exiting_an_empty_extension_query_replaces_provider_candidates(
         update(host.handle(1, input(EngineAction::Key(KeyStrokeView::text(character)))));
     }
     let EngineResponse::KeyDecision(entered) =
-        host.handle(1, routed_key(0xdc, Some('\\'), KeyModifiers(0), None))
+        host.handle(1, routed_key(VK_OEM_5, Some('\\'), KeyModifiers(0), None))
     else {
         panic!("extension separator should be routed");
     };
@@ -2722,15 +2743,16 @@ fn edits_publish_metadata_without_retransmitting_retained_candidates() {
     let candidates = update(host.handle(1, refresh()));
     assert_eq!(candidates.candidate_update, CandidateUpdateKind::Replace);
     assert!(!candidates.candidates.is_empty());
-    let edited = key_decision(host.handle(1, routed_key(0x49, Some('i'), KeyModifiers(0), None)))
+    let edited = key_decision(host.handle(1, routed_key(VK_I, Some('i'), KeyModifiers(0), None)))
         .view
         .unwrap();
     assert_eq!(edited.candidate_update, CandidateUpdateKind::Keep);
     assert!(!edited.candidates_selectable);
     assert!(edited.candidates.is_empty());
-    let cancelled = key_decision(host.handle(1, routed_key(0x1b, None, KeyModifiers(0), None)))
-        .view
-        .unwrap();
+    let cancelled =
+        key_decision(host.handle(1, routed_key(VK_ESCAPE, None, KeyModifiers(0), None)))
+            .view
+            .unwrap();
     assert_eq!(cancelled.candidate_update, CandidateUpdateKind::Replace);
     assert!(!cancelled.composing);
     assert!(cancelled.candidates.is_empty());
@@ -2744,7 +2766,8 @@ fn candidate_dependent_keys_wait_until_the_view_matches_the_current_edit() {
     for ch in "shu".chars() {
         host.handle(1, edit(EditAction::Key(KeyStrokeView::text(ch))));
     }
-    let EngineRequest::RouteKeyEvent(route) = routed_key(32, Some(' '), KeyModifiers(0), None)
+    let EngineRequest::RouteKeyEvent(route) =
+        routed_key(VK_SPACE, Some(' '), KeyModifiers(0), None)
     else {
         unreachable!();
     };

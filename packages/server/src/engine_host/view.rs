@@ -5,7 +5,7 @@
 
 use yivacy_engine::{
     Action, Candidate, CandidateAttribute, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase,
-    KeyStroke, Modifiers, PhysicalKeyStroke, Snapshot, SnapshotStatus,
+    KeyStroke, PhysicalKeyStroke, Snapshot, SnapshotStatus,
 };
 use yivacy_ipc::engine::{
     CandidateUpdateKind, EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase,
@@ -85,7 +85,7 @@ pub(super) fn key_stroke(stroke: KeyStrokeView) -> KeyStroke {
     KeyStroke {
         virtual_key: stroke.virtual_key,
         unicode: stroke.unicode,
-        modifiers: Modifiers(stroke.modifiers.0),
+        modifiers: stroke.modifiers,
     }
 }
 

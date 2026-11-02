@@ -1,5 +1,6 @@
 macro_rules! yivacy_tests {
     (bridge) => {
+        use yivacy_ipc::engine::key_codes::{VK_A, VK_OEM_PLUS};
         use super::{
             ascii_from_virtual_key, candidate_snapshot, connection_changed, ended_view,
             letter_from_virtual_key, literal_commit_view, CandidateRefresh,
@@ -131,14 +132,14 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn letter_case_follows_the_uppercase_state() {
-            assert_eq!(letter_from_virtual_key(0x41, false, false), Some('a'));
-            assert_eq!(letter_from_virtual_key(0x41, true, false), Some('A'));
-            assert_eq!(letter_from_virtual_key(0x41, false, true), Some('A'));
-            assert_eq!(letter_from_virtual_key(0x41, true, true), Some('a'));
+            assert_eq!(letter_from_virtual_key(VK_A, false, false), Some('a'));
+            assert_eq!(letter_from_virtual_key(VK_A, true, false), Some('A'));
+            assert_eq!(letter_from_virtual_key(VK_A, false, true), Some('A'));
+            assert_eq!(letter_from_virtual_key(VK_A, true, true), Some('a'));
             assert_eq!(letter_from_virtual_key(b'1' as u16, true, true), None);
-            assert_eq!(ascii_from_virtual_key(0x41), Some('a'));
+            assert_eq!(ascii_from_virtual_key(VK_A), Some('a'));
             assert_eq!(ascii_from_virtual_key(b'7' as u16), Some('7'));
-            assert_eq!(ascii_from_virtual_key(0xbb), None);
+            assert_eq!(ascii_from_virtual_key(VK_OEM_PLUS), None);
         }
 
         #[test]
@@ -217,6 +218,7 @@ macro_rules! yivacy_tests {
 
     };
     (engine_client) => {
+        use yivacy_ipc::engine::key_codes::{VK_OEM_COMMA, SC_COMMA};
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::mpsc;
@@ -545,8 +547,8 @@ macro_rules! yivacy_tests {
             let make_request = |phase| {
                 EngineRequest::RouteKeyEvent(KeyRouteRequest {
                     stroke: KeyStrokeView {
-                        virtual_key: 0xbc,
-                        scan_code: 0x33,
+                        virtual_key: VK_OEM_COMMA,
+                        scan_code: SC_COMMA,
                         extended: false,
                         repeat: false,
                         caps_lock: false,

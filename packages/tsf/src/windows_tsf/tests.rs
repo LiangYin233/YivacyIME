@@ -733,6 +733,7 @@ macro_rules! yivacy_tests {
         }
     };
     (windows_tsf) => {
+        use yivacy_ipc::engine::key_codes::{VK_BACK, VK_OEM_COMMA};
         use super::candidate_refresh::{
             publish_refresh_completion, refresh_result_is_current, RefreshCompletion, RefreshTarget,
         };
@@ -899,11 +900,12 @@ macro_rules! yivacy_tests {
                 state: Rc::clone(&state), notifier: RefCell::new(None),
                 _lifetime: ObjectLifetime::new(),
             }.into();
+            let backspace = WPARAM(usize::from(VK_BACK));
             unsafe {
-                assert!(!sink.OnTestKeyDown(&context, WPARAM(0x08), LPARAM(0x000e0001)).unwrap().as_bool());
-                assert!(!sink.OnKeyDown(&context, WPARAM(0x08), LPARAM(0x000e0001)).unwrap().as_bool());
-                assert!(!sink.OnTestKeyUp(&context, WPARAM(0x08), LPARAM(0xc00e0001)).unwrap().as_bool());
-                assert!(!sink.OnKeyUp(&context, WPARAM(0x08), LPARAM(0xc00e0001)).unwrap().as_bool());
+                assert!(!sink.OnTestKeyDown(&context, backspace, LPARAM(0x000e0001)).unwrap().as_bool());
+                assert!(!sink.OnKeyDown(&context, backspace, LPARAM(0x000e0001)).unwrap().as_bool());
+                assert!(!sink.OnTestKeyUp(&context, backspace, LPARAM(0xc00e0001)).unwrap().as_bool());
+                assert!(!sink.OnKeyUp(&context, backspace, LPARAM(0xc00e0001)).unwrap().as_bool());
             }
             assert_eq!(state.mode.mode(), crate::InputMode::English);
             assert!(!state.mode.input_open());
@@ -1462,14 +1464,14 @@ macro_rules! yivacy_tests {
 
             let make_event = |phase| TsfKeyEvent {
                 phase,
-                virtual_key: 0xbc,
+                virtual_key: VK_OEM_COMMA,
                 unicode: Some(','),
                 ..TsfKeyEvent::default()
             };
             let make_request = |phase| {
                 EngineRequest::RouteKeyEvent(yivacy_ipc::engine::KeyRouteRequest {
                     stroke: yivacy_ipc::engine::KeyStrokeView {
-                        virtual_key: 0xbc,
+                        virtual_key: VK_OEM_COMMA,
                         scan_code: 0,
                         extended: false,
                         repeat: false,

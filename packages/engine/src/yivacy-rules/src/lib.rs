@@ -6,6 +6,7 @@
 pub mod decoder;
 mod extensions;
 pub use extensions::{ExtensionConfig, OpenCcProfile, TeardownPolicy};
+pub mod key_codes;
 mod key_mapping;
 pub use key_mapping::*;
 mod parameters;

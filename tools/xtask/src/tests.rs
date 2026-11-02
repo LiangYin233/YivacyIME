@@ -1,4 +1,18 @@
 macro_rules! tests {
+    (key_codes) => {
+        #[test]
+        fn generated_constants_check_detects_drift_without_rewriting_it() {
+            let root = std::env::temp_dir().join(format!("yivacy-key-codes-{}", std::process::id()));
+            let path = root.join(super::OUTPUT);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            super::run(&root, false).unwrap();
+            super::run(&root, true).unwrap();
+            std::fs::write(&path, "outdated").unwrap();
+            assert!(super::run(&root, true).unwrap_err().contains("cargo xtask key-codes"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "outdated");
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    };
     (version_fixture) => {
         struct VersionFixture(std::path::PathBuf);
 

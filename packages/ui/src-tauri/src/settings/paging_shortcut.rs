@@ -1,6 +1,7 @@
 //! Common candidate-page shortcuts projected onto runtime key mappings.
 
 use serde::{Deserialize, Serialize};
+use yivacy_ipc::engine::key_codes::*;
 use yivacy_ipc::engine::{
     InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
 };
@@ -16,12 +17,12 @@ pub(crate) enum PagingShortcut {
 fn mappings(preset: PagingShortcut) -> Vec<KeyMapping> {
     let keys: &[(u16, u16, i8)] = match preset {
         PagingShortcut::PageUpDown => &[
-            (33, 0, -1),
-            (34, 0, 1),
-            (33, KeyModifiers::SHIFT, -1),
-            (34, KeyModifiers::SHIFT, 1),
+            (VK_PRIOR, 0, -1),
+            (VK_NEXT, 0, 1),
+            (VK_PRIOR, KeyModifiers::SHIFT, -1),
+            (VK_NEXT, KeyModifiers::SHIFT, 1),
         ],
-        PagingShortcut::MinusEquals => &[(189, 0, -1), (187, 0, 1)],
+        PagingShortcut::MinusEquals => &[(VK_OEM_MINUS, 0, -1), (VK_OEM_PLUS, 0, 1)],
     };
     keys.iter()
         .map(|&(virtual_key, modifiers, delta)| KeyMapping {

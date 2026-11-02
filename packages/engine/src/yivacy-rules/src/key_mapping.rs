@@ -1,5 +1,6 @@
 //! Platform-neutral key mapping values consumed by the engine session router.
 
+use crate::key_codes::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -110,15 +111,23 @@ pub fn virtual_key_matches(pattern: u16, event: u16, scan_code: u16, extended: b
     }
 
     match pattern {
-        0x10 => !extended && matches!((event, scan_code), (0xa0, 0x2a) | (0xa1, 0x36)),
-        0xa0 => event == 0x10 && scan_code == 0x2a && !extended,
-        0xa1 => event == 0x10 && scan_code == 0x36 && !extended,
-        0x11 => event == if extended { 0xa3 } else { 0xa2 } && scan_code == 0x1d,
-        0xa2 => event == 0x11 && scan_code == 0x1d && !extended,
-        0xa3 => event == 0x11 && scan_code == 0x1d && extended,
-        0x12 => event == if extended { 0xa5 } else { 0xa4 } && scan_code == 0x38,
-        0xa4 => event == 0x12 && scan_code == 0x38 && !extended,
-        0xa5 => event == 0x12 && scan_code == 0x38 && extended,
+        VK_SHIFT => {
+            !extended
+                && matches!(
+                    (event, scan_code),
+                    (VK_LSHIFT, SC_LSHIFT) | (VK_RSHIFT, SC_RSHIFT)
+                )
+        }
+        VK_LSHIFT => event == VK_SHIFT && scan_code == SC_LSHIFT && !extended,
+        VK_RSHIFT => event == VK_SHIFT && scan_code == SC_RSHIFT && !extended,
+        VK_CONTROL => {
+            event == if extended { VK_RCONTROL } else { VK_LCONTROL } && scan_code == SC_CONTROL
+        }
+        VK_LCONTROL => event == VK_CONTROL && scan_code == SC_CONTROL && !extended,
+        VK_RCONTROL => event == VK_CONTROL && scan_code == SC_CONTROL && extended,
+        VK_MENU => event == if extended { VK_RMENU } else { VK_LMENU } && scan_code == SC_ALT,
+        VK_LMENU => event == VK_MENU && scan_code == SC_ALT && !extended,
+        VK_RMENU => event == VK_MENU && scan_code == SC_ALT && extended,
         _ => false,
     }
 }

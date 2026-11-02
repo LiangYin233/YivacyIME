@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+use yivacy_types::key_codes::*;
 
 use super::{
     Action, CandidateSource, ConfigInputMode, ConfigKeyMapping, ConfigKeyMappingTrigger,
@@ -227,13 +228,13 @@ fn configured_shift_mapping_toggles_mode_on_release() {
     let mut session = routed_session(mappings);
     let context = routing_context();
     let down = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
 
     let up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
         .unwrap();
     assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
@@ -243,17 +244,22 @@ fn configured_shift_mapping_toggles_mode_on_release() {
 #[test]
 fn sided_shift_mappings_match_the_physical_scan_code() {
     for (virtual_key, scan_code, enabled) in [
-        (0xa0, 0x2a, true),
-        (0xa0, 0x36, false),
-        (0xa1, 0x2a, false),
-        (0xa1, 0x36, true),
+        (VK_LSHIFT, SC_LSHIFT, true),
+        (VK_LSHIFT, SC_RSHIFT, false),
+        (VK_RSHIFT, SC_LSHIFT, false),
+        (VK_RSHIFT, SC_RSHIFT, true),
     ] {
         let mut mapping = test_default_key_mappings().remove(0);
         mapping.key.virtual_key = virtual_key;
         let mut session = routed_session(vec![mapping]);
         let context = routing_context();
         for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
-            let mut event = key_event(phase, 0x10, None, u16::from(phase == KeyEventPhase::Down));
+            let mut event = key_event(
+                phase,
+                VK_SHIFT,
+                None,
+                u16::from(phase == KeyEventPhase::Down),
+            );
             event.stroke.scan_code = scan_code;
             let decision = session.route_key_event(event, &context).unwrap();
             assert_eq!(
@@ -268,7 +274,7 @@ fn sided_shift_mappings_match_the_physical_scan_code() {
 #[test]
 fn configured_tap_mapping_runs_on_release_for_any_key() {
     let mapping = key_mapping(
-        0x70,
+        VK_F1,
         ConfigKeyMappingTrigger::Tap,
         ConfigKeyOutput::ToggleInputMode,
     );
@@ -276,13 +282,13 @@ fn configured_tap_mapping_runs_on_release_for_any_key() {
     let context = routing_context();
 
     let down = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
         .unwrap();
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
 
     let up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_F1, None, 0), &context)
         .unwrap();
     assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, Some(KeyEffect::ToggleInputMode));
@@ -291,7 +297,7 @@ fn configured_tap_mapping_runs_on_release_for_any_key() {
 #[test]
 fn tap_toggle_does_not_consume_key_up_when_another_key_was_already_held() {
     let mut shift = key_mapping(
-        0x10,
+        VK_SHIFT,
         ConfigKeyMappingTrigger::Tap,
         ConfigKeyOutput::ToggleInputMode,
     );
@@ -300,7 +306,7 @@ fn tap_toggle_does_not_consume_key_up_when_another_key_was_already_held() {
     let mut session = routed_session(vec![
         shift,
         key_mapping(
-            0x70,
+            VK_F1,
             ConfigKeyMappingTrigger::Down,
             ConfigKeyOutput::PassThrough,
         ),
@@ -308,18 +314,18 @@ fn tap_toggle_does_not_consume_key_up_when_another_key_was_already_held() {
     let context = routing_context();
 
     let held = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
         .unwrap();
     assert_eq!(held.disposition, KeyDisposition::PassThrough);
 
     let down = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
     assert_eq!(down.disposition, KeyDisposition::PassThrough);
     assert_eq!(down.effect, None);
 
     let up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
         .unwrap();
     assert_eq!(up.disposition, KeyDisposition::PassThrough);
     assert_eq!(up.effect, None);
@@ -328,7 +334,7 @@ fn tap_toggle_does_not_consume_key_up_when_another_key_was_already_held() {
 #[test]
 fn tap_candidate_key_up_waits_for_stale_candidates_without_consuming_the_gesture() {
     let mut session = routed_session(vec![key_mapping(
-        0x70,
+        VK_F1,
         ConfigKeyMappingTrigger::Tap,
         ConfigKeyOutput::Commit,
     )]);
@@ -337,14 +343,14 @@ fn tap_candidate_key_up_waits_for_stale_candidates_without_consuming_the_gesture
     assert!(!session.candidates_current());
 
     let context = routing_context();
-    let down = key_event(KeyEventPhase::Down, 0x70, None, 0);
+    let down = key_event(KeyEventPhase::Down, VK_F1, None, 0);
     assert!(!session.key_requires_candidates(down, &context));
     assert_eq!(
         session.route_key_event(down, &context).unwrap().disposition,
         KeyDisposition::PassThrough
     );
 
-    let up = key_event(KeyEventPhase::Up, 0x70, None, 0);
+    let up = key_event(KeyEventPhase::Up, VK_F1, None, 0);
     assert!(session.key_requires_candidates(up, &context));
     assert!(session.key_requires_candidates(up, &context));
     session.refresh_candidates().unwrap();
@@ -358,7 +364,7 @@ fn tap_candidate_key_up_waits_for_stale_candidates_without_consuming_the_gesture
 fn pending_navigation_suppresses_commit_and_selection_on_both_key_phases() {
     for trigger in [ConfigKeyMappingTrigger::Down, ConfigKeyMappingTrigger::Tap] {
         for output in [ConfigKeyOutput::Commit, ConfigKeyOutput::SelectCandidate] {
-            let mut session = routed_session(vec![key_mapping(0x70, trigger, output)]);
+            let mut session = routed_session(vec![key_mapping(VK_F1, trigger, output)]);
             session.handle(Action::InsertText("shi".into())).unwrap();
             let before = session.snapshot().clone();
             let context = KeyRoutingContext {
@@ -367,14 +373,14 @@ fn pending_navigation_suppresses_commit_and_selection_on_both_key_phases() {
             };
 
             let down = session
-                .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+                .route_key_event(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
                 .unwrap();
             assert_eq!(down.disposition, KeyDisposition::Consume);
             assert!(down.snapshot.is_none());
             assert_eq!(session.snapshot(), &before);
 
             let up = session
-                .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
+                .route_key_event(key_event(KeyEventPhase::Up, VK_F1, None, 0), &context)
                 .unwrap();
             assert_eq!(up.disposition, KeyDisposition::Consume);
             assert!(up.snapshot.is_none());
@@ -387,18 +393,18 @@ fn pending_navigation_suppresses_commit_and_selection_on_both_key_phases() {
 fn pending_navigation_keeps_empty_composition_commit_mappings_passthrough() {
     for trigger in [ConfigKeyMappingTrigger::Down, ConfigKeyMappingTrigger::Tap] {
         for output in [ConfigKeyOutput::Commit, ConfigKeyOutput::SelectCandidate] {
-            let mut session = routed_session(vec![key_mapping(0x70, trigger, output)]);
+            let mut session = routed_session(vec![key_mapping(VK_F1, trigger, output)]);
             let context = KeyRoutingContext {
                 navigation_pending: true,
                 ..routing_context()
             };
 
             let down = session
-                .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+                .route_key_event(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
                 .unwrap();
             assert_eq!(down.disposition, KeyDisposition::PassThrough);
             let up = session
-                .route_key_event(key_event(KeyEventPhase::Up, 0x70, None, 0), &context)
+                .route_key_event(key_event(KeyEventPhase::Up, VK_F1, None, 0), &context)
                 .unwrap();
             assert_eq!(up.disposition, KeyDisposition::PassThrough);
         }
@@ -408,7 +414,7 @@ fn pending_navigation_keeps_empty_composition_commit_mappings_passthrough() {
 #[test]
 fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
     let mapping = key_mapping(
-        0x70,
+        VK_F1,
         ConfigKeyMappingTrigger::Tap,
         ConfigKeyOutput::SelectCandidate,
     );
@@ -425,7 +431,7 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
     };
     let down = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x70, None, 0),
+            key_event(KeyEventPhase::Down, VK_F1, None, 0),
             &pending_context,
         )
         .unwrap();
@@ -442,7 +448,7 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
     };
     let up = session
         .route_key_event(
-            key_event(KeyEventPhase::Up, 0x70, None, 0),
+            key_event(KeyEventPhase::Up, VK_F1, None, 0),
             &acknowledged_context,
         )
         .unwrap();
@@ -455,7 +461,7 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
             when_composing: None,
-            virtual_key: 0xbc,
+            virtual_key: VK_OEM_COMMA,
             scan_code: None,
             extended: None,
             unicode: None,
@@ -476,20 +482,26 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
     let context = routing_context();
 
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
     let symbol = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 1), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 1),
+            &context,
+        )
         .unwrap();
     assert_eq!(symbol.disposition, KeyDisposition::Consume);
     assert_eq!(symbol.snapshot.unwrap().committed.unwrap().text, "是《");
 
     let symbol_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0xbc, Some(','), 1), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 1),
+            &context,
+        )
         .unwrap();
     assert_eq!(symbol_up.disposition, KeyDisposition::Consume);
     let shift_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
         .unwrap();
     assert_eq!(shift_up.effect, None);
 }
@@ -503,7 +515,7 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
             when_composing: None,
-            virtual_key: 0xbc,
+            virtual_key: VK_OEM_COMMA,
             scan_code: None,
             extended: None,
             unicode: None,
@@ -525,7 +537,10 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
     let context = routing_context();
 
     let symbol = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+            &context,
+        )
         .expect("standalone symbol should route");
     assert_eq!(symbol.snapshot.unwrap().committed.unwrap().text, "，");
     assert_eq!(learning.stats().unwrap().accepted, 0);
@@ -536,7 +551,10 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
             .expect("composition key should be accepted");
     }
     let committed = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+            &context,
+        )
         .expect("punctuation after composition should route");
     assert_eq!(committed.snapshot.unwrap().committed.unwrap().text, "是，");
     learning.flush().expect("learning queue should flush");
@@ -574,7 +592,7 @@ fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
         let mut session = EngineSession::new(
             engine.new_session().unwrap(),
             vec![key_mapping(
-                0xbc,
+                VK_OEM_COMMA,
                 ConfigKeyMappingTrigger::Down,
                 ConfigKeyOutput::CommitTextAfterComposition {
                     text: "，".to_owned(),
@@ -598,8 +616,10 @@ fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
         };
         let before = session.snapshot().clone();
 
-        let result =
-            session.route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context);
+        let result = session.route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+            &context,
+        );
         if word_length == 1023 {
             let committed = result.unwrap().snapshot.unwrap().committed.unwrap();
             assert_eq!(committed.text, format!("{word}，"));
@@ -616,7 +636,10 @@ fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
             assert_eq!(error.code(), ErrorCode::ResourceLimit);
             assert_eq!(session.snapshot(), &before);
             let released = session
-                .route_key_event(key_event(KeyEventPhase::Up, 0xbc, Some(','), 0), &context)
+                .route_key_event(
+                    key_event(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 0),
+                    &context,
+                )
                 .unwrap();
             assert_eq!(released.disposition, KeyDisposition::Consume);
             assert!(released.snapshot.is_none());
@@ -640,7 +663,7 @@ fn deferred_mapped_commit(
     let mut session = EngineSession::new(
         engine.new_session().unwrap(),
         vec![key_mapping(
-            0xbc,
+            VK_OEM_COMMA,
             ConfigKeyMappingTrigger::Down,
             ConfigKeyOutput::CommitTextAfterComposition {
                 text: "，".to_owned(),
@@ -664,7 +687,10 @@ fn deferred_mapped_commit(
         ..routing_context()
     };
     let decision = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+            &context,
+        )
         .unwrap();
     assert!(!decision.candidates_current);
     assert_eq!(
@@ -712,7 +738,7 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
             let before_key_up = session.snapshot().clone();
             let released = session
                 .route_key_event(
-                    key_event(KeyEventPhase::Up, 0xbc, Some(','), 0),
+                    key_event(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 0),
                     &routing_context(),
                 )
                 .unwrap();
@@ -755,7 +781,7 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
             when_composing: None,
-            virtual_key: 0xbc,
+            virtual_key: VK_OEM_COMMA,
             scan_code: None,
             extended: None,
             unicode: None,
@@ -793,7 +819,10 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
     };
 
     let decision = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0xbc, Some(','), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+            &context,
+        )
         .unwrap();
     assert!(!decision.candidates_current);
     assert!(decision.snapshot.unwrap().committed.is_none());
@@ -825,7 +854,8 @@ fn unmapped_keys_leave_composition_unchanged_on_both_edges() {
             ..routing_context()
         };
         for virtual_key in [
-            0x41, 0x42, 0x43, 0x44, 0x08, 0x2e, 0x1b, 0x21, 0x22, 0x31, 0x37, 0x38,
+            VK_A, VK_B, VK_C, VK_D, VK_BACK, VK_DELETE, VK_ESCAPE, VK_PRIOR, VK_NEXT, VK_1, VK_7,
+            VK_8,
         ] {
             for phase in [KeyEventPhase::Down, KeyEventPhase::Up] {
                 let decision = session
@@ -845,12 +875,12 @@ fn consumed_key_down_pairs_its_key_up_disposition() {
     let mut session = routed_session(test_default_key_mappings());
     let context = routing_context();
     let down = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x41, Some('a'), 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_A, Some('a'), 0), &context)
         .unwrap();
     assert_eq!(down.disposition, KeyDisposition::Consume);
 
     let up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x41, Some('a'), 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_A, Some('a'), 0), &context)
         .unwrap();
     assert_eq!(up.disposition, KeyDisposition::Consume);
     assert!(up.snapshot.is_none());
@@ -858,7 +888,12 @@ fn consumed_key_down_pairs_its_key_up_disposition() {
 
 #[test]
 fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
-    let keys = [(0x30, '0'), (0x68, '8'), (0x69, '9'), (0x60, '0')];
+    let keys = [
+        (VK_0, '0'),
+        (VK_NUMPAD8, '8'),
+        (VK_NUMPAD9, '9'),
+        (VK_NUMPAD0, '0'),
+    ];
     for pending in [false, true] {
         for stale in [false, true] {
             let mut session = routed_session(test_default_key_mappings());
@@ -894,19 +929,19 @@ fn inactive_candidate_digits_preserve_composition_and_pair_key_up() {
 #[test]
 fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
     for (vk, digit) in [
-        (0x31, '1'),
-        (0x32, '2'),
-        (0x33, '3'),
-        (0x34, '4'),
-        (0x35, '5'),
-        (0x36, '6'),
-        (0x37, '7'),
-        (0x38, '8'),
-        (0x39, '9'),
-        (0x30, '0'),
-        (0x68, '8'),
-        (0x69, '9'),
-        (0x60, '0'),
+        (VK_1, '1'),
+        (VK_2, '2'),
+        (VK_3, '3'),
+        (VK_4, '4'),
+        (VK_5, '5'),
+        (VK_6, '6'),
+        (VK_7, '7'),
+        (VK_8, '8'),
+        (VK_9, '9'),
+        (VK_0, '0'),
+        (VK_NUMPAD8, '8'),
+        (VK_NUMPAD9, '9'),
+        (VK_NUMPAD0, '0'),
     ] {
         let mut session = routed_session(test_default_key_mappings());
         let context = routing_context();
@@ -933,7 +968,7 @@ fn candidate_digits_route_normally_outside_composition_and_for_shortcuts() {
             }
         }
     }
-    for (vk, symbol) in [(0x38, '*'), (0x39, '('), (0x30, ')')] {
+    for (vk, symbol) in [(VK_8, '*'), (VK_9, '('), (VK_0, ')')] {
         let mut session = routed_session(vec![{
             let mut mapping = key_mapping(
                 vk,
@@ -986,7 +1021,7 @@ fn selection_digits_use_the_current_nine_candidate_page() {
             .route_key_event(
                 key_event(
                     KeyEventPhase::Down,
-                    0x30 + u16::from(ordinal),
+                    VK_0 + u16::from(ordinal),
                     char::from_digit(u32::from(ordinal), 10),
                     0,
                 ),
@@ -1004,16 +1039,16 @@ fn shift_chord_does_not_toggle_mode_when_shift_is_released() {
     let mut session = routed_session(mappings);
     let context = routing_context();
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x41, Some('A'), 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_A, Some('A'), 1), &context)
         .unwrap();
     session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x41, Some('A'), 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_A, Some('A'), 1), &context)
         .unwrap();
     let shift_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
         .unwrap();
     assert_eq!(shift_up.effect, None);
 }
@@ -1024,20 +1059,23 @@ fn shift_held_with_control_does_not_toggle_mode_on_release() {
     let mut session = routed_session(mappings);
     let context = routing_context();
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x11, None, 2), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_CONTROL, None, 2),
+            &context,
+        )
         .unwrap();
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 3), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 3), &context)
         .unwrap();
 
     let shift_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 2), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 2), &context)
         .unwrap();
     assert_eq!(shift_up.disposition, KeyDisposition::PassThrough);
     assert_eq!(shift_up.effect, None);
 
     session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x11, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_CONTROL, None, 0), &context)
         .unwrap();
 }
 
@@ -1046,10 +1084,10 @@ fn shift_without_a_configured_mapping_does_not_toggle_mode() {
     let mut session = routed_session(Vec::new());
     let context = routing_context();
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x10, None, 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_SHIFT, None, 1), &context)
         .unwrap();
     let shift_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x10, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_SHIFT, None, 0), &context)
         .unwrap();
     assert_eq!(shift_up.effect, None);
 }
@@ -1076,19 +1114,22 @@ fn key_mapping(
 
 fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
     let mut shift = key_mapping(
-        0x10,
+        VK_SHIFT,
         ConfigKeyMappingTrigger::Tap,
         ConfigKeyOutput::ToggleInputMode,
     );
     shift.key.modifiers = ConfigKeyModifiers(1);
     shift.key.input_mode = None;
 
-    let mut shifted_enter =
-        key_mapping(0x0d, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit);
+    let mut shifted_enter = key_mapping(
+        VK_RETURN,
+        ConfigKeyMappingTrigger::Down,
+        ConfigKeyOutput::Commit,
+    );
     shifted_enter.key.modifiers = ConfigKeyModifiers(1);
 
     let mut separator = key_mapping(
-        0xde,
+        VK_OEM_7,
         ConfigKeyMappingTrigger::Down,
         ConfigKeyOutput::InsertCode { text: "'".into() },
     );
@@ -1096,7 +1137,7 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
     separator.key.when_composing = Some(true);
 
     let mut single_quote = key_mapping(
-        0xde,
+        VK_OEM_7,
         ConfigKeyMappingTrigger::Down,
         ConfigKeyOutput::AlternateTextAfterComposition {
             first: "‘".into(),
@@ -1107,15 +1148,23 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
 
     let mut mappings = vec![
         shift,
-        key_mapping(0x20, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit),
-        key_mapping(0x0d, ConfigKeyMappingTrigger::Down, ConfigKeyOutput::Commit),
         key_mapping(
-            0x25,
+            VK_SPACE,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::Commit,
+        ),
+        key_mapping(
+            VK_RETURN,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::Commit,
+        ),
+        key_mapping(
+            VK_LEFT,
             ConfigKeyMappingTrigger::Down,
             ConfigKeyOutput::MoveCursor { delta: -1 },
         ),
         key_mapping(
-            0x27,
+            VK_RIGHT,
             ConfigKeyMappingTrigger::Down,
             ConfigKeyOutput::MoveCursor { delta: 1 },
         ),
@@ -1124,9 +1173,9 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
         single_quote,
     ];
     for (virtual_key, output) in [
-        (0x08, ConfigKeyOutput::Backspace),
-        (0x2e, ConfigKeyOutput::Delete),
-        (0x1b, ConfigKeyOutput::Cancel),
+        (VK_BACK, ConfigKeyOutput::Backspace),
+        (VK_DELETE, ConfigKeyOutput::Delete),
+        (VK_ESCAPE, ConfigKeyOutput::Cancel),
     ] {
         let mut mapping = key_mapping(virtual_key, ConfigKeyMappingTrigger::Down, output);
         mapping.key.when_composing = Some(true);
@@ -1134,14 +1183,14 @@ fn test_default_key_mappings() -> Vec<ConfigKeyMapping> {
     }
     for ordinal in 1..=9 {
         let mut mapping = key_mapping(
-            0x30 + u16::from(ordinal),
+            VK_0 + u16::from(ordinal),
             ConfigKeyMappingTrigger::Down,
             ConfigKeyOutput::SelectCandidateAt { ordinal },
         );
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);
     }
-    for virtual_key in [0x30, 0x60, 0x68, 0x69] {
+    for virtual_key in [VK_0, VK_NUMPAD0, VK_NUMPAD8, VK_NUMPAD9] {
         let mut mapping = key_mapping(
             virtual_key,
             ConfigKeyMappingTrigger::Down,
@@ -1201,7 +1250,7 @@ impl ModeProvider for FixedModeProvider {
 
 fn extension_separator_mapping() -> ConfigKeyMapping {
     key_mapping(
-        0xdc,
+        VK_OEM_5,
         ConfigKeyMappingTrigger::Down,
         ConfigKeyOutput::CommitTextAfterComposition {
             text: "、".to_owned(),
@@ -1229,7 +1278,7 @@ fn extension_entry_is_synchronous_and_the_provider_result_is_selectable() {
         .handle(Action::InsertText("time".to_owned()))
         .unwrap();
     let context = routing_context();
-    let separator = key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0);
+    let separator = key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0);
 
     assert!(!session.key_requires_candidates(separator, &context));
     let entry = session.route_key_event(separator, &context).unwrap();
@@ -1245,7 +1294,10 @@ fn extension_entry_is_synchronous_and_the_provider_result_is_selectable() {
     session.refresh_candidates().unwrap();
     assert_eq!(session.snapshot().candidates[0].text, "测试结果:");
     let selected = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
+            &context,
+        )
         .unwrap();
     assert_eq!(
         selected.snapshot.unwrap().committed.unwrap().text,
@@ -1262,34 +1314,34 @@ fn extension_query_edits_stay_after_the_separator_and_empty_backspace_exits() {
     let context = routing_context();
     session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0),
+            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
             &context,
         )
         .unwrap();
 
     let inserted = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x41, Some('a'), 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_A, Some('a'), 0), &context)
         .unwrap();
     assert_eq!(inserted.snapshot.unwrap().preedit, "time\\a");
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
         .unwrap();
     let at_query_start = session.snapshot().clone();
     let backspace = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
         .unwrap();
     assert_eq!(backspace.snapshot.unwrap(), at_query_start);
     assert!(session.is_extension_mode());
 
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &context)
         .unwrap();
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
         .unwrap();
     assert_eq!(session.snapshot().preedit, "time\\");
     session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
         .unwrap();
     assert_eq!(session.snapshot().preedit, "time");
     assert!(session.snapshot().candidates.is_empty());
@@ -1308,7 +1360,7 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
     let context = routing_context();
     session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0),
+            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
             &context,
         )
         .unwrap();
@@ -1330,7 +1382,7 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
 
     let confirm = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
             &context,
         )
         .unwrap();
@@ -1339,7 +1391,7 @@ fn extension_no_results_consume_confirmation_and_passthrough_cancels_preedit() {
     assert!(session.is_extension_mode());
 
     let pass = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x70, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_F1, None, 0), &context)
         .unwrap();
     assert_eq!(pass.disposition, KeyDisposition::PassThrough);
     assert_eq!(pass.snapshot.unwrap().preedit, "");
@@ -1369,7 +1421,7 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
         .unwrap();
     let result = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0xdc, Some('\\'), 0),
+            key_event(KeyEventPhase::Down, VK_OEM_5, Some('\\'), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1397,7 +1449,7 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
         .any(|candidate| candidate.source == CandidateSource::Generated));
     let implicit = default_session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1426,7 +1478,10 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
         ..routing_context()
     };
     let selected = explicit_session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
+            &context,
+        )
         .unwrap();
     assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "开心");
 }
@@ -1464,7 +1519,10 @@ fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
         ..routing_context()
     };
     let selected = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x20, Some(' '), 0), &context)
+        .route_key_event(
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
+            &context,
+        )
         .unwrap();
     assert_eq!(selected.snapshot.unwrap().committed.unwrap().text, "😊");
 }
@@ -1484,7 +1542,7 @@ fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
 
     let decision = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1497,8 +1555,8 @@ fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
 fn mapped_separator_does_not_advance_single_quote_alternation() {
     let mut session = routed_session(test_default_key_mappings());
     let context = routing_context();
-    let down = key_event(KeyEventPhase::Down, 0xde, Some('\''), 0);
-    let up = key_event(KeyEventPhase::Up, 0xde, Some('\''), 0);
+    let down = key_event(KeyEventPhase::Down, VK_OEM_7, Some('\''), 0);
+    let up = key_event(KeyEventPhase::Up, VK_OEM_7, Some('\''), 0);
     let opening = session.route_key_event(down, &context).unwrap();
     assert_eq!(opening.snapshot.unwrap().committed.unwrap().text, "‘");
     session.route_key_event(up, &context).unwrap();
@@ -1526,12 +1584,12 @@ fn mapped_apostrophe_can_be_inserted_at_the_cursor_and_deleted() {
     let context = routing_context();
     for _ in 0..2 {
         session
-            .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+            .route_key_event(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
             .unwrap();
     }
     let inserted = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0xde, Some('\''), 0),
+            key_event(KeyEventPhase::Down, VK_OEM_7, Some('\''), 0),
             &context,
         )
         .unwrap();
@@ -1540,7 +1598,7 @@ fn mapped_apostrophe_can_be_inserted_at_the_cursor_and_deleted() {
     assert_eq!(snapshot.cursor_utf16, 3);
     assert!(snapshot.committed.is_none());
     let deleted = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x08, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_BACK, None, 0), &context)
         .unwrap();
     let snapshot = deleted.snapshot.unwrap();
     assert_eq!(snapshot.preedit, "xian");
@@ -1580,16 +1638,16 @@ fn arrow_key_mappings() -> Vec<ConfigKeyMapping> {
     let mapping =
         |virtual_key, output| key_mapping(virtual_key, ConfigKeyMappingTrigger::Down, output);
     vec![
-        mapping(0x25, ConfigKeyOutput::MoveCursor { delta: -1 }),
-        mapping(0x27, ConfigKeyOutput::MoveCursor { delta: 1 }),
+        mapping(VK_LEFT, ConfigKeyOutput::MoveCursor { delta: -1 }),
+        mapping(VK_RIGHT, ConfigKeyOutput::MoveCursor { delta: 1 }),
         mapping(
-            0x26,
+            VK_UP,
             ConfigKeyOutput::Navigate {
                 nav: super::ConfigCandidateNav::Move { delta: -1 },
             },
         ),
         mapping(
-            0x28,
+            VK_DOWN,
             ConfigKeyOutput::Navigate {
                 nav: super::ConfigCandidateNav::Move { delta: 1 },
             },
@@ -1610,7 +1668,7 @@ fn enter_commit_is_selected_by_key_mapping_configuration() {
 
         let decision = session
             .route_key_event(
-                key_event(KeyEventPhase::Down, 0x0d, Some('\r'), modifiers),
+                key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), modifiers),
                 &routing_context(),
             )
             .unwrap();
@@ -1637,7 +1695,7 @@ fn key_routed_enter_default_records_unchanged_selection_signal() {
 
     let decision = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
             &routing_context(),
         )
         .expect("Enter should route");
@@ -1657,7 +1715,7 @@ fn configured_enter_without_composition_passes_through() {
     let mut session = routed_session(mappings);
     let decision = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1677,7 +1735,7 @@ fn enter_without_a_configured_mapping_passes_through() {
 
     let decision = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x0d, Some('\r'), 0),
+            key_event(KeyEventPhase::Down, VK_RETURN, Some('\r'), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1698,7 +1756,7 @@ fn configured_space_commits_the_active_candidate() {
 
     let decision = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1712,7 +1770,7 @@ fn configured_space_without_composition_passes_through() {
     let mut session = routed_session(mappings);
     let decision = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x20, Some(' '), 0),
+            key_event(KeyEventPhase::Down, VK_SPACE, Some(' '), 0),
             &routing_context(),
         )
         .unwrap();
@@ -1732,30 +1790,30 @@ fn mapped_left_and_right_move_the_preedit_cursor_while_up_and_down_navigate_cand
     let context = routing_context();
 
     let left = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
         .unwrap();
     assert_eq!(left.disposition, KeyDisposition::Consume);
     assert_eq!(left.snapshot.unwrap().cursor_utf16, 2);
     assert_eq!(session.snapshot().cursor_utf16, 2);
     let left_up = session
-        .route_key_event(key_event(KeyEventPhase::Up, 0x25, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Up, VK_LEFT, None, 0), &context)
         .unwrap();
     assert_eq!(left_up.disposition, KeyDisposition::Consume);
 
     let right = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &context)
         .unwrap();
     assert_eq!(right.disposition, KeyDisposition::Consume);
     assert_eq!(right.snapshot.unwrap().cursor_utf16, 3);
 
     for _ in 0..4 {
         session
-            .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 0), &context)
+            .route_key_event(key_event(KeyEventPhase::Down, VK_LEFT, None, 0), &context)
             .unwrap();
     }
     assert_eq!(session.snapshot().cursor_utf16, 0);
 
-    for (virtual_key, delta) in [(0x26, -1), (0x28, 1)] {
+    for (virtual_key, delta) in [(VK_UP, -1), (VK_DOWN, 1)] {
         let decision = session
             .route_key_event(
                 key_event(KeyEventPhase::Down, virtual_key, None, 0),
@@ -1783,7 +1841,7 @@ fn mapped_cursor_move_does_not_rank_when_the_candidate_snapshot_is_stale() {
 
     let left = session
         .route_key_event(
-            key_event(KeyEventPhase::Down, 0x25, None, 0),
+            key_event(KeyEventPhase::Down, VK_LEFT, None, 0),
             &routing_context(),
         )
         .unwrap();
@@ -1799,7 +1857,7 @@ fn mapped_cursor_move_does_not_rank_when_the_candidate_snapshot_is_stale() {
 fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers() {
     let mut session = routed_session(arrow_key_mappings());
     let context = routing_context();
-    for virtual_key in [0x25, 0x27, 0x26, 0x28] {
+    for virtual_key in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN] {
         let decision = session
             .route_key_event(
                 key_event(KeyEventPhase::Down, virtual_key, None, 0),
@@ -1815,14 +1873,14 @@ fn mapped_arrow_keys_pass_through_outside_chinese_composition_and_with_modifiers
             .unwrap();
     }
     let shifted_left = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x25, None, 1), &context)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_LEFT, None, 1), &context)
         .unwrap();
     assert_eq!(shifted_left.disposition, KeyDisposition::PassThrough);
 
     let mut english = context;
     english.input_mode = ConfigInputMode::English;
     let right_in_english = session
-        .route_key_event(key_event(KeyEventPhase::Down, 0x27, None, 0), &english)
+        .route_key_event(key_event(KeyEventPhase::Down, VK_RIGHT, None, 0), &english)
         .unwrap();
     assert_eq!(right_in_english.disposition, KeyDisposition::PassThrough);
 }

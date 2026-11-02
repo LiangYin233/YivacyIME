@@ -86,6 +86,15 @@ fn action_json_is_versionable_and_round_trips() {
     );
     let decoded: Action = serde_json::from_str(&json).expect("action JSON should deserialize");
     assert_eq!(decoded, action);
+
+    let modifiers: Modifiers = super::KeyModifiers(Modifiers::SHIFT | Modifiers::CONTROL);
+    let action = Action::Key(KeyStroke {
+        modifiers,
+        ..KeyStroke::text('a')
+    });
+    let json = serde_json::to_value(&action).unwrap();
+    assert_eq!(json["value"]["modifiers"], 3);
+    assert_eq!(serde_json::from_value::<Action>(json).unwrap(), action);
 }
 
 #[test]

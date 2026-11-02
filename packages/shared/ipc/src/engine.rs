@@ -52,8 +52,8 @@ pub mod error_code {
 }
 
 pub use yivacy_rules::{
-    ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
-    TeardownPolicy,
+    key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger,
+    KeyModifiers, KeyOutput, KeyPattern, TeardownPolicy,
 };
 
 /// One normalized platform key-down event. Key-up remains with the host.
@@ -578,13 +578,14 @@ fn valid_mapped_text(text: &str) -> bool {
 }
 
 fn key_patterns_overlap(left: &KeyPattern, right: &KeyPattern) -> bool {
+    use key_codes::*;
     let modifier_overlap = [
-        (0x10, 0x2a, false),
-        (0x10, 0x36, false),
-        (0x11, 0x1d, false),
-        (0x11, 0x1d, true),
-        (0x12, 0x38, false),
-        (0x12, 0x38, true),
+        (VK_SHIFT, SC_LSHIFT, false),
+        (VK_SHIFT, SC_RSHIFT, false),
+        (VK_CONTROL, SC_CONTROL, false),
+        (VK_CONTROL, SC_CONTROL, true),
+        (VK_MENU, SC_ALT, false),
+        (VK_MENU, SC_ALT, true),
     ]
     .into_iter()
     .any(|(virtual_key, scan_code, extended)| {

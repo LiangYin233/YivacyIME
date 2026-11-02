@@ -1,13 +1,10 @@
 //! Input-mode toggle shortcut presets projected onto runtime key mappings.
 
+use yivacy_ipc::engine::key_codes::*;
 use yivacy_ipc::engine::{KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern};
 
 pub(crate) const LEFT_SHIFT: &str = "left_shift";
 pub(crate) const RIGHT_SHIFT: &str = "right_shift";
-
-const VK_SHIFT: u16 = 16;
-const VK_LSHIFT: u16 = 160;
-const VK_RSHIFT: u16 = 161;
 
 fn shift_toggle_mapping(virtual_key: u16) -> KeyMapping {
     KeyMapping {
@@ -144,39 +141,46 @@ fn key_label(pattern: &KeyPattern) -> String {
             .map_or_else(|| "未指定按键".to_owned(), |ch| ch.to_string());
     }
     match virtual_key {
-        8 => "Backspace".to_owned(),
-        9 => "Tab".to_owned(),
-        13 => "Enter".to_owned(),
-        16 | 160 | 161 => "Shift".to_owned(),
-        17 => "Ctrl".to_owned(),
-        18 => "Alt".to_owned(),
-        20 => "Caps Lock".to_owned(),
-        27 => "Esc".to_owned(),
-        32 => "Space".to_owned(),
-        33 => "Page Up".to_owned(),
-        34 => "Page Down".to_owned(),
-        35 => "End".to_owned(),
-        36 => "Home".to_owned(),
-        37 => "←".to_owned(),
-        38 => "↑".to_owned(),
-        39 => "→".to_owned(),
-        40 => "↓".to_owned(),
-        45 => "Insert".to_owned(),
-        46 => "Delete".to_owned(),
-        91 | 92 => "Win".to_owned(),
-        0x30..=0x39 | 0x41..=0x5a => (virtual_key as u8 as char).to_string(),
-        0x70..=0x87 => format!("F{}", virtual_key - 0x6f),
-        186 => ";".to_owned(),
-        187 => "=".to_owned(),
-        188 => ",".to_owned(),
-        189 => "-".to_owned(),
-        190 => ".".to_owned(),
-        191 => "/".to_owned(),
-        192 => "`".to_owned(),
-        219 => "[".to_owned(),
-        220 => "\\".to_owned(),
-        221 => "]".to_owned(),
-        222 => "'".to_owned(),
-        _ => format!("VK {:02X}", virtual_key),
+        VK_BACK => "Backspace",
+        VK_TAB => "Tab",
+        VK_RETURN => "Enter",
+        VK_SHIFT => "Shift",
+        VK_LSHIFT => "左 Shift",
+        VK_RSHIFT => "右 Shift",
+        VK_CONTROL => "Ctrl",
+        VK_LCONTROL => "左 Ctrl",
+        VK_RCONTROL => "右 Ctrl",
+        VK_MENU => "Alt",
+        VK_LMENU => "左 Alt",
+        VK_RMENU => "右 Alt",
+        VK_CAPITAL => "Caps Lock",
+        VK_ESCAPE => "Esc",
+        VK_SPACE => "Space",
+        VK_PRIOR => "Page Up",
+        VK_NEXT => "Page Down",
+        VK_END => "End",
+        VK_HOME => "Home",
+        VK_LEFT => "←",
+        VK_UP => "↑",
+        VK_RIGHT => "→",
+        VK_DOWN => "↓",
+        VK_INSERT => "Insert",
+        VK_DELETE => "Delete",
+        VK_LWIN | VK_RWIN => "Win",
+        VK_0..=VK_9 | VK_A..=VK_Z => return (virtual_key as u8 as char).to_string(),
+        VK_F1..=VK_F24 => return format!("F{}", virtual_key - VK_F1 + 1),
+        VK_OEM_1 => ";",
+        VK_OEM_PLUS => "=",
+        VK_OEM_COMMA => ",",
+        VK_OEM_MINUS => "-",
+        VK_OEM_PERIOD => ".",
+        VK_OEM_2 => "/",
+        VK_OEM_3 => "`",
+        VK_OEM_4 => "[",
+        VK_OEM_5 => "\\",
+        VK_OEM_6 => "]",
+        VK_OEM_7 => "'",
+        _ => return format!("VK {:02X}", virtual_key),
     }
+    .to_owned()
 }

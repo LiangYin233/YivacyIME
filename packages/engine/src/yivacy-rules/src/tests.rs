@@ -109,12 +109,12 @@ macro_rules! rules_tests {
         #[test]
         fn windows_generic_modifier_events_match_their_sided_virtual_keys() {
             for (generic, side, scan_code, extended) in [
-                (0x10, 0xa0, 0x2a, false),
-                (0x10, 0xa1, 0x36, false),
-                (0x11, 0xa2, 0x1d, false),
-                (0x11, 0xa3, 0x1d, true),
-                (0x12, 0xa4, 0x38, false),
-                (0x12, 0xa5, 0x38, true),
+                (VK_SHIFT, VK_LSHIFT, SC_LSHIFT, false),
+                (VK_SHIFT, VK_RSHIFT, SC_RSHIFT, false),
+                (VK_CONTROL, VK_LCONTROL, SC_CONTROL, false),
+                (VK_CONTROL, VK_RCONTROL, SC_CONTROL, true),
+                (VK_MENU, VK_LMENU, SC_ALT, false),
+                (VK_MENU, VK_RMENU, SC_ALT, true),
             ] {
                 assert!(virtual_key_matches(side, generic, scan_code, extended));
                 assert!(virtual_key_matches(generic, side, scan_code, extended));

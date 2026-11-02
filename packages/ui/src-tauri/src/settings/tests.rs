@@ -1359,6 +1359,19 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn custom_modifier_key_labels_distinguish_sides() {
+            use yivacy_ipc::engine::key_codes::*;
+            for (key, label) in [
+                (VK_LSHIFT, "左 Shift"), (VK_RSHIFT, "右 Shift"),
+                (VK_LCONTROL, "左 Ctrl"), (VK_RCONTROL, "右 Ctrl"),
+                (VK_LMENU, "左 Alt"), (VK_RMENU, "右 Alt"),
+            ] {
+                let selection = detect_toggle_shortcuts(&[toggle_from_json(key, 0, "tap")]);
+                assert_eq!(selection.custom, [label]);
+            }
+        }
+
+        #[test]
         fn selecting_left_shift_replaces_presets_and_keeps_other_mappings() {
             let temporary = TemporaryDataRoot::new();
             temporary

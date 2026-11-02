@@ -79,26 +79,7 @@ impl fmt::Display for YivacyError {
 
 impl std::error::Error for YivacyError {}
 
-/// Keyboard modifier bits carried from a platform event.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct Modifiers(pub u16);
-
-impl Modifiers {
-    /// Shift modifier bit.
-    pub const SHIFT: u16 = 1 << 0;
-    /// Control modifier bit.
-    pub const CONTROL: u16 = 1 << 1;
-    /// Alt modifier bit.
-    pub const ALT: u16 = 1 << 2;
-    /// Windows/Command modifier bit.
-    pub const SUPER: u16 = 1 << 3;
-
-    /// Returns true when this event carries any modifier that should be passed to the host.
-    pub const fn has_host_shortcut(self) -> bool {
-        self.0 & (Self::CONTROL | Self::ALT | Self::SUPER) != 0
-    }
-}
+pub use yivacy_rules::KeyModifiers as Modifiers;
 
 /// One normalized platform key event.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -509,8 +490,8 @@ pub struct HandleResult {
 }
 
 pub use yivacy_rules::{
-    virtual_key_matches, CandidateNav, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers,
-    KeyOutput, KeyPattern,
+    key_codes, virtual_key_matches, CandidateNav, InputMode, KeyMapping, KeyMappingTrigger,
+    KeyModifiers, KeyOutput, KeyPattern,
 };
 
 #[cfg(test)]

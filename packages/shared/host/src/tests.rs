@@ -77,6 +77,7 @@ macro_rules! tests {
 
         use super::*;
         use crate::key_mappings::default_key_mapping;
+        use yivacy_ipc::engine::key_codes::*;
         use yivacy_ipc::engine::{
             validate_key_mappings, InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput,
             KeyPattern,
@@ -85,7 +86,7 @@ macro_rules! tests {
         fn composition_conditions_round_trip_and_reject_overlapping_mappings() {
             let mapping = |when_composing| {
                 let mut mapping = default_key_mapping(
-                    0x70,
+                    VK_F1,
                     0,
                     Some(InputMode::Chinese),
                     KeyMappingTrigger::Down,
@@ -322,7 +323,7 @@ macro_rules! tests {
             assert_eq!(dictionary_limit.validate(), Err(DataError::InvalidConfig));
             for ordinal in 1..=9 {
                 assert!(defaults.key_mappings.iter().any(|mapping| {
-                    mapping.key.virtual_key == 0x30 + u16::from(ordinal)
+                    mapping.key.virtual_key == VK_0 + u16::from(ordinal)
                         && mapping.key.when_composing == Some(true)
                         && mapping.output == KeyOutput::SelectCandidateAt { ordinal }
                 }));
@@ -373,7 +374,7 @@ macro_rules! tests {
             invalid_config.key_mappings.push(KeyMapping {
                 key: KeyPattern {
                     when_composing: None,
-                    virtual_key: 0x7b,
+                    virtual_key: VK_F12,
                     scan_code: None,
                     extended: None,
                     unicode: None,

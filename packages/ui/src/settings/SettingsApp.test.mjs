@@ -2,6 +2,37 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { bundleReactComponent, installReactDom } from '../test-support.mjs';
 import { writeFile, unlink } from 'node:fs/promises';
+import * as keys from '../keyCodes.ts';
+
+test('key mappings show sided modifiers and US key labels from shared constants', async () => {
+  const modulePath = new URL(`./.key-mappings-test-${process.pid}.mjs`, import.meta.url);
+  try {
+    const bundled = await bundleReactComponent({ entryPoints: ['src/settings/components/KeyMappingsView.tsx'] });
+    await writeFile(modulePath, bundled.outputFiles[0].text);
+    const { KeyMappingsView } = await import(modulePath.href);
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const mappings = [
+      keys.VK_LSHIFT, keys.VK_RSHIFT, keys.VK_LCONTROL, keys.VK_RCONTROL,
+      keys.VK_LMENU, keys.VK_RMENU, keys.VK_OEM_7, keys.VK_OEM_5,
+      keys.VK_A, keys.VK_0, keys.VK_F1, keys.VK_F24,
+    ].map(virtual_key => ({
+      key: { virtual_key, modifiers: 0, input_mode: 'chinese' },
+      trigger: 'down', output: { type: 'pass_through' },
+    }));
+    mappings.push({
+      key: { virtual_key: keys.VK_SPACE, modifiers: Object.values(keys.KEY_MODIFIERS).reduce((all, bit) => all | bit, 0) },
+      trigger: 'down', output: { type: 'commit' },
+    });
+    const html = renderToStaticMarkup(createElement(KeyMappingsView, { mappings }));
+    assert.deepEqual([...html.matchAll(/<kbd>(.*?)<\/kbd>/g)].map(([, label]) => label), [
+      '左 Shift', '右 Shift', '左 Ctrl', '右 Ctrl', '左 Alt', '右 Alt', '&#x27;', '\\',
+      'A', '0', 'F1', 'F24', 'Ctrl', 'Alt', 'Shift', 'Win', 'Space',
+    ]);
+  } finally {
+    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+});
 
 test('user dictionary actions refresh counts and pages without loading resource catalogs', async () => {
   const dom = installReactDom();

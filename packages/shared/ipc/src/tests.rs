@@ -348,6 +348,7 @@ macro_rules! yivacy_tests {
     };
     (engine) => {
         use super::*;
+        use super::key_codes::*;
 
         #[test]
         fn user_dictionary_management_messages_validate_and_round_trip() {
@@ -499,8 +500,8 @@ macro_rules! yivacy_tests {
         fn key_event_phases_and_key_state_reset_round_trip_and_validate() {
             let route = |phase| EngineRequest::RouteKeyEvent(KeyRouteRequest {
                 stroke: KeyStrokeView {
-                    virtual_key: 0xbc,
-                    scan_code: 0x33,
+                    virtual_key: VK_OEM_COMMA,
+                    scan_code: SC_COMMA,
                     extended: false,
                     repeat: false,
                     caps_lock: false,
@@ -553,7 +554,7 @@ macro_rules! yivacy_tests {
             let mapping = KeyMapping {
                 key: KeyPattern {
                     when_composing: None,
-                    virtual_key: 222,
+                    virtual_key: VK_OEM_7,
                     scan_code: None,
                     extended: None,
                     unicode: None,
@@ -594,7 +595,7 @@ macro_rules! yivacy_tests {
         fn composition_conditioned_key_mappings_round_trip_and_validate_overlap() {
             let mapping = |when_composing| KeyMapping {
                 key: KeyPattern {
-                    virtual_key: 222,
+                    virtual_key: VK_OEM_7,
                     scan_code: None,
                     extended: None,
                     unicode: Some('\''),
@@ -636,22 +637,22 @@ macro_rules! yivacy_tests {
 
             let toggle = KeyOutput::ToggleInputMode;
             assert!(validate_key_mappings(&[
-                mapping(0x10, toggle.clone()),
-                mapping(0xa0, toggle.clone()),
-                mapping(0xa1, toggle.clone()),
+                mapping(VK_SHIFT, toggle.clone()),
+                mapping(VK_LSHIFT, toggle.clone()),
+                mapping(VK_RSHIFT, toggle.clone()),
             ]));
             assert!(!validate_key_mappings(&[
-                mapping(0x10, toggle.clone()),
-                mapping(0xa0, KeyOutput::Consume),
+                mapping(VK_SHIFT, toggle.clone()),
+                mapping(VK_LSHIFT, KeyOutput::Consume),
             ]));
             assert!(validate_key_mappings(&[
-                mapping(0xa0, toggle.clone()),
-                mapping(0xa1, KeyOutput::Consume),
+                mapping(VK_LSHIFT, toggle.clone()),
+                mapping(VK_RSHIFT, KeyOutput::Consume),
             ]));
 
             for (generic, left, right) in [
-                (0x11, 0xa2, 0xa3),
-                (0x12, 0xa4, 0xa5),
+                (VK_CONTROL, VK_LCONTROL, VK_RCONTROL),
+                (VK_MENU, VK_LMENU, VK_RMENU),
             ] {
                 assert!(!validate_key_mappings(&[
                     mapping(generic, toggle.clone()),
@@ -663,17 +664,17 @@ macro_rules! yivacy_tests {
                 ]));
             }
 
-            let mut left_control_filter = mapping(0x11, toggle.clone());
+            let mut left_control_filter = mapping(VK_CONTROL, toggle.clone());
             left_control_filter.key.extended = Some(false);
             assert!(!validate_key_mappings(&[
                 left_control_filter,
-                mapping(0xa2, KeyOutput::Consume),
+                mapping(VK_LCONTROL, KeyOutput::Consume),
             ]));
-            let mut right_control = mapping(0x11, toggle);
+            let mut right_control = mapping(VK_CONTROL, toggle);
             right_control.key.extended = Some(true);
             assert!(validate_key_mappings(&[
                 right_control,
-                mapping(0xa2, KeyOutput::Consume),
+                mapping(VK_LCONTROL, KeyOutput::Consume),
             ]));
         }
 
@@ -682,7 +683,7 @@ macro_rules! yivacy_tests {
             let mapping = KeyMapping {
                 key: KeyPattern {
                     when_composing: None,
-                    virtual_key: 37,
+                    virtual_key: VK_LEFT,
                     scan_code: None,
                     extended: None,
                     unicode: None,
@@ -713,7 +714,7 @@ macro_rules! yivacy_tests {
         fn candidate_ordinal_and_consume_mappings_round_trip_and_validate() {
             let mut mapping = KeyMapping {
                 key: KeyPattern {
-                    virtual_key: 0x31, scan_code: None, extended: None, unicode: None,
+                    virtual_key: VK_1, scan_code: None, extended: None, unicode: None,
                     modifiers: KeyModifiers(0), input_mode: Some(InputMode::Chinese), when_composing: Some(true),
                 },
                 trigger: KeyMappingTrigger::Down,

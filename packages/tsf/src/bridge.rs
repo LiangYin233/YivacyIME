@@ -10,6 +10,7 @@
 //! and a TSF host restart.
 
 use serde::{Deserialize, Serialize};
+use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
 use yivacy_ipc::engine::{CandidateUpdateKind, KeyEventPhase, KeyModifiers, SessionView};
 use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
 
@@ -188,9 +189,9 @@ pub enum InputMode {
 /// Returns the ASCII character a virtual key types when the mapping is
 /// one-to-one. Letters are reported lowercased for full-Pinyin input.
 pub fn ascii_from_virtual_key(virtual_key: u16) -> Option<char> {
-    if (b'A' as u16..=b'Z' as u16).contains(&virtual_key) {
+    if (VK_A..=VK_Z).contains(&virtual_key) {
         char::from_u32(u32::from(virtual_key + 32))
-    } else if (b'0' as u16..=b'9' as u16).contains(&virtual_key) {
+    } else if (VK_0..=VK_9).contains(&virtual_key) {
         char::from_u32(u32::from(virtual_key))
     } else {
         None
@@ -203,7 +204,7 @@ pub fn ascii_from_virtual_key(virtual_key: u16) -> Option<char> {
 /// start-of-composition decision reads. `capital` is the CapsLock toggle state,
 /// so a letter key types an uppercase letter exactly when `shift != capital`.
 pub fn letter_from_virtual_key(virtual_key: u16, shift: bool, capital: bool) -> Option<char> {
-    if !(b'A' as u16..=b'Z' as u16).contains(&virtual_key) {
+    if !(VK_A..=VK_Z).contains(&virtual_key) {
         return None;
     }
     let lowercase = char::from_u32(u32::from(virtual_key) + 32)?;

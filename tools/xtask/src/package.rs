@@ -47,6 +47,7 @@ fn stop_on_failure(code: i32) -> Option<i32> {
 /// Install frontend dependencies separately with `cargo xtask setup-frontend`.
 pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
     let versions = super::versions::check(root)?;
+    super::key_codes::run(root, true)?;
     if !cfg!(windows) {
         return Err(
             "packaging builds the Windows TSF bridge and the WebView2 window; run it on Windows"

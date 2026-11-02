@@ -1,58 +1,65 @@
 import type { CandidateNav, KeyMapping } from "../../types";
+import * as keys from "../../keyCodes";
 
 type MappingKey = KeyMapping["key"];
 
 const virtualKeyNames: Record<number, string> = {
-  8: "Backspace",
-  9: "Tab",
-  13: "Enter",
-  16: "Shift",
-  17: "Ctrl",
-  18: "Alt",
-  20: "Caps Lock",
-  27: "Esc",
-  32: "Space",
-  33: "Page Up",
-  34: "Page Down",
-  35: "End",
-  36: "Home",
-  37: "←",
-  38: "↑",
-  39: "→",
-  40: "↓",
-  44: "Print Screen",
-  45: "Insert",
-  46: "Delete",
-  91: "Win",
-  92: "Win",
-  186: ";",
-  187: "=",
-  188: ",",
-  189: "-",
-  190: ".",
-  191: "/",
-  192: "`",
-  219: "[",
-  220: "\\",
-  221: "]",
-  222: "'",
+  [keys.VK_BACK]: "Backspace",
+  [keys.VK_TAB]: "Tab",
+  [keys.VK_RETURN]: "Enter",
+  [keys.VK_SHIFT]: "Shift",
+  [keys.VK_CONTROL]: "Ctrl",
+  [keys.VK_MENU]: "Alt",
+  [keys.VK_CAPITAL]: "Caps Lock",
+  [keys.VK_ESCAPE]: "Esc",
+  [keys.VK_SPACE]: "Space",
+  [keys.VK_PRIOR]: "Page Up",
+  [keys.VK_NEXT]: "Page Down",
+  [keys.VK_END]: "End",
+  [keys.VK_HOME]: "Home",
+  [keys.VK_LEFT]: "←",
+  [keys.VK_UP]: "↑",
+  [keys.VK_RIGHT]: "→",
+  [keys.VK_DOWN]: "↓",
+  [keys.VK_SNAPSHOT]: "Print Screen",
+  [keys.VK_INSERT]: "Insert",
+  [keys.VK_DELETE]: "Delete",
+  [keys.VK_LWIN]: "Win",
+  [keys.VK_RWIN]: "Win",
+  [keys.VK_LSHIFT]: "左 Shift",
+  [keys.VK_RSHIFT]: "右 Shift",
+  [keys.VK_LCONTROL]: "左 Ctrl",
+  [keys.VK_RCONTROL]: "右 Ctrl",
+  [keys.VK_LMENU]: "左 Alt",
+  [keys.VK_RMENU]: "右 Alt",
+  [keys.VK_OEM_1]: ";",
+  [keys.VK_OEM_PLUS]: "=",
+  [keys.VK_OEM_COMMA]: ",",
+  [keys.VK_OEM_MINUS]: "-",
+  [keys.VK_OEM_PERIOD]: ".",
+  [keys.VK_OEM_2]: "/",
+  [keys.VK_OEM_3]: "`",
+  [keys.VK_OEM_4]: "[",
+  [keys.VK_OEM_5]: "\\",
+  [keys.VK_OEM_6]: "]",
+  [keys.VK_OEM_7]: "'",
 };
 
 function keyName(key: MappingKey): string {
   const virtualKey = key.virtual_key;
-  if (virtualKey >= 0x41 && virtualKey <= 0x5a) return String.fromCharCode(virtualKey);
-  if (virtualKey >= 0x30 && virtualKey <= 0x39) return String.fromCharCode(virtualKey);
-  if (virtualKey >= 0x70 && virtualKey <= 0x87) return `F${virtualKey - 0x6f}`;
+  if (virtualKey >= keys.VK_A && virtualKey <= keys.VK_Z) return String.fromCharCode(virtualKey);
+  if (virtualKey >= keys.VK_0 && virtualKey <= keys.VK_9) return String.fromCharCode(virtualKey);
+  if (virtualKey >= keys.VK_F1 && virtualKey <= keys.VK_F24) return `F${virtualKey - keys.VK_F1 + 1}`;
   return virtualKeyNames[virtualKey] ?? `VK ${virtualKey.toString(16).toUpperCase().padStart(2, "0")}`;
 }
 
 function modifierNames(key: MappingKey): string[] {
   const modifiers = key.modifiers;
   return [
-    (modifiers & 2) !== 0 ? "Ctrl" : "",
-    (modifiers & 4) !== 0 ? "Alt" : "",
-    (modifiers & 1) !== 0 ? "Shift" : "",
-    (modifiers & 8) !== 0 ? "Win" : "",
+    (modifiers & keys.KEY_MODIFIERS.CONTROL) !== 0 ? "Ctrl" : "",
+    (modifiers & keys.KEY_MODIFIERS.ALT) !== 0 ? "Alt" : "",
+    (modifiers & keys.KEY_MODIFIERS.SHIFT) !== 0 ? "Shift" : "",
+    (modifiers & keys.KEY_MODIFIERS.SUPER) !== 0 ? "Win" : "",
   ].filter(Boolean);
 }
 

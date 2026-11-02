@@ -8,6 +8,7 @@ use crate::{
     ConfigKeyMappingTrigger, ConfigKeyOutput, ConfigKeyPattern, ErrorCode, HandleResult, Session,
     Snapshot, YivacyError,
 };
+use yivacy_types::key_codes::*;
 use yivacy_types::virtual_key_matches;
 
 /// Which edge of a physical key press is being routed.
@@ -287,7 +288,7 @@ impl EngineSession {
                     output: ConfigKeyOutput::CommitTextAfterComposition { text },
                 }) if text == "、" && event.stroke.modifiers == 0 => {
                     let key = &self.key_mappings[*index].key;
-                    key.virtual_key == 0xdc
+                    key.virtual_key == VK_OEM_5
                         && key.scan_code.is_none()
                         && key.extended.is_none()
                         && key.unicode.is_none()
@@ -796,6 +797,6 @@ fn is_text_key(stroke: PhysicalKeyStroke) -> bool {
 fn is_printable_key(virtual_key: u16) -> bool {
     matches!(
         virtual_key,
-        0x20 | 0x30..=0x39 | 0x41..=0x5a | 0x60..=0x6f | 0xba..=0xc0 | 0xdb..=0xde | 0xe2
+        VK_SPACE | VK_0..=VK_9 | VK_A..=VK_Z | VK_NUMPAD0..=VK_DIVIDE | VK_OEM_1..=VK_OEM_3 | VK_OEM_4..=VK_OEM_7 | VK_OEM_102
     )
 }

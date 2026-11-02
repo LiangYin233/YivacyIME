@@ -1,5 +1,6 @@
 //! Default physical-key mappings for a new runtime configuration.
 
+use yivacy_ipc::engine::key_codes::*;
 use yivacy_ipc::engine::{
     InputMode, KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
 };
@@ -46,7 +47,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
 
     let chinese = Some(InputMode::Chinese);
     let mut separator = default_key_mapping(
-        222,
+        VK_OEM_7,
         0,
         chinese,
         Down,
@@ -57,7 +58,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
     separator.key.unicode = Some('\'');
     separator.key.when_composing = Some(true);
     let mut single_quote = default_key_mapping(
-        222,
+        VK_OEM_7,
         0,
         chinese,
         Down,
@@ -68,15 +69,21 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
     );
     single_quote.key.when_composing = Some(false);
     let mut mappings = vec![
-        default_key_mapping(16, 1, None, Tap, ToggleInputMode),
-        default_key_mapping(160, 1, None, Tap, ToggleInputMode),
-        default_key_mapping(161, 1, None, Tap, ToggleInputMode),
-        default_key_mapping(32, 0, chinese, Down, Commit),
-        default_key_mapping(13, 0, chinese, Down, Commit),
-        default_key_mapping(13, 1, chinese, Down, Commit),
+        default_key_mapping(VK_SHIFT, KeyModifiers::SHIFT, None, Tap, ToggleInputMode),
+        default_key_mapping(VK_LSHIFT, KeyModifiers::SHIFT, None, Tap, ToggleInputMode),
+        default_key_mapping(VK_RSHIFT, KeyModifiers::SHIFT, None, Tap, ToggleInputMode),
+        default_key_mapping(VK_SPACE, 0, chinese, Down, Commit),
+        default_key_mapping(VK_RETURN, 0, chinese, Down, Commit),
+        default_key_mapping(VK_RETURN, KeyModifiers::SHIFT, chinese, Down, Commit),
     ];
-    mappings.extend([(33, 1, -1), (34, 1, 1), (33, 0, -1), (34, 0, 1)].map(
-        |(virtual_key, modifiers, delta)| {
+    mappings.extend(
+        [
+            (VK_PRIOR, KeyModifiers::SHIFT, -1),
+            (VK_NEXT, KeyModifiers::SHIFT, 1),
+            (VK_PRIOR, 0, -1),
+            (VK_NEXT, 0, 1),
+        ]
+        .map(|(virtual_key, modifiers, delta)| {
             default_composing_key_mapping(
                 virtual_key,
                 modifiers,
@@ -86,12 +93,12 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
                     nav: Page { delta },
                 },
             )
-        },
-    ));
-    mappings.extend([(37, -1), (39, 1)].map(|(virtual_key, delta)| {
+        }),
+    );
+    mappings.extend([(VK_LEFT, -1), (VK_RIGHT, 1)].map(|(virtual_key, delta)| {
         default_composing_key_mapping(virtual_key, 0, chinese, Down, MoveCursor { delta })
     }));
-    mappings.extend([(38, -1), (40, 1)].map(|(virtual_key, delta)| {
+    mappings.extend([(VK_UP, -1), (VK_DOWN, 1)].map(|(virtual_key, delta)| {
         default_composing_key_mapping(
             virtual_key,
             0,
@@ -103,14 +110,14 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         )
     }));
     for (virtual_key, modifiers, text) in [
-        (188, 0, "，"),
-        (188, 1, "《"),
-        (190, 0, "。"),
-        (190, 1, "》"),
-        (191, 0, "/"),
-        (191, 1, "？"),
-        (186, 0, "；"),
-        (186, 1, "："),
+        (VK_OEM_COMMA, 0, "，"),
+        (VK_OEM_COMMA, KeyModifiers::SHIFT, "《"),
+        (VK_OEM_PERIOD, 0, "。"),
+        (VK_OEM_PERIOD, KeyModifiers::SHIFT, "》"),
+        (VK_OEM_2, 0, "/"),
+        (VK_OEM_2, KeyModifiers::SHIFT, "？"),
+        (VK_OEM_1, 0, "；"),
+        (VK_OEM_1, KeyModifiers::SHIFT, "："),
     ] {
         mappings.push(default_key_mapping(
             virtual_key,
@@ -124,8 +131,8 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
     }
     mappings.extend([separator, single_quote]);
     mappings.push(default_key_mapping(
-        222,
-        1,
+        VK_OEM_7,
+        KeyModifiers::SHIFT,
         chinese,
         Down,
         AlternateTextAfterComposition {
@@ -134,14 +141,14 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         },
     ));
     for (virtual_key, modifiers, text) in [
-        (49, 1, "！"),
-        (57, 1, "（"),
-        (48, 1, "）"),
-        (219, 0, "【"),
-        (219, 1, "『"),
-        (221, 0, "】"),
-        (221, 1, "』"),
-        (220, 0, "、"),
+        (VK_1, KeyModifiers::SHIFT, "！"),
+        (VK_9, KeyModifiers::SHIFT, "（"),
+        (VK_0, KeyModifiers::SHIFT, "）"),
+        (VK_OEM_4, 0, "【"),
+        (VK_OEM_4, KeyModifiers::SHIFT, "『"),
+        (VK_OEM_6, 0, "】"),
+        (VK_OEM_6, KeyModifiers::SHIFT, "』"),
+        (VK_OEM_5, 0, "、"),
     ] {
         mappings.push(default_key_mapping(
             virtual_key,
@@ -153,8 +160,12 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
             },
         ));
     }
-    for (virtual_key, output) in [(8, Backspace), (46, Delete), (27, Cancel)] {
-        for modifiers in [0, 1] {
+    for (virtual_key, output) in [
+        (VK_BACK, Backspace),
+        (VK_DELETE, Delete),
+        (VK_ESCAPE, Cancel),
+    ] {
+        for modifiers in [0, KeyModifiers::SHIFT] {
             let mut mapping =
                 default_key_mapping(virtual_key, modifiers, chinese, Down, output.clone());
             mapping.key.when_composing = Some(true);
@@ -163,7 +174,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
     }
     for ordinal in 1..=9 {
         let mut mapping = default_key_mapping(
-            0x30 + u16::from(ordinal),
+            VK_0 + u16::from(ordinal),
             0,
             chinese,
             Down,
@@ -172,7 +183,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);
     }
-    for virtual_key in [0x30, 0x60, 0x68, 0x69] {
+    for virtual_key in [VK_0, VK_NUMPAD0, VK_NUMPAD8, VK_NUMPAD9] {
         let mut mapping = default_key_mapping(virtual_key, 0, chinese, Down, Consume);
         mapping.key.when_composing = Some(true);
         mappings.push(mapping);
@@ -181,7 +192,7 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
         for (modifiers, unicode, when_composing) in [
             (0, Some(char::from(letter)), Some(false)),
             (0, None, Some(true)),
-            (1, None, Some(true)),
+            (KeyModifiers::SHIFT, None, Some(true)),
         ] {
             let mut mapping = default_key_mapping(
                 u16::from(letter.to_ascii_uppercase()),
@@ -197,14 +208,14 @@ pub(crate) fn default_key_mappings() -> Vec<KeyMapping> {
             mappings.push(mapping);
         }
     }
-    for virtual_key in std::iter::once(0x20)
-        .chain(0x30..=0x39)
-        .chain(0x60..=0x6f)
-        .chain(0xba..=0xc0)
-        .chain(0xdb..=0xde)
-        .chain(std::iter::once(0xe2))
+    for virtual_key in std::iter::once(VK_SPACE)
+        .chain(VK_0..=VK_9)
+        .chain(VK_NUMPAD0..=VK_DIVIDE)
+        .chain(VK_OEM_1..=VK_OEM_3)
+        .chain(VK_OEM_4..=VK_OEM_7)
+        .chain(std::iter::once(VK_OEM_102))
     {
-        for modifiers in [0, 1] {
+        for modifiers in [0, KeyModifiers::SHIFT] {
             if mappings.iter().any(|mapping| {
                 mapping.key.virtual_key == virtual_key
                     && mapping.key.modifiers.0 == modifiers

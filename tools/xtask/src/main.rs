@@ -1,4 +1,5 @@
 mod boundaries;
+mod key_codes;
 mod package;
 mod release;
 mod versions;
@@ -40,6 +41,14 @@ fn run(args: Vec<String>) -> Result<i32, String> {
             Ok(0)
         }
         [command] if command == "check" => check_workspace(&root),
+        [command] if command == "key-codes" => {
+            key_codes::run(&root, false)?;
+            Ok(0)
+        }
+        [command, flag] if command == "key-codes" && flag == "--check" => {
+            key_codes::run(&root, true)?;
+            Ok(0)
+        }
         [command] if command == "check-boundaries" => {
             check_boundaries_inner(&root)?;
             println!("dependency boundaries hold: hosts share yivacy-host, source modules stay inside their crates, and the engine stays platform-neutral");
@@ -127,13 +136,14 @@ fn run(args: Vec<String>) -> Result<i32, String> {
         [command, rest @ ..] if command == "version" => versions::run(&root, rest),
         [command] if command == "verify" => release::verify(&root),
         [command, group] if command == "release" => release::release(&root, versions::Group::parse(group)?),
-        [] => Err("expected task name: default-config, version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, build-win, register --dev, unregister --dev, benchmark".to_owned()),
+        [] => Err("expected task name: default-config, key-codes [--check], version [show|check|<engine|app|both> <patch|minor|major>], verify, release <engine|app|both>, check, check-boundaries, setup-frontend, package [--debug], test-core [--golden], build-pack, build-win, register --dev, unregister --dev, benchmark".to_owned()),
         [unknown, ..] => Err(format!("unsupported task: {unknown}")),
     }
 }
 
 fn check_workspace(root: &Path) -> Result<i32, String> {
     versions::check(root)?;
+    key_codes::run(root, true)?;
     check_boundaries_inner(root)?;
     let code = run_workspace_cargo(root, &["fmt", "--all", "--", "--check"])?;
     if code != 0 {

@@ -27,6 +27,14 @@ use yivacy_ipc::engine::KeyModifiers;
 use yivacy_ipc::engine::KeyRouteRequest;
 use yivacy_ipc::engine::KeyStrokeView;
 
+macro_rules! check_virtual_keys {
+    ($($name:ident = $value:expr;)*) => {
+        $(const _: () = assert!($value == windows::Win32::UI::Input::KeyboardAndMouse::$name.0);)*
+    };
+}
+
+yivacy_ipc::engine::with_virtual_keys!(check_virtual_keys);
+
 pub(super) fn normalize_key(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,

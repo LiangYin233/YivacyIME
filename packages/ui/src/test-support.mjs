@@ -1,5 +1,6 @@
 import { Window } from 'happy-dom';
 import { build } from 'esbuild';
+import { writeFile, unlink } from 'node:fs/promises';
 import { defaultRuntimeConfig } from '../default-config.mjs';
 
 export function installReactDom() {
@@ -22,6 +23,23 @@ export function installReactDom() {
   } };
 }
 
-export function bundleReactComponent(options) {
-  return build({ bundle: true, write: false, format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external', define: { __YIVACY_DEFAULT_KEY_MAPPINGS__: JSON.stringify(defaultRuntimeConfig.key_mappings) }, ...options });
+let moduleSerial = 0;
+
+export async function loadTestModule(options, baseUrl) {
+  const bundled = await build({ bundle: true, write: false, format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external', define: { __YIVACY_DEFAULT_KEY_MAPPINGS__: JSON.stringify(defaultRuntimeConfig.key_mappings) }, ...options });
+  const modulePath = new URL(`./.react-test-${process.pid}-${moduleSerial++}.mjs`, baseUrl);
+  await writeFile(modulePath, bundled.outputFiles[0].text);
+  try {
+    return await import(modulePath.href);
+  } finally {
+    await unlink(modulePath);
+  }
+}
+
+export async function mountReactModule(options, baseUrl) {
+  const module = await loadTestModule(options, baseUrl);
+  const { act, createElement } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const root = createRoot(document.body);
+  return { module, root, act, createElement, close: () => act(async () => root.unmount()) };
 }

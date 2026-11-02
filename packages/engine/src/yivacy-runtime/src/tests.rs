@@ -24,7 +24,7 @@ fn full_candidates_respect_the_accumulated_commit_budget() {
             DictionaryEntry::from_literal_code(&prefix, "ni", 100),
             DictionaryEntry::from_literal_code(&suffix, "hao", 100),
         ]));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "nihao");
         let id = session
             .snapshot()
@@ -75,7 +75,7 @@ fn partial_selection_checks_utf16_and_later_edits_preserve_the_bound() {
             Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_literal_code(
                 &prefix, "ni", 100,
             )]));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "nihao");
         let candidate = session
             .snapshot()
@@ -113,7 +113,7 @@ fn partial_selection_checks_utf16_and_later_edits_preserve_the_bound() {
 
 #[test]
 fn oversized_direct_commit_leaves_the_composition_and_ids_unchanged() {
-    let mut session = Engine::new().new_session().unwrap();
+    let mut session = Engine::new().new_session();
     type_code(&mut session, "ni");
     let before = session.snapshot().clone();
     let revision = session.revision;
@@ -141,8 +141,8 @@ fn background_query_matches_foreground_and_rejects_changed_input_or_session() {
         DictionaryEntry::from_syllables("你", ["ni"], 100),
         DictionaryEntry::from_syllables("好", ["hao"], 90),
     ]));
-    let mut foreground = engine.new_session().unwrap();
-    let mut background = engine.new_session().unwrap();
+    let mut foreground = engine.new_session();
+    let mut background = engine.new_session();
     foreground.edit(Action::InsertText("nihao".into())).unwrap();
     background.edit(Action::InsertText("nihao".into())).unwrap();
     let expected = foreground.refresh_candidates().unwrap().snapshot;
@@ -178,13 +178,13 @@ fn background_query_matches_foreground_and_rejects_changed_input_or_session() {
     let result = std::thread::spawn(move || query.run().unwrap().unwrap())
         .join()
         .unwrap();
-    let mut other = engine.new_session().unwrap();
+    let mut other = engine.new_session();
     assert!(other.apply_candidate_query(result).unwrap().is_none());
 }
 
 #[test]
 fn a_replaced_query_cannot_publish_or_consume_candidate_ids() {
-    let mut session = Engine::new().new_session().unwrap();
+    let mut session = Engine::new().new_session();
     session.edit(Action::InsertText("ni".into())).unwrap();
     let old = session
         .prepare_candidate_query(Arc::new(AtomicBool::new(false)))
@@ -242,8 +242,8 @@ fn direct_edits_and_partial_selections_match_background_computation() {
                 opencc_profile: profile,
             },
         );
-        let mut direct = engine.new_session().unwrap();
-        let mut background = engine.new_session().unwrap();
+        let mut direct = engine.new_session();
+        let mut background = engine.new_session();
         run_background_refresh(&mut background);
         assert_candidate_state_matches(&direct, &background);
         for action in [
@@ -298,8 +298,8 @@ fn query_suffix_commit_matches_direct_commit_and_records_learning_once() {
         DictionaryEntry::from_syllables("好", ["hao"], 100),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut direct = engine.new_session().unwrap();
-    let mut background = engine.new_session().unwrap();
+    let mut direct = engine.new_session();
+    let mut background = engine.new_session();
     direct.handle(Action::InsertText("nihao".into())).unwrap();
     background.edit(Action::InsertText("nihao".into())).unwrap();
     let query = background
@@ -320,7 +320,7 @@ fn query_suffix_commit_matches_direct_commit_and_records_learning_once() {
 
 #[test]
 fn cancelled_background_queries_preserve_candidates_cache_and_ids() {
-    let mut session = dictionary_engine().new_session().unwrap();
+    let mut session = dictionary_engine().new_session();
     type_code(&mut session, "shu");
     let before = session.snapshot().clone();
     let paths = session.candidate_paths.clone();
@@ -353,7 +353,7 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
         DictionaryEntry::from_literal_code(&suffix, "hao", 90),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "nihao");
     let partial_id = session
         .snapshot()
@@ -674,7 +674,7 @@ fn candidate_pool_keeps_all_single_characters_and_caps_words_at_32() {
     let dictionary = MemoryDictionary::new(entries);
 
     let engine = engine_without_emoji(dictionary).with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shufu");
     let candidates = &session.snapshot().candidates;
 
@@ -771,7 +771,7 @@ fn candidates_share_one_score_order_and_receive_fresh_ids() {
         DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shufu");
     let candidates = &session.snapshot().candidates;
     let regular = candidates
@@ -806,7 +806,7 @@ fn jie_candidates_follow_the_unified_score_order() {
         DictionaryEntry::from_syllables("极恶", ["jie"], 900),
     ]);
     let engine = engine_without_emoji(dictionary).with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "jie");
 
     let candidates = &session.snapshot().candidates;
@@ -824,7 +824,7 @@ fn jie_candidates_follow_the_unified_score_order() {
 fn cancelled_refresh_leaves_the_previous_candidates_and_ids_untouched() {
     let engine =
         dictionary_engine().with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     let before_edit_candidates = session.snapshot().candidates.clone();
     let cached_analysis_before_edit = session.analysis_cache.clone();
@@ -889,7 +889,7 @@ fn cancellation_during_shared_beam_preserves_the_snapshot() {
     let engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(1)
         .with_learning_sink(Arc::new(SnapshotSink(context.clone())));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "chang");
     session
         .edit(Action::InsertText("cheng".to_owned()))
@@ -946,8 +946,8 @@ fn incremental_session_refreshes_match_cold_rebuilds_across_edits() {
     for max_edits in 0..=2 {
         let engine =
             Engine::with_dictionary(dictionary.clone()).with_max_correction_edits(max_edits);
-        let mut incremental = engine.new_session().expect("session should create");
-        let mut cold = engine.new_session().expect("session should create");
+        let mut incremental = engine.new_session();
+        let mut cold = engine.new_session();
 
         for text in ["nihao", "ni"] {
             incremental
@@ -1014,7 +1014,7 @@ fn incremental_session_refreshes_match_cold_rebuilds_across_edits() {
 #[test]
 fn edits_keep_previous_candidates_until_the_requested_refresh() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     let previous_candidates = session.snapshot().candidates.clone();
     let previous_last_id = previous_candidates
@@ -1053,7 +1053,7 @@ fn edits_keep_previous_candidates_until_the_requested_refresh() {
 #[test]
 fn cursor_move_preserves_candidate_snapshot_and_freshness() {
     let engine = dictionary_engine();
-    let mut empty = engine.new_session().expect("empty session should create");
+    let mut empty = engine.new_session();
     let empty_move = empty
         .handle(Action::MoveCursor { delta: -1 })
         .expect("empty cursor move should apply");
@@ -1061,7 +1061,7 @@ fn cursor_move_preserves_candidate_snapshot_and_freshness() {
     assert!(empty_move.snapshot.candidates.is_empty());
     assert!(empty_move.snapshot.segments.is_empty());
 
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
 
     let fresh_candidates = session.snapshot().candidates.clone();
@@ -1102,7 +1102,7 @@ fn partial_selection_segments_keep_their_ranges_when_reused() {
         DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
         DictionaryEntry::from_syllables("你", ["ni"], 90),
     ]));
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "womenni");
     let partial = session
         .snapshot()
@@ -1141,7 +1141,7 @@ fn partial_selection_segments_keep_their_ranges_when_reused() {
 #[test]
 fn edits_defer_segmentation_until_the_requested_refresh() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     assert!(!session.snapshot().segments.is_empty());
 
@@ -1161,7 +1161,7 @@ fn edits_defer_segmentation_until_the_requested_refresh() {
 #[test]
 fn maximum_length_edit_sequence_stays_composable_through_refresh() {
     let engine = Engine::with_dictionary(MemoryDictionary::default());
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     for _ in 0..64 {
         session
             .edit(Action::Key(KeyStroke::text('a')))
@@ -1183,7 +1183,7 @@ fn partial_selection_keeps_total_code_within_limit_and_can_be_undone() {
         DictionaryEntry::from_syllables("你", ["ni"], 100),
         DictionaryEntry::from_syllables("好吗", ["hao", "ma"], 90),
     ]));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nihaoma");
     let candidate = session
         .snapshot()
@@ -1228,7 +1228,7 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
         100,
     )]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut explicit = engine.new_session().expect("session should create");
+    let mut explicit = engine.new_session();
     type_code(&mut explicit, "sji");
     let candidates = &explicit.snapshot().candidates;
     let correction_index = candidates
@@ -1254,7 +1254,7 @@ fn correction_candidate_requires_explicit_selection_and_is_not_learned() {
     assert_eq!(corrected.committed.unwrap().text, "是");
     assert!(sink.0.lock().expect("sink lock should work").is_empty());
 
-    let mut plain_enter = engine.new_session().expect("session should create");
+    let mut plain_enter = engine.new_session();
     type_code(&mut plain_enter, "sji");
     let committed = plain_enter
         .handle(Action::Commit)
@@ -1316,7 +1316,7 @@ fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
     ]))
     .with_learning_sink(Arc::clone(&sink));
 
-    let mut explicit = engine.new_session().expect("session should create");
+    let mut explicit = engine.new_session();
     type_code(&mut explicit, "ni");
     let candidates = &explicit.snapshot().candidates;
     let default_id = crate::selection::default_commit_candidate(candidates, 2)
@@ -1336,7 +1336,7 @@ fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
         .commit_candidate(alternate_id)
         .expect("explicit alternate should commit");
 
-    let mut explicit_default = engine.new_session().expect("session should create");
+    let mut explicit_default = engine.new_session();
     type_code(&mut explicit_default, "ni");
     let explicit_default_id =
         crate::selection::default_commit_candidate(&explicit_default.snapshot().candidates, 2)
@@ -1346,7 +1346,7 @@ fn learning_selection_signal_compares_explicit_choice_and_enter_with_default() {
         .commit_candidate(explicit_default_id)
         .expect("explicit default should commit");
 
-    let mut default = engine.new_session().expect("session should create");
+    let mut default = engine.new_session();
     type_code(&mut default, "ni");
     let default_candidates = &default.snapshot().candidates;
     let default_rank = default_candidates
@@ -1392,7 +1392,7 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
     ]))
     .with_learning_sink(Arc::clone(&sink));
 
-    let mut composed = engine.new_session().expect("session should create");
+    let mut composed = engine.new_session();
     type_code(&mut composed, "zhongshi");
     let prefix = composed
         .snapshot()
@@ -1435,7 +1435,7 @@ fn partial_selection_signals_aggregate_and_undone_choices_do_not_leak() {
         .handle(Action::Commit)
         .expect("Enter should commit the suffix");
 
-    let mut undone = engine.new_session().expect("session should create");
+    let mut undone = engine.new_session();
     type_code(&mut undone, "zhongshi");
     let prefix = undone
         .snapshot()
@@ -1506,7 +1506,7 @@ fn correction_after_a_partial_selection_does_not_enter_either_learning_layer() {
         DictionaryEntry::from_syllables("是", ["shi"], 100),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "zhongsji");
     let first_segment = session
         .snapshot()
@@ -1551,7 +1551,7 @@ fn correction_limit_zero_disables_correction_candidates() {
         100,
     )]))
     .with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "sji");
     assert!(session
         .snapshot()
@@ -1579,7 +1579,7 @@ fn correction_paths_follow_the_configured_boundary_penalty() {
             parameters
         })
         .unwrap();
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "sjijian");
         let candidate = session
             .snapshot()
@@ -1620,7 +1620,7 @@ fn recall_keeps_common_words_visible_ahead_of_long_completions() {
         ("sd", "谁的"),
         ("zheig", "这个"),
     ] {
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, code);
         assert_eq!(session.snapshot().candidates[0].text, expected, "{code}");
     }
@@ -1637,7 +1637,7 @@ fn recalled_dictionary_candidates_obey_the_word_budget() {
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
     for code in ["nh", "niha"] {
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, code);
         let candidates = &session.snapshot().candidates;
         assert_word_candidate_budget(candidates);
@@ -1706,7 +1706,7 @@ fn learned_candidates_are_scored_before_exact_and_prefix_recall_limits() {
             }));
 
         for input in [code.to_owned(), format!("{code}ren")] {
-            let mut session = engine.new_session().unwrap();
+            let mut session = engine.new_session();
             session.edit(Action::InsertText(input.clone())).unwrap();
             let snapshot = session.refresh_candidates().unwrap().snapshot;
             let candidate = &snapshot.candidates[0];
@@ -1757,7 +1757,7 @@ fn personalized_completions_survive_word_and_code_recall_limits() {
                 texts: &["偏好词"],
                 bonus_q16: 81_920,
             }));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "ni");
         assert_eq!(
             session.snapshot().candidates[0].text,
@@ -1827,7 +1827,7 @@ fn adaptive_word_frequency_ranking_is_scale_invariant_and_keeps_learning_paths()
             let engine = Engine::with_dictionary(dictionary)
                 .with_max_correction_edits(0)
                 .with_learning_sink(Arc::clone(&sink));
-            let mut session = engine.new_session().expect("session should create");
+            let mut session = engine.new_session();
             type_code(&mut session, code);
 
             let first = session
@@ -1885,7 +1885,7 @@ fn full_decode_remains_default_commit_when_prefix_scores_higher() {
     )
     .expect("engine should create")
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "chunfenga");
 
     let candidates = &session.snapshot().candidates;
@@ -1941,7 +1941,7 @@ fn longer_prefix_choices_are_scored_before_the_word_budget() {
     ));
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     session
         .edit(Action::InsertText("shishishangren".to_owned()))
         .unwrap();
@@ -1964,7 +1964,7 @@ fn partial_candidates_share_the_word_candidate_budget() {
         )
     }));
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     session.edit(Action::InsertText("nina".to_owned())).unwrap();
     let snapshot = session.refresh_candidates().unwrap().snapshot;
     assert_word_candidate_budget(&snapshot.candidates);
@@ -1985,7 +1985,7 @@ fn literal_completion_survives_exact_and_partial_candidate_competition() {
     ]);
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "niha");
     let candidates = &session.snapshot().candidates;
     assert_eq!(candidates[0].text, "尼哈");
@@ -1995,7 +1995,7 @@ fn literal_completion_survives_exact_and_partial_candidate_competition() {
 #[test]
 fn session_runs_candidate_fallback_commit_and_returns_to_idle() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     assert_eq!(session.snapshot().status, SnapshotStatus::Idle);
 
     type_code(&mut session, "shu");
@@ -2019,7 +2019,7 @@ fn session_runs_candidate_fallback_commit_and_returns_to_idle() {
 #[test]
 fn empty_input_cancel_and_repeated_reset_are_deterministic() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     let empty = session
         .handle(Action::Backspace)
         .expect("empty backspace is a no-op");
@@ -2035,7 +2035,7 @@ fn empty_input_cancel_and_repeated_reset_are_deterministic() {
 #[test]
 fn raw_input_fallback_and_late_actions_use_current_session_state() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "zzq");
     assert_eq!(
         session.snapshot().candidates[0].source,
@@ -2051,7 +2051,7 @@ fn raw_input_fallback_and_late_actions_use_current_session_state() {
 #[test]
 fn candidates_refresh_when_an_edit_changes_the_code() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     assert_eq!(session.snapshot().candidates[0].text, "书");
     session
@@ -2065,7 +2065,7 @@ fn candidates_refresh_when_an_edit_changes_the_code() {
 fn rejected_actions_preserve_input_snapshot_and_learning() {
     let sink = Arc::new(RecordingSink::default());
     let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     let snapshot = session.snapshot().clone();
     let input = session.input.clone();
@@ -2107,7 +2107,7 @@ fn rejected_actions_preserve_input_snapshot_and_learning() {
 
 #[test]
 fn cursor_moves_reuse_candidates_and_return_independent_snapshots() {
-    let mut session = dictionary_engine().new_session().unwrap();
+    let mut session = dictionary_engine().new_session();
     type_code(&mut session, "shu");
     let before = session.snapshot().clone();
     let mut moved = session.handle(Action::MoveCursor { delta: -1 }).unwrap();
@@ -2191,7 +2191,7 @@ fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
     ]))
     .with_max_correction_edits(0);
 
-    let mut partial = engine.new_session().expect("session should create");
+    let mut partial = engine.new_session();
     type_code(&mut partial, "nihao");
     let candidates = &partial.snapshot().candidates;
     let partial_id = candidates
@@ -2213,7 +2213,7 @@ fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
     assert!(partial_result.committed.is_none());
     assert_eq!(partial_result.snapshot.preedit, "你好hao");
 
-    let mut full = engine.new_session().expect("second session should create");
+    let mut full = engine.new_session();
     type_code(&mut full, "nihao");
     let full_id = full
         .snapshot()
@@ -2458,8 +2458,7 @@ fn configured_correction_word_limit_reaches_the_final_candidate_list() {
         parameters.decoder.max_correction_candidates = limit;
         let mut session = Engine::from_parameters(dictionary.clone(), parameters)
             .unwrap()
-            .new_session()
-            .unwrap();
+            .new_session();
         let result = session.handle(Action::InsertText("nuhao".into())).unwrap();
         assert_eq!(
             result
@@ -2520,7 +2519,7 @@ fn correction_cutoff_uses_the_configured_edit_penalty() {
 #[test]
 fn candidate_ids_are_monotonic_across_state_updates() {
     let engine = dictionary_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     let old_ids: Vec<_> = session
         .snapshot()
@@ -2562,7 +2561,7 @@ fn exact_full_code_matches_fill_the_word_candidate_budget() {
             })
             .chain(partial_entries);
         let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, "shufu");
 
         let candidates = &session.snapshot().candidates;
@@ -2610,7 +2609,7 @@ fn composed_candidates_share_the_word_budget_and_score_order() {
         }),
     );
     let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shufu");
 
     let candidates = &session.snapshot().candidates;
@@ -2645,7 +2644,7 @@ fn full_span_combinations_keep_their_learning_path() {
     let engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(0)
         .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nihao");
 
     let combinations = session
@@ -2713,7 +2712,7 @@ fn high_scoring_short_combinations_compete_in_the_global_order() {
             .map(|text| DictionaryEntry::from_syllables(text, ["hao"], 100_000)),
     );
     let engine = engine_without_emoji(MemoryDictionary::new(entries)).with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nihao");
 
     let candidates = &session.snapshot().candidates;
@@ -2756,7 +2755,7 @@ fn single_vowel_syllable_exact_candidates_share_the_global_pool() {
             DictionaryEntry::from_syllables("第二", ["di", "er"], 1_000_000),
         ]);
         let engine = Engine::with_dictionary(dictionary);
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, "de");
 
         let candidates = &session.snapshot().candidates;
@@ -2781,7 +2780,7 @@ fn learned_multi_character_terms_remain_available_for_single_vowel_syllables() {
         texts: &["第二"],
         bonus_q16: 1_000_000,
     }));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "de");
 
     let learned = session
@@ -2800,7 +2799,7 @@ fn explicit_apostrophe_keeps_abbreviation_segmentation_available() {
         ["di", "er"],
         100,
     )]));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "d'e");
 
     assert!(session
@@ -2817,7 +2816,7 @@ fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
         DictionaryEntry::from_syllables("掠", ["lve"], 90),
         DictionaryEntry::from_syllables("虐", ["nve"], 100),
     ]));
-    let mut lue = engine.new_session().expect("session should create");
+    let mut lue = engine.new_session();
     type_code(&mut lue, "lue");
     assert_eq!(lue.snapshot().preedit, "lue");
     assert!(lue
@@ -2831,7 +2830,7 @@ fn legacy_lue_and_nue_spellings_reach_canonical_dictionary_entries() {
         .iter()
         .any(|candidate| candidate.text == "掠"));
 
-    let mut nue = engine.new_session().expect("session should create");
+    let mut nue = engine.new_session();
     type_code(&mut nue, "nue");
     assert!(nue
         .snapshot()
@@ -2853,7 +2852,7 @@ fn uv_aliases_match_across_query_and_dictionary_spellings() {
         ("jvnue", "剧女"),
         ("junve", "剧女"),
     ] {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, input);
         assert!(
             session
@@ -2883,7 +2882,7 @@ fn erased_spellings_no_longer_take_exact_lookup_from_initials() {
         ("n", "嗯", Some("你")),
         ("ng", "嗯", None),
     ] {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, input);
         let candidates = &session.snapshot().candidates;
         assert!(!candidates
@@ -2914,7 +2913,7 @@ fn possible_multi_syllable_inputs_keep_phrases_with_reduced_length_bonus() {
     .unwrap()[0]
         .score_q16;
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "xian");
 
     let phrase = session
@@ -2935,7 +2934,7 @@ fn enter_commits_the_top_full_code_candidate_ahead_of_partial_candidates() {
         DictionaryEntry::from_syllables("我们去", ["wo", "men", "qu"], 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "womenqu");
     assert_eq!(session.snapshot().candidates[0].text, "我们去");
     assert_eq!(session.snapshot().candidates[0].consumed_code_len, 7);
@@ -2957,7 +2956,7 @@ fn full_span_single_character_candidate_still_commits_on_enter() {
         ["ni"],
         100,
     )]));
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "ni");
 
     assert_eq!(session.snapshot().candidates.len(), 1);
@@ -2983,7 +2982,7 @@ fn cascade_keeps_partial_candidates_until_the_suffix_is_filled() {
         DictionaryEntry::from_syllables("我们去你", ["wo", "men", "qu", "ni"], 1_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "womenquni");
 
     let candidates = &session.snapshot().candidates;
@@ -3060,7 +3059,7 @@ fn backspace_at_residual_start_restores_the_latest_partial_selection() {
         DictionaryEntry::from_syllables("我", ["wo"], 90),
         DictionaryEntry::from_syllables("你", ["ni"], 80),
     ]));
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "womenni");
     let word_id = session
         .snapshot()
@@ -3097,7 +3096,7 @@ fn backspace_at_residual_start_restores_the_latest_partial_selection() {
 fn learning_sink_receives_only_successful_commit_events() {
     let sink = Arc::new(RecordingSink::default());
     let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     assert!(sink.0.lock().expect("sink lock should work").is_empty());
     session.handle(Action::Commit).expect("commit should work");
@@ -3121,7 +3120,7 @@ fn default_and_explicit_full_commits_share_cleanup_and_learning() {
                 DictionaryEntry::from_syllables("你好", ["ni", "hao"], 200),
             ]))
             .with_learning_sink(Arc::clone(&sink));
-            let mut session = engine.new_session().unwrap();
+            let mut session = engine.new_session();
             type_code(&mut session, "nihao");
             if partial {
                 let id = session
@@ -3190,7 +3189,7 @@ fn selected_text_commits_after_the_remaining_code_is_deleted() {
             DictionaryEntry::from_syllables("好", ["hao"], 100),
         ]))
         .with_learning_sink(Arc::clone(&sink));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "nihao");
         let selected = session
             .snapshot()
@@ -3241,7 +3240,7 @@ fn full_commit_suffix_overflow_preserves_state_and_pending_query() {
     for explicit in [false, true] {
         let sink = Arc::new(RecordingSink::default());
         let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "shu");
         let id = crate::selection::default_commit_candidate(&session.snapshot().candidates, 3)
             .unwrap()
@@ -3285,7 +3284,7 @@ fn full_commit_suffix_overflow_preserves_state_and_pending_query() {
 fn literal_text_commits_do_not_learn_but_fallback_candidates_still_do() {
     let sink = Arc::new(RecordingSink::default());
     let engine = dictionary_engine().with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
 
     let symbol = session
         .handle(Action::CommitText("，".to_owned()))
@@ -3323,7 +3322,7 @@ fn learning_event_combines_partial_selection_and_final_decoded_path() {
         DictionaryEntry::from_syllables("中国", ["zhong", "guo"], 100),
     ]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "zhongguo");
     let first_word = session
         .snapshot()
@@ -3376,7 +3375,7 @@ fn reordered_short_word_candidate_keeps_its_decoded_learning_path() {
     ]))
     .with_max_correction_edits(0)
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nihao");
 
     let candidates = &session.snapshot().candidates;
@@ -3497,12 +3496,8 @@ fn empty_user_snapshot_skips_scoring_without_changing_selected_context_or_learni
     let optimized_engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(0)
         .with_learning_sink(Arc::clone(&sink));
-    let mut baseline = baseline_engine
-        .new_session()
-        .expect("session should create");
-    let mut optimized = optimized_engine
-        .new_session()
-        .expect("session should create");
+    let mut baseline = baseline_engine.new_session();
+    let mut optimized = optimized_engine.new_session();
     type_code(&mut baseline, "nihao");
     type_code(&mut optimized, "nihao");
     assert_eq!(optimized.snapshot(), baseline.snapshot());
@@ -3563,14 +3558,14 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
         DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     let baseline = Engine::with_dictionary(dictionary.clone());
-    let mut no_history = baseline.new_session().expect("session should create");
+    let mut no_history = baseline.new_session();
     type_code(&mut no_history, "nihao");
     let baseline_first = no_history.snapshot().candidates[0].text.clone();
 
     let learned = baseline
         .clone()
         .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
-    let mut with_history = learned.new_session().expect("session should create");
+    let mut with_history = learned.new_session();
     type_code(&mut with_history, "nihao");
 
     assert_eq!(baseline_first, "你们");
@@ -3583,9 +3578,7 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     })
     .expect("engine should create")
     .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
-    let mut without_context_weight = context_disabled
-        .new_session()
-        .expect("session should create");
+    let mut without_context_weight = context_disabled.new_session();
     type_code(&mut without_context_weight, "nihao");
     assert_eq!(
         without_context_weight.snapshot().candidates[0].text,
@@ -3609,7 +3602,7 @@ fn corrected_sentences_follow_the_user_context_weight() {
         })
         .expect("engine should create")
         .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         type_code(&mut session, "mihao");
         let corrected = session
             .snapshot()
@@ -3637,7 +3630,7 @@ fn learning_bonus_reorders_equal_code_candidates() {
         DictionaryEntry::from_syllables("书", ["shu"], 20),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shu");
     assert_eq!(session.snapshot().candidates[0].text, "书");
 }
@@ -3648,8 +3641,8 @@ fn sessions_share_dictionary_but_isolate_input_state() {
         DictionaryEntry::from_syllables("树", ["shu"], 80),
         DictionaryEntry::from_syllables("字", ["ci"], 80),
     ]));
-    let mut first = engine.new_session().expect("session should create");
-    let mut second = engine.new_session().expect("session should create");
+    let mut first = engine.new_session();
+    let mut second = engine.new_session();
     type_code(&mut first, "shu");
     assert_eq!(first.snapshot().preedit, "shu");
     assert_eq!(second.snapshot().preedit, "");
@@ -3666,7 +3659,7 @@ fn exact_segmentation_covers_multiple_dictionary_codes_and_raw_tail() {
         DictionaryEntry::from_syllables("界", ["jie"], 10),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "cijiex");
     assert_eq!(
         session
@@ -3690,7 +3683,7 @@ fn partial_prefix_candidates_cover_and_commit_the_typed_input() {
         DictionaryEntry::from_syllables("重", ["zhong"], 8_000),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "zho");
     assert_eq!(session.snapshot().candidates[0].text, "重");
     assert_eq!(
@@ -3713,7 +3706,7 @@ fn abbreviation_inputs_recall_and_commit_hello() {
     )]);
     let engine = Engine::with_dictionary(dictionary);
     for input in ["nh", "nhao"] {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, input);
         assert_eq!(session.snapshot().candidates[0].text, "你好");
         assert_eq!(
@@ -3736,7 +3729,7 @@ fn canonical_shorthand_reading_is_available_when_committing() {
         332_885,
     )]))
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nh");
     let candidate_id = session
         .snapshot()
@@ -3767,7 +3760,7 @@ fn complete_pinyin_sentence_outranks_colliding_abbreviation() {
         DictionaryEntry::from_literal_code("输入方案", "shurufangan", 1_000_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "shurufa");
 
     let candidates = &session.snapshot().candidates;
@@ -3790,7 +3783,7 @@ fn retroflex_digraph_abbreviations_recall_city() {
         100,
     )]));
     for input in ["chsh", "ch'sh"] {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, input);
         let candidate = session
             .snapshot()
@@ -3812,7 +3805,7 @@ fn shorthand_collision_and_literal_prefix_keep_distinct_completion_scores() {
     ]);
     let engine = Engine::with_dictionary(dictionary);
 
-    let mut shorthand = engine.new_session().expect("session should create");
+    let mut shorthand = engine.new_session();
     type_code(&mut shorthand, "xx");
     let literal = shorthand
         .snapshot()
@@ -3834,7 +3827,7 @@ fn shorthand_collision_and_literal_prefix_keep_distinct_completion_scores() {
         "a complete shorthand match must keep its own score"
     );
 
-    let mut prefix = engine.new_session().expect("second session should create");
+    let mut prefix = engine.new_session();
     type_code(&mut prefix, "xyl");
     let exact = prefix
         .snapshot()
@@ -3873,7 +3866,7 @@ fn mixed_initial_and_exact_paths_share_one_deduplicated_candidate_list() {
         ("nhao", vec!["精确候选", "你好"]),
         ("nihao", vec!["你好"]),
     ] {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         type_code(&mut session, input);
         let candidates = &session.snapshot().candidates;
         for text in expected {
@@ -3921,7 +3914,7 @@ fn exact_full_code_word_remains_available_with_longer_prefix_continuations() {
         ),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "woqu");
 
     let candidates = &session.snapshot().candidates;
@@ -3960,7 +3953,7 @@ fn single_token_completion_competes_for_the_word_candidate_budget() {
         1_000_000,
     ));
     let engine = Engine::with_dictionary(MemoryDictionary::new(entries));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "niha");
 
     let candidates = &session.snapshot().candidates;
@@ -4013,7 +4006,7 @@ fn low_ranked_leading_character_on_later_page_keeps_partial_selection_flow() {
     ]);
     let engine =
         Engine::with_dictionary(MemoryDictionary::new(entries)).with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "niha");
 
     let candidates = &session.snapshot().candidates;
@@ -4053,7 +4046,7 @@ fn one_letter_input_keeps_single_characters_and_word_order() {
         ),
     ]);
     let engine = engine_without_emoji(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "w");
 
     let candidates = &session.snapshot().candidates;
@@ -4079,7 +4072,7 @@ fn runtime_prefers_semantic_sentence_path_with_weak_dictionary_weights() {
         DictionaryEntry::from_syllables("天", ["tian"], 7_542),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "jintianshinide");
     assert_eq!(session.snapshot().candidates[0].text, "今天是你的");
 }
@@ -4091,7 +4084,7 @@ fn runtime_uses_beam_for_complete_multi_entry_input() {
         DictionaryEntry::from_syllables("界", ["jie"], 20),
     ]);
     let engine = Engine::with_dictionary(dictionary);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "cijie");
     assert_eq!(session.snapshot().candidates[0].text, "词界");
     assert_eq!(
@@ -4160,9 +4153,7 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
         DictionaryEntry::from_literal_code("乙", "b", 100),
         DictionaryEntry::from_literal_code("丙", "b", 150),
     ]);
-    let mut baseline = Engine::with_dictionary(dictionary.clone())
-        .new_session()
-        .expect("session should create");
+    let mut baseline = Engine::with_dictionary(dictionary.clone()).new_session();
     type_code(&mut baseline, "ab");
     assert_eq!(baseline.snapshot().candidates[0].text, "甲丙");
 
@@ -4178,8 +4169,7 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     );
     let mut ranked = Engine::with_dictionary(dictionary.clone())
         .with_octagram_model(Arc::clone(&model))
-        .new_session()
-        .expect("session should create");
+        .new_session();
     type_code(&mut ranked, "ab");
 
     assert_eq!(ranked.snapshot().candidates[0].text, "甲乙");
@@ -4195,8 +4185,7 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
         DictionaryEntry::from_syllables("假意", ["jia", "yi"], 1),
     ]))
     .with_octagram_model(Arc::clone(&model))
-    .new_session()
-    .expect("session should create");
+    .new_session();
     type_code(&mut whole_input, "jiayi");
     assert_eq!(whole_input.snapshot().candidates[0].text, "甲乙");
     assert_eq!(
@@ -4213,8 +4202,7 @@ fn attached_octagram_model_reranks_multi_entry_paths() {
     let mut ranked_with_empty_snapshot = Engine::with_dictionary(dictionary)
         .with_octagram_model(model)
         .with_learning_sink(Arc::clone(&empty_sink))
-        .new_session()
-        .expect("session should create");
+        .new_session();
     type_code(&mut ranked_with_empty_snapshot, "ab");
     assert_eq!(ranked_with_empty_snapshot.snapshot(), ranked.snapshot());
     assert_eq!(empty_sink.snapshot.calls.load(Ordering::Relaxed), 0);
@@ -4265,7 +4253,7 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
     .with_max_correction_edits(0)
     .with_learning_sink(Arc::new(SnapshotSink(Arc::clone(&recorder))));
 
-    let mut partial = engine.new_session().expect("session should create");
+    let mut partial = engine.new_session();
     type_code(&mut partial, "nihao");
     let original_candidates = partial
         .snapshot()
@@ -4335,7 +4323,7 @@ fn selected_word_context_scores_remaining_exact_and_prefix_rows_and_resets_after
         original_candidates
     );
 
-    let mut whole = engine.new_session().expect("second session should create");
+    let mut whole = engine.new_session();
     type_code(&mut whole, "nihao");
     let committed = whole
         .handle(Action::Commit)
@@ -4365,7 +4353,7 @@ fn normal_nihao_survives_correction_score_cutoff_and_remains_default_commit() {
     ]);
 
     let engine = Engine::with_dictionary(dictionary).with_max_correction_edits(1);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nihao");
     let candidates = &session.snapshot().candidates;
     assert!(candidates.iter().any(|candidate| {
@@ -4426,7 +4414,7 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
     );
 
     let baseline = Engine::with_dictionary(dictionary.clone()).with_max_correction_edits(0);
-    let mut unboosted = baseline.new_session().expect("session should create");
+    let mut unboosted = baseline.new_session();
     type_code(&mut unboosted, "nihao");
     assert!(!unboosted
         .snapshot()
@@ -4435,7 +4423,7 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
         .any(|candidate| candidate.text == "目标词"));
 
     let engine = baseline.with_learning_sink(Arc::new(SnapshotSink(Arc::new(LateWordPreference))));
-    let mut boosted = engine.new_session().expect("session should create");
+    let mut boosted = engine.new_session();
     type_code(&mut boosted, "nihao");
     assert!(boosted
         .snapshot()
@@ -4454,7 +4442,7 @@ fn merged_direct_word_keeps_the_beams_word_level_learning_path() {
     ]))
     .with_max_correction_edits(0)
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     type_code(&mut session, "nihao");
 
     let matching = session
@@ -4912,9 +4900,7 @@ fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_
         ("kaix", false),
         ("kaixn", false),
     ] {
-        let mut session = engine_with_emoji_json(dictionary.clone(), table, config)
-            .new_session()
-            .unwrap();
+        let mut session = engine_with_emoji_json(dictionary.clone(), table, config).new_session();
         type_code(&mut session, input);
         let generated = emoji_candidate(&session);
         assert_eq!(
@@ -4928,7 +4914,7 @@ fn emoji_lookup_requires_an_exact_flattened_code_and_leaves_ordinary_candidates_
                 emoji_enabled: false,
                 ..config
             });
-        let mut normal = normal.new_session().unwrap();
+        let mut normal = normal.new_session();
         type_code(&mut normal, input);
         let ordinary = |session: &crate::session::Session| {
             session
@@ -4989,7 +4975,7 @@ fn emoji_lookup_is_independent_of_dictionary_opencc_collisions() {
         opencc_profile: OpenCcProfile::S2t,
     };
     let collision = engine_with_emoji_json(dictionary, table, config);
-    let mut session = collision.new_session().unwrap();
+    let mut session = collision.new_session();
     type_code(&mut session, "kaixin");
     let generated =
         emoji_candidate(&session).expect("code lookup should survive display collision");
@@ -5029,7 +5015,7 @@ fn emoji_candidates_are_independent_of_dictionary_rows_and_keep_source_order() {
             .with_extension_resources(resources, ExtensionConfig::default())
             .with_learning_sink(Arc::clone(&sink));
 
-    let mut default_commit = engine.new_session().unwrap();
+    let mut default_commit = engine.new_session();
     type_code(&mut default_commit, "kaixin");
     let candidates = &default_commit.snapshot().candidates;
     assert_eq!(candidates.len(), 3);
@@ -5064,7 +5050,7 @@ fn emoji_candidates_are_independent_of_dictionary_rows_and_keep_source_order() {
         .all(|event| event.text == "kaixin"));
     sink.0.lock().unwrap().clear();
 
-    let mut explicit = engine.new_session().unwrap();
+    let mut explicit = engine.new_session();
     type_code(&mut explicit, "kaixin");
     let emoji_id = explicit.snapshot().candidates[2].id;
     assert_eq!(
@@ -5091,14 +5077,12 @@ fn emoji_candidates_are_independent_of_dictionary_rows_and_keep_source_order() {
             ..ExtensionConfig::default()
         },
     )
-    .new_session()
-    .unwrap();
+    .new_session();
     type_code(&mut ordinary, "kaixin");
     let insertion = ordinary.snapshot().candidates.len().min(2);
 
-    let mut with_emojis = engine_with_emoji_json(dictionary, table, ExtensionConfig::default())
-        .new_session()
-        .unwrap();
+    let mut with_emojis =
+        engine_with_emoji_json(dictionary, table, ExtensionConfig::default()).new_session();
     type_code(&mut with_emojis, "kaixin");
     assert_eq!(with_emojis.snapshot().candidates[insertion].text, "😊");
     assert_eq!(with_emojis.snapshot().candidates[insertion + 1].text, "😄");
@@ -5119,7 +5103,7 @@ fn existing_emoji_output_is_replaced_once_by_a_generated_skip_candidate_after_fi
     ]);
     let table = r#"[{"codes":["ni"],"emoji":"😊","label":"联想"}]"#;
     let engine = engine_with_emoji_json(dictionary.clone(), table, ExtensionConfig::default());
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "ni");
     let visible_emoji = session
         .snapshot()
@@ -5142,7 +5126,7 @@ fn existing_emoji_output_is_replaced_once_by_a_generated_skip_candidate_after_fi
             ..ExtensionConfig::default()
         },
     );
-    let mut ordinary = ordinary.new_session().unwrap();
+    let mut ordinary = ordinary.new_session();
     type_code(&mut ordinary, "ni");
     assert_eq!(
         session.snapshot().candidates.len(),
@@ -5188,7 +5172,7 @@ fn multi_scalar_emoji_is_kept_as_one_generated_candidate_and_commits_whole() {
         table,
         ExtensionConfig::default(),
     );
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "kaixin");
     let emoji = emoji_candidate(&session).unwrap();
     assert_eq!(emoji.text, "👩‍💻");
@@ -5215,11 +5199,11 @@ fn emoji_lookup_uses_only_the_current_input_code() {
         DictionaryEntry::from_syllables("呀", ["ya"], 8_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
-    let mut sentence = engine.new_session().unwrap();
+    let mut sentence = engine.new_session();
     type_code(&mut sentence, "wohenkaixinya");
     assert!(emoji_candidate(&sentence).is_none());
 
-    let mut partial = engine.new_session().unwrap();
+    let mut partial = engine.new_session();
     type_code(&mut partial, "wokaixin");
     let prefix_id = partial
         .snapshot()
@@ -5242,9 +5226,8 @@ fn emoji_candidates_respect_the_accumulated_commit_limit_after_a_partial_selecti
         DictionaryEntry::from_syllables("我", ["wo"], 10_000),
         DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
     ]);
-    let mut session = engine_with_emoji_json(dictionary, &table, ExtensionConfig::default())
-        .new_session()
-        .unwrap();
+    let mut session =
+        engine_with_emoji_json(dictionary, &table, ExtensionConfig::default()).new_session();
     type_code(&mut session, "wokaixin");
     let prefix_id = session
         .snapshot()
@@ -5261,9 +5244,8 @@ fn emoji_candidates_respect_the_accumulated_commit_limit_after_a_partial_selecti
 fn correction_candidates_do_not_match_a_canonical_emoji_code() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("是", ["shi"], 100)]);
     let table = r#"[{"codes":["shi"],"emoji":"✨"}]"#;
-    let mut session = engine_with_emoji_json(dictionary, table, ExtensionConfig::default())
-        .new_session()
-        .unwrap();
+    let mut session =
+        engine_with_emoji_json(dictionary, table, ExtensionConfig::default()).new_session();
     type_code(&mut session, "sji");
     assert!(session.snapshot().candidates.iter().any(|candidate| {
         candidate.text == "是"
@@ -5284,7 +5266,7 @@ fn emoji_default_commit_skips_generated_candidates_but_explicit_id_commits_them_
         DictionaryEntry::from_syllables("心", ["xin"], 8_000),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(Arc::clone(&sink));
-    let mut implicit = engine.new_session().unwrap();
+    let mut implicit = engine.new_session();
     type_code(&mut implicit, "kaixin");
     assert_eq!(
         crate::selection::default_commit_candidate(&implicit.snapshot().candidates, 6)
@@ -5303,7 +5285,7 @@ fn emoji_default_commit_skips_generated_candidates_but_explicit_id_commits_them_
     );
     sink.0.lock().unwrap().clear();
 
-    let mut explicit = engine.new_session().unwrap();
+    let mut explicit = engine.new_session();
     type_code(&mut explicit, "kaixin");
     let emoji_id = emoji_candidate(&explicit).unwrap().id;
     assert_eq!(
@@ -5339,7 +5321,7 @@ fn canonical_text_and_token_paths_survive_opencc_rendering_and_output_collisions
         },
     )
     .with_learning_sink(Arc::clone(&sink));
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     type_code(&mut session, "kaixin");
     let candidate = session
         .snapshot()
@@ -5365,7 +5347,7 @@ fn canonical_text_and_token_paths_survive_opencc_rendering_and_output_collisions
             opencc_profile: OpenCcProfile::S2t,
         },
     );
-    let mut session = collision.new_session().unwrap();
+    let mut session = collision.new_session();
     type_code(&mut session, "shu");
     let rendered = session
         .snapshot()
@@ -5396,8 +5378,7 @@ fn partial_selection_keeps_confirmed_opencc_glyphs_and_skip_policy_propagates() 
         },
     )
     .with_learning_sink(Arc::clone(&sink))
-    .new_session()
-    .unwrap();
+    .new_session();
     type_code(&mut session, "toufahao");
     let head_id = session
         .snapshot()
@@ -5433,8 +5414,7 @@ fn partial_selection_keeps_confirmed_opencc_glyphs_and_skip_policy_propagates() 
     let sink = Arc::new(RecordingSink::default());
     let mut session = Engine::with_dictionary(dictionary)
         .with_learning_sink(Arc::clone(&sink))
-        .new_session()
-        .unwrap();
+        .new_session();
     type_code(&mut session, "toufahao");
     let head_id = session
         .snapshot()
@@ -5466,8 +5446,7 @@ fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_seman
     let sink = Arc::new(RecordingSink::default());
     let mut session = mode_test_engine()
         .with_learning_sink(Arc::clone(&sink))
-        .new_session()
-        .unwrap();
+        .new_session();
     type_code(&mut session, "time");
     assert!(session.can_enter_extension_mode());
     assert_eq!(
@@ -5485,6 +5464,7 @@ fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_seman
         crate::TeardownPolicy::CancelComposition
     );
     let mode = session
+        .engine
         .extension_resources
         .mode_registry
         .resolve(&session.snapshot().preedit)
@@ -5510,7 +5490,7 @@ fn mode_provider_is_registered_in_test_resources_and_owns_generated_commit_seman
 
 #[test]
 fn extension_query_edits_stay_after_the_command_and_backspace_exits_cleanly() {
-    let mut session = mode_test_engine().new_session().unwrap();
+    let mut session = mode_test_engine().new_session();
     type_code(&mut session, "time");
     session.enter_extension_mode().unwrap();
     session.handle(Action::Key(KeyStroke::text('🙂'))).unwrap();
@@ -5546,14 +5526,14 @@ fn extension_query_edits_stay_after_the_command_and_backspace_exits_cleanly() {
 #[test]
 fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep_input() {
     let raw = "time\\go";
-    let mut synchronous = mode_test_engine().new_session().unwrap();
+    let mut synchronous = mode_test_engine().new_session();
     let sync_snapshot = synchronous
         .handle(Action::InsertText(raw.to_owned()))
         .unwrap()
         .snapshot;
     assert_eq!(sync_snapshot.candidates[0].text, "provider:go");
 
-    let mut asynchronous = mode_test_engine().new_session().unwrap();
+    let mut asynchronous = mode_test_engine().new_session();
     asynchronous
         .edit(Action::InsertText(raw.to_owned()))
         .unwrap();
@@ -5570,7 +5550,7 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
     assert_eq!(asynchronous.candidate_paths, synchronous.candidate_paths);
     assert_candidate_state_matches(&synchronous, &asynchronous);
 
-    let mut no_results = mode_test_engine().new_session().unwrap();
+    let mut no_results = mode_test_engine().new_session();
     let result = no_results
         .handle(Action::InsertText("time\\none".to_owned()))
         .unwrap();
@@ -5596,7 +5576,7 @@ fn direct_and_background_extension_candidate_builds_match_and_empty_results_keep
 
 #[test]
 fn direct_handle_refreshes_extension_queries_and_pending_commit_is_a_noop() {
-    let mut pending = mode_test_engine().new_session().unwrap();
+    let mut pending = mode_test_engine().new_session();
     type_code(&mut pending, "time");
     pending.enter_extension_mode().unwrap();
     assert!(!pending.candidates_current());
@@ -5606,14 +5586,14 @@ fn direct_handle_refreshes_extension_queries_and_pending_commit_is_a_noop() {
     assert_eq!(result.snapshot.preedit, "time\\");
     assert!(!pending.candidates_current());
 
-    let mut session = mode_test_engine().new_session().unwrap();
+    let mut session = mode_test_engine().new_session();
     type_code(&mut session, "time");
     session.enter_extension_mode().unwrap();
     let result = session.handle(Action::InsertText("go".to_owned())).unwrap();
     assert!(session.candidates_current());
     assert_eq!(result.snapshot.candidates[0].text, "provider:go");
 
-    let mut no_results = mode_test_engine().new_session().unwrap();
+    let mut no_results = mode_test_engine().new_session();
     type_code(&mut no_results, "time");
     no_results.enter_extension_mode().unwrap();
     let result = no_results
@@ -5628,7 +5608,7 @@ fn direct_handle_refreshes_extension_queries_and_pending_commit_is_a_noop() {
 
 #[test]
 fn deferred_edit_accepts_cursor_moves_and_keeps_extension_boundaries() {
-    let mut session = mode_test_engine().new_session().unwrap();
+    let mut session = mode_test_engine().new_session();
     type_code(&mut session, "time");
     session.edit(Action::MoveCursor { delta: -1 }).unwrap();
     assert_eq!(session.snapshot().cursor_utf16, 3);
@@ -5651,7 +5631,7 @@ fn deferred_edit_accepts_cursor_moves_and_keeps_extension_boundaries() {
 
 #[test]
 fn stale_extension_provider_results_cannot_replace_newer_query_metadata_or_ids() {
-    let mut session = mode_test_engine().new_session().unwrap();
+    let mut session = mode_test_engine().new_session();
     type_code(&mut session, "time");
     session.enter_extension_mode().unwrap();
     session.edit(Action::Key(KeyStroke::text('a'))).unwrap();

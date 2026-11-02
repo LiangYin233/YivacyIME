@@ -405,7 +405,7 @@ fn evaluate_engine_inner(
                     overlay.context_score_snapshot(),
                 )))
         };
-        let mut session = case_engine.new_session()?;
+        let mut session = case_engine.new_session();
         let case_start = Instant::now();
         let mut refresh_max_ms = 0.0_f64;
         if incremental {

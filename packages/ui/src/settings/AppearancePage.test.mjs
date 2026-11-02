@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installReactDom, bundleReactComponent } from '../test-support.mjs';
-import { writeFile, unlink } from 'node:fs/promises';
+import { installReactDom, mountReactModule } from '../test-support.mjs';
 
 test('candidate page limit previews, saves with appearance, and restores the default', async () => {
   const { window, restore } = installReactDom();
@@ -10,11 +9,9 @@ test('candidate page limit previews, saves with appearance, and restores the def
     settings: { candidate_ui: { candidates_per_page: 7, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 } },
     update: (command, args) => new Promise(resolve => pending.push({ command, args, resolve })),
   };
-  const modulePath = new URL(`./.appearance-test-${process.pid}.mjs`, import.meta.url);
-  let root;
-  let act;
+  let fixture;
   try {
-    const bundled = await bundleReactComponent({
+    fixture = await mountReactModule({
       entryPoints: ['src/settings/sections/AppearancePage.tsx'],
       plugins: [{ name: 'settings-state', setup(builder) {
         builder.onResolve({ filter: /^\.\.\/store$/ }, () => ({ path: 'store', namespace: 'appearance-test' }));
@@ -22,14 +19,9 @@ test('candidate page limit previews, saves with appearance, and restores the def
           contents: 'export function useSettings(){return globalThis.appearanceTest;}',
         }));
       }}],
-    });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const react = await import('react');
-    act = react.act;
-    const { createRoot } = await import('react-dom/client');
-    const { AppearancePage } = await import(modulePath.href);
-    root = createRoot(document.body);
-    const render = () => root.render(react.createElement(AppearancePage));
+    }, import.meta.url);
+    const { root, act, createElement, module: { AppearancePage } } = fixture;
+    const render = () => root.render(createElement(AppearancePage));
     await act(async () => render());
     const select = () => document.getElementById('candidates-per-page');
     const save = () => document.querySelector('.appearance-actions button');
@@ -67,8 +59,7 @@ test('candidate page limit previews, saves with appearance, and restores the def
     assert.equal(save().disabled, false);
     assert.equal(document.querySelectorAll('.candidate-row').length, 3);
   } finally {
-    if (root) await act(async () => root.unmount());
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (fixture) await fixture.close();
     delete globalThis.appearanceTest;
     await restore();
   }

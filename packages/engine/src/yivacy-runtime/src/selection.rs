@@ -370,16 +370,17 @@ impl Session {
                 commit
             }
         };
-        let learning_event = if !skip_learning && !is_correction && self.learning_sink.is_some() {
-            let code = format!("{}{}", self.selected_code, self.input.as_string());
-            let mut event = LearningEvent::from_commit_with_tokens(code, &commit, token_path);
-            event.text = canonical_text;
-            event.selection_signals = selection_signals;
-            event.permanent = !self.selection_history.is_empty();
-            Some(event)
-        } else {
-            None
-        };
+        let learning_event =
+            if !skip_learning && !is_correction && self.engine.learning_sink.is_some() {
+                let code = format!("{}{}", self.selected_code, self.input.as_string());
+                let mut event = LearningEvent::from_commit_with_tokens(code, &commit, token_path);
+                event.text = canonical_text;
+                event.selection_signals = selection_signals;
+                event.permanent = !self.selection_history.is_empty();
+                Some(event)
+            } else {
+                None
+            };
         Ok(PreparedCommit {
             commit,
             next_candidate_id,
@@ -417,8 +418,10 @@ impl Session {
         );
         self.input_changed();
         self.snapshot = snapshot.clone();
-        if let (Some(sink), Some(event)) = (self.learning_sink.as_deref(), prepared.learning_event)
-        {
+        if let (Some(sink), Some(event)) = (
+            self.engine.learning_sink.as_deref(),
+            prepared.learning_event,
+        ) {
             let _ = sink.record(event);
         }
         Ok(HandleResult {
@@ -527,7 +530,7 @@ impl Session {
         let computation = if refresh {
             let input = self.candidate_input(draft_input.as_string(), &selection_history);
             Some(
-                self.candidate_context()
+                self.engine
                     .compute(&input, None)?
                     .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
             )

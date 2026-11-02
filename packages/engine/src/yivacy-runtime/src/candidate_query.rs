@@ -1,13 +1,13 @@
 //! Isolated candidate work prepared by the session owner and evaluated off-thread.
 
-use crate::candidates::{CandidateComputation, CandidateContext, CandidateInput};
-use crate::Session;
+use crate::candidates::{CandidateComputation, CandidateInput};
+use crate::{Engine, Session};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use yivacy_types::{HandleResult, YivacyError};
 
 pub struct CandidateQuery {
-    context: CandidateContext,
+    engine: Engine,
     input: CandidateInput,
     instance: u64,
     revision: u64,
@@ -23,10 +23,7 @@ pub struct CandidateQueryResult {
 
 impl CandidateQuery {
     pub fn run(self) -> Result<Option<CandidateQueryResult>, YivacyError> {
-        let Some(computation) = self
-            .context
-            .compute(&self.input, Some(&self.cancellation))?
-        else {
+        let Some(computation) = self.engine.compute(&self.input, Some(&self.cancellation))? else {
             return Ok(None);
         };
         Ok(Some(CandidateQueryResult {
@@ -48,7 +45,7 @@ impl Session {
             previous.store(true, Ordering::Release);
         }
         Ok(CandidateQuery {
-            context: self.candidate_context(),
+            engine: self.engine.clone(),
             input: self.candidate_input(self.input.as_string(), &self.selection_history),
             instance: self.instance,
             revision: self.revision,

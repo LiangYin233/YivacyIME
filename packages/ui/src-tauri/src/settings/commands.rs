@@ -161,8 +161,8 @@ pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
 #[tauri::command]
 pub(crate) fn candidate_get_ui_config(
     settings: State<'_, SettingsStateStore>,
-) -> Result<CandidateUiConfig, UiError> {
-    Ok(settings.candidate_ui())
+) -> CandidateUiConfig {
+    settings.candidate_ui()
 }
 
 #[tauri::command]

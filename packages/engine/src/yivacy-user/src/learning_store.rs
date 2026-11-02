@@ -67,8 +67,8 @@ impl LearningSinkAdapter {
             .flush()
     }
 
-    pub fn stats(&self) -> Result<QueueStats, YivacyError> {
-        Ok(queue_stats(&self.stats))
+    pub fn stats(&self) -> QueueStats {
+        queue_stats(&self.stats)
     }
 
     pub fn is_available(&self) -> bool {

@@ -74,7 +74,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
         DictionaryEntry::from_syllables("们", ["hao"], 100),
     ]);
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(learning.clone());
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     for key in "nihao".chars() {
         session
             .handle(Action::Key(KeyStroke::text(key)))
@@ -119,7 +119,7 @@ fn permanent_dictionary_rows_are_recalled_by_the_engine() {
     let learning = LearningSinkAdapter::new(store);
     let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
         .with_learning_sink(learning.clone());
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     for key in "nihao".chars() {
         session
             .handle(Action::Key(KeyStroke::text(key)))
@@ -149,7 +149,7 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
         let text = "啊".repeat(token_count);
         let learning = LearningSinkAdapter::new(LearningStore::open(&db_path).unwrap());
         let engine = Engine::with_dictionary(dictionary()).with_learning_sink(learning.clone());
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         for ch in code.chars() {
             session.edit(Action::Key(KeyStroke::text(ch))).unwrap();
         }
@@ -191,7 +191,7 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
         assert_eq!(store.overlay().frequency(&shorter_code, &text), 0);
         let engine = Engine::with_dictionary(dictionary())
             .with_learning_sink(LearningSinkAdapter::new(store));
-        let mut session = engine.new_session().unwrap();
+        let mut session = engine.new_session();
         session.handle(Action::InsertText(code)).unwrap();
         assert!(session.snapshot().candidates.iter().any(|candidate| {
             candidate.text == text && usize::from(candidate.consumed_code_len) == token_count
@@ -212,7 +212,7 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
 #[test]
 fn core_session_applies_actions_in_arrival_order() {
     let engine = Engine::default();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     session
         .handle(Action::Key(KeyStroke::text('a')))
         .expect("first key should be accepted");
@@ -422,7 +422,7 @@ fn tap_selection_after_navigation_ack_uses_the_latest_viewport() {
         DictionaryEntry::from_syllables("是", ["shi"], 100),
         DictionaryEntry::from_syllables("时", ["shi"], 90),
     ]));
-    let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
+    let mut session = EngineSession::new(engine.new_session(), vec![mapping]);
     session.handle(Action::InsertText("shi".into())).unwrap();
 
     let pending_context = KeyRoutingContext {
@@ -533,7 +533,7 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
         100,
     )]))
     .with_learning_sink(learning.clone());
-    let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
+    let mut session = EngineSession::new(engine.new_session(), vec![mapping]);
     let context = routing_context();
 
     let symbol = session
@@ -543,7 +543,7 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
         )
         .expect("standalone symbol should route");
     assert_eq!(symbol.snapshot.unwrap().committed.unwrap().text, "，");
-    assert_eq!(learning.stats().unwrap().accepted, 0);
+    assert_eq!(learning.stats().accepted, 0);
 
     for character in "shi".chars() {
         session
@@ -590,7 +590,7 @@ fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
             )]))
             .with_learning_sink(learning.clone());
         let mut session = EngineSession::new(
-            engine.new_session().unwrap(),
+            engine.new_session(),
             vec![key_mapping(
                 VK_OEM_COMMA,
                 ConfigKeyMappingTrigger::Down,
@@ -661,7 +661,7 @@ fn deferred_mapped_commit(
     let learning = Arc::new(SignalRecordingSink::default());
     let engine = Engine::with_dictionary(dictionary).with_learning_sink(learning.clone());
     let mut session = EngineSession::new(
-        engine.new_session().unwrap(),
+        engine.new_session(),
         vec![key_mapping(
             VK_OEM_COMMA,
             ConfigKeyMappingTrigger::Down,
@@ -797,7 +797,7 @@ fn punctuation_commits_the_remaining_composition_after_partial_selection() {
         DictionaryEntry::from_syllables("你", ["ni"], 100),
         DictionaryEntry::from_syllables("好吗", ["hao", "ma"], 90),
     ]));
-    let mut session = EngineSession::new(engine.new_session().unwrap(), vec![mapping]);
+    let mut session = EngineSession::new(engine.new_session(), vec![mapping]);
     for character in "nihaoma".chars() {
         session
             .handle(Action::Key(KeyStroke::text(character)))
@@ -998,8 +998,7 @@ fn selection_digits_use_the_current_nine_candidate_page() {
                 .chars()
                 .map(|ch| DictionaryEntry::from_syllables(ch.to_string(), ["shi"], 100)),
         ));
-        let mut session =
-            EngineSession::new(engine.new_session().unwrap(), test_default_key_mappings());
+        let mut session = EngineSession::new(engine.new_session(), test_default_key_mappings());
         session.handle(Action::InsertText("shi".into())).unwrap();
         let page = session
             .snapshot()
@@ -1227,7 +1226,7 @@ fn routed_session(mappings: Vec<ConfigKeyMapping>) -> EngineSession {
         ["shi"],
         100,
     )]));
-    EngineSession::new(engine.new_session().unwrap(), mappings)
+    EngineSession::new(engine.new_session(), mappings)
 }
 
 struct FixedModeProvider;
@@ -1268,7 +1267,7 @@ fn routed_extension_session() -> EngineSession {
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
     let mut mappings = test_default_key_mappings();
     mappings.push(extension_separator_mapping());
-    EngineSession::new(engine.new_session().unwrap(), mappings)
+    EngineSession::new(engine.new_session(), mappings)
 }
 
 #[test]
@@ -1414,7 +1413,7 @@ fn custom_separator_mapping_keeps_precedence_over_extension_entry() {
         let resources = ExtensionResources::new(EmojiTable::default(), registry);
         let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
             .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
-        EngineSession::new(engine.new_session().unwrap(), mappings)
+        EngineSession::new(engine.new_session(), mappings)
     };
     session
         .handle(Action::InsertText("time".to_owned()))
@@ -1438,7 +1437,7 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
     let engine = Engine::with_dictionary(dictionary)
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
     let mappings = test_default_key_mappings();
-    let mut default_session = EngineSession::new(engine.new_session().unwrap(), mappings.clone());
+    let mut default_session = EngineSession::new(engine.new_session(), mappings.clone());
     default_session
         .handle(Action::InsertText("kaixin".to_owned()))
         .unwrap();
@@ -1459,7 +1458,7 @@ fn generated_candidate_is_skipped_by_default_but_commits_when_selected() {
     assert!(implicit_snapshot.committed.is_none());
     assert!(implicit_snapshot.preedit.starts_with("开心"));
 
-    let mut explicit_session = EngineSession::new(engine.new_session().unwrap(), mappings);
+    let mut explicit_session = EngineSession::new(engine.new_session(), mappings);
     explicit_session
         .handle(Action::InsertText("kaixin".to_owned()))
         .unwrap();
@@ -1496,8 +1495,7 @@ fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
     let resources = ExtensionResources::new(table, ModeRegistry::new());
     let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
         .with_extension_resources(Arc::new(resources), ExtensionConfig::default());
-    let mut session =
-        EngineSession::new(engine.new_session().unwrap(), test_default_key_mappings());
+    let mut session = EngineSession::new(engine.new_session(), test_default_key_mappings());
 
     session
         .handle(Action::InsertText("kaixin".to_owned()))
@@ -1531,7 +1529,7 @@ fn emoji_code_is_independent_of_chinese_dictionary_candidates() {
 fn implicit_confirmation_keeps_the_existing_partial_first_candidate_behavior() {
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("书", ["shu"], 100)]);
     let mut session = EngineSession::new(
-        Engine::with_dictionary(dictionary).new_session().unwrap(),
+        Engine::with_dictionary(dictionary).new_session(),
         test_default_key_mappings(),
     );
     session
@@ -1686,7 +1684,7 @@ fn key_routed_enter_default_records_unchanged_selection_signal() {
     ]))
     .with_learning_sink(Arc::clone(&sink));
     let mappings = test_default_key_mappings();
-    let mut session = EngineSession::new(engine.new_session().unwrap(), mappings);
+    let mut session = EngineSession::new(engine.new_session(), mappings);
     for character in ['n', 'i'] {
         session
             .handle(Action::Key(KeyStroke::text(character)))
@@ -1907,7 +1905,7 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
             ..ExtensionConfig::default()
         });
     let query = |engine: &Engine, code: &str| {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         session
             .handle(Action::InsertText(code.to_owned()))
             .expect("evaluation input should be accepted");
@@ -1932,7 +1930,7 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
         .collect();
 
     let commit_default = |engine: &Engine, code: &str| {
-        let mut session = engine.new_session().expect("session should create");
+        let mut session = engine.new_session();
         session
             .handle(Action::InsertText(code.to_owned()))
             .expect("training input should be accepted");
@@ -1948,7 +1946,7 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
     let default_gain = score(&engine, "ni", &default_word) - initial_default_score;
     assert!(default_gain > 0, "default commit should raise its word");
 
-    let mut active_session = engine.new_session().expect("session should create");
+    let mut active_session = engine.new_session();
     active_session
         .handle(Action::InsertText("ni".to_owned()))
         .expect("active-selection input should be accepted");
@@ -1985,7 +1983,7 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
         .find(|candidate| candidate.text == "持")
         .expect("low-frequency homophone should be selectable");
     let low_frequency_initial_score = low_frequency_alternative.score_q16;
-    let mut misselection_session = engine.new_session().expect("session should create");
+    let mut misselection_session = engine.new_session();
     misselection_session
         .handle(Action::InsertText("chi".to_owned()))
         .expect("misselection input should be accepted");
@@ -2116,12 +2114,12 @@ fn configured_input_limit_and_candidate_budget_are_not_capped_by_old_defaults() 
     parameters.pinyin.max_code_length = 128;
     parameters.decoder.max_word_candidates = 40;
     let engine = Engine::from_parameters(dictionary.clone(), parameters).unwrap();
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     let result = session.handle(Action::InsertText("ni".into())).unwrap();
     assert_eq!(result.snapshot.candidates.len(), 40);
     session.handle(Action::Reset).unwrap();
     session.handle(Action::InsertText("a".repeat(65))).unwrap();
-    let mut defaults = Engine::with_dictionary(dictionary).new_session().unwrap();
+    let mut defaults = Engine::with_dictionary(dictionary).new_session();
     assert_eq!(
         defaults
             .handle(Action::InsertText("a".repeat(65)))
@@ -2149,12 +2147,10 @@ fn runtime_spelling_rules_are_isolated_from_other_engines_and_the_pack() {
     for (code, expected) in [("nh", "你好"), ("sju", "书")] {
         let original = defaults
             .new_session()
-            .unwrap()
             .handle(Action::InsertText(code.into()))
             .unwrap();
         let changed = configured
             .new_session()
-            .unwrap()
             .handle(Action::InsertText(code.into()))
             .unwrap();
         assert!(
@@ -2187,7 +2183,6 @@ fn configured_score_scale_changes_ranking_scores_and_disabled_caches_preserve_re
         Engine::from_parameters(dictionary.clone(), parameters)
             .unwrap()
             .new_session()
-            .unwrap()
             .handle(Action::InsertText("nihao".into()))
             .unwrap()
             .snapshot

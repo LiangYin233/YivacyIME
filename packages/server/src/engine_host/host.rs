@@ -184,10 +184,7 @@ impl EngineHost {
     }
 
     fn attach(&mut self, connection: ConnectionId, _attach: AttachRequest) -> EngineResponse {
-        let session = match self.engine.new_session() {
-            Ok(session) => session,
-            Err(failure) => return error(failure.code().as_u32()),
-        };
+        let session = self.engine.new_session();
         let session = EngineSession::new(session, self.key_mappings.clone());
         let view = view::session_view(
             session.snapshot(),

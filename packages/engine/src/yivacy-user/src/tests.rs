@@ -376,7 +376,7 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
         !adapter.is_available(),
         "writer should report the blocked store"
     );
-    assert_eq!(adapter.stats().unwrap().pending, 1);
+    assert_eq!(adapter.stats().pending, 1);
     let published_while_retrying = adapter
         .context_score_snapshot()
         .expect("accepted event should be published while persistence retries");
@@ -414,14 +414,14 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
         .execute_batch("DROP TRIGGER temporarily_reject_learning;")
         .expect("temporary blocker should be removed");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while adapter.stats().unwrap().pending != 0 && Instant::now() < deadline {
+    while adapter.stats().pending != 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(adapter.stats().unwrap().pending, 0);
+    assert_eq!(adapter.stats().pending, 0);
     adapter
         .flush()
         .expect("flush should succeed after recovery");
-    let stats = adapter.stats().unwrap();
+    let stats = adapter.stats();
     assert_eq!(stats.accepted, 1);
     assert_eq!(stats.persisted, 1);
     assert_eq!(stats.pending, 0);
@@ -465,20 +465,20 @@ fn writer_recovers_multiple_failed_events_in_fifo_order() {
         adapter.flush().err().map(|error| error.code()),
         Some(yivacy_types::ErrorCode::Io)
     );
-    assert_eq!(adapter.stats().unwrap().pending, texts.len() as u64);
+    assert_eq!(adapter.stats().pending, texts.len() as u64);
 
     connection
         .execute_batch("DROP TRIGGER reject_learning;")
         .expect("write blocker should be removed");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while adapter.stats().unwrap().pending != 0 && Instant::now() < deadline {
+    while adapter.stats().pending != 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(adapter.stats().unwrap().pending, 0);
+    assert_eq!(adapter.stats().pending, 0);
     adapter
         .flush()
         .expect("flush should succeed after recovery");
-    let stats = adapter.stats().unwrap();
+    let stats = adapter.stats();
     assert_eq!(stats.accepted, texts.len() as u64);
     assert_eq!(stats.persisted, texts.len() as u64);
 
@@ -544,7 +544,7 @@ fn failed_writes_have_bounded_admission_and_shutdown() {
         adapter.as_ref(),
         event()
     ));
-    let stats = adapter.stats().expect("stats should be available");
+    let stats = adapter.stats();
     assert_eq!(stats.accepted, 8_192);
     assert_eq!(stats.pending, 8_192);
     assert_eq!(stats.persisted, 0);
@@ -559,7 +559,7 @@ fn failed_writes_have_bounded_admission_and_shutdown() {
             .map(|error| error.code()),
         Some(yivacy_types::ErrorCode::Io)
     );
-    assert_eq!(adapter.stats().unwrap().pending, 8_192);
+    assert_eq!(adapter.stats().pending, 8_192);
 
     let started = Instant::now();
     drop(adapter);
@@ -603,7 +603,7 @@ fn runtime_sink_adapter_records_flushes_and_reports_stats() {
         event()
     ));
     adapter.flush().expect("adapter should flush");
-    let stats = adapter.stats().expect("stats should work");
+    let stats = adapter.stats();
     assert_eq!(stats.accepted, 1);
     assert_eq!(stats.persisted, 1);
     assert_eq!(stats.pending, 0);
@@ -1212,10 +1212,7 @@ fn writer_publishes_queued_batches_before_following_flush() {
         published.phrase_bonus_q16("shu", "数"),
         crate::overlay::preference_q16(expected_overlay.ranked_frequency("shu", "数"))
     );
-    assert_eq!(
-        adapter.stats().unwrap().persisted,
-        queued_event_count as u64
-    );
+    assert_eq!(adapter.stats().persisted, queued_event_count as u64);
     drop(adapter);
     remove_database(&path);
 }

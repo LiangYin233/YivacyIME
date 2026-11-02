@@ -96,30 +96,6 @@ fn engine_pipe_ready() -> bool {
     matches!(decode_engine_response(&frame), Ok(EngineResponse::Hello(_)))
 }
 
-fn spawn_logged(
-    executable: &std::path::Path,
-    directory: &std::path::Path,
-    log_path: &std::path::Path,
-    args: &[&std::ffi::OsStr],
-) -> std::io::Result<std::process::Child> {
-    let stdout = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    let stderr = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path)?;
-    Command::new(executable)
-        .args(args)
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .creation_flags(0x0800_0000)
-        .spawn()
-}
-
 /// Writes startup diagnostics even when opt-in TSF tracing is disabled.
 ///
 /// This path is deliberately separate from the input trace: it records only
@@ -246,7 +222,9 @@ pub(super) fn ensure_runtime_processes() {
             std::ffi::OsStr::new("--data-dir"),
             root.path().as_os_str(),
         ];
-        let result = spawn_logged(&server_path, directory, &log_path, &args);
+        let result =
+            yivacy_host::process::logged_command(&server_path, directory, &log_path, &args)
+                .and_then(|mut command| command.spawn());
         match result {
             Ok(child) => {
                 runtime_log(&format!(
@@ -279,7 +257,9 @@ pub(super) fn ensure_runtime_processes() {
             tsf_debug("runtime UI process exists but its Named Pipe is unavailable");
         } else if window_path.is_file() {
             let log_path = root.logs_dir().join("ui.log");
-            let result = spawn_logged(&window_path, directory, &log_path, &[]);
+            let result =
+                yivacy_host::process::logged_command(&window_path, directory, &log_path, &[])
+                    .and_then(|mut command| command.spawn());
             match result {
                 Ok(child) => {
                     runtime_log(&format!(

@@ -629,7 +629,7 @@ fn the_facade_publishes_the_data_and_pack_surface_a_front_end_needs() {
         yivacy_engine::load_dictionary_pack(&path).expect("the engine facade loads the pack");
     assert_eq!(loaded.candidate_count(), 2);
     let engine = Engine::with_dictionary(loaded);
-    let mut session = engine.new_session().unwrap();
+    let mut session = engine.new_session();
     drop(engine);
     session
         .handle(Action::InsertText("shu".to_owned()))
@@ -2372,7 +2372,7 @@ fn internal_error_codes_match_the_wire_mirror() {
 #[test]
 fn composed_session_projects_preedit_candidates_and_cursor() {
     let engine = test_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     for ch in ['s', 'h', 'u'] {
         session
             .handle(Action::Key(KeyStroke::text(ch)))
@@ -2630,7 +2630,7 @@ fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
         DictionaryEntry::from_syllables("服", ["fu"], 100),
     ]))
     .with_max_correction_edits(0);
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     for ch in "shufu".chars() {
         session
             .handle(Action::Key(KeyStroke::text(ch)))
@@ -2662,7 +2662,7 @@ fn ranked_mixed_candidates_project_to_a_valid_wire_view() {
 #[test]
 fn commit_projects_utf16_and_ends_the_composition() {
     let engine = test_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     for ch in ['s', 'h', 'u'] {
         session
             .handle(Action::Key(KeyStroke::text(ch)))
@@ -2689,7 +2689,7 @@ fn commit_projects_utf16_and_ends_the_composition() {
 #[test]
 fn emoji_preedit_uses_utf16_code_units() {
     let engine = test_engine();
-    let mut session = engine.new_session().expect("session should create");
+    let mut session = engine.new_session();
     session
         .handle(Action::Key(KeyStroke::text('😀')))
         .expect("emoji should be accepted");

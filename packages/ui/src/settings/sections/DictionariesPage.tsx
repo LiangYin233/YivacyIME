@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import ArrowForwardOutlinedIcon from "@mui/icons-material/ArrowForwardOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
@@ -7,25 +6,23 @@ import MoreHorizOutlinedIcon from "@mui/icons-material/MoreHorizOutlined";
 import type { DictionaryItem } from "../../types";
 import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
+import { useResourceImport } from "../useResourceImport";
 import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function DictionariesPage() {
   const { settings, update, showToast } = useSettings();
-  const [importing, setImporting] = useState(false);
-  const importButtonRef = useRef<HTMLButtonElement>(null);
-  const importOverlayRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (importing) importOverlayRef.current?.focus();
-  }, [importing]);
+  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile } = useResourceImport(
+    "导入词库", { name: "YVP 词库包", extensions: ["yvp"] }, "导入词库.yvp",
+    (message) => showToast(message, "error"),
+  );
+  const importing = busyLabel !== null;
 
   const enabledCount = settings.dictionaries.filter((item) => item.enabled).length;
   const dictionaryCount = settings.dictionaries.length;
 
   const applyImportedDictionary = async (fileName: string, path?: string) => {
-    setImporting(true);
-    try {
+    await withBusyState("正在导入词库", async () => {
       await update(
         "settings_import_dictionary",
         path ? { path } : {},
@@ -42,25 +39,7 @@ export function DictionariesPage() {
         },
         "词库已导入，请重启引擎后生效",
       );
-    } finally {
-      setImporting(false);
-      window.setTimeout(() => importButtonRef.current?.focus(), 0);
-    }
-  };
-
-  const chooseAndImport = async () => {
-    try {
-      const selected = await openFileDialog({
-        title: "导入词库",
-        multiple: false,
-        filters: [{ name: "YVP 词库包", extensions: ["yvp"] }],
-      });
-      if (typeof selected !== "string") return;
-      const fileName = selected.split(/[\\/]/).pop() || "导入词库.yvp";
-      await applyImportedDictionary(fileName, selected);
-    } catch (error) {
-      showToast(`无法导入词库：${String(error)}`, "error");
-    }
+    });
   };
 
   const onPreviewFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
@@ -94,7 +73,7 @@ export function DictionariesPage() {
         <section className="section-band compact-band">
           <div className="section-copy"><h2>已安装词库</h2><p>词库启用状态会在重启引擎后生效。</p></div>
           {hasTauri ? (
-            <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={importing} onClick={() => void chooseAndImport()}>
+            <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={importing} onClick={() => void chooseFile(applyImportedDictionary)}>
               <span><AddOutlinedIcon fontSize="inherit" /></span> 导入词库
             </button>
           ) : (

@@ -166,7 +166,6 @@ macro_rules! tests {
     };
     (dictionary) => {
         use super::*;
-        use sha2::Digest;
         tests!(support);
     #[test]
     fn jsonl_check_and_import_share_read_and_parse_errors() {

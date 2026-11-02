@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installReactDom, bundleReactComponent } from '../test-support.mjs';
-import { writeFile, unlink } from 'node:fs/promises';
+import { installReactDom, mountReactModule } from '../test-support.mjs';
 
 test('input preference switches serialize saves, preserve failed values, and surface custom keys', async () => {
   const { window, restore } = installReactDom();
@@ -22,11 +21,9 @@ test('input preference switches serialize saves, preserve failed values, and sur
     refreshEngineStatus: () => Promise.resolve(),
     setActiveSection: () => {},
   };
-  const modulePath = new URL(`./.overview-test-${process.pid}.mjs`, import.meta.url);
-  let root;
-  let act;
+  let fixture;
   try {
-    const bundled = await bundleReactComponent({
+    fixture = await mountReactModule({
       entryPoints: ['src/settings/sections/OverviewPage.tsx'],
       plugins: [{ name: 'settings-state', setup(builder) {
         builder.onResolve({ filter: /^\.\.\/store$/ }, () => ({ path: 'store', namespace: 'overview-test' }));
@@ -34,14 +31,9 @@ test('input preference switches serialize saves, preserve failed values, and sur
           contents: 'export function useSettings(){return globalThis.overviewTest;}',
         }));
       }}],
-    });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const react = await import('react');
-    act = react.act;
-    const { createRoot } = await import('react-dom/client');
-    const { OverviewPage } = await import(modulePath.href);
-    root = createRoot(document.body);
-    const render = () => root.render(react.createElement(OverviewPage));
+    }, import.meta.url);
+    const { root, act, createElement, module: { OverviewPage } } = fixture;
+    const render = () => root.render(createElement(OverviewPage));
     await act(async () => render());
     assert.doesNotMatch(document.body.textContent, /已安装词库|永久层|调频层/);
     assert.match(document.body.textContent, /输入方案全拼/);
@@ -158,8 +150,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
       assert.equal(profile.disabled, false);
     }
   } finally {
-    if (root) await act(async () => root.unmount());
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (fixture) await fixture.close();
     delete globalThis.overviewTest;
     await restore();
   }

@@ -48,10 +48,7 @@ impl InstalledResources {
                 ));
             }
             let bytes = std::fs::read(path)?;
-            let hash = Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+            let hash = format!("{:x}", Sha256::digest(&bytes));
             if bytes.len() as u64 != entry.bytes || hash != entry.sha256 {
                 return Err(io::Error::other(format!(
                     "bundled resource verification failed: {name}"

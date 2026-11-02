@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
-import { Window } from 'happy-dom';
+import { installReactDom, mountReactModule } from '../test-support.mjs';
 
 test('candidate event subscriptions release listeners before or after setup completes', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -224,13 +224,9 @@ test('new candidates interrupt exit while delayed sizing retains the displayed p
  * Renders CandidateApp against stubbed native APIs so a test can drive
  * snapshots, tail batches and delayed size replies by hand.
  */
-let harnessSerial = 0;
 async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
-  const window = new Window();
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Element']) {
-    Object.defineProperty(globalThis, name, { configurable: true, value: name === 'window' ? window : window[name] });
-  }
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const dom = installReactDom();
+  const { window } = dom;
   globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   const stats = { measuredRows: 0, limitsCalls: 0, sizingCalls: 0, width: maxWindowWidth };
   window.HTMLElement.prototype.getBoundingClientRect = function () {
@@ -273,9 +269,8 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
     subscribeCandidateHide: fn => { handlers.hide = fn; return () => {}; },
     subscribeCandidateIntent: fn => { handlers.intent = fn; return () => {}; },
   };
-  const bundled = await build({
-    entryPoints: ['src/candidate/CandidateApp.tsx'], bundle:true, write:false,
-    format:'esm', platform:'node', jsx:'automatic', packages:'external',
+  const fixture = await mountReactModule({
+    entryPoints: ['src/candidate/CandidateApp.tsx'],
     plugins:[{name:'candidate-native',setup(builder){
       builder.onResolve({filter:/^\.\.\/ipc$/},()=>({path:'ipc',namespace:'candidate-test'}));
       builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
@@ -283,23 +278,18 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
         ? 'export const listen=globalThis.candidateTest.listen;'
         : 'export const {hasTauri,invokeSettings,watchCandidateTiming,sendCandidateTimingMark,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateState,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
     }}],
-  });
-  const { writeFile, unlink } = await import('node:fs/promises');
-  const modulePath = new URL(`./.candidate-test-${process.pid}-${harnessSerial++}.mjs`, import.meta.url);
-  await writeFile(modulePath, bundled.outputFiles[0].text);
-  const { act, createElement } = await import('react');
-  const { createRoot } = await import('react-dom/client');
-  const { CandidateApp } = await import(modulePath.href);
-  const root = createRoot(window.document.body);
+  }, import.meta.url);
+  const { root, act, createElement, module: { CandidateApp } } = fixture;
   await act(async()=>root.render(createElement(CandidateApp)));
   return {
     window, act, root, handlers, viewports, selections, exits, pending, stats, control,
     frame: () => document.querySelector('.candidate-frame:not(.candidate-stage)'),
     tick: () => new Promise(resolve => setTimeout(resolve, 0)),
     close: async () => {
-      await act(async()=>root.unmount());
-      await unlink(modulePath);
-      await window.happyDOM.close();
+      await fixture.close();
+      delete globalThis.candidateTest;
+      delete globalThis.ResizeObserver;
+      await dom.restore();
     },
   };
 }

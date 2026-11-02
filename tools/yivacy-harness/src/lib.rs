@@ -53,7 +53,7 @@ fn harness_engine() -> Engine {
 
 /// Executes one parsed fixture against the deterministic harness dictionary.
 pub fn run(script: HarnessScript) -> Result<HarnessReport, YivacyError> {
-    let mut session = harness_engine().new_session()?;
+    let mut session = harness_engine().new_session();
     let mut events = Vec::with_capacity(script.actions.len());
     for scripted_action in script.actions {
         let HandleResult {

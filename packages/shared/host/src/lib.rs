@@ -12,6 +12,7 @@ pub mod files;
 mod installed_resources;
 mod key_mappings;
 pub mod log_timestamp;
+pub mod process;
 
 pub use config::{
     default_runtime_config, installed_runtime_config, RuntimeConfig, MAX_DICTIONARY_IDS,

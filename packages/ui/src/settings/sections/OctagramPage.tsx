@@ -1,34 +1,21 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import type { ChangeEvent } from "react";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import type { OctagramModelItem } from "../../types";
 import { hasTauri } from "../../ipc";
 import { useSettings } from "../store";
+import { useResourceImport } from "../useResourceImport";
 import { ImportOverlay } from "../components/ImportOverlay";
 import { Toggle } from "../components/Toggle";
 
 export function OctagramPage() {
   const { settings, update, showToast } = useSettings();
-  const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const importButtonRef = useRef<HTMLButtonElement>(null);
-  const importOverlayRef = useRef<HTMLDivElement>(null);
+  const { busyLabel, importButtonRef, importOverlayRef, withBusyState, chooseFile } = useResourceImport(
+    "导入 Octagram 模型", { name: "Octagram 模型", extensions: ["gram"] }, "octagram.gram",
+    (message) => showToast(message, "error"),
+  );
   const previewModels = settings.octagram_models;
-
-  useEffect(() => {
-    if (busyLabel) importOverlayRef.current?.focus();
-  }, [busyLabel]);
-
-  const withBusyState = async (label: string, action: () => Promise<void>) => {
-    setBusyLabel(label);
-    try {
-      await action();
-    } finally {
-      setBusyLabel(null);
-      window.setTimeout(() => importButtonRef.current?.focus(), 0);
-    }
-  };
 
   const applyImportedModel = async (fileName: string, path?: string, bytes = 0) => {
     await withBusyState("正在导入 Octagram 模型", async () => {
@@ -47,21 +34,6 @@ export function OctagramPage() {
         "Octagram 模型已导入，请重启引擎后生效",
       );
     });
-  };
-
-  const chooseAndImport = async () => {
-    try {
-      const selected = await openFileDialog({
-        title: "导入 Octagram 模型",
-        multiple: false,
-        filters: [{ name: "Octagram 模型", extensions: ["gram"] }],
-      });
-      if (typeof selected !== "string") return;
-      const fileName = selected.split(/[\\/]/).pop() || "octagram.gram";
-      await applyImportedModel(fileName, selected);
-    } catch (error) {
-      showToast(`无法导入 Octagram 模型：${String(error)}`, "error");
-    }
   };
 
   const onPreviewFileSelected = (event: ChangeEvent<HTMLInputElement>) => {
@@ -116,7 +88,7 @@ export function OctagramPage() {
             <p>导入词语搭配模型，让输入法参考词语之间的关系调整词组候选顺序。导入后会自动启用。</p>
           </div>
           {hasTauri ? (
-            <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={busyLabel !== null} onClick={() => void chooseAndImport()}>
+            <button ref={importButtonRef} className="primary-button file-picker-button" type="button" disabled={busyLabel !== null} onClick={() => void chooseFile(applyImportedModel)}>
               <span><AddOutlinedIcon fontSize="inherit" /></span> 导入模型
             </button>
           ) : (

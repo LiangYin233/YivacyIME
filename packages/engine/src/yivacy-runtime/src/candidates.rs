@@ -6,8 +6,8 @@ use super::candidate_merge::{
     append_attribute, append_correction_candidates, candidate_path_key, merge_candidates,
     merge_decoded_beam_results,
 };
-use super::engine::CandidateStageTimings;
-use super::extensions::{CandidateMetadata, ExtensionResources, LearningPolicy, ModeMatch};
+use super::engine::{CandidateStageTimings, Engine};
+use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
 use super::selection::{selected_token_context, CandidateReadingCache};
 use super::session::{is_cancelled, is_single_final_query, PartialSelection, Session};
 use std::collections::btree_map::Entry;
@@ -17,23 +17,12 @@ use std::sync::Arc;
 use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_types::{
-    Candidate, CandidateSource, ErrorCode, HandleResult, LearningSink, LearningToken, Segment,
-    SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
+    Candidate, CandidateSource, ErrorCode, HandleResult, LearningToken, Segment, SnapshotStatus,
+    YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
 
 type DictionaryContextRanks =
     BTreeMap<(bool, String), BTreeMap<String, (i32, Vec<CandidateAttribute>)>>;
-
-pub(super) struct CandidateContext {
-    dictionary: Arc<MemoryDictionary>,
-    extension_resources: Arc<ExtensionResources>,
-    extension_config: yivacy_rules::ExtensionConfig,
-    octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
-    learning_sink: Option<Arc<dyn LearningSink>>,
-    max_correction_edits: u8,
-    user_context_weight_percent: u8,
-    boundary_penalty_units: u8,
-}
 
 pub(super) struct CandidateInput {
     code: String,
@@ -48,19 +37,6 @@ pub(super) struct CandidateComputation {
 }
 
 impl Session {
-    pub(super) fn candidate_context(&self) -> CandidateContext {
-        CandidateContext {
-            dictionary: Arc::clone(&self.dictionary),
-            extension_resources: Arc::clone(&self.extension_resources),
-            extension_config: self.extension_config,
-            octagram_model: self.octagram_model.clone(),
-            learning_sink: self.learning_sink.clone(),
-            max_correction_edits: self.max_correction_edits,
-            user_context_weight_percent: self.user_context_weight_percent,
-            boundary_penalty_units: self.boundary_penalty_units,
-        }
-    }
-
     pub(super) fn candidate_input(
         &self,
         code: String,
@@ -119,7 +95,7 @@ impl Session {
     }
 }
 
-impl CandidateContext {
+impl Engine {
     pub(super) fn compute(
         &self,
         input: &CandidateInput,
@@ -291,7 +267,7 @@ pub(super) fn candidate_has_learning_preference(
         })
 }
 
-impl CandidateContext {
+impl Engine {
     fn rank_extension_candidates(
         &self,
         mode: &ModeMatch<'_>,

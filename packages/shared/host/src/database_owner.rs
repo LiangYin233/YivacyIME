@@ -53,10 +53,7 @@ impl DatabaseOwner {
     pub fn acquire(database: &Path) -> io::Result<Option<Self>> {
         let identity = database_identity(database)?;
         let digest = Sha256::digest(identity.as_os_str().as_encoded_bytes());
-        let name = digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        let name = format!("{digest:x}");
         let locks = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)

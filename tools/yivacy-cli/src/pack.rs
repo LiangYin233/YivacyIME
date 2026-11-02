@@ -78,12 +78,7 @@ fn hash_prefix(path: &Path) -> Option<String> {
     use sha2::Digest;
     let bytes = std::fs::read(path).ok()?;
     let digest = sha2::Sha256::digest(bytes);
-    Some(
-        digest[..6]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    )
+    Some(format!("{digest:x}")[..12].to_owned())
 }
 
 fn format_error(code: ErrorCode) -> &'static str {

@@ -340,11 +340,10 @@ impl Backend {
         if self.learning_enabled {
             if let Some(learning) = &self.learning {
                 status.learning_available = learning.is_available();
-                if let Ok(stats) = learning.stats() {
-                    status.learning_accepted = stats.accepted;
-                    status.learning_persisted = stats.persisted;
-                    status.learning_pending = stats.pending;
-                }
+                let stats = learning.stats();
+                status.learning_accepted = stats.accepted;
+                status.learning_persisted = stats.persisted;
+                status.learning_pending = stats.pending;
             }
         }
         status

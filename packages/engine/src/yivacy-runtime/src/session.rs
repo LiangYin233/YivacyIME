@@ -2,19 +2,18 @@
 
 #[cfg(feature = "benchmark-timings")]
 use super::engine::CandidateStageTimings;
-use super::extensions::{CandidateMetadata, ExtensionResources, LearningPolicy, TeardownPolicy};
+use super::engine::Engine;
+use super::extensions::{CandidateMetadata, LearningPolicy, TeardownPolicy};
 use super::input::InputBuffer;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::thread;
 use std::thread::ThreadId;
-use yivacy_dict::MemoryDictionary;
 use yivacy_pinyin::{is_single_vowel_syllable, split_pinyin};
-use yivacy_rules::ExtensionConfig;
 use yivacy_types::{
     Action, Candidate, CandidateSource, CommitResult, ErrorCode, HandleResult,
-    LearningSelectionSignal, LearningSink, LearningToken, Snapshot, SnapshotStatus, YivacyError,
+    LearningSelectionSignal, LearningToken, Snapshot, SnapshotStatus, YivacyError,
     MAX_PREEDIT_UTF16,
 };
 
@@ -34,14 +33,7 @@ pub struct Session {
     pub(super) instance: u64,
     pub(super) revision: u64,
     pub(super) refresh_cancellation: Option<Arc<AtomicBool>>,
-    pub(super) dictionary: Arc<MemoryDictionary>,
-    pub(super) extension_resources: Arc<ExtensionResources>,
-    pub(super) extension_config: ExtensionConfig,
-    pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
-    pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
-    pub(super) max_correction_edits: u8,
-    pub(super) user_context_weight_percent: u8,
-    pub(super) boundary_penalty_units: u8,
+    pub(super) engine: Engine,
     pub(super) owner_thread: ThreadId,
     pub(super) input: InputBuffer,
     pub(super) selected_text: String,
@@ -91,7 +83,8 @@ pub(super) fn make_snapshot(
 impl Session {
     /// Returns whether the raw preedit belongs to a registered extension.
     pub fn is_extension_mode(&self) -> bool {
-        self.extension_resources
+        self.engine
+            .extension_resources
             .mode_registry
             .resolve(&self.input.as_string())
             .is_some()
@@ -104,6 +97,7 @@ impl Session {
             && self.selection_history.is_empty()
             && self.input.cursor() == self.input.len()
             && self
+                .engine
                 .extension_resources
                 .mode_registry
                 .contains_command(&self.input.as_string())
@@ -224,10 +218,7 @@ impl Session {
             self.last_candidate_timings = CandidateStageTimings::default();
         }
         let input = self.candidate_input(self.input.as_string(), &self.selection_history);
-        let Some(result) = self
-            .candidate_context()
-            .compute(&input, Some(cancellation))?
-        else {
+        let Some(result) = self.engine.compute(&input, Some(cancellation))? else {
             return Ok(None);
         };
         Ok(Some(self.apply_candidates(result, None)))
@@ -243,7 +234,11 @@ impl Session {
         self.ensure_owner_thread()?;
         let mut exits_extension_mode = false;
         let raw_input = self.input.as_string();
-        let mode = self.extension_resources.mode_registry.resolve(&raw_input);
+        let mode = self
+            .engine
+            .extension_resources
+            .mode_registry
+            .resolve(&raw_input);
         if let Some(mode) = &mode {
             let query_start = mode.command.chars().count() + 1;
             match &action {
@@ -343,7 +338,7 @@ impl Session {
         if draft_input
             .len()
             .saturating_add(selected_code.chars().count())
-            > self.dictionary.parameters().pinyin.max_code_length
+            > self.engine.dictionary.parameters().pinyin.max_code_length
         {
             return Err(YivacyError::new(ErrorCode::InputTooLong));
         }
@@ -381,7 +376,7 @@ impl Session {
         } else {
             let input = self.candidate_input(code.clone(), &selection_history);
             computation = Some(
-                self.candidate_context()
+                self.engine
                     .compute(&input, None)?
                     .ok_or_else(|| YivacyError::new(ErrorCode::Internal))?,
             );
@@ -418,6 +413,7 @@ impl Session {
             || (refresh_candidates
                 && (code.is_empty()
                     || self
+                        .engine
                         .extension_resources
                         .mode_registry
                         .resolve(&code)

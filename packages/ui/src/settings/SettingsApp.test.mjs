@@ -1,37 +1,89 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bundleReactComponent, installReactDom } from '../test-support.mjs';
-import { writeFile, unlink } from 'node:fs/promises';
+import { installReactDom, mountReactModule, loadTestModule } from '../test-support.mjs';
 import * as keys from '../keyCodes.ts';
 
-test('key mappings show sided modifiers and US key labels from shared constants', async () => {
-  const modulePath = new URL(`./.key-mappings-test-${process.pid}.mjs`, import.meta.url);
-  try {
-    const bundled = await bundleReactComponent({ entryPoints: ['src/settings/components/KeyMappingsView.tsx'] });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const { KeyMappingsView } = await import(modulePath.href);
-    const { createElement } = await import('react');
-    const { renderToStaticMarkup } = await import('react-dom/server');
-    const mappings = [
-      keys.VK_LSHIFT, keys.VK_RSHIFT, keys.VK_LCONTROL, keys.VK_RCONTROL,
-      keys.VK_LMENU, keys.VK_RMENU, keys.VK_OEM_7, keys.VK_OEM_5,
-      keys.VK_A, keys.VK_0, keys.VK_F1, keys.VK_F24,
-    ].map(virtual_key => ({
-      key: { virtual_key, modifiers: 0, input_mode: 'chinese' },
-      trigger: 'down', output: { type: 'pass_through' },
-    }));
-    mappings.push({
-      key: { virtual_key: keys.VK_SPACE, modifiers: Object.values(keys.KEY_MODIFIERS).reduce((all, bit) => all | bit, 0) },
-      trigger: 'down', output: { type: 'commit' },
-    });
-    const html = renderToStaticMarkup(createElement(KeyMappingsView, { mappings }));
-    assert.deepEqual([...html.matchAll(/<kbd>(.*?)<\/kbd>/g)].map(([, label]) => label), [
-      '左 Shift', '右 Shift', '左 Ctrl', '右 Ctrl', '左 Alt', '右 Alt', '&#x27;', '\\',
-      'A', '0', 'F1', 'F24', 'Ctrl', 'Alt', 'Shift', 'Win', 'Space',
-    ]);
-  } finally {
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+test('resource imports show busy dialogs and restore focus after completion', async () => {
+  for (const [component, title, command, path] of [
+    ['DictionariesPage', '正在导入词库', 'settings_import_dictionary', 'C:/词库.yvp'],
+    ['OctagramPage', '正在导入 Octagram 模型', 'settings_import_octagram_model', 'C:/模型.gram'],
+  ]) {
+    const dom = installReactDom();
+    const pending = [];
+    const errors = [];
+    let selected = path;
+    globalThis.resourceImportTest = {
+      settings: { dictionaries: [], octagram_models: [] },
+      update: (command, args) => new Promise(resolve => pending.push({ command, args, resolve })),
+      showToast: message => errors.push(message),
+      open: async () => {
+        if (selected instanceof Error) throw selected;
+        return selected;
+      },
+    };
+    let fixture;
+    try {
+      fixture = await mountReactModule({
+        entryPoints: [`src/settings/sections/${component}.tsx`],
+        plugins: [{ name: 'resource-import', setup(builder) {
+          builder.onResolve({ filter: /^(\.\.\/store|@tauri-apps\/plugin-dialog)$/ }, ({ path }) => ({ path, namespace: 'resource-import' }));
+          builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'resource-import' }));
+          builder.onLoad({ filter: /.*/, namespace: 'resource-import' }, ({ path }) => ({ contents:
+            path === 'ipc' ? 'export const hasTauri = true;' : path === '../store'
+              ? 'export const useSettings = () => globalThis.resourceImportTest;'
+              : 'export const open = (...args) => globalThis.resourceImportTest.open(...args);',
+          }));
+        }}],
+      }, import.meta.url);
+      const { root, act, createElement, module } = fixture;
+      await act(async () => root.render(createElement(module[component])));
+      const button = document.querySelector('.file-picker-button');
+      button.focus();
+      await act(async () => button.click());
+      assert.deepEqual(pending.map(({ command, args }) => [command, args]), [[command, { path }]]);
+      const dialog = document.querySelector('[role="dialog"]');
+      assert.match(dialog.textContent, new RegExp(title));
+      assert.equal(document.activeElement, dialog);
+      assert.equal(button.disabled, true);
+      await act(async () => pending.shift().resolve());
+      await act(async () => new Promise(resolve => setTimeout(resolve, 0)));
+      assert.equal(document.querySelector('[role="dialog"]'), null);
+      assert.equal(document.activeElement, button);
+      selected = null;
+      await act(async () => button.click());
+      assert.equal(pending.length, 0);
+      selected = new Error('选择失败');
+      await act(async () => button.click());
+      assert.match(errors.at(-1), /选择失败/);
+    } finally {
+      if (fixture) await fixture.close();
+      delete globalThis.resourceImportTest;
+      await dom.restore();
+    }
   }
+});
+
+test('key mappings show sided modifiers and US key labels from shared constants', async () => {
+  const { KeyMappingsView } = await loadTestModule({ entryPoints: ['src/settings/components/KeyMappingsView.tsx'] }, import.meta.url);
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const mappings = [
+    keys.VK_LSHIFT, keys.VK_RSHIFT, keys.VK_LCONTROL, keys.VK_RCONTROL,
+    keys.VK_LMENU, keys.VK_RMENU, keys.VK_OEM_7, keys.VK_OEM_5,
+    keys.VK_A, keys.VK_0, keys.VK_F1, keys.VK_F24,
+  ].map(virtual_key => ({
+    key: { virtual_key, modifiers: 0, input_mode: 'chinese' },
+    trigger: 'down', output: { type: 'pass_through' },
+  }));
+  mappings.push({
+    key: { virtual_key: keys.VK_SPACE, modifiers: Object.values(keys.KEY_MODIFIERS).reduce((all, bit) => all | bit, 0) },
+    trigger: 'down', output: { type: 'commit' },
+  });
+  const html = renderToStaticMarkup(createElement(KeyMappingsView, { mappings }));
+  assert.deepEqual([...html.matchAll(/<kbd>(.*?)<\/kbd>/g)].map(([, label]) => label), [
+    '左 Shift', '右 Shift', '左 Ctrl', '右 Ctrl', '左 Alt', '右 Alt', '&#x27;', '\\',
+    'A', '0', 'F1', 'F24', 'Ctrl', 'Alt', 'Shift', 'Win', 'Space',
+  ]);
 });
 
 test('user dictionary actions refresh counts and pages without loading resource catalogs', async () => {
@@ -64,11 +116,9 @@ test('user dictionary actions refresh counts and pages without loading resource 
       default: assert.fail(command);
     }
   };
-  const modulePath = new URL(`./.user-dictionary-test-${process.pid}.mjs`, import.meta.url);
-  let root;
-  let act;
+  let fixture;
   try {
-    const bundled = await bundleReactComponent({
+    fixture = await mountReactModule({
       stdin: {
         contents: 'import { UserPage } from "./src/settings/sections/UserPage"; export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; import { createElement } from "react"; export function Probe() { const view = useSettings(); globalThis.userDictionaryView = view; return view.activeSection === "user" ? createElement(UserPage) : null; }',
         resolveDir: process.cwd(),
@@ -79,14 +129,9 @@ test('user dictionary actions refresh counts and pages without loading resource 
           contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.userDictionaryTest(...args);',
         }));
       }}],
-    });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const react = await import('react');
-    act = react.act;
-    const { createRoot } = await import('react-dom/client');
-    const { SettingsProvider, Probe } = await import(modulePath.href);
-    root = createRoot(document.body);
-    await act(async () => root.render(react.createElement(SettingsProvider, null, react.createElement(Probe))));
+    }, import.meta.url);
+    const { root, act, createElement, module: { SettingsProvider, Probe } } = fixture;
+    await act(async () => root.render(createElement(SettingsProvider, null, createElement(Probe))));
     const current = () => globalThis.userDictionaryView;
     assert.deepEqual(commands.map(([command]) => command), ['settings_get_state']);
 
@@ -149,8 +194,7 @@ test('user dictionary actions refresh counts and pages without loading resource 
     assert.equal(current().settings.user_dictionary_counts, null);
     assert.ok(commands.every(([command]) => command !== 'settings_get_user_dictionary_counts'));
   } finally {
-    if (root) await act(async () => root.unmount());
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (fixture) await fixture.close();
     delete globalThis.userDictionaryTest;
     delete globalThis.userDictionaryView;
     await dom.restore();
@@ -169,11 +213,9 @@ test('settings and user counts refresh independently and preserve other state', 
     commands.push(command);
     return Promise.resolve(command === 'settings_get_state' ? state : response);
   };
-  const modulePath = new URL(`./.settings-state-test-${process.pid}.mjs`, import.meta.url);
-  let root;
-  let act;
+  let fixture;
   try {
-    const bundled = await bundleReactComponent({
+    fixture = await mountReactModule({
       stdin: {
         contents: 'export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; export function SettingsProbe() { globalThis.settingsPatchView = useSettings(); return null; }',
         resolveDir: process.cwd(),
@@ -184,14 +226,9 @@ test('settings and user counts refresh independently and preserve other state', 
           contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsPatchTest(...args);',
         }));
       }}],
-    });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const react = await import('react');
-    act = react.act;
-    const { createRoot } = await import('react-dom/client');
-    const { SettingsProvider, SettingsProbe } = await import(modulePath.href);
-    root = createRoot(document.body);
-    await act(async () => root.render(react.createElement(SettingsProvider, null, react.createElement(SettingsProbe))));
+    }, import.meta.url);
+    const { root, act, createElement, module: { SettingsProvider, SettingsProbe } } = fixture;
+    await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsProbe))));
     const current = () => globalThis.settingsPatchView;
     const save = () => current().update('settings_set_learning', { enabled: false }, () => assert.fail('desktop saves use the server response'));
 
@@ -230,8 +267,7 @@ test('settings and user counts refresh independently and preserve other state', 
     assert.equal(current().settings.dictionaries, dictionaries);
     assert.equal(current().settings.octagram_models, models);
   } finally {
-    if (root) await act(async () => root.unmount());
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (fixture) await fixture.close();
     delete globalThis.settingsPatchTest;
     delete globalThis.settingsPatchView;
     await dom.restore();
@@ -250,11 +286,9 @@ test('engine restart shows the import modal, disables settings, and restores foc
       resolve(success ? {} : null);
     }));
   };
-  const modulePath = new URL(`./.settings-app-test-${process.pid}.mjs`, import.meta.url);
-  let root;
-  let act;
+  let fixture;
   try {
-    const bundled = await bundleReactComponent({
+    fixture = await mountReactModule({
       stdin: {
         contents: 'export { SettingsApp } from "./src/settings/SettingsApp"; export { SettingsProvider } from "./src/settings/store";',
         resolveDir: process.cwd(),
@@ -273,14 +307,9 @@ test('engine restart shows the import modal, disables settings, and restores foc
           contents: `export function ${path}() { return null; }`,
         }));
       }}],
-    });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const react = await import('react');
-    act = react.act;
-    const { createRoot } = await import('react-dom/client');
-    const { SettingsApp, SettingsProvider } = await import(modulePath.href);
-    root = createRoot(document.body);
-    await act(async () => root.render(react.createElement(SettingsProvider, null, react.createElement(SettingsApp))));
+    }, import.meta.url);
+    const { root, act, createElement, module: { SettingsApp, SettingsProvider } } = fixture;
+    await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsApp))));
     assert.equal(document.querySelector('.settings-nav .nav-count'), null);
     const button = () => document.getElementById('restart-engine');
     const shell = () => document.querySelector('.settings-shell');
@@ -311,8 +340,7 @@ test('engine restart shows the import modal, disables settings, and restores foc
       assert.match(document.body.textContent, success ? /引擎已重启/ : /引擎重启失败/);
     }
   } finally {
-    if (root) await act(async () => root.unmount());
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (fixture) await fixture.close();
     delete globalThis.settingsRestartTest;
     await dom.restore();
   }
@@ -342,21 +370,16 @@ test('configuration recovery stays usable while settings fail and repairs files 
     if (command === 'settings_open_data_directory') return true;
     assert.fail(command);
   };
-  const modulePath = new URL(`./.settings-recovery-test-${process.pid}.mjs`, import.meta.url);
-  let root; let act;
+  let fixture;
   try {
-    const bundled = await bundleReactComponent({
+    fixture = await mountReactModule({
       entryPoints: ['src/settings/store.tsx'],
       plugins: [{ name: 'settings-recovery', setup(builder) {
         builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'settings-recovery' }));
         builder.onLoad({ filter: /.*/, namespace: 'settings-recovery' }, () => ({ contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsRecoveryTest(...args);' }));
       }}],
-    });
-    await writeFile(modulePath, bundled.outputFiles[0].text);
-    const { SettingsProvider } = await import(modulePath.href);
-    const { createElement, act: reactAct } = await import('react'); act = reactAct;
-    const { createRoot } = await import('react-dom/client');
-    const container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+    }, import.meta.url);
+    const { root, act, createElement, module: { SettingsProvider } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement('p', null, '正常设置'))));
     assert.match(document.body.textContent, /恢复设置/);
     assert.match(document.body.textContent, /config.json/);
@@ -378,8 +401,7 @@ test('configuration recovery stays usable while settings fail and repairs files 
     assert.deepEqual(commands.filter(([command]) => command === 'settings_restore_config').map(([, args]) => args.file), ['runtime', 'ui', 'engine']);
     assert.ok(commands.every(([command]) => command !== 'settings_reset_application_data'));
   } finally {
-    if (root) await act(async () => root.unmount());
-    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (fixture) await fixture.close();
     delete globalThis.settingsRecoveryTest;
     await dom.restore();
   }

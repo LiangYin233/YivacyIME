@@ -57,14 +57,14 @@ pub struct CandidateStageTimings {
 /// Process-shared immutable dictionary and full-Pinyin engine settings.
 #[derive(Clone)]
 pub struct Engine {
-    dictionary: Arc<MemoryDictionary>,
-    octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
-    learning_sink: Option<Arc<dyn LearningSink>>,
-    max_correction_edits: u8,
-    user_context_weight_percent: u8,
-    boundary_penalty_units: u8,
-    extension_resources: Arc<ExtensionResources>,
-    extension_config: ExtensionConfig,
+    pub(super) dictionary: Arc<MemoryDictionary>,
+    pub(super) octagram_model: Option<Arc<yivacy_model::OctagramModel>>,
+    pub(super) learning_sink: Option<Arc<dyn LearningSink>>,
+    pub(super) max_correction_edits: u8,
+    pub(super) user_context_weight_percent: u8,
+    pub(super) boundary_penalty_units: u8,
+    pub(super) extension_resources: Arc<ExtensionResources>,
+    pub(super) extension_config: ExtensionConfig,
 }
 
 impl Engine {
@@ -94,18 +94,11 @@ impl Engine {
         parameters
             .validate()
             .map_err(|_| YivacyError::new(ErrorCode::InvalidInput))?;
-        let max_correction_edits = parameters.pinyin.max_correction_edits;
-        let user_context_weight_percent = parameters.ranking.user_context_weight_percent;
-        let boundary_penalty_units = parameters.ranking.boundary_penalty_units;
         Ok(Self {
-            dictionary: Arc::new(dictionary.with_parameters(Arc::new(parameters))),
-            octagram_model: None,
-            learning_sink: None,
-            max_correction_edits,
-            user_context_weight_percent,
-            boundary_penalty_units,
-            extension_resources: Arc::new(ExtensionResources::default()),
-            extension_config: ExtensionConfig::default(),
+            max_correction_edits: parameters.pinyin.max_correction_edits,
+            user_context_weight_percent: parameters.ranking.user_context_weight_percent,
+            boundary_penalty_units: parameters.ranking.boundary_penalty_units,
+            ..Self::with_dictionary(dictionary.with_parameters(Arc::new(parameters)))
         })
     }
 
@@ -154,20 +147,13 @@ impl Engine {
     }
 
     /// Opens the single active session, pinned to the caller thread.
-    pub fn new_session(&self) -> Result<Session, YivacyError> {
+    pub fn new_session(&self) -> Session {
         static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Ok(Session {
+        Session {
             instance: NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             revision: 0,
             refresh_cancellation: None,
-            dictionary: Arc::clone(&self.dictionary),
-            extension_resources: Arc::clone(&self.extension_resources),
-            extension_config: self.extension_config,
-            octagram_model: self.octagram_model.clone(),
-            learning_sink: self.learning_sink.clone(),
-            max_correction_edits: self.max_correction_edits,
-            user_context_weight_percent: self.user_context_weight_percent,
-            boundary_penalty_units: self.boundary_penalty_units,
+            engine: self.clone(),
             owner_thread: thread::current().id(),
             input: InputBuffer::with_limit(self.dictionary.parameters().pinyin.max_code_length),
             selected_text: String::new(),
@@ -187,7 +173,7 @@ impl Engine {
                 status: SnapshotStatus::Idle,
                 committed: None,
             },
-        })
+        }
     }
 
     /// Returns the number of distinct built-in candidate rows.

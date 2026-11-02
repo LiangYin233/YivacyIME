@@ -463,25 +463,31 @@ fn manifest_records_profile_and_files_without_protocol_versions() {
 }
 
 #[test]
-fn package_removes_stale_setup_scripts_without_changing_other_files() {
+fn package_removes_retired_artifacts_without_changing_other_files() {
     let output_dir = std::env::temp_dir().join(format!(
-        "yivacy-xtask-retired-scripts-{}-{}",
+        "yivacy-xtask-retired-artifacts-{}-{}",
         std::process::id(),
         now_ms()
     ));
     std::fs::create_dir(&output_dir).expect("package fixture directory should be created");
-    for name in super::RETIRED_SETUP_SCRIPTS {
-        std::fs::write(output_dir.join(name), b"stale script")
+    for name in super::RETIRED_ARTIFACTS {
+        let path = output_dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"retired artifact")
             .expect("stale package file should be written");
     }
     std::fs::write(output_dir.join("preserved.txt"), b"preserve")
         .expect("unrelated package file should be written");
 
-    super::remove_stale_setup_scripts(&output_dir).expect("stale scripts should be removed");
-    super::remove_stale_setup_scripts(&output_dir)
-        .expect("repackaging without stale scripts should succeed");
+    let active_dictionary = output_dir.join(super::DEFAULT_DICTIONARY_PACK_ASSET_PATH);
+    std::fs::create_dir_all(active_dictionary.parent().unwrap()).unwrap();
+    std::fs::write(&active_dictionary, b"active dictionary").unwrap();
 
-    for name in super::RETIRED_SETUP_SCRIPTS {
+    super::remove_retired_artifacts(&output_dir).expect("retired artifacts should be removed");
+    super::remove_retired_artifacts(&output_dir)
+        .expect("repackaging without retired artifacts should succeed");
+
+    for name in super::RETIRED_ARTIFACTS {
         assert!(
             !output_dir.join(name).exists(),
             "stale package file {name} should be removed"
@@ -491,6 +497,7 @@ fn package_removes_stale_setup_scripts_without_changing_other_files() {
         std::fs::read(output_dir.join("preserved.txt")).unwrap(),
         b"preserve"
     );
+    assert_eq!(std::fs::read(active_dictionary).unwrap(), b"active dictionary");
     std::fs::remove_dir_all(output_dir).expect("package fixture should be removed");
 }
 

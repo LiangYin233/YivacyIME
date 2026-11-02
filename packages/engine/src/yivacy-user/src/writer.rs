@@ -7,7 +7,7 @@ use super::data::{
 use super::learning_store::QueueCounters;
 use super::overlay::UserOverlay;
 use super::storage::{
-    clear_user_rows, delete_dictionary_entry, open_connection, overlay_from_export,
+    clear_user_rows, delete_dictionary_entry, merge_data, open_connection, overlay_from_export,
     read_dictionary_page, replace_data, write_event,
 };
 use std::collections::VecDeque;
@@ -44,6 +44,10 @@ pub(super) enum WriterMessage {
     Replace {
         export: UserDataExport,
         ack: SyncSender<Result<(), YivacyError>>,
+    },
+    Merge {
+        export: UserDataExport,
+        ack: SyncSender<Result<super::UserDataMergeReport, YivacyError>>,
     },
     Shutdown,
 }
@@ -223,6 +227,35 @@ pub(super) fn writer_loop(
                     drop(current);
                     publish_context_snapshot(&overlay, &context_snapshot);
                 }
+                let _ = ack.send(result);
+            }
+            WriterMessage::Merge { export, ack } => {
+                let result = (|| {
+                    if !pending.is_empty() {
+                        return Err(YivacyError::new(ErrorCode::Io));
+                    }
+                    let local = overlay
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    let (merged, report) = super::merge::prepare_merge(&local, export)?;
+                    // Allocate both publications before committing SQLite.
+                    let snapshot = Arc::new(merged.context_snapshot());
+                    merge_data(&mut connection, &local, &merged)?;
+                    let mut current = overlay
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut context = context_snapshot
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let previous = std::mem::replace(&mut *current, merged);
+                    let previous_context = std::mem::replace(&mut *context, snapshot);
+                    drop(context);
+                    drop(current);
+                    drop(previous);
+                    drop(previous_context);
+                    Ok(report)
+                })();
                 let _ = ack.send(result);
             }
             WriterMessage::Shutdown => break,

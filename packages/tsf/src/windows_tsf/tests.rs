@@ -436,6 +436,41 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn custom_navigation_uses_default_pages_without_a_ui_connection() {
+            let owner = state();
+            *owner.candidate_ui.model.borrow_mut() = model();
+            owner.candidate_ui.custom_ui.set(true);
+            assert!(owner.transport.borrow().is_none());
+            let viewport = owner.project_candidate_navigation(CandidateNav::Page { delta: 1 }, 1);
+            assert_eq!(viewport.visible_ids, (107..114).collect::<Vec<_>>());
+            assert_eq!(viewport.selected_id, Some(107));
+            let viewport = owner.project_candidate_navigation(CandidateNav::Move { delta: 1 }, 2);
+            assert_eq!(viewport.selected_id, Some(108));
+            owner.candidate_ui.model.borrow_mut().set_pages(&[0, 3, 8]).unwrap();
+            assert_eq!(owner.candidate_ui.model.borrow().viewport().selected_id, Some(108));
+            assert_eq!(owner.candidate_ui.model.borrow().page, 2);
+        }
+
+        #[test]
+        fn appended_custom_candidates_preserve_navigation_until_layout_is_measured() {
+            let owner = state();
+            *owner.candidate_ui.model.borrow_mut() = model();
+            owner.candidate_ui.custom_ui.set(true);
+            owner.candidate_ui.model.borrow_mut().select(9).unwrap();
+            let mut navigation = CandidateNavigation::default();
+            navigation.begin(7);
+            owner.append_candidate_ui(vec![CandidateItem { id: 116, text: "tail".into(), annotation: None }]);
+            let viewport = owner.candidate_ui.viewport_for_navigation(&mut navigation);
+            assert_eq!(viewport.navigation_id, 7);
+            assert_eq!(viewport.selected_id, Some(109));
+            assert_eq!(navigation.navigation_id, 7);
+            assert!(!navigation.pending());
+            let measured = CandidateViewport { navigation_id: 7, page_starts: vec![0, 3, 8], page_index: 2, visible_ids: (108..117).collect(), selected_id: Some(109) };
+            assert!(owner.accept_custom_viewport(&measured));
+            assert_eq!(owner.candidate_ui.viewport_for_navigation(&mut navigation).page_starts, [0, 3, 8]);
+        }
+
+        #[test]
         fn custom_navigation_projects_the_measured_page_before_the_ui_ack() {
             let owner = state();
             *owner.candidate_ui.model.borrow_mut() = model();
@@ -719,17 +754,16 @@ macro_rules! yivacy_tests {
             let mut navigation = crate::bridge::CandidateNavigation::default();
             navigation.begin(2);
             navigation.acknowledge(2);
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation, true), (None, false));
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), (None, false));
             navigation.begin(3);
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation, true), (None, false));
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), (None, false));
 
             view.candidates_selectable = true;
-            let (shown, pending) = key_candidate_context(Some(&view), Some(&viewport), &navigation, true);
+            let (shown, pending) = key_candidate_context(Some(&view), Some(&viewport), &navigation);
             assert!(pending);
             assert_eq!(shown.unwrap().selected_id, Some(99));
             navigation.acknowledge(3);
-            assert_eq!(key_candidate_context(Some(&view), None, &navigation, true), (None, true));
-            assert_eq!(key_candidate_context(Some(&view), None, &navigation, false), (None, false));
+            assert_eq!(key_candidate_context(Some(&view), None, &navigation), (None, false));
         }
     };
     (windows_tsf) => {

@@ -70,6 +70,7 @@ pub(crate) fn import_dictionary_from_path(
     if runtime_config.dictionary_ids.len() >= MAX_DICTIONARY_IDS {
         return Err(UiError::new("dictionary_limit_reached"));
     }
+    settings_from_runtime_config(root, &runtime_config, SettingsResources::None)?;
 
     let id = host_file::next_import_id(
         &root.dictionaries_dir(),

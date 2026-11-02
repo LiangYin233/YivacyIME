@@ -163,6 +163,7 @@ struct Shared {
     wake: Mutex<Option<ActionWaker>>,
     active: Mutex<Option<PipeStream>>,
     stop: AtomicBool,
+    reconnected: AtomicBool,
 }
 
 impl Shared {
@@ -175,6 +176,7 @@ impl Shared {
             wake: Mutex::new(None),
             active: Mutex::new(None),
             stop: AtomicBool::new(false),
+            reconnected: AtomicBool::new(false),
         }
     }
 }
@@ -302,6 +304,18 @@ impl CandidateTransport {
         self.finish_outbound_push(result)
     }
 
+    pub fn remember_selection(&self, selected_id: Option<u32>) {
+        if let Ok(mut latest) = self.shared.snapshot.lock() {
+            if let Some(snapshot) = latest.as_mut() {
+                Arc::make_mut(snapshot).selected_id = selected_id;
+            }
+        }
+    }
+
+    pub fn take_reconnected(&self) -> bool {
+        self.shared.reconnected.swap(false, Ordering::AcqRel)
+    }
+
     fn finish_outbound_push(&self, result: QueuePush) -> bool {
         match result {
             QueuePush::Accepted => true,
@@ -362,6 +376,7 @@ impl Drop for CandidateTransport {
 
 fn serve_connection(mut reader: PipeStream, client_id: &str, shared: Arc<Shared>) {
     reset_inbound_for_reconnect(&shared);
+    shared.reconnected.store(true, Ordering::Release);
     let Ok(mut current) = shared.active.lock() else {
         return;
     };

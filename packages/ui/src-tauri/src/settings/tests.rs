@@ -16,7 +16,8 @@ macro_rules! yivacy_tests {
         impl TemporaryDataRoot {
             pub(super) fn new() -> Self {
                 let path = std::env::temp_dir().join(format!(
-                    "yivacy-ui-dictionary-{}-{}",
+                    "yivacy-ui-dictionary-{}-{}-{}",
+                    module_path!().replace("::", "-"),
                     std::process::id(),
                     NEXT_DICTIONARY_TEST.fetch_add(1, Ordering::Relaxed)
                 ));
@@ -30,13 +31,15 @@ macro_rules! yivacy_tests {
         impl Drop for TemporaryDataRoot {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.path);
+                let _ = std::fs::remove_file(crate::settings::lifecycle::reset_marker(&self.root));
             }
         }
 
         pub(super) fn dictionary_settings(root: &DataRoot) -> SettingsStateStore {
-            SettingsStateStore { root: root.clone() }
+            SettingsStateStore::for_root(root.clone())
         }
 
+        #[allow(dead_code)]
         pub(super) fn valid_dictionary_pack() -> Vec<u8> {
             yivacy_dict::pack::compile(&yivacy_dict::MemoryDictionary::new([
                 yivacy_dict::DictionaryEntry::from_syllables("词", ["ci"], 100),
@@ -44,6 +47,26 @@ macro_rules! yivacy_tests {
             .expect("fixture pack should compile")
         }
 
+        #[allow(dead_code)]
+        pub(super) fn installed_resources(root: &DataRoot) -> yivacy_host::InstalledResources {
+            use sha2::{Digest, Sha256};
+            let program = root.path().join("bundled");
+            let mut files = Vec::new();
+            for (name, bytes) in [
+                ("assets/dictionaries/import-yivacyime/yivacyime.yvp", valid_dictionary_pack()),
+                ("assets/dictionaries/import-yivacyime/metadata.json", br#"{"name":"Preset dictionary","source":"bundled"}"#.to_vec()),
+                ("assets/extensions/emoji.json", b"{}".to_vec()),
+            ] {
+                let target = program.join(name);
+                std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+                std::fs::write(target, &bytes).unwrap();
+                files.push(serde_json::json!({ "path": name, "bytes": bytes.len(), "sha256": format!("{:x}", Sha256::digest(&bytes)) }));
+            }
+            std::fs::write(program.join("manifest.json"), serde_json::to_vec(&serde_json::json!({ "product": "Yivacy IME", "files": files })).unwrap()).unwrap();
+            yivacy_host::InstalledResources::prepare(&program).unwrap()
+        }
+
+        #[allow(dead_code)]
         pub(super) fn valid_octagram_gram() -> Vec<u8> {
             let mut bytes = vec![0u8; 52];
             const FORMAT: &[u8] = b"Rime::Grammar/1.0";
@@ -833,13 +856,17 @@ macro_rules! yivacy_tests {
             let before = settings.get().unwrap();
             assert_eq!(before.octagram_models.as_ref().unwrap().len(), 1);
             assert!(before.octagram_models.as_ref().unwrap()[0].enabled);
-            let candidate_ui = reset_application_data_root(&temporary.root)
+            let candidate_ui = reset_application_data_root(&temporary.root, &installed_resources(&temporary.root))
                 .expect("the data directory should reset");
             let defaults = default_runtime_config().unwrap();
+            let marker = crate::settings::lifecycle::reset_marker(&temporary.root);
+            assert!(marker.is_file());
+            assert_eq!(settings.get().unwrap_err().code, "data_reset_incomplete");
+            std::fs::remove_file(marker).unwrap();
             let refreshed = settings.get().unwrap();
 
             assert_eq!(candidate_ui, CandidateUiConfig::default());
-            assert_eq!(temporary.root.read_runtime_config().unwrap(), None);
+            assert_eq!(temporary.root.read_runtime_config().unwrap(), Some(yivacy_host::installed_runtime_config()));
             assert_eq!(
                 ui_preferences::load(&temporary.root),
                 UiPreferences::default()
@@ -850,13 +877,10 @@ macro_rules! yivacy_tests {
             assert_eq!(refreshed.key_mappings, defaults.key_mappings);
             assert_eq!(refreshed.data_dir, temporary.path.to_string_lossy());
             let dictionaries = refreshed.dictionaries.as_ref().unwrap();
-            assert!(dictionaries.is_empty());
-            assert!(!temporary
-                .root
-                .dictionary_pack(PRESET_DICTIONARY_ID)
-                .unwrap()
-                .exists());
-            assert!(!temporary.root.emoji_overrides_path().exists());
+            assert_eq!(dictionaries.len(), 1);
+            assert!(dictionaries[0].enabled);
+            assert!(temporary.root.dictionary_pack(PRESET_DICTIONARY_ID).unwrap().exists());
+            assert!(temporary.root.emoji_overrides_path().exists());
             assert!(refreshed.octagram_models.as_ref().unwrap().is_empty());
             assert!(!temporary.root.user_db().exists());
             assert!(!dictionary_dir.exists());
@@ -866,6 +890,29 @@ macro_rules! yivacy_tests {
             assert!(temporary.root.extensions_dir().is_dir());
             assert!(temporary.root.logs_dir().is_dir());
             assert!(temporary.root.tmp_dir().is_dir());
+        }
+
+        #[test]
+        fn rejected_reset_keeps_settings_available_and_data_intact() {
+            let temporary = TemporaryDataRoot::new();
+            let resources = installed_resources(&temporary.root);
+            std::fs::write(temporary.root.user_db(), b"keep database").unwrap();
+            let _owner = yivacy_host::DatabaseOwner::acquire(&temporary.root.user_db()).unwrap().unwrap();
+            let error = reset_application_data_root(&temporary.root, &resources).unwrap_err();
+            assert_eq!(error.code, "data_reset_database_busy");
+            assert_eq!(std::fs::read(temporary.root.user_db()).unwrap(), b"keep database");
+            assert!(!crate::settings::lifecycle::reset_marker(&temporary.root).exists());
+            assert!(dictionary_settings(&temporary.root).get().is_ok());
+        }
+
+        #[test]
+        fn data_roots_with_different_extensions_have_independent_reset_markers() {
+            let temporary = TemporaryDataRoot::new();
+            let first = DataRoot::from_path(temporary.path.with_extension("first")).unwrap();
+            let second = DataRoot::from_path(temporary.path.with_extension("second")).unwrap();
+            assert_ne!(crate::settings::lifecycle::reset_marker(&first), crate::settings::lifecycle::reset_marker(&second));
+            let trailing = DataRoot::from_path(format!("{}{}", first.path().display(), std::path::MAIN_SEPARATOR)).unwrap();
+            assert_eq!(crate::settings::lifecycle::reset_marker(&first), crate::settings::lifecycle::reset_marker(&trailing));
         }
 
         #[test]
@@ -1562,4 +1609,41 @@ macro_rules! yivacy_tests {
             assert_eq!(serde_json::to_value(refreshed).unwrap()["extensions"]["opencc_profile"], "s2t");
         }
     };
+    (config_recovery) => {
+        use super::*;
+        yivacy_tests!(fixtures);
+
+        #[test]
+        fn repair_backs_up_only_selected_config_and_preserves_user_data() {
+            let temporary = TemporaryDataRoot::new();
+            std::fs::write(temporary.root.engine_parameters_path(), b"{broken").unwrap();
+            std::fs::write(temporary.root.ui_preferences_path(), b"{broken ui").unwrap();
+            std::fs::write(temporary.root.user_db(), b"user data").unwrap();
+            let store = dictionary_settings(&temporary.root);
+            assert_eq!(issues(&temporary.root).len(), 2);
+            let result = restore(&store, ConfigFile::Engine).unwrap();
+            assert_eq!(std::fs::read(result.backup_path.unwrap()).unwrap(), b"{broken");
+            assert!(temporary.root.read_engine_parameters().unwrap().is_some());
+            assert_eq!(std::fs::read(temporary.root.ui_preferences_path()).unwrap(), b"{broken ui");
+            assert_eq!(std::fs::read(temporary.root.user_db()).unwrap(), b"user data");
+            assert_eq!(issues(&temporary.root).len(), 1);
+            restore(&store, ConfigFile::Ui).unwrap();
+            assert!(issues(&temporary.root).is_empty());
+            assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
+        }
+
+        #[test]
+        fn candidate_cache_does_not_take_lifecycle_lock_or_publish_a_failed_write() {
+            let temporary = TemporaryDataRoot::new();
+            let store = dictionary_settings(&temporary.root);
+            let lock = crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK.lock().unwrap();
+            assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
+            drop(lock);
+            std::fs::create_dir(temporary.root.ui_preferences_path()).unwrap();
+            let changed = CandidateUiConfig { exit_ms: 543, ..Default::default() };
+            assert!(store.update_ui_preferences(changed).is_err());
+            assert_eq!(store.candidate_ui(), CandidateUiConfig::default());
+        }
+    };
+
 }

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use yivacy_host::DataRoot;
 use yivacy_ipc::engine::EngineStatus;
 
@@ -159,13 +159,28 @@ pub(crate) fn restart_engine() -> Result<EngineStatus, UiError> {
 
 pub(crate) static ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 
-pub(crate) fn reset_application_data_root(root: &DataRoot) -> Result<CandidateUiConfig, UiError> {
+pub(crate) fn reset_marker(root: &DataRoot) -> std::path::PathBuf {
+    let mut name = root.path().file_name().unwrap_or_default().to_owned();
+    name.push(".reset-pending");
+    root.path().with_file_name(name)
+}
+
+pub(crate) fn reset_application_data_root(
+    root: &DataRoot,
+    resources: &yivacy_host::InstalledResources,
+) -> Result<CandidateUiConfig, UiError> {
+    let _owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
+        .map_err(|_| UiError::new("data_reset_lock_failed"))?
+        .ok_or_else(|| UiError::new("data_reset_database_busy"))?;
+    yivacy_host::files::write_atomic(&reset_marker(root), b"rebuilding")
+        .map_err(|_| UiError::new("data_reset_marker_failed"))?;
     if root.clear_contents().is_err() {
         return Err(UiError::new("data_reset_clear_failed"));
     }
 
-    root.ensure_layout()
-        .map_err(|_| UiError::new("data_dir_unavailable"))?;
+    resources
+        .install(root)
+        .map_err(|_| UiError::new("data_reset_resources_failed"))?;
     root.write_engine_parameters(&yivacy_host::EngineParameters::default())
         .map_err(UiError::new)?;
     let preferences = UiPreferences::default();
@@ -180,14 +195,32 @@ pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
         .lock()
         .map_err(|_| UiError::new("state_lock"))?;
     let server_path = engine_server_path()?;
+    let resources = yivacy_host::InstalledResources::prepare(
+        server_path
+            .parent()
+            .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?,
+    )
+    .map_err(|_| UiError::new("data_reset_preflight_failed"))?;
+    let expected = yivacy_dict::pack::decode(resources.dictionary_bytes())
+        .map_err(|_| UiError::new("data_reset_preflight_failed"))?
+        .candidate_count();
     stop_engine_for_lifecycle()?;
 
     let root = default_data_root();
-    let candidate_ui = reset_application_data_root(&root)?;
+    let candidate_ui = reset_application_data_root(&root, &resources)?;
+    app.state::<super::SettingsStateStore>()
+        .publish_candidate_ui(candidate_ui.clone());
     if let Err(error) = app.emit("candidate-ui-changed", &candidate_ui) {
         ui_debug(&format!("candidate UI reset event failed: {error}"));
     }
-    start_engine_for_lifecycle(&server_path, &root)?;
+    let status = start_engine_for_lifecycle(&server_path, &root)?;
+    if status.dictionary_size != expected
+        || status.pack_id.as_deref() != Some(yivacy_host::PRESET_DICTIONARY_ID)
+    {
+        return Err(UiError::new("data_reset_dictionary_verification_failed"));
+    }
+    std::fs::remove_file(reset_marker(&root))
+        .map_err(|_| UiError::new("data_reset_finish_failed"))?;
     Ok(())
 }
 

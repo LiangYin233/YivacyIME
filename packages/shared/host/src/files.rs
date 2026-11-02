@@ -78,6 +78,26 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_to_temporary(path, &temporary_path(path)?, bytes)
 }
 
+/// Publishes prepared bytes only if a regular destination file is absent.
+pub fn atomic_copy_bytes_if_absent(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if path.is_file() {
+        return Ok(false);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    std::fs::create_dir_all(parent)?;
+    let temporary = temporary_path(path)?;
+    write_temporary_file(&temporary, |file| file.write_all(bytes))?;
+    let result = match std::fs::hard_link(&temporary, path) {
+        Ok(()) => Ok(true),
+        Err(_) if path.is_file() => Ok(false),
+        Err(error) => Err(error),
+    };
+    let _ = std::fs::remove_file(temporary);
+    result
+}
+
 fn temporary_path(path: &Path) -> io::Result<PathBuf> {
     let file_name = path
         .file_name()

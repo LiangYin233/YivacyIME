@@ -242,6 +242,46 @@ pub(super) fn overlay_from_export(
     overlay
 }
 
+pub(super) fn merge_data(
+    connection: &mut Connection,
+    local: &UserOverlay,
+    merged: &UserOverlay,
+) -> Result<(), YivacyError> {
+    let transaction = connection.transaction().map_err(map_io)?;
+    for (key, row) in &merged.counts {
+        let (code, text) = key;
+        if local.counts.get(key) == Some(row) {
+            continue;
+        }
+        let reading =
+            serde_json::to_string(&row.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        transaction.execute("INSERT INTO user_entry(code, text, frequency, effective_frequency, last_sequence, source, reading_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(code, text) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence, source=excluded.source, reading_json=excluded.reading_json", params![code, text, row.frequency, row.effective_frequency, row.last_sequence, source_value(row.source), reading]).map_err(map_io)?;
+    }
+    for (key, row) in &merged.permanent_entries {
+        let (code, text) = key;
+        if local.permanent_entries.get(key) == Some(row) {
+            continue;
+        }
+        let reading =
+            serde_json::to_string(&row.reading).map_err(|_| YivacyError::new(ErrorCode::Parse))?;
+        transaction.execute("INSERT INTO user_permanent_entry(code, text, reading_json) VALUES (?1, ?2, ?3) ON CONFLICT(code, text) DO UPDATE SET reading_json=excluded.reading_json", params![code, text, reading]).map_err(map_io)?;
+    }
+    for (word, row) in &merged.context_unigrams {
+        if local.context_unigrams.get(word) == Some(row) {
+            continue;
+        }
+        transaction.execute("INSERT INTO user_context_unigram(word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(word) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence", params![word, row.frequency, row.effective_frequency, row.last_sequence]).map_err(map_io)?;
+    }
+    for (key, row) in &merged.context_bigrams {
+        let (previous, next) = key;
+        if local.context_bigrams.get(key) == Some(row) {
+            continue;
+        }
+        transaction.execute("INSERT INTO user_context_bigram(previous_word, next_word, frequency, effective_frequency, last_sequence) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(previous_word, next_word) DO UPDATE SET frequency=excluded.frequency, effective_frequency=excluded.effective_frequency, last_sequence=excluded.last_sequence", params![previous, next, row.frequency, row.effective_frequency, row.last_sequence]).map_err(map_io)?;
+    }
+    transaction.commit().map_err(map_io)
+}
+
 pub(super) fn replace_data(
     connection: &mut Connection,
     export: &UserDataExport,

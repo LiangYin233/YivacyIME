@@ -49,6 +49,7 @@ pub mod error_code {
     pub const RESOURCE_LIMIT: u32 = 4001;
     /// An unexpected backend failure occurred.
     pub const INTERNAL: u32 = 5001;
+    pub const MAINTENANCE_BUSY: u32 = 4006;
 }
 
 pub use yivacy_rules::{
@@ -211,6 +212,28 @@ pub struct UserDataExportRequest {
     pub path: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDataMergeRequest {
+    pub database_path: String,
+    pub input_path: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MergeCounts {
+    pub added: u64,
+    pub updated: u64,
+    pub unchanged: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct UserDataMergeReport {
+    pub permanent: MergeCounts,
+    pub frequency: MergeCounts,
+    pub context_unigrams: MergeCounts,
+    pub context_bigrams: MergeCounts,
+    pub reading_conflicts: u64,
+}
+
 /// One request from a bridge or tool connection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -244,6 +267,7 @@ pub enum EngineRequest {
     UserDictionaryClear(UserDictionaryClearRequest),
     /// Writes a complete learning export to a caller-selected file.
     UserDataExport(UserDataExportRequest),
+    UserDataMerge(UserDataMergeRequest),
     Status,
     Shutdown,
 }
@@ -285,6 +309,7 @@ pub enum EngineResponse {
     Ack,
     /// One bounded user dictionary page.
     UserDictionaryPage(UserDictionaryPageResponse),
+    UserDataMerged(UserDataMergeReport),
     Shutdown,
 }
 
@@ -513,6 +538,16 @@ impl EngineRequest {
                 if export.path.is_empty()
                     || export.path.len() > 32 * 1024
                     || export.path.contains('\0')
+                {
+                    Err(ProtocolErrorCode::InvalidEngineMessage)
+                } else {
+                    Ok(())
+                }
+            }
+            Self::UserDataMerge(merge) => {
+                if [&merge.database_path, &merge.input_path]
+                    .iter()
+                    .any(|path| path.is_empty() || path.len() > 32 * 1024 || path.contains('\0'))
                 {
                     Err(ProtocolErrorCode::InvalidEngineMessage)
                 } else {

@@ -38,7 +38,10 @@ pub(crate) fn settings_from_runtime_config(
     let mut settings = SettingsState {
         toggle_input_shortcuts: selection.presets,
         custom_toggle_keys: selection.custom,
-        candidate_ui: ui_preferences::load(root).candidate_ui,
+        candidate_ui: ui_preferences::read(root)
+            .map_err(|_| UiError::new("ui_preferences_read_failed"))?
+            .unwrap_or_default()
+            .candidate_ui,
         extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
         max_correction_edits: engine.pinyin.max_correction_edits,

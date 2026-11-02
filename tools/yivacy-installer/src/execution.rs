@@ -6,6 +6,7 @@ use crate::{
     payload::{self, Package},
     plan::{DataPolicy, Operation, PlanStep, Selection},
     platform::{self, PlatformSession},
+    upgrade::{Phase, Upgrade},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,6 +28,16 @@ pub struct MoveCompletion {
     pub source_dir: PathBuf,
     pub parent_pid: u32,
     pub report: ExecutionReport,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct RecoveryLaunch {
+    pub paths: InstallerPaths,
+    pub parent_pid: u32,
+}
+
+pub fn recovery_required(program: &Path) -> bool {
+    crate::upgrade::pending(program)
 }
 
 #[derive(Clone, Debug)]
@@ -58,79 +69,132 @@ fn execute_inner<S: Session>(
     let plan = selection.plan(&paths);
     let mut runtime_roots = vec![paths.package_dir.clone(), plan.program_dir.clone()];
     runtime_roots.extend(paths.registered_program_dir.clone());
-    let data = DataRoot::from_path(&paths.data_dir).map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("数据目录 {} 无效：{error:?}", paths.data_dir.display()),
-        )
-    })?;
+    let data = DataRoot::from_path(&paths.data_dir)
+        .map_err(|error| io::Error::other(format!("无效的数据目录：{error:?}")))?;
+    let affected = |program: &Path, switching_files: bool| {
+        let mut files = if switching_files {
+            payload::REQUIRED_FILES
+                .iter()
+                .map(|name| program.join(name))
+                .collect::<Vec<_>>()
+        } else {
+            vec![program.join("yivacy_tsf.dll")]
+        };
+        if let Some(registered) = &paths.registered_program_dir {
+            let dll = registered.join("yivacy_tsf.dll");
+            if !files.iter().any(|file| crate::paths::same_path(file, &dll)) {
+                files.push(dll);
+            }
+        }
+        files
+    };
 
-    // Check destructive-operation inputs before UAC or stopping the runtime.
-    let (package, program_dir) = perform(
+    // Recovery is available even if an interrupted switch left the target package incomplete.
+    if let Some(upgrade) = Upgrade::load(&plan.program_dir, &data)? {
+        let mut session = perform(
+            progress,
+            PlanStep::RequestPermission,
+            "授权恢复上次中断的升级",
+            authorize,
+        )?;
+        let completed = upgrade.complete();
+        if !completed {
+            if !upgrade.untouched() {
+                perform(
+                    progress,
+                    PlanStep::CheckResources,
+                    "检查恢复涉及的文件占用",
+                    || session.check_resources(&affected(&plan.program_dir, true), &runtime_roots),
+                )?;
+                session.stop_runtime(&runtime_roots)?;
+            }
+            rollback(&mut session, &upgrade, &data)?;
+        }
+        let cleared = upgrade.data_cleared();
+        upgrade.cleanup()?;
+        session.finish()?;
+        return Ok(ExecutionOutcome::Completed(ExecutionReport {
+            operation: selection.operation,
+            program_dir: plan.program_dir,
+            data_dir: paths.data_dir,
+            messages: vec![
+                if completed {
+                    "上次安装已完成，已清理恢复材料。"
+                } else {
+                    "已恢复上次安装事务。可以重新运行安装。"
+                }
+                .into(),
+                if cleared {
+                    "上次操作已选择清空用户数据；文件恢复不会恢复这些数据。".into()
+                } else {
+                    "用户数据已保留。".into()
+                },
+            ],
+        }));
+    }
+
+    let (package, program_dir, resources) = perform(
         progress,
         PlanStep::PrepareTarget,
-        "检查安装包、程序目录和数据目录",
+        "检查安装包、默认资源和安装路径",
         || {
-            let (package, program_dir) = match selection.operation {
+            let (package, directory, resources) = match selection.operation {
                 Operation::Install => {
                     let package = Package::open(&paths.package_dir)?;
-                    let destination = package.validate_destination(&plan.program_dir)?;
-                    (Some(package), destination)
+                    let directory = package.validate_destination(&plan.program_dir)?;
+                    let resources = yivacy_host::InstalledResources::prepare(package.root())?;
+                    (Some(package), directory, Some(resources))
                 }
-                Operation::Uninstall => (None, plan.program_dir),
+                Operation::Uninstall => (None, plan.program_dir.clone(), None),
             };
             if selection.data_policy == DataPolicy::Clear {
                 payload::validate_data_clear(&data, &runtime_roots)?;
             }
-            Ok((package, program_dir))
+            Ok((package, directory, resources))
         },
     )?;
-
     let mut session = perform(
         progress,
         PlanStep::RequestPermission,
         "请在 UAC 对话框中授权输入法注册操作",
         authorize,
     )?;
-    perform(
-        progress,
-        PlanStep::StopRuntime,
-        "停止当前会话中的引擎和界面",
-        || session.stop_runtime(&runtime_roots),
-    )?;
-    let moving = package
-        .as_ref()
-        .is_some_and(|package| package.root() != program_dir);
-    let installed = if let Some(package) = &package {
-        Some(perform(
-            progress,
-            if moving {
-                PlanStep::CopyProgramFiles
-            } else {
-                PlanStep::PrepareTarget
-            },
-            &format!("部署到 {}", program_dir.display()),
-            || package.deploy_to(&program_dir),
-        )?)
-    } else {
-        None
-    };
-    perform(
-        progress,
-        PlanStep::UnregisterTsf,
-        "注销原输入法配置",
-        || session.unregister(),
-    )?;
-    if selection.data_policy == DataPolicy::Clear {
+    if selection.operation == Operation::Install {
         perform(
             progress,
-            PlanStep::ClearData,
-            &format!("清空 {}", data.path().display()),
-            || payload::clear_data(&data, &runtime_roots),
+            PlanStep::CheckResources,
+            "请保存并关闭占用程序；完成后可重新检查",
+            || {
+                session.check_resources(
+                    &affected(
+                        &program_dir,
+                        !crate::paths::same_path(&paths.package_dir, &program_dir),
+                    ),
+                    &runtime_roots,
+                )
+            },
         )?;
     }
-
+    let runtime_dir = session.running_runtime(&runtime_roots)?;
     if selection.operation == Operation::Uninstall {
+        perform(
+            progress,
+            PlanStep::StopRuntime,
+            "停止当前会话中的引擎和界面",
+            || session.stop_runtime(&runtime_roots),
+        )?;
+        perform(
+            progress,
+            PlanStep::UnregisterTsf,
+            "注销原输入法配置",
+            || session.unregister(),
+        )?;
+        if selection.data_policy == DataPolicy::Clear {
+            let _owner = data_owner(&data)?;
+            perform(progress, PlanStep::ClearData, "清空应用数据", || {
+                payload::clear_data(&data, &runtime_roots)
+            })?;
+        }
         perform(
             progress,
             PlanStep::RefreshInputServices,
@@ -149,47 +213,132 @@ fn execute_inner<S: Session>(
         }));
     }
 
-    perform(
-        progress,
-        PlanStep::EnsureDataLayout,
-        &format!("创建 {}", data.path().display()),
-        || {
-            data.ensure_layout()
-                .map_err(|error| io::Error::other(format!("{}：{error:?}", data.path().display())))
-        },
+    let mut upgrade = Upgrade::begin(
+        &program_dir,
+        &data,
+        selection.data_policy == DataPolicy::Preserve,
+        paths
+            .registered_program_dir
+            .as_ref()
+            .map(|root| root.join("yivacy_tsf.dll")),
+        runtime_dir.clone(),
     )?;
-    perform(
-        progress,
-        PlanStep::InstallDefaultResources,
-        "安装默认词典，补齐默认配置和表情资源",
-        || {
-            installed
-                .as_ref()
-                .expect("an installation has a deployed package")
-                .install_default_resources(&data)
-        },
-    )?;
-    let dll = program_dir.join("yivacy_tsf.dll");
-    perform(
-        progress,
-        PlanStep::RegisterTsf,
-        &format!("注册 {}", dll.display()),
-        || session.register(&dll),
-    )?;
-    perform(
-        progress,
-        PlanStep::EnableCurrentUser,
-        "启用当前用户的输入法并刷新输入服务",
-        || session.enable(),
-    )?;
-    perform(
-        progress,
-        PlanStep::VerifyInstallation,
-        "检查注册路径及引擎、界面的连接",
-        || session.verify(&dll),
-    )?;
+    let package = package.expect("installation package");
+    let moving = package.root() != program_dir;
+    let install = (|| {
+        perform(
+            progress,
+            PlanStep::StopRuntime,
+            "停止当前会话中的引擎和界面",
+            || session.stop_runtime(&runtime_roots),
+        )?;
+        perform(
+            progress,
+            PlanStep::CheckResources,
+            "重新检查待切换文件",
+            || session.check_resources(&affected(&program_dir, moving), &runtime_roots),
+        )?;
+        perform(
+            progress,
+            PlanStep::BackupRuntime,
+            "备份实际安装文件",
+            || upgrade.backup(&data),
+        )?;
+        upgrade.phase(Phase::Switching)?;
+        perform(
+            progress,
+            PlanStep::UnregisterTsf,
+            "注销原输入法配置",
+            || session.unregister(),
+        )?;
+        perform(
+            progress,
+            PlanStep::CopyProgramFiles,
+            &format!("部署到 {}", program_dir.display()),
+            || package.deploy_to(&program_dir),
+        )?;
+        let owner = if selection.data_policy == DataPolicy::Clear {
+            Some(data_owner(&data)?)
+        } else {
+            None
+        };
+        if selection.data_policy == DataPolicy::Clear {
+            upgrade.mark_data_clear()?;
+            perform(progress, PlanStep::ClearData, "清空应用数据", || {
+                payload::clear_data(&data, &runtime_roots)
+            })?;
+        }
+        perform(
+            progress,
+            PlanStep::EnsureDataLayout,
+            "创建数据目录结构",
+            || {
+                data.ensure_layout()
+                    .map_err(|error| io::Error::other(format!("{error:?}")))
+            },
+        )?;
+        perform(
+            progress,
+            PlanStep::InstallDefaultResources,
+            "安装默认词典，补齐配置和表情资源",
+            || {
+                resources
+                    .as_ref()
+                    .expect("prepared defaults")
+                    .install(&data)
+            },
+        )?;
+        drop(owner);
+        let dll = program_dir.join("yivacy_tsf.dll");
+        perform(progress, PlanStep::RegisterTsf, "注册输入法", || {
+            session.register(&dll)
+        })?;
+        perform(
+            progress,
+            PlanStep::EnableCurrentUser,
+            "启用当前用户的输入法",
+            || session.enable(),
+        )?;
+        perform(
+            progress,
+            PlanStep::VerifyInstallation,
+            "检查注册及引擎、界面的连接",
+            || session.verify(&dll),
+        )?;
+        upgrade.phase(Phase::Complete)
+    })();
+    if let Err(error) = install {
+        progress(ExecutionProgress {
+            step: PlanStep::RecoverRuntime,
+            message: "恢复原程序文件和注册状态".into(),
+        });
+        let rollback_result = session
+            .stop_runtime(&runtime_roots)
+            .and_then(|_| rollback(&mut session, &upgrade, &data));
+        let cleared = upgrade.data_cleared();
+        let detail = match rollback_result {
+            Ok(()) => {
+                upgrade.cleanup()?;
+                "已恢复原程序文件及注册状态。".to_owned()
+            }
+            Err(rollback_error) => format!(
+                "恢复尚未完成：{rollback_error}。恢复材料已保留，请重新运行安装器选择恢复。"
+            ),
+        };
+        return Err(io::Error::new(
+            error.kind(),
+            format!(
+                "{error}\n{detail}{}",
+                if cleared {
+                    "本次操作包含数据清理，文件恢复不包含已删除的用户数据。"
+                } else {
+                    ""
+                }
+            ),
+        ));
+    }
+    upgrade.cleanup()?;
     session.finish()?;
-
     let report = ExecutionReport {
         operation: selection.operation,
         program_dir,
@@ -200,22 +349,40 @@ fn execute_inner<S: Session>(
         ],
     };
     if moving {
-        let source_dir = package
-            .expect("an installation has a verified source package")
-            .root()
-            .to_path_buf();
         progress(ExecutionProgress {
             step: PlanStep::FinishMove,
             message: "目标安装器将接管并清理源程序文件".into(),
         });
         Ok(ExecutionOutcome::MoveToTarget(MoveCompletion {
-            source_dir,
+            source_dir: package.root().to_path_buf(),
             parent_pid: std::process::id(),
             report,
         }))
     } else {
         Ok(ExecutionOutcome::Completed(report))
     }
+}
+
+fn data_owner(data: &DataRoot) -> io::Result<yivacy_host::DatabaseOwner> {
+    yivacy_host::DatabaseOwner::acquire(&data.user_db())?
+        .ok_or_else(|| io::Error::other("用户数据库仍被另一个进程占用"))
+}
+
+fn rollback<S: Session>(session: &mut S, upgrade: &Upgrade, data: &DataRoot) -> io::Result<()> {
+    upgrade.restore_files(data)?;
+    if !upgrade.untouched() {
+        session.unregister()?;
+        if let Some(dll) = upgrade.registered_dll() {
+            session.register(dll)?;
+            session.enable()?;
+        } else {
+            session.refresh()?;
+        }
+    }
+    if let Some(root) = upgrade.runtime_dir() {
+        session.restart_runtime(root)?;
+    }
+    Ok(())
 }
 
 /// Runs in the target installer after the source installer exits. Retrying only
@@ -283,6 +450,9 @@ fn perform<T>(
 }
 
 trait Session {
+    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()>;
+    fn running_runtime(&mut self, roots: &[PathBuf]) -> io::Result<Option<PathBuf>>;
+    fn restart_runtime(&mut self, root: &Path) -> io::Result<()>;
     fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()>;
     fn unregister(&mut self) -> io::Result<()>;
     fn register(&mut self, dll: &Path) -> io::Result<()>;
@@ -293,6 +463,15 @@ trait Session {
 }
 
 impl Session for PlatformSession {
+    fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()> {
+        self.check_resources(files, roots)
+    }
+    fn running_runtime(&mut self, roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+        self.running_runtime(roots)
+    }
+    fn restart_runtime(&mut self, root: &Path) -> io::Result<()> {
+        self.restart_runtime(root)
+    }
     fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
         self.stop_runtime(roots)
     }

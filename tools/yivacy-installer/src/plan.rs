@@ -51,15 +51,18 @@ impl Selection {
 
         let moving =
             self.operation == Operation::Install && !same_path(&paths.package_dir, &program_dir);
-        let mut steps = vec![
-            PlanStep::PrepareTarget,
-            PlanStep::RequestPermission,
-            PlanStep::StopRuntime,
-        ];
+        let mut steps = vec![PlanStep::PrepareTarget, PlanStep::RequestPermission];
+        if self.operation == Operation::Install {
+            steps.push(PlanStep::CheckResources);
+        }
+        steps.push(PlanStep::StopRuntime);
+        if self.operation == Operation::Install {
+            steps.push(PlanStep::BackupRuntime);
+        }
+        steps.push(PlanStep::UnregisterTsf);
         if moving {
             steps.push(PlanStep::CopyProgramFiles);
         }
-        steps.push(PlanStep::UnregisterTsf);
         if self.data_policy == DataPolicy::Clear {
             steps.push(PlanStep::ClearData);
         }
@@ -90,6 +93,9 @@ impl Selection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanStep {
     PrepareTarget,
+    CheckResources,
+    BackupRuntime,
+    RecoverRuntime,
     RequestPermission,
     CopyProgramFiles,
     StopRuntime,
@@ -108,6 +114,9 @@ impl PlanStep {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PrepareTarget => "校验程序与数据路径",
+            Self::CheckResources => "检查占用程序",
+            Self::BackupRuntime => "备份原安装状态",
+            Self::RecoverRuntime => "恢复原安装状态",
             Self::RequestPermission => "获取管理员授权（UAC）",
             Self::CopyProgramFiles => "复制程序文件",
             Self::StopRuntime => "停止正在运行的组件",

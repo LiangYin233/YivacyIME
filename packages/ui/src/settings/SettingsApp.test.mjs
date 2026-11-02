@@ -317,3 +317,70 @@ test('engine restart shows the import modal, disables settings, and restores foc
     await dom.restore();
   }
 });
+
+
+test('configuration recovery stays usable while settings fail and repairs files separately', async () => {
+  const dom = installReactDom();
+  dom.window.confirm = () => true;
+  const commands = [];
+  let issues = [
+    { file: 'runtime', name: 'config.json', kind: 'Parse', location: '行 1，列 3' },
+    { file: 'engine', name: 'engine.json', kind: 'InvalidConfig', location: 'decoder.beam_width' },
+    { file: 'ui', name: 'ui.json', kind: 'Parse', location: '行 1，列 1' },
+  ];
+  globalThis.settingsRecoveryTest = async (command, args, onError) => {
+    commands.push([command, args]);
+    if (command === 'settings_get_state') {
+      if (issues.length) { onError('配置读取失败'); return null; }
+      return { data_dir: 'test' };
+    }
+    if (command === 'settings_get_recovery_state') return issues;
+    if (command === 'settings_restore_config') {
+      issues = issues.filter(issue => issue.file !== args.file);
+      return { backup_path: `${args.file}.bak`, engine_applied: issues.length === 0 };
+    }
+    if (command === 'settings_open_data_directory') return true;
+    assert.fail(command);
+  };
+  const modulePath = new URL(`./.settings-recovery-test-${process.pid}.mjs`, import.meta.url);
+  let root; let act;
+  try {
+    const bundled = await bundleReactComponent({
+      entryPoints: ['src/settings/store.tsx'],
+      plugins: [{ name: 'settings-recovery', setup(builder) {
+        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'settings-recovery' }));
+        builder.onLoad({ filter: /.*/, namespace: 'settings-recovery' }, () => ({ contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsRecoveryTest(...args);' }));
+      }}],
+    });
+    await writeFile(modulePath, bundled.outputFiles[0].text);
+    const { SettingsProvider } = await import(modulePath.href);
+    const { createElement, act: reactAct } = await import('react'); act = reactAct;
+    const { createRoot } = await import('react-dom/client');
+    const container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+    await act(async () => root.render(createElement(SettingsProvider, null, createElement('p', null, '正常设置'))));
+    assert.match(document.body.textContent, /恢复设置/);
+    assert.match(document.body.textContent, /config.json/);
+    assert.match(document.body.textContent, /decoder.beam_width/);
+    const button = label => [...document.querySelectorAll('button')].find(button => button.textContent === label);
+    await act(async () => button('打开数据目录').click());
+    assert.ok(commands.some(([command]) => command === 'settings_open_data_directory'));
+    await act(async () => button('重新读取').click());
+    await act(async () => button('备份并恢复此文件').click());
+    assert.match(document.body.textContent, /engine.json/);
+    assert.equal(document.querySelectorAll('article').length, 2);
+    const uiIssue = [...document.querySelectorAll('article')].find(article => article.querySelector('h2').textContent === 'ui.json');
+    await act(async () => uiIssue.querySelector('button').click());
+    assert.equal(document.querySelectorAll('article').length, 1);
+    assert.match(document.body.textContent, /已恢复 ui.json/);
+    assert.doesNotMatch(document.body.textContent, /重启引擎/);
+    await act(async () => button('备份并恢复此文件').click());
+    assert.match(document.body.textContent, /正常设置/);
+    assert.deepEqual(commands.filter(([command]) => command === 'settings_restore_config').map(([, args]) => args.file), ['runtime', 'ui', 'engine']);
+    assert.ok(commands.every(([command]) => command !== 'settings_reset_application_data'));
+  } finally {
+    if (root) await act(async () => root.unmount());
+    await unlink(modulePath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    delete globalThis.settingsRecoveryTest;
+    await dom.restore();
+  }
+});

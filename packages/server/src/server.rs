@@ -187,6 +187,10 @@ fn log_level_value(level: &str) -> u8 {
 }
 
 enum HostMessage {
+    MergeComplete {
+        response: EngineResponse,
+        reply: HostReply,
+    },
     QueryComplete {
         client_id: String,
         result: Result<Option<yivacy_engine::CandidateQueryResult>, yivacy_engine::YivacyError>,
@@ -363,6 +367,7 @@ fn serve_connection(
             .map(|(client_id, refresh_id)| refresh_control.register(client_id, refresh_id));
         let query_cancellation = refresh_cancellation.clone();
         let shutdown = matches!(request, EngineRequest::Shutdown);
+        let long_operation = matches!(request, EngineRequest::UserDataMerge(_));
         let (written_tx, written_rx) = if shutdown {
             let (tx, rx) = mpsc::channel();
             (Some(tx), Some(rx))
@@ -389,8 +394,13 @@ fn serve_connection(
             }
             break;
         }
-        let response =
-            reply_rx.recv_timeout(Duration::from_millis(parameters.host_reply_timeout_ms));
+        let response = if long_operation {
+            reply_rx
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            reply_rx.recv_timeout(Duration::from_millis(parameters.host_reply_timeout_ms))
+        };
         if let (Some(client_id), Some(refresh_id)) = (query_client.as_deref(), refresh_id) {
             if response.is_err() {
                 if let Some(cancellation) = query_cancellation.as_ref() {
@@ -602,6 +612,7 @@ fn run_backend(
     completion_tx: Sender<HostMessage>,
 ) -> bool {
     let mut pending_text_replies: Vec<PendingTextReply> = Vec::new();
+    let mut maintenance = false;
     loop {
         let Ok(message) = rx.recv() else {
             let teardown = backend.shutdown();
@@ -615,6 +626,10 @@ fn run_backend(
             return false;
         };
         match message {
+            HostMessage::MergeComplete { response, reply } => {
+                maintenance = false;
+                let _ = reply.send(response);
+            }
             HostMessage::QueryComplete {
                 client_id,
                 result,
@@ -696,6 +711,81 @@ fn run_backend(
                 reply,
                 shutdown_written,
             } => {
+                let management = matches!(
+                    &request,
+                    EngineRequest::UserDataMerge(_)
+                        | EngineRequest::UserDataExport(_)
+                        | EngineRequest::UserDictionaryPage(_)
+                        | EngineRequest::UserDictionaryDelete(_)
+                        | EngineRequest::UserDictionaryClear(_)
+                        | EngineRequest::Shutdown
+                );
+                if maintenance && management {
+                    let _ = reply.send(EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                        code: error_code::MAINTENANCE_BUSY,
+                    }));
+                    continue;
+                }
+                if let EngineRequest::UserDataMerge(merge) = &request {
+                    let learning = match backend.prepare_merge(connection, merge) {
+                        Ok(learning) => learning,
+                        Err(response) => {
+                            let _ = reply.send(response);
+                            continue;
+                        }
+                    };
+                    let input = merge.input_path.clone();
+                    let completed = completion_tx.clone();
+                    let worker_reply = reply.clone();
+                    match thread::Builder::new()
+                        .name("yivacy-user-merge".into())
+                        .spawn(move || {
+                            let result = std::fs::read(input)
+                                .map_err(|_| {
+                                    yivacy_engine::YivacyError::new(yivacy_engine::ErrorCode::Io)
+                                })
+                                .and_then(|bytes| learning.merge_json(&bytes));
+                            let response = match result {
+                                Ok(report) => {
+                                    let counts = |value: yivacy_engine::MergeCounts| {
+                                        yivacy_ipc::engine::MergeCounts {
+                                            added: value.added,
+                                            updated: value.updated,
+                                            unchanged: value.unchanged,
+                                        }
+                                    };
+                                    EngineResponse::UserDataMerged(
+                                        yivacy_ipc::engine::UserDataMergeReport {
+                                            permanent: counts(report.permanent),
+                                            frequency: counts(report.frequency),
+                                            context_unigrams: counts(report.context_unigrams),
+                                            context_bigrams: counts(report.context_bigrams),
+                                            reading_conflicts: report.reading_conflicts,
+                                        },
+                                    )
+                                }
+                                Err(error) => {
+                                    EngineResponse::Error(yivacy_ipc::engine::ErrorResponse {
+                                        code: error.code().as_u32(),
+                                    })
+                                }
+                            };
+                            let _ = completed.send(HostMessage::MergeComplete {
+                                response,
+                                reply: worker_reply,
+                            });
+                        }) {
+                        Ok(_) => maintenance = true,
+                        Err(_) => {
+                            let _ = reply.send(EngineResponse::Error(
+                                yivacy_ipc::engine::ErrorResponse {
+                                    code: error_code::INTERNAL,
+                                },
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 let pending_key = match &request {
                     EngineRequest::RouteKeyEvent(route)
                         if !route.context.navigation_pending

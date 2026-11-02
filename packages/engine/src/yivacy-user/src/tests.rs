@@ -63,6 +63,111 @@ fn event_with_path(tokens: &[(&str, &str)]) -> LearningEvent {
 }
 
 #[test]
+fn merge_unions_rebases_and_is_idempotent_after_restart() {
+    let database = path("merge");
+    let store = LearningStore::open(&database).unwrap();
+    assert!(store.record(event()));
+    store.flush().unwrap();
+    let mut backup: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+    backup.event_sequence = 1000;
+    backup.entries[0].frequency = Some(20);
+    backup.entries[0].effective_frequency = 10.0;
+    backup.entries[0].last_sequence = Some(1000);
+    backup.entries[0].reading = vec!["shu".into()];
+    let mut added = backup.entries[0].clone();
+    added.code = "zi".into();
+    added.text = "字".into();
+    added.reading = vec!["zi".into()];
+    backup.entries.push(added);
+    let bytes = serde_json::to_vec(&backup).unwrap();
+    let report = store.merge_json(&bytes).unwrap();
+    assert_eq!(report.frequency.added, 1);
+    assert_eq!(report.frequency.updated, 1);
+    let first = store.export_json().unwrap();
+    let report = store.merge_json(&bytes).unwrap();
+    assert_eq!(report.frequency.unchanged, 2);
+    assert_eq!(first, store.export_json().unwrap());
+    let export: UserDataExport = serde_json::from_slice(&first).unwrap();
+    assert_eq!(export.event_sequence, 1);
+    assert!(export
+        .entries
+        .iter()
+        .all(|row| row.last_sequence == Some(1)));
+    drop(store);
+    let store = LearningStore::open(&database).unwrap();
+    assert_eq!(first, store.export_json().unwrap());
+    assert!(store.record(event()));
+    store.flush().unwrap();
+    let export: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+    assert_eq!(export.event_sequence, 2);
+    export
+        .validate_with_parameters(&Default::default())
+        .unwrap();
+    drop(store);
+    remove_database(&database);
+}
+
+#[test]
+fn merge_keeps_local_readings_and_rejects_context_union_over_capacity() {
+    let database = path("merge-capacity");
+    let parameters = yivacy_rules::LearningParameters {
+        max_context_entries: 1,
+        ..Default::default()
+    };
+    let store = LearningStore::open_with_parameters(&database, parameters).unwrap();
+    assert!(store.record(event_with_path(&[("shu", "数")])));
+    store.flush().unwrap();
+    let mut backup: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+    let before = store.export_json().unwrap();
+    backup.context_unigrams[0].word = "字".into();
+    let error = store
+        .merge_json(&serde_json::to_vec(&backup).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code(), yivacy_types::ErrorCode::ResourceLimit);
+    assert_eq!(before, store.export_json().unwrap());
+    backup.context_unigrams.clear();
+    backup.entries[0].reading = vec!["shu".into()];
+    store
+        .merge_json(&serde_json::to_vec(&backup).unwrap())
+        .unwrap();
+    backup.entries[0].reading = vec!["zi".into()];
+    let report = store
+        .merge_json(&serde_json::to_vec(&backup).unwrap())
+        .unwrap();
+    assert_eq!(report.reading_conflicts, 1);
+    let result: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+    assert_eq!(result.entries[0].reading, ["shu"]);
+    drop(store);
+    remove_database(&database);
+}
+
+#[test]
+fn failed_merge_transaction_leaves_overlay_and_database_unchanged() {
+    let database = path("merge-rollback");
+    let store = LearningStore::open(&database).unwrap();
+    assert!(store.record(event()));
+    store.flush().unwrap();
+    let before = store.export_json().unwrap();
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection.execute_batch("CREATE TRIGGER reject_merge BEFORE INSERT ON user_entry BEGIN SELECT RAISE(ABORT, 'test'); END;").unwrap();
+    let mut incoming: UserDataExport = serde_json::from_slice(&before).unwrap();
+    incoming.entries[0].frequency = Some(5);
+    assert!(store
+        .merge_json(&serde_json::to_vec(&incoming).unwrap())
+        .is_err());
+    assert_eq!(before, store.export_json().unwrap());
+    connection
+        .execute_batch("DROP TRIGGER reject_merge;")
+        .unwrap();
+    drop(connection);
+    drop(store);
+    let store = LearningStore::open(&database).unwrap();
+    assert_eq!(before, store.export_json().unwrap());
+    drop(store);
+    remove_database(&database);
+}
+
+#[test]
 fn accepted_commits_are_reloaded_from_sqlite() {
     let path = path("reload");
     let store = LearningStore::open(&path).expect("store should open");

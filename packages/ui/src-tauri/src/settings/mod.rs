@@ -21,6 +21,7 @@ pub(crate) mod lifecycle;
 pub(crate) mod octagram;
 pub(crate) mod paging_shortcut;
 pub(crate) mod persistence;
+pub(crate) mod recovery;
 pub(crate) mod toggle_shortcut;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -91,17 +92,36 @@ pub(crate) fn validate_runtime_config(config: &StoredRuntimeConfig) -> Result<()
 #[derive(Clone)]
 pub(crate) struct SettingsStateStore {
     root: DataRoot,
+    candidate_ui: std::sync::Arc<std::sync::RwLock<CandidateUiConfig>>,
 }
 
 impl Default for SettingsStateStore {
     fn default() -> Self {
-        Self {
-            root: persistence::default_data_root(),
-        }
+        Self::for_root(persistence::default_data_root())
     }
 }
 
 impl SettingsStateStore {
+    pub(crate) fn for_root(root: DataRoot) -> Self {
+        let candidate_ui = std::sync::Arc::new(std::sync::RwLock::new(
+            ui_preferences::load(&root).candidate_ui,
+        ));
+        Self { root, candidate_ui }
+    }
+
+    pub(crate) fn candidate_ui(&self) -> CandidateUiConfig {
+        self.candidate_ui
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn publish_candidate_ui(&self, config: CandidateUiConfig) {
+        *self
+            .candidate_ui
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = config;
+    }
     pub(crate) fn root(&self) -> &DataRoot {
         &self.root
     }
@@ -110,6 +130,9 @@ impl SettingsStateStore {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
+        if lifecycle::reset_marker(&self.root).exists() {
+            return Err(UiError::new("data_reset_incomplete"));
+        }
         persistence::settings_for_root(&self.root)
     }
 
@@ -148,20 +171,27 @@ impl SettingsStateStore {
         let _operation = ENGINE_LIFECYCLE_LOCK
             .lock()
             .map_err(|_| UiError::new("state_lock"))?;
-        ui_preferences::write(
-            &self.root,
-            &ui_preferences::UiPreferences {
-                candidate_ui,
-                ..Default::default()
-            },
-        )
-        .map_err(|_| UiError::new("ui_preferences_write_failed"))?;
         let config = self
             .root
             .read_runtime_config()
             .map_err(|_| UiError::new("runtime_config_read_failed"))?
             .unwrap_or_default();
-        persistence::settings_from_runtime_config(&self.root, &config, SettingsResources::None)
+        let mut next = persistence::settings_from_runtime_config(
+            &self.root,
+            &config,
+            SettingsResources::None,
+        )?;
+        next.candidate_ui = candidate_ui.clone();
+        ui_preferences::write(
+            &self.root,
+            &ui_preferences::UiPreferences {
+                candidate_ui: candidate_ui.clone(),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| UiError::new("ui_preferences_write_failed"))?;
+        self.publish_candidate_ui(candidate_ui);
+        Ok(next)
     }
 
     pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {

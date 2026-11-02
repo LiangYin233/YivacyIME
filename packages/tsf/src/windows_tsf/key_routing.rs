@@ -110,7 +110,6 @@ fn key_candidate_context(
     view: Option<&yivacy_ipc::engine::SessionView>,
     viewport: Option<&yivacy_ipc::CandidateViewport>,
     navigation: &super::super::bridge::CandidateNavigation,
-    custom_ui: bool,
 ) -> (Option<yivacy_ipc::engine::KeyCandidateViewport>, bool) {
     // Retained rows belong to an older input. The engine resolves a candidate-
     // dependent key after refreshing, so neither their IDs nor their navigation
@@ -118,7 +117,7 @@ fn key_candidate_context(
     if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
         return (None, false);
     }
-    let pending = navigation.pending() || (custom_ui && viewport.is_none());
+    let pending = navigation.pending();
     let viewport = if navigation.pending() {
         viewport
     } else {
@@ -144,7 +143,6 @@ impl SharedState {
             self.fail_key_event_to_host(key, event.phase, "attach_failed");
             return false;
         }
-        let custom_candidate_ui = self.custom_candidate_ui();
         let (viewport, navigation_pending) = self
             .active_context
             .borrow()
@@ -155,7 +153,6 @@ impl SharedState {
                     state.view.as_ref(),
                     state.viewport.as_ref(),
                     &state.navigation,
-                    custom_candidate_ui,
                 )
             })
             .unwrap_or((None, false));

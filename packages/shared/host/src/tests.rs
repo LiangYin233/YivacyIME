@@ -508,4 +508,30 @@ macro_rules! tests {
             let _ = std::fs::remove_file(config);
         }
     };
+    (database_owner) => {
+        use super::*;
+        #[test]
+        fn database_lock_child() {
+            let Some(path) = std::env::var_os("YIVACY_TEST_DATABASE_LOCK") else { return; };
+            let owner = DatabaseOwner::acquire(Path::new(&path)).unwrap();
+            assert_eq!(owner.is_some(), std::env::var_os("YIVACY_TEST_EXPECT_AVAILABLE").is_some());
+        }
+        #[test]
+        fn ownership_is_shared_across_processes_aliases_and_data_root_clear() {
+            let root = std::env::temp_dir().join(format!("yivacy-owner-{}", std::process::id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let database = root.join("user.db");
+            let owner = DatabaseOwner::acquire(&database).unwrap().unwrap();
+            assert!(DatabaseOwner::acquire(&root.join("./user.db")).unwrap().is_none());
+            crate::DataRoot::from_path(&root).unwrap().clear_contents().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "database_owner::tests::database_lock_child"]).env("YIVACY_TEST_DATABASE_LOCK", &database).env_remove("YIVACY_TEST_EXPECT_AVAILABLE");
+            assert!(child.status().unwrap().success());
+            drop(owner);
+            child.env("YIVACY_TEST_EXPECT_AVAILABLE", "1");
+            assert!(child.status().unwrap().success());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    };
+
 }

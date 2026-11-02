@@ -349,6 +349,60 @@ mod connection_read_tests {
         (backend, root, client_id)
     }
 
+    #[test]
+    fn online_merge_keeps_host_responsive_and_publishes_before_acknowledgement() {
+        let root = std::env::temp_dir().join(format!("yivacy-online-merge-{}-{}", std::process::id(), NEXT_PIPE.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&root).unwrap();
+        let database = root.join("user.db");
+        let input = root.join("backup.json");
+        let entries = (0..5000).map(|index| serde_json::json!({
+            "layer": "frequency", "code": format!("code{index}"), "text": format!("word{index}"), "reading": [],
+            "frequency": 5, "effective_frequency": 5.0, "last_sequence": 1000, "source": "dictionary",
+        })).collect::<Vec<_>>();
+        std::fs::write(&input, serde_json::to_vec(&serde_json::json!({ "event_sequence": 1000, "entries": entries, "context_unigrams": [], "context_bigrams": [] })).unwrap()).unwrap();
+        let mut backend = Backend::open(BackendOptions::new(root.clone())).unwrap();
+        backend.handle(1, EngineRequest::Hello(HelloRequest { client_id: "merge-test".into() }));
+        let merge = yivacy_ipc::engine::UserDataMergeRequest { database_path: database.to_string_lossy().into_owned(), input_path: input.to_string_lossy().into_owned() };
+        let mut wrong = merge.clone(); wrong.database_path = root.join("other.db").to_string_lossy().into_owned();
+        assert!(backend.prepare_merge(1, &wrong).is_err());
+        let learning = backend.prepare_merge(1, &merge).unwrap();
+        let (pipe, _client) = pipe_pair();
+        let (host_tx, host_rx) = mpsc::channel();
+        let completion = host_tx.clone();
+        let host = thread::spawn(move || run_backend(yivacy_host::ServerParameters::default(), backend, host_rx, Logger::new(None, "error"), completion));
+        let send = |request| {
+            let (sender, receiver) = mpsc::channel();
+            host_tx.send(HostMessage::Request { connection: 1, request, refresh_cancellation: None, reply: HostReply { sender, stream: pipe.clone() }, shutdown_written: None }).unwrap();
+            receiver
+        };
+        let merged = send(EngineRequest::UserDataMerge(merge));
+        let status = send(EngineRequest::Status);
+        let management = send(EngineRequest::UserDictionaryClear(yivacy_ipc::engine::UserDictionaryClearRequest { scope: yivacy_ipc::engine::UserDictionaryClearScope::All }));
+        assert!(matches!(status.recv_timeout(Duration::from_secs(2)).unwrap(), EngineResponse::Status(_)));
+        assert!(matches!(management.recv_timeout(Duration::from_secs(2)).unwrap(), EngineResponse::Error(error) if error.code == yivacy_ipc::engine::error_code::MAINTENANCE_BUSY));
+        for _ in 0..20 {
+            assert!(yivacy_engine::LearningSink::record(learning.as_ref(), yivacy_engine::LearningEvent { code: "shu".into(), text: "书".into(), source: yivacy_engine::CandidateSource::Dictionary, token_path: vec![], selection_signals: vec![], permanent: false }));
+        }
+        let response = merged.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(response, EngineResponse::UserDataMerged(report) if report.frequency.added == 5000));
+        learning.flush().unwrap();
+        let bytes = learning.export_json().unwrap();
+        let export: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(export["event_sequence"], 20);
+        assert_eq!(export["entries"].as_array().unwrap().len(), 5001);
+        let repeated = learning.merge_json(&bytes).unwrap();
+        assert_eq!(repeated.frequency.added, 0);
+        assert_eq!(repeated.frequency.updated, 0);
+        drop(learning);
+        assert!(matches!(send(EngineRequest::Shutdown).recv_timeout(Duration::from_secs(3)).unwrap(), EngineResponse::Shutdown));
+        assert!(host.join().unwrap());
+        let owner = yivacy_host::DatabaseOwner::acquire(&database).unwrap().unwrap();
+        let reopened = yivacy_engine::LearningStore::open(&database).unwrap();
+        assert!(reopened.export_json().unwrap() == bytes, "restart must preserve the complete exported state");
+        drop(reopened); drop(owner);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn mapping(
         virtual_key: u16,
         output: yivacy_engine::ConfigKeyOutput,

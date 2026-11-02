@@ -80,6 +80,7 @@ pub enum BackendError {
     Octagram(u32),
     /// Algorithm settings could not be accepted by the engine.
     EngineConfiguration(u32),
+    DatabaseOwner,
 }
 
 impl fmt::Display for BackendError {
@@ -90,6 +91,10 @@ impl fmt::Display for BackendError {
             Self::Dictionary(code) => write!(f, "dictionary load failed ({code})"),
             Self::Octagram(code) => write!(f, "Octagram model load failed ({code})"),
             Self::EngineConfiguration(code) => write!(f, "engine configuration failed ({code})"),
+            Self::DatabaseOwner => write!(
+                f,
+                "the learning database is already owned or cannot be locked"
+            ),
         }
     }
 }
@@ -104,6 +109,7 @@ pub struct Backend {
     host: EngineHost,
     learning: Option<Arc<LearningSinkAdapter>>,
     learning_enabled: bool,
+    database_owner: yivacy_host::DatabaseOwner,
 }
 
 impl Backend {
@@ -146,6 +152,9 @@ impl Backend {
     pub fn open(options: BackendOptions) -> Result<Self, BackendError> {
         let root = DataRoot::from_path(&options.data_dir).map_err(|_| BackendError::DataRoot)?;
         root.ensure_layout().map_err(|_| BackendError::DataLayout)?;
+        let database_owner = yivacy_host::DatabaseOwner::acquire(&root.user_db())
+            .map_err(|_| BackendError::DatabaseOwner)?
+            .ok_or(BackendError::DatabaseOwner)?;
         let dictionary = load_dictionary(&options, &root)?;
         let octagram_model = load_octagram_model(&options, &root)?;
         // The state keeps its own handle on the sink, so teardown can drain it.
@@ -159,6 +168,7 @@ impl Backend {
             host,
             learning,
             learning_enabled: options.parameters.learning.enabled,
+            database_owner,
         })
     }
 
@@ -238,6 +248,7 @@ impl Backend {
                 }
             }
             EngineRequest::UserDataExport(export) => self.export_user_data(export),
+            EngineRequest::UserDataMerge(_) => failure(error_code::MAINTENANCE_BUSY),
             other => self
                 .host
                 .handle_with_refresh_cancellation(connection, other, cancellation),
@@ -290,6 +301,28 @@ impl Backend {
             Ok(()) => EngineResponse::Ack,
             Err(_) => failure(error_code::INTERNAL),
         }
+    }
+
+    pub(crate) fn prepare_merge(
+        &self,
+        connection: ConnectionId,
+        request: &yivacy_ipc::engine::UserDataMergeRequest,
+    ) -> Result<Arc<LearningSinkAdapter>, EngineResponse> {
+        if !self.host.has_client(connection) {
+            return Err(failure(error_code::HELLO_REQUIRED));
+        }
+        if !std::path::Path::new(&request.database_path).is_absolute()
+            || !std::path::Path::new(&request.input_path).is_absolute()
+            || yivacy_host::database_identity(std::path::Path::new(&request.database_path))
+                .ok()
+                .as_deref()
+                != Some(self.database_owner.identity())
+        {
+            return Err(failure(error_code::INVALID_INPUT));
+        }
+        self.learning
+            .clone()
+            .ok_or_else(|| failure(error_code::INTERNAL))
     }
 
     /// Releases sessions owned by a disconnected Named Pipe client.

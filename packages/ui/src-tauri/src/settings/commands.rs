@@ -39,6 +39,33 @@ pub(crate) async fn settings_get_user_dictionary_counts(
 }
 
 #[tauri::command]
+pub(crate) fn settings_get_recovery_state(
+    settings: State<'_, SettingsStateStore>,
+) -> Vec<super::recovery::ConfigIssue> {
+    super::recovery::issues(settings.root())
+}
+
+#[tauri::command]
+pub(crate) async fn settings_restore_config(
+    app: AppHandle,
+    settings: State<'_, SettingsStateStore>,
+    file: super::recovery::ConfigFile,
+) -> Result<super::recovery::RestoreResult, UiError> {
+    let settings = settings.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = super::recovery::restore(&settings, file)?;
+        if matches!(file, super::recovery::ConfigFile::Ui) {
+            let _ = app.emit("candidate-ui-changed", settings.candidate_ui());
+        } else if super::recovery::issues(settings.root()).is_empty() {
+            result.engine_applied = restart_engine().is_ok();
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| UiError::new("config_restore_task_failed"))?
+}
+
+#[tauri::command]
 pub(crate) async fn settings_get_user_dictionary_page(
     layer: UserDictionaryLayer,
     offset: u64,
@@ -135,7 +162,7 @@ pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
 pub(crate) fn candidate_get_ui_config(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<CandidateUiConfig, UiError> {
-    Ok(crate::ui_preferences::load(settings.root()).candidate_ui)
+    Ok(settings.candidate_ui())
 }
 
 #[tauri::command]
@@ -148,8 +175,11 @@ pub(crate) fn settings_set_candidate_ui(
         return Err(UiError::new("invalid_candidate_ui"));
     }
     let next = settings.update_ui_preferences(config)?;
-    app.emit("candidate-ui-changed", &next.candidate_ui)
-        .map_err(|_| UiError::new("candidate_ui_notify_failed"))?;
+    if let Err(error) = app.emit("candidate-ui-changed", &next.candidate_ui) {
+        crate::diagnostics::ui_debug(&format!(
+            "candidate UI preferences saved; event failed: {error}"
+        ));
+    }
     Ok(next)
 }
 

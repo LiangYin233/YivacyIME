@@ -1,5 +1,14 @@
 @use "./tokens" as tokens;
 
+.settings-recovery {
+  max-width: 760px; margin: 48px auto; padding: 28px; overflow-wrap: anywhere;
+  article { margin: 18px 0; padding: 18px; border: 1px solid #d5dfd9; border-radius: 12px; }
+  h2 { font-size: 18px; }
+  button { padding: 9px 14px; border: 1px solid #c5d4cb; border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .recovery-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+}
+
 /* Settings shell: the sidebar keeps its own height and the main pane is the
    only scroll container, so the navigation never scrolls out of view. */
 .settings-shell { display: grid; grid-template: 1fr / 252px minmax(0, 1fr); height: 100vh; overflow: hidden; background: transparent; }

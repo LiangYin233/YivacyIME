@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use yivacy_host::{files as host_files, DataRoot, PRESET_DICTIONARY_ID};
+use yivacy_host::{files as host_files, DataRoot};
 
 const MANIFEST_FILE: &str = "manifest.json";
 const DEFAULT_DICTIONARY_PACK_PATH: &str = "assets/dictionaries/import-yivacyime/yivacyime.yvp";
@@ -137,7 +137,6 @@ impl Package {
         let destination = self.validate_destination(destination)?;
         if destination == self.root {
             self.verify_files()?;
-            remove_legacy_scripts(&destination)?;
             return Ok(self.clone());
         }
 
@@ -166,51 +165,7 @@ impl Package {
             .map_err(|error| path_error(&target_manifest, "write deployed manifest", error))?;
 
         let installed = Self::open(&destination)?;
-        remove_legacy_scripts(&destination)?;
         Ok(installed)
-    }
-
-    /// Installs the preset pack and seeds missing configuration and emoji files.
-    pub fn install_default_resources(&self, root: &DataRoot) -> io::Result<()> {
-        let dictionary_source = self.payload_path(DEFAULT_DICTIONARY_PACK_PATH)?;
-        let dictionary_bytes = std::fs::read(&dictionary_source)
-            .map_err(|error| path_error(&dictionary_source, "read preset dictionary", error))?;
-        let dictionary_entry = self.entry(DEFAULT_DICTIONARY_PACK_PATH)?;
-        verify_bytes(&dictionary_source, &dictionary_bytes, dictionary_entry)?;
-        let dictionary_destination =
-            root.dictionary_pack(PRESET_DICTIONARY_ID)
-                .map_err(|error| {
-                    path_error(
-                        root.path(),
-                        "resolve preset dictionary path",
-                        format!("{error:?}"),
-                    )
-                })?;
-        host_files::write_atomic(&dictionary_destination, &dictionary_bytes).map_err(|error| {
-            path_error(&dictionary_destination, "install preset dictionary", error)
-        })?;
-
-        let metadata_path = dictionary_destination.with_file_name("metadata.json");
-        match std::fs::symlink_metadata(&metadata_path) {
-            Ok(metadata) if metadata.file_type().is_file() || metadata.file_type().is_symlink() => {
-            }
-            Ok(_) => {
-                return Err(invalid_path(
-                    &metadata_path,
-                    "preset dictionary metadata path is not a file",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.copy_if_absent(DEFAULT_DICTIONARY_METADATA_PATH, &metadata_path)?;
-            }
-            Err(error) => return Err(path_error(&metadata_path, "inspect preset metadata", error)),
-        }
-
-        let config_destination = root.desired_config_path();
-        self.copy_if_absent("config.default.json", &config_destination)?;
-        let emoji_destination = root.emoji_overrides_path();
-        self.copy_if_absent("assets/extensions/emoji.json", &emoji_destination)?;
-        Ok(())
     }
 
     /// Removes matching files from an old package directory, preserving unrelated content.
@@ -289,7 +244,6 @@ impl Package {
             }
         }
 
-        remove_legacy_scripts(&source)?;
         for path in present {
             let real = canonical_file_within(&source, &path)?;
             std::fs::remove_file(&path)
@@ -343,49 +297,6 @@ impl Package {
                 ));
             }
         }
-        Ok(())
-    }
-
-    fn payload_path(&self, relative: &str) -> io::Result<PathBuf> {
-        let entry = self.entry(relative)?;
-        let path = self.root.join(&entry.path);
-        canonical_file_within(&self.root, &path)
-    }
-
-    fn entry(&self, relative: &str) -> io::Result<&PackageFile> {
-        self.files
-            .iter()
-            .find(|entry| entry.path == relative)
-            .ok_or_else(|| {
-                invalid_path(
-                    &self.root.join(MANIFEST_FILE),
-                    "required resource is absent",
-                )
-            })
-    }
-
-    fn copy_if_absent(&self, relative: &str, destination: &Path) -> io::Result<()> {
-        let source = self.payload_path(relative)?;
-        let entry = self.entry(relative)?;
-        let bytes = std::fs::read(&source)
-            .map_err(|error| path_error(&source, "read default resource", error))?;
-        verify_bytes(&source, &bytes, entry)?;
-        if destination.is_file() {
-            return Ok(());
-        }
-        if destination.exists() {
-            return Err(invalid_path(
-                destination,
-                "resource destination is not a file",
-            ));
-        }
-        host_files::atomic_copy_if_absent(&source, destination).map_err(|error| {
-            io::Error::other(format!(
-                "copy default resource {} to {} failed: {error:?}",
-                source.display(),
-                destination.display()
-            ))
-        })?;
         Ok(())
     }
 }
@@ -651,22 +562,6 @@ fn verify_bytes(path: &Path, bytes: &[u8], expected: &PackageFile) -> io::Result
             path,
             "SHA-256 changed after package validation",
         ));
-    }
-    Ok(())
-}
-
-fn remove_legacy_scripts(root: &Path) -> io::Result<()> {
-    for name in ["install.ps1", "uninstall.ps1"] {
-        let path = root.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_dir() => {
-                return Err(invalid_path(&path, "legacy script path is a directory"));
-            }
-            Ok(_) => std::fs::remove_file(&path)
-                .map_err(|error| path_error(&path, "remove legacy installer script", error))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(path_error(&path, "inspect legacy installer script", error)),
-        }
     }
     Ok(())
 }

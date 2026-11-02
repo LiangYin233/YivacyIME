@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { hasTauri, invokeSettings } from "../ipc";
+import { SettingsRecovery, type ConfigIssue } from "./SettingsRecovery";
 import {
   getPreviewUserDictionaryPage,
   loadPreviewSettings,
@@ -47,6 +48,7 @@ export type SettingsContextValue = {
 const SettingsContext = createContext<SettingsContextValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
+  const [loadState, setLoadState] = useState<{ kind: "loading" } | { kind: "ready" } | { kind: "error"; message: string; issues: ConfigIssue[] }>(() => ({ kind: hasTauri ? "loading" : "ready" }));
   const [settings, setSettings] = useState<SettingsState | null>(() => hasTauri ? null : loadPreviewSettings());
   const [activeSection, setActiveSection] = useState<SettingsSection>("overview");
   const [engineStatus, setEngineStatus] = useState<EngineRuntimeStatus | null | undefined>(hasTauri ? undefined : null);
@@ -68,9 +70,16 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     if (!hasTauri) return;
-    const remote = await invokeSettings<Omit<SettingsState, "user_dictionary_counts">>("settings_get_state", undefined, (message) => showToast(message, "error"));
-    if (remote) setSettings((current) => ({ ...remote, user_dictionary_counts: current?.user_dictionary_counts ?? null }));
-  }, [showToast]);
+    let failure = "设置读取失败";
+    const remote = await invokeSettings<Omit<SettingsState, "user_dictionary_counts">>("settings_get_state", undefined, (message) => { failure = message; });
+    if (remote) {
+      setSettings((current) => ({ ...remote, user_dictionary_counts: current?.user_dictionary_counts ?? null }));
+      setLoadState({ kind: "ready" });
+    } else {
+      const issues = await invokeSettings<ConfigIssue[]>("settings_get_recovery_state");
+      setLoadState({ kind: "error", message: failure, issues: issues ?? [] });
+    }
+  }, []);
 
   const refreshUserDictionaryCounts = useCallback(async () => {
     if (!hasTauri) return;
@@ -239,7 +248,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     [settings, activeSection, engineStatus, refresh, refreshUserDictionaryCounts, refreshEngineStatus, restartEngine, restartingEngine, update, getUserDictionaryPage, deleteUserDictionaryEntry, clearUserDictionary, resetApplicationData, exportUserData, toast, showToast],
   );
 
-  return value ? <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider> : <p role="status">{toast?.message ?? "正在读取设置…"}</p>;
+  if (loadState.kind === "error") return <SettingsRecovery message={loadState.message} issues={loadState.issues} retry={refresh} />;
+  return loadState.kind === "ready" && value ? <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider> : <p role="status">正在读取设置…</p>;
 }
 
 export function useSettings(): SettingsContextValue {

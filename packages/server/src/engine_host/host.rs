@@ -117,7 +117,8 @@ impl EngineHost {
             | EngineRequest::UserDictionaryPage(_)
             | EngineRequest::UserDictionaryDelete(_)
             | EngineRequest::UserDictionaryClear(_)
-            | EngineRequest::UserDataExport(_) => error(error_code::INVALID_INPUT),
+            | EngineRequest::UserDataExport(_)
+            | EngineRequest::UserDataMerge(_) => error(error_code::INVALID_INPUT),
         }
     }
 

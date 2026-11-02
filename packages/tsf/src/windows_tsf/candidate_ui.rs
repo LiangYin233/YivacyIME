@@ -26,6 +26,19 @@ pub(super) struct CandidateUi {
     actions: RefCell<VecDeque<(u64, CandidateAction)>>,
 }
 
+impl CandidateUi {
+    fn viewport_for_navigation(&self, navigation: &mut CandidateNavigation) -> CandidateViewport {
+        let mut viewport = self.model.borrow().viewport();
+        if self.custom_ui.get() {
+            viewport.navigation_id = navigation.navigation_id;
+            navigation.acknowledge(viewport.navigation_id);
+        } else {
+            navigation.reset_view();
+        }
+        viewport
+    }
+}
+
 #[derive(Default)]
 struct CandidateModel {
     measured: bool,
@@ -322,26 +335,20 @@ impl ITfCandidateListUIElementBehavior_Impl for CandidateElement_Impl {
 }
 
 impl SharedState {
-    pub(super) fn candidate_pages_measured(&self) -> bool {
-        self.candidate_ui.model.borrow().measured
-    }
-
     pub(super) fn append_candidate_ui(&self, candidates: Vec<yivacy_ipc::CandidateItem>) {
         {
             let mut model = self.candidate_ui.model.borrow_mut();
             model.snapshot.candidates.extend_from_slice(&candidates);
             model.measured = false;
-            if !self.custom_candidate_ui() {
-                model.pages = (0..model.count() as u32).step_by(7).collect();
-            }
+            model.pages = (0..model.count() as u32).step_by(7).collect();
+            model.page = model.selection.map_or(0, |index| model.page_for(index));
         }
         if self.custom_candidate_ui() {
             if let Some(transport) = self.transport.borrow().as_ref() {
                 transport.append_candidates(candidates);
             }
-        } else {
-            self.update_host_viewport();
         }
+        self.update_host_viewport();
         self.notify_candidate_ui(UPDATED);
     }
     pub(super) fn end_candidate_ui(&self) {
@@ -377,9 +384,7 @@ impl SharedState {
                 self.begin_candidate_ui(manager);
             }
         }
-        if !self.candidate_ui.custom_ui.get() {
-            self.update_host_viewport();
-        }
+        self.update_host_viewport();
         self.notify_candidate_ui(UPDATED);
     }
 
@@ -455,7 +460,7 @@ impl SharedState {
         }
     }
 
-    fn reset_candidate_navigation(&self) {
+    pub(super) fn reset_candidate_navigation(&self) {
         if let Some(state) = self.active_context.borrow_mut().as_mut() {
             state.navigation.reset_view();
             state.viewport = None;
@@ -520,14 +525,12 @@ impl SharedState {
         viewport
     }
 
-    fn update_host_viewport(&self) {
-        if self.candidate_ui.custom_ui.get() {
-            return;
-        }
-        let viewport = self.candidate_ui.model.borrow().viewport();
-        self.reset_candidate_navigation();
+    pub(super) fn update_host_viewport(&self) {
         if let Some(state) = self.active_context.borrow_mut().as_mut() {
-            state.viewport = Some(viewport);
+            state.viewport = Some(
+                self.candidate_ui
+                    .viewport_for_navigation(&mut state.navigation),
+            );
         }
     }
 

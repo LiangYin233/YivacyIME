@@ -137,6 +137,22 @@ mod windows_platform {
         Ok(())
     }
 
+    /// The recovery process must not map the installed executable it restores.
+    pub fn launch_recovery(context_json: &str) -> io::Result<()> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("YivacyIME-recovery-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&directory)?;
+        let executable = directory.join("installer.exe");
+        std::fs::copy(std::env::current_exe()?, &executable)?;
+        let arguments =
+            quote_arguments(&[OsString::from("--recover"), OsString::from(context_json)]);
+        launch_shell_process(&executable, &arguments, "open").map(|_| ())
+    }
+
     pub fn wait_for_parent_exit(pid: u32) -> io::Result<()> {
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
@@ -160,7 +176,102 @@ mod windows_platform {
         }
     }
 
+    fn check_resources(files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()> {
+        use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+        use windows::Win32::System::RestartManager::*;
+        let mut handle = 0;
+        let mut key = [0u16; 33];
+        let result = unsafe { RmStartSession(&mut handle, None, PWSTR(key.as_mut_ptr())) };
+        if result != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(result.0 as i32));
+        }
+        struct Session(u32);
+        impl Drop for Session {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = RmEndSession(self.0);
+                }
+            }
+        }
+        let _session = Session(handle);
+        let names = files
+            .iter()
+            .filter(|file| file.is_file())
+            .map(|file| wide_os(file.as_os_str()))
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            return Ok(());
+        }
+        let pointers = names
+            .iter()
+            .map(|name| PCWSTR(name.as_ptr()))
+            .collect::<Vec<_>>();
+        let result = unsafe { RmRegisterResources(handle, Some(&pointers), None, None) };
+        if result != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(result.0 as i32));
+        }
+        let mut apps = Vec::<RM_PROCESS_INFO>::new();
+        let mut needed = 0;
+        let mut count = 0;
+        let mut reboot = 0;
+        loop {
+            let result = unsafe {
+                RmGetList(
+                    handle,
+                    &mut needed,
+                    &mut count,
+                    (!apps.is_empty()).then_some(apps.as_mut_ptr()),
+                    &mut reboot,
+                )
+            };
+            if result == ERROR_MORE_DATA {
+                apps.resize(needed as usize, RM_PROCESS_INFO::default());
+                count = needed;
+                continue;
+            }
+            if result != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(result.0 as i32));
+            }
+            apps.truncate(count as usize);
+            break;
+        }
+        let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+        let managed = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
+            roots
+                .iter()
+                .any(|root| same_path(path.parent().unwrap_or(path), root))
+        })?;
+        let blocked = apps.into_iter().filter(|app| app.Process.dwProcessId != std::process::id() && !managed.iter().any(|process| unsafe { GetProcessId(raw_handle(&process.handle)) } == app.Process.dwProcessId)).map(|app| {
+                let end = app.strAppName.iter().position(|unit| *unit == 0).unwrap_or(app.strAppName.len());
+                format!("{} (PID {})", String::from_utf16_lossy(&app.strAppName[..end]), app.Process.dwProcessId)
+            }).collect::<Vec<_>>();
+        if !blocked.is_empty() || reboot != 0 {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, format!("请保存工作并关闭占用程序后重新检查，或取消本次升级：{}。系统组件无法释放时，请注销或重启后运行安装器。", blocked.join("、"))));
+        }
+        Ok(())
+    }
+
     impl PlatformSession {
+        pub fn check_resources(&mut self, files: &[PathBuf], roots: &[PathBuf]) -> io::Result<()> {
+            check_resources(files, roots)
+        }
+
+        pub fn running_runtime(&mut self, roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
+            let processes = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
+                roots
+                    .iter()
+                    .any(|root| same_path(path.parent().unwrap_or(path), root))
+            })?;
+            Ok(processes
+                .first()
+                .and_then(|process| process.image.parent().map(Path::to_path_buf)))
+        }
+
+        pub fn restart_runtime(&mut self, root: &Path) -> io::Result<()> {
+            start_runtime(root)
+        }
+
         /// Requests UAC once and keeps the privileged worker alive until finish.
         pub fn authorize() -> io::Result<Self> {
             if is_elevated()? {
@@ -1017,8 +1128,8 @@ mod windows_platform {
 
 #[cfg(windows)]
 pub use windows_platform::{
-    ensure_normal_launch, launch_move_completion, registered_runtime_dir, wait_for_parent_exit,
-    worker_main, PlatformSession,
+    ensure_normal_launch, launch_move_completion, launch_recovery, registered_runtime_dir,
+    wait_for_parent_exit, worker_main, PlatformSession,
 };
 
 #[cfg(not(windows))]
@@ -1027,6 +1138,16 @@ pub struct PlatformSession;
 #[cfg(not(windows))]
 impl PlatformSession {
     pub fn authorize() -> io::Result<Self> {
+        unsupported()
+    }
+
+    pub fn check_resources(&mut self, _files: &[PathBuf], _roots: &[PathBuf]) -> io::Result<()> {
+        unsupported()
+    }
+    pub fn running_runtime(&mut self, _roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+        unsupported()
+    }
+    pub fn restart_runtime(&mut self, _root: &Path) -> io::Result<()> {
         unsupported()
     }
 
@@ -1076,6 +1197,11 @@ pub fn worker_main(_pipe_name: &str, _parent_pid: u32) -> io::Result<()> {
 
 #[cfg(not(windows))]
 pub fn launch_move_completion(_context_json: &str, _target_exe: &Path) -> io::Result<()> {
+    unsupported()
+}
+
+#[cfg(not(windows))]
+pub fn launch_recovery(_context_json: &str) -> io::Result<()> {
     unsupported()
 }
 

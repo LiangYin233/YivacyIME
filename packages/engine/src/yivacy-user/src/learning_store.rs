@@ -89,6 +89,13 @@ impl LearningSinkAdapter {
             .import_json(bytes)
     }
 
+    pub fn merge_json(&self, bytes: &[u8]) -> Result<super::UserDataMergeReport, YivacyError> {
+        self.store
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
+            .merge_json(bytes)
+    }
+
     pub fn dictionary_page(
         &self,
         layer: UserDictionaryLayer,
@@ -304,6 +311,16 @@ impl LearningStore {
 
     pub fn clear(&self) -> Result<(), YivacyError> {
         self.clear_dictionary(UserDictionaryClearScope::All)
+    }
+
+    /// Atomically unions a validated backup with the committed local data.
+    pub fn merge_json(&self, bytes: &[u8]) -> Result<super::UserDataMergeReport, YivacyError> {
+        let export = parse_user_export(bytes)?;
+        export.validate_with_parameters(&self.parameters)?;
+        send_writer_request(&self.sender, ErrorCode::Io, |ack| WriterMessage::Merge {
+            export,
+            ack,
+        })
     }
 }
 

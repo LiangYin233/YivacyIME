@@ -338,10 +338,7 @@ fn write_default_runtime_config(root: &Path) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
-    let mut config = yivacy_host::RuntimeConfig::default();
-    config
-        .dictionary_ids
-        .push(yivacy_host::PRESET_DICTIONARY_ID.to_owned());
+    let config = yivacy_host::installed_runtime_config();
     let contents = serde_json::to_vec_pretty(&config)
         .map_err(|error| format!("could not serialize the default runtime config: {error}"))?;
     std::fs::write(&path, contents)

@@ -61,6 +61,14 @@ pub fn default_runtime_config() -> Result<RuntimeConfig, DataError> {
     Ok(config)
 }
 
+/// Defaults for an installed product with the bundled Chinese dictionary.
+pub fn installed_runtime_config() -> RuntimeConfig {
+    RuntimeConfig {
+        dictionary_ids: vec![PRESET_DICTIONARY_ID.to_owned()],
+        ..Default::default()
+    }
+}
+
 fn valid_identifier(value: &str, _: &()) -> garde::Result {
     if validate_identifier(value) {
         Ok(())

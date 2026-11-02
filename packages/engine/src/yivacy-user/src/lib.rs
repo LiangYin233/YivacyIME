@@ -10,6 +10,7 @@
 mod context;
 mod data;
 mod learning_store;
+mod merge;
 mod overlay;
 mod writer;
 
@@ -21,6 +22,7 @@ pub use data::{
     UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
 pub use learning_store::{LearningSinkAdapter, LearningStore, QueueStats};
+pub use merge::{MergeCounts, UserDataMergeReport};
 pub use overlay::UserOverlay;
 
 #[cfg(test)]

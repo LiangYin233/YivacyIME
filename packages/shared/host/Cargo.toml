@@ -11,6 +11,7 @@ serde_path_to_error = "=0.1.20"
 yivacy-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 yivacy-ipc.workspace = true
 
 [target.'cfg(windows)'.dependencies]

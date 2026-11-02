@@ -19,6 +19,7 @@ yivacy-ipc.workspace = true
 yivacy-rime-import.workspace = true
 yivacy-types.workspace = true
 yivacy-user.workspace = true
+yivacy-winpipe.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 yivacy-tsf.workspace = true

@@ -1475,6 +1475,7 @@ macro_rules! yivacy_tests {
                     && transport.shared.viewports.lock().unwrap().len() == 1
             });
 
+            transport.remember_selection(Some(4));
             let first_client_id = first.client_id.clone();
             let disconnected_at = Instant::now();
             drop(first);
@@ -1485,7 +1486,7 @@ macro_rules! yivacy_tests {
             assert_eq!(first_client_id, second.client_id);
             assert!(matches!(
                 second.receive(),
-                CandidateMessage::Snapshot { snapshot } if snapshot.visible && snapshot.anchor == anchor
+                CandidateMessage::Snapshot { snapshot } if snapshot.visible && snapshot.anchor == anchor && snapshot.selected_id == Some(4)
             ));
             assert!(transport.drain_actions().is_empty());
             assert!(transport.drain_viewports().is_empty());

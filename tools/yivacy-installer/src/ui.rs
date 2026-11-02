@@ -69,9 +69,17 @@ struct App {
 
 impl App {
     fn new(paths: InstallerPaths) -> Self {
+        let selection = if crate::upgrade::pending(&paths.package_dir) {
+            Selection {
+                location: InstallLocation::CurrentDirectory,
+                ..Selection::default()
+            }
+        } else {
+            Selection::default()
+        };
         Self {
             paths: Some(paths),
-            selection: Selection::default(),
+            selection,
             focused_option: 0,
             screen: Screen::Selection,
             plan_scroll: 0,
@@ -193,6 +201,12 @@ impl App {
             return;
         }
         match key.code {
+            KeyCode::Enter
+                if matches!(self.result.as_ref(), Some(ResultPage::Failed(_)))
+                    && self.paths.is_some() =>
+            {
+                self.start_execution()
+            }
             KeyCode::Esc if self.paths.is_some() => {
                 self.result = None;
                 self.progress.clear();
@@ -469,6 +483,12 @@ impl App {
             Line::from(format!("目标程序目录：{}", plan.program_dir.display())),
             Line::from(format!("用户数据目录：{}", plan.data_dir.display())),
         ];
+        if crate::upgrade::pending(&plan.program_dir) {
+            lines.push(Line::from(Span::styled(
+                "检测到上次安装事务。开始执行将先恢复原文件和注册状态。",
+                Style::default().fg(Color::Yellow),
+            )));
+        }
         if plan.operation == Operation::Uninstall {
             lines.push(Line::from("卸载将注销输入法，程序文件保留在上述目录。"));
         }
@@ -606,6 +626,9 @@ impl App {
         let footer = match result {
             ResultPage::Failed(_) if self.paths.is_none() => {
                 "↑/↓/PgUp/PgDn 滚动   Enter 重试清理   Esc/q 退出"
+            }
+            ResultPage::Failed(_) if self.paths.is_some() => {
+                "↑/↓/PgUp/PgDn 滚动   Enter 重新检查/恢复   Esc 返回选择   q 退出"
             }
             _ if self.paths.is_some() => "↑/↓/PgUp/PgDn 滚动   Esc 返回选择   q 退出",
             _ => "↑/↓/PgUp/PgDn 滚动   Esc/q 退出",

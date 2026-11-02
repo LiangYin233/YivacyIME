@@ -78,30 +78,24 @@ impl SharedState {
             };
             navigation_id
         };
+        let viewport = self.project_candidate_navigation(nav, navigation_id);
+        if let Some(state) = self
+            .active_context
+            .borrow_mut()
+            .as_mut()
+            .filter(|state| state.key == key)
+        {
+            state.viewport = Some(viewport.clone());
+            state.navigation.begin(navigation_id);
+            state.navigation.acknowledge(navigation_id);
+        }
         if let Some(transport) = self.transport.borrow().as_ref() {
-            if transport.send_intent(CandidateIntent::new(navigation_id, nav)) {
-                let measured = self
-                    .active_context
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|state| state.viewport.is_some())
-                    && self.candidate_pages_measured();
-                let projected =
-                    measured.then(|| self.project_candidate_navigation(nav, navigation_id));
-                if let Some(state) = self
-                    .active_context
-                    .borrow_mut()
-                    .as_mut()
-                    .filter(|state| state.key == key)
-                {
-                    state.viewport = projected;
-                    state.navigation.begin(navigation_id);
-                    if measured {
-                        state.navigation.acknowledge(navigation_id);
-                    }
-                }
+            transport.remember_selection(viewport.selected_id);
+            if transport.is_connected() {
+                transport.send_intent(CandidateIntent::new(navigation_id, nav));
             }
         }
+        self.notify_candidate_ui(candidate_ui::VIEWPORT_UPDATED);
     }
 
     /// Applies candidate-window actions on the TSF thread that owns the
@@ -112,6 +106,15 @@ impl SharedState {
     pub(super) fn apply_pending_candidate_actions(&self) {
         self.apply_host_actions();
         self.apply_refresh_completion();
+        let reconnected = self
+            .transport
+            .borrow()
+            .as_ref()
+            .is_some_and(|transport| transport.take_reconnected());
+        if reconnected {
+            self.reset_candidate_navigation();
+            self.update_host_viewport();
+        }
         let (actions, viewports) = {
             let transport = self.transport.borrow();
             match transport.as_ref() {
@@ -134,6 +137,7 @@ impl SharedState {
     /// A viewport with an old navigation id or candidate id is dropped: the
     /// window reports the page it shows, and only that page can resolve a key.
     pub(super) fn apply_viewport(&self, viewport: CandidateViewport) {
+        let selected_id = viewport.selected_id;
         let mut accepted = false;
         if let Some(state) = self.active_context.borrow_mut().as_mut() {
             if state
@@ -149,6 +153,9 @@ impl SharedState {
             }
         }
         if accepted {
+            if let Some(transport) = self.transport.borrow().as_ref() {
+                transport.remember_selection(selected_id);
+            }
             self.notify_candidate_ui(candidate_ui::VIEWPORT_UPDATED);
         }
     }

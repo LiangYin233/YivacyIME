@@ -404,11 +404,7 @@ pub(crate) fn schedule_candidate_window_hide(app: &AppHandle, state: &CandidateS
         }
     }
 
-    let delay = app
-        .state::<SettingsStateStore>()
-        .get()
-        .map(|settings| u64::from(settings.candidate_ui.exit_ms))
-        .unwrap_or(280);
+    let delay = u64::from(app.state::<SettingsStateStore>().candidate_ui().exit_ms);
     let target = app.clone();
     let current = state.clone();
     tauri::async_runtime::spawn(async move {

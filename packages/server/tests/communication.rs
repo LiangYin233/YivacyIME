@@ -25,7 +25,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         std::env::temp_dir().join(format!("yivacy-input-flow-{}-{serial}", std::process::id()));
     let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
-    let mut config = yivacy_host::default_runtime_config().unwrap();
+    let mut config = yivacy_host::RuntimeConfig::default();
     let mut parameters = yivacy_host::EngineParameters::default();
     parameters.learning.enabled = false;
     root.write_engine_parameters(&parameters).unwrap();
@@ -404,7 +404,7 @@ fn saved_settings_take_effect_after_server_restart() {
     ));
     let root = yivacy_host::DataRoot::from_path(&path).unwrap();
     root.ensure_layout().unwrap();
-    root.write_runtime_config(&yivacy_host::default_runtime_config().unwrap())
+    root.write_runtime_config(&yivacy_host::RuntimeConfig::default())
         .unwrap();
     install_correction_pack(&root);
     let mut server = Server::start(&name, &path);

@@ -391,30 +391,24 @@ impl MemoryDictionary {
             node_index: 0,
             step: 0,
         };
-        scratch.pending.clear();
-        scratch.pending.push(Reverse((
-            Reverse(self.trie_max_weight(root)),
-            0,
-            0,
-            0,
+        scratch.queue.reset(
             start,
-            self.trie_logical_id(root),
             root,
-        )));
-        scratch.best_seen.clear();
-        scratch.best_seen.insert((start, root, 0), (0, 0));
-        let mut scheduled_states = 1usize;
+            self.trie_max_weight(root),
+            self.trie_logical_id(root),
+        );
         let mut visited = 0usize;
         let mut max_dependency_position = start;
         scratch.matches.clear();
 
         while let Some(Reverse((_, penalty, edits, corrected_syllables, position, _, cursor))) =
-            scratch.pending.pop()
+            scratch.queue.pending.pop()
         {
             if is_cancelled(cancellation) {
                 return None;
             }
             if scratch
+                .queue
                 .best_seen
                 .get(&(position, cursor, corrected_syllables))
                 .is_some_and(|best| *best < (penalty, edits))
@@ -464,14 +458,9 @@ impl MemoryDictionary {
                                 next_corrected_syllables,
                             );
                         }
-                        schedule_graph_state(
-                            &mut scratch.pending,
-                            &mut scratch.best_seen,
-                            &mut scheduled_states,
+                        scratch.queue.schedule(
                             (edge.end, cursor, next_corrected_syllables),
-                            next_penalty,
-                            next_edits,
-                            next_corrected_syllables,
+                            (next_penalty, next_edits),
                             self.trie_max_weight(cursor),
                             self.trie_logical_id(cursor),
                             max_states_per_start,
@@ -501,14 +490,9 @@ impl MemoryDictionary {
                     }
                     continue;
                 }
-                schedule_graph_state(
-                    &mut scratch.pending,
-                    &mut scratch.best_seen,
-                    &mut scheduled_states,
+                scratch.queue.schedule(
                     (edge.end, next_cursor, next_corrected_syllables),
-                    next_penalty,
-                    next_edits,
-                    next_corrected_syllables,
+                    (next_penalty, next_edits),
                     self.trie_max_weight(next_cursor),
                     self.trie_logical_id(next_cursor),
                     max_states_per_start,

@@ -113,17 +113,7 @@ impl BeamRankCache<'_> {
             return Some(None);
         }
         let mut scores = Vec::with_capacity(row_count);
-        for (entry, metadata) in edge
-            .dictionary_entries
-            .iter()
-            .map(|row| (row.entry, row.metadata.as_ref()))
-            .chain(
-                edge.learned_bucket
-                    .iter()
-                    .zip(&edge.learned_metadata)
-                    .map(|(entry, metadata)| (entry, metadata.as_ref())),
-            )
-        {
+        for (entry, metadata) in edge.prepared_entries() {
             if is_cancelled(cancellation) {
                 return None;
             }
@@ -299,8 +289,8 @@ fn relative_scored_entry_order(
         .parts
         .relative_delta()
         .cmp(&left.parts.relative_delta())
-        .then_with(|| left.entry.text().cmp(&right.entry.text()))
-        .then_with(|| left.entry.code().cmp(&right.entry.code()))
+        .then_with(|| left.entry.text().cmp(right.entry.text()))
+        .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
 #[cfg(test)]
@@ -435,33 +425,7 @@ where
     let mut maximum_relative_prefix = 0_i64;
     let mut minimum_relative_total = 0_i64;
     let mut maximum_relative_total = 0_i64;
-    for prepared_entry in edge.dictionary_entries.iter() {
-        if is_cancelled(cancellation) {
-            return None;
-        }
-        let parts = scoring.extension_score_parts_q16_cached(
-            path,
-            prepared_entry.entry,
-            ends_input,
-            settings,
-            edge.edge.penalty_q16,
-            Some(&mut *score_cache),
-            prepared_context,
-            Some(prepared_entry.metadata.as_ref()),
-            user_scores.as_mut().and_then(Iterator::next),
-        );
-        let (minimum, maximum, total) = parts.relative_prefix_bounds();
-        minimum_relative_prefix = minimum_relative_prefix.min(minimum);
-        maximum_relative_prefix = maximum_relative_prefix.max(maximum);
-        minimum_relative_total = minimum_relative_total.min(total);
-        maximum_relative_total = maximum_relative_total.max(total);
-        all_parts.push(RelativeScoredBeamEntry {
-            entry: prepared_entry.entry,
-            metadata: prepared_entry.metadata.as_ref(),
-            parts,
-        });
-    }
-    for (entry, metadata) in edge.learned_bucket.iter().zip(&edge.learned_metadata) {
+    for (entry, metadata) in edge.prepared_entries() {
         if is_cancelled(cancellation) {
             return None;
         }
@@ -473,7 +437,7 @@ where
             edge.edge.penalty_q16,
             Some(&mut *score_cache),
             prepared_context,
-            Some(metadata.as_ref()),
+            metadata,
             user_scores.as_mut().and_then(Iterator::next),
         );
         let (minimum, maximum, total) = parts.relative_prefix_bounds();
@@ -483,7 +447,7 @@ where
         maximum_relative_total = maximum_relative_total.max(total);
         all_parts.push(RelativeScoredBeamEntry {
             entry,
-            metadata: metadata.as_ref(),
+            metadata,
             parts,
         });
     }
@@ -553,8 +517,8 @@ fn scored_entry_order(left: &ScoredBeamEntry<'_>, right: &ScoredBeamEntry<'_>) -
         .scores
         .0
         .cmp(&left.scores.0)
-        .then_with(|| left.entry.text().cmp(&right.entry.text()))
-        .then_with(|| left.entry.code().cmp(&right.entry.code()))
+        .then_with(|| left.entry.text().cmp(right.entry.text()))
+        .then_with(|| left.entry.code().cmp(right.entry.code()))
 }
 
 #[cfg(test)]

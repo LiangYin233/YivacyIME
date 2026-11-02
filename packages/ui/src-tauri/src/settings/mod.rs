@@ -9,8 +9,7 @@ use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
 use serde::{Deserialize, Serialize};
 use yivacy_host::{
-    default_runtime_config, DataRoot, EngineParameters, ExtensionConfig,
-    RuntimeConfig as StoredRuntimeConfig,
+    DataRoot, EngineParameters, ExtensionConfig, RuntimeConfig as StoredRuntimeConfig,
 };
 
 pub(crate) mod abbreviations;
@@ -23,6 +22,15 @@ pub(crate) mod paging_shortcut;
 pub(crate) mod persistence;
 pub(crate) mod recovery;
 pub(crate) mod toggle_shortcut;
+
+pub(crate) async fn run_blocking<T: Send + 'static>(
+    task_error: &'static str,
+    task: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, UiError> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| UiError::new(task_error))
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct DictionaryItem {
@@ -176,12 +184,14 @@ impl SettingsStateStore {
             .read_runtime_config()
             .map_err(|_| UiError::new("runtime_config_read_failed"))?
             .unwrap_or_default();
-        let mut next = persistence::settings_from_runtime_config(
+        let (engine, _) = persistence::read_projection_inputs(&self.root)?;
+        let next = persistence::settings_from_parts(
             &self.root,
             &config,
+            &engine,
+            candidate_ui.clone(),
             SettingsResources::None,
-        )?;
-        next.candidate_ui = candidate_ui.clone();
+        );
         ui_preferences::write(
             &self.root,
             &ui_preferences::UiPreferences {
@@ -196,9 +206,7 @@ impl SettingsStateStore {
 
     pub(crate) fn reset_key_mappings(&self) -> Result<SettingsState, UiError> {
         self.update_runtime(|config, _| {
-            config.key_mappings = default_runtime_config()
-                .map_err(|_| UiError::new("runtime_config_read_failed"))?
-                .key_mappings;
+            config.key_mappings = StoredRuntimeConfig::default().key_mappings;
             Ok(())
         })
     }
@@ -249,6 +257,7 @@ impl SettingsStateStore {
 mod tests {
     include!("tests.rs");
     yivacy_tests!(fixtures);
+    yivacy_tests!(blocking_tasks);
     yivacy_tests!(system_settings);
     yivacy_tests!(toggle_shortcut);
     yivacy_tests!(input_preferences);

@@ -54,13 +54,6 @@ impl RuntimeConfig {
     }
 }
 
-/// Returns and validates the canonical runtime configuration defaults.
-pub fn default_runtime_config() -> Result<RuntimeConfig, DataError> {
-    let config = RuntimeConfig::default();
-    config.validate()?;
-    Ok(config)
-}
-
 /// Defaults for an installed product with the bundled Chinese dictionary.
 pub fn installed_runtime_config() -> RuntimeConfig {
     RuntimeConfig {

@@ -65,7 +65,7 @@ impl ImageLayout {
         }
         let mut sections = [Section::default(); SECTION_COUNT];
         let mut expected_offset = payload_start;
-        for index in 0..SECTION_COUNT {
+        for (index, section) in sections.iter_mut().enumerate() {
             let at = HEADER_SIZE + index * SECTION_ENTRY_SIZE;
             if usize::from(read_u16(bytes, at)?) != index + 1 || read_u16(bytes, at + 2)? != 0 {
                 return Err(corrupt());
@@ -73,12 +73,12 @@ impl ImageLayout {
             let offset = read_u32(bytes, at + 4)? as usize;
             let length = read_u32(bytes, at + 8)? as usize;
             let count = read_u32(bytes, at + 12)? as usize;
-            if offset != expected_offset || offset % 8 != 0 {
+            if offset != expected_offset || !offset.is_multiple_of(8) {
                 return Err(corrupt());
             }
             let end = offset.checked_add(length).ok_or_else(corrupt)?;
             bytes.get(offset..end).ok_or_else(corrupt)?;
-            sections[index] = Section {
+            *section = Section {
                 offset,
                 length,
                 count,

@@ -203,7 +203,7 @@ fn check_source_module_paths(crate_root: &Path) -> Result<(), String> {
 fn check_engine_platform_neutral(root: &Path) -> Result<(), String> {
     let engine_root = root.join("packages/engine");
     let engine_target = root.join(ENGINE_TARGET_DIR);
-    let mut pending = vec![engine_root.clone()];
+    let mut pending = vec![engine_root];
     while let Some(directory) = pending.pop() {
         let entries = std::fs::read_dir(&directory)
             .map_err(|error| format!("could not read {}: {error}", directory.display()))?;

@@ -1,4 +1,25 @@
 macro_rules! yivacy_tests {
+    (blocking_tasks) => {
+        #[test]
+        fn blocking_tasks_preserve_values_business_errors_and_task_codes() {
+            use crate::error::UiError;
+            use crate::settings::run_blocking;
+            use tauri::async_runtime::block_on;
+
+            assert_eq!(block_on(run_blocking("task_failed", || 42)).unwrap(), 42);
+            let business = block_on(run_blocking("task_failed", || {
+                Err::<(), _>(UiError::new("business_failed"))
+            }))
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(business.code, "business_failed");
+            let task = block_on(run_blocking("specific_task_failed", || {
+                panic!("blocking task failed")
+            }))
+            .unwrap_err();
+            assert_eq!(task.code, "specific_task_failed");
+        }
+    };
     (fixtures) => {
         use crate::settings::SettingsStateStore;
         use crate::ui_preferences::CandidateUiConfig;
@@ -732,7 +753,6 @@ macro_rules! yivacy_tests {
 
         use crate::error::UiError;
         use crate::ui_preferences::UiPreferences;
-        use yivacy_host::default_runtime_config;
         use yivacy_host::PRESET_DICTIONARY_ID;
         use yivacy_host::RuntimeConfig as StoredRuntimeConfig;
 
@@ -858,7 +878,7 @@ macro_rules! yivacy_tests {
             assert!(before.octagram_models.as_ref().unwrap()[0].enabled);
             let candidate_ui = reset_application_data_root(&temporary.root, &installed_resources(&temporary.root))
                 .expect("the data directory should reset");
-            let defaults = default_runtime_config().unwrap();
+            let defaults = yivacy_host::RuntimeConfig::default();
             let marker = crate::settings::lifecycle::reset_marker(&temporary.root);
             assert!(marker.is_file());
             assert_eq!(settings.get().unwrap_err().code, "data_reset_incomplete");
@@ -986,7 +1006,7 @@ macro_rules! yivacy_tests {
                 .reset_key_mappings()
                 .expect("default key mappings should be written");
             let reread = temporary.root.read_runtime_config().unwrap().unwrap();
-            let defaults = default_runtime_config().unwrap();
+            let defaults = yivacy_host::RuntimeConfig::default();
 
             assert_eq!(temporary.root.read_engine_parameters().unwrap(), Some(engine));
             assert_eq!(reread.log_level, "info");
@@ -1387,7 +1407,7 @@ macro_rules! yivacy_tests {
 
         #[test]
         fn default_mappings_detect_both_shift_keys_without_custom() {
-            let defaults = default_runtime_config().unwrap();
+            let defaults = yivacy_host::RuntimeConfig::default();
 
             let selection = detect_toggle_shortcuts(&defaults.key_mappings);
 
@@ -1438,7 +1458,7 @@ macro_rules! yivacy_tests {
                 toggle_mappings_of(&config.key_mappings),
                 [preset_toggle(LEFT_SHIFT)]
             );
-            let defaults = default_runtime_config().unwrap();
+            let defaults = yivacy_host::RuntimeConfig::default();
             for mapping in &defaults.key_mappings {
                 if !matches!(mapping.output, KeyOutput::ToggleInputMode) {
                     assert!(config.key_mappings.contains(mapping));
@@ -1462,7 +1482,7 @@ macro_rules! yivacy_tests {
                 .expect("both shift keys should persist");
 
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
-            let defaults = default_runtime_config().unwrap();
+            let defaults = yivacy_host::RuntimeConfig::default();
             assert_eq!(
                 toggle_mappings_of(&config.key_mappings),
                 toggle_mappings_of(&defaults.key_mappings)
@@ -1485,7 +1505,7 @@ macro_rules! yivacy_tests {
             assert!(updated.toggle_input_shortcuts.is_empty());
             assert!(updated.custom_toggle_keys.is_empty());
             let config = temporary.root.read_runtime_config().unwrap().unwrap();
-            let defaults = default_runtime_config().unwrap();
+            let defaults = yivacy_host::RuntimeConfig::default();
             assert!(toggle_mappings_of(&config.key_mappings).is_empty());
             assert_eq!(
                 config.key_mappings.len(),

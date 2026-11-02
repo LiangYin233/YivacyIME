@@ -1443,7 +1443,7 @@ fn custom_learning_policy_agrees_in_memory_after_reopen_and_import() {
     let effective = overlay.ranked_frequency("shu", "数");
     let exported = store.export_json().unwrap();
     drop(store);
-    let reopened = LearningStore::open_with_parameters(&path, parameters.clone()).unwrap();
+    let reopened = LearningStore::open_with_parameters(&path, parameters).unwrap();
     assert_eq!(reopened.overlay().frequency("shu", "数"), 3);
     assert_eq!(reopened.overlay().ranked_frequency("shu", "数"), effective);
     reopened.clear().unwrap();

@@ -155,18 +155,13 @@ impl SharedState {
     ) -> Option<&'view [u16]> {
         let current = {
             let active = self.active_context.borrow();
-            let Some(state) = active
+            let state = active
                 .as_ref()
-                .filter(|state| state.key == key && Rc::ptr_eq(&state.composition, composition))
-            else {
-                return None;
-            };
+                .filter(|state| state.key == key && Rc::ptr_eq(&state.composition, composition))?;
             if composition.borrow().generation != generation {
                 return None;
             }
-            let Some(current) = state.view.as_ref() else {
-                return None;
-            };
+            let current = state.view.as_ref()?;
             current.clone()
         };
         let same_update = same_text_update(&current, update);

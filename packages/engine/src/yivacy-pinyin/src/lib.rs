@@ -536,8 +536,11 @@ fn build_graph_edges_for_start(
     (edges, abbreviation_edges)
 }
 
+type ReadingSearchQueue =
+    std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>;
+
 fn schedule_reading_state(
-    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>,
+    pending: &mut ReadingSearchQueue,
     best_seen: &mut HashMap<(usize, usize, u8), (i32, u8)>,
     scheduled: &mut usize,
     state: (usize, usize, u8),

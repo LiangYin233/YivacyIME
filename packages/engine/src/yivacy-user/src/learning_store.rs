@@ -176,7 +176,7 @@ impl LearningStore {
         let available = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (sender, receiver) = mpsc::sync_channel(parameters.max_pending_events);
         let (ready_sender, ready_receiver) = mpsc::sync_channel(0);
-        let writer_path = path.clone();
+        let writer_path = path;
         let writer_overlay = Arc::clone(&overlay);
         let writer_context_snapshot = Arc::clone(&context_snapshot);
         let writer_stats = Arc::clone(&stats);

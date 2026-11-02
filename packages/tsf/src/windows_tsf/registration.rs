@@ -256,7 +256,7 @@ fn register_privileged_profile_and_categories_inner(
     let icon_path = if icon_file.is_file() {
         icon_file.to_string_lossy().into_owned()
     } else {
-        dll_path.clone()
+        dll_path
     };
     let icon_path: Vec<u16> = icon_path.encode_utf16().collect();
     registration_step(

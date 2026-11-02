@@ -1,6 +1,6 @@
 use super::{
     canonicalize_code, for_each_abbreviation_prefix, has_multi_syllable_path, is_pinyin_syllable,
-    is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph,
+    is_single_vowel_syllable, split_pinyin, split_pinyin_paths, PinyinGraph, ReadingSearchQueue,
 };
 
 fn legacy_matches_reading(
@@ -148,7 +148,7 @@ fn legacy_matches_reading(
 }
 
 fn legacy_schedule_reading_state(
-    pending: &mut std::collections::BinaryHeap<std::cmp::Reverse<(i32, u8, u8, usize, usize)>>,
+    pending: &mut ReadingSearchQueue,
     best_seen: &mut std::collections::BTreeMap<(usize, usize, u8), (i32, u8)>,
     scheduled: &mut usize,
     state: (usize, usize, u8),

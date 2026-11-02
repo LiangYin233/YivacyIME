@@ -15,7 +15,7 @@ use yivacy_engine::{
     MemoryDictionary, ModeCandidate, ModeProvider, ModeRegistry, Modifiers, OpenCcProfile,
     Snapshot, SnapshotStatus, YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
-use yivacy_host::{default_runtime_config, DataRoot, RuntimeConfig as StoredConfig};
+use yivacy_host::{DataRoot, RuntimeConfig as StoredConfig};
 use yivacy_ipc::engine::key_codes::*;
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
@@ -60,7 +60,7 @@ fn fixture_dictionary() -> MemoryDictionary {
 }
 
 fn default_engine_key_mappings() -> Vec<ConfigKeyMapping> {
-    default_runtime_config().unwrap().key_mappings
+    StoredConfig::default().key_mappings
 }
 
 fn write_pack(path: &std::path::Path) -> &std::path::Path {

@@ -107,7 +107,7 @@ impl PreparedEntryMetadata {
             ),
             octagram_word: octagram.map(|model| model.prepare_word(entry.text())),
             word: Arc::from(entry.text()),
-            code_text_hash: hash_entry_code_text(&entry.code(), entry.text()),
+            code_text_hash: hash_entry_code_text(entry.code(), entry.text()),
             text_id,
             reading,
             user_static_scores: OnceLock::new(),
@@ -226,7 +226,7 @@ impl BeamScoreCache {
         }
         let scores = (
             model.word_preference_q16(entry.text()),
-            model.phrase_bonus_q16(&code, entry.text()),
+            model.phrase_bonus_q16(code, entry.text()),
         );
         if self.cached_user_static_score_count < self.limit {
             self.user_static_scores
@@ -267,7 +267,7 @@ impl BeamScoreCache {
         let scorer_identity = std::ptr::from_ref(model) as *const () as usize;
         let (cache_history, history_hash, history_window) = history.cache_key(model);
         let code_text_hash = prepared_entry.map_or_else(
-            || hash_entry_code_text(&code, entry.text()),
+            || hash_entry_code_text(code, entry.text()),
             |metadata| metadata.code_text_hash,
         );
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -478,7 +478,7 @@ impl BeamScoringContext<'_> {
             edge_penalty_q16,
             None,
             prepared_context.as_ref(),
-            Some(&prepared_entry),
+            &prepared_entry,
             None,
         )
     }
@@ -541,65 +541,38 @@ impl BeamScoringContext<'_> {
         edge_penalty_q16: i32,
         mut score_cache: Option<&mut BeamScoreCache>,
         prepared_context: Option<&PreparedOctagramContext>,
-        prepared_entry: Option<&PreparedEntryMetadata>,
+        prepared_entry: &PreparedEntryMetadata,
         prepared_user_score: Option<i32>,
     ) -> EntryScoreParts {
         let octagram_score = self
             .octagram
             .filter(|_| path.edge_count > 0 || !self.initial_context.is_empty())
             .map_or(0, |model| {
-                let raw_score = if let Some(cache) = score_cache.as_deref_mut() {
-                    if let Some(context) = prepared_context {
-                        if let Some(word) =
-                            prepared_entry.and_then(|metadata| metadata.octagram_word.as_ref())
-                        {
-                            cache
-                                .octagram_scores
-                                .score_prepared_cached(model, context, word, ends_input)
-                        } else {
-                            let word = model.prepare_word(entry.text());
-                            cache
-                                .octagram_scores
-                                .score_prepared_cached(model, context, &word, ends_input)
-                        }
-                    } else {
-                        if let Some(word) =
-                            prepared_entry.and_then(|metadata| metadata.octagram_word.as_ref())
-                        {
-                            cache.octagram_scores.score_parts(
-                                model,
-                                &path.previous_word,
-                                &path.last_word,
-                                word,
-                                ends_input,
-                            )
-                        } else {
-                            let word = model.prepare_word(entry.text());
-                            cache.octagram_scores.score_parts(
-                                model,
-                                &path.previous_word,
-                                &path.last_word,
-                                &word,
-                                ends_input,
-                            )
-                        }
+                let prepared_word;
+                let word = match prepared_entry.octagram_word.as_ref() {
+                    Some(word) => word,
+                    None => {
+                        prepared_word = model.prepare_word(entry.text());
+                        &prepared_word
                     }
-                } else if let Some(context) = prepared_context {
-                    if let Some(word) =
-                        prepared_entry.and_then(|metadata| metadata.octagram_word.as_ref())
-                    {
-                        model.score_prepared_word(context, word, ends_input)
-                    } else {
-                        model.score_prepared(context, entry.text(), ends_input)
+                };
+                let raw_score = match (score_cache.as_deref_mut(), prepared_context) {
+                    (Some(cache), Some(context)) => cache
+                        .octagram_scores
+                        .score_prepared_cached(model, context, word, ends_input),
+                    (Some(cache), None) => cache.octagram_scores.score_parts(
+                        model,
+                        &path.previous_word,
+                        &path.last_word,
+                        word,
+                        ends_input,
+                    ),
+                    (None, Some(context)) => model.score_prepared_word(context, word, ends_input),
+                    (None, None) => {
+                        let context =
+                            model.prepare_context_parts(&path.previous_word, &path.last_word);
+                        model.score_prepared_word(&context, word, ends_input)
                     }
-                } else {
-                    let context = match (path.previous_word.is_empty(), path.last_word.is_empty()) {
-                        (true, true) => String::new(),
-                        (true, false) => path.last_word.to_string(),
-                        (false, true) => path.previous_word.to_string(),
-                        (false, false) => format!("{}{}", path.previous_word, path.last_word),
-                    };
-                    model.score(&context, entry.text(), ends_input)
                 };
                 octagram_score_q16_with_scale(raw_score, settings.octagram_q16_per_score_point)
             });
@@ -618,7 +591,7 @@ impl BeamScoringContext<'_> {
                         history,
                         entry,
                         weight_percent,
-                        prepared_entry,
+                        Some(prepared_entry),
                     )
                 } else {
                     let context = model
@@ -627,23 +600,13 @@ impl BeamScoringContext<'_> {
                         / 100;
                     let preference = model
                         .word_preference_q16(entry.text())
-                        .max(model.phrase_bonus_q16(&entry.code(), entry.text()));
+                        .max(model.phrase_bonus_q16(entry.code(), entry.text()));
                     context.saturating_add(preference)
                 }
             })
         });
         EntryScoreParts {
-            base: prepared_entry.map_or_else(
-                || {
-                    entry_score_q16_with_length_bonus(
-                        entry.weight(),
-                        entry.text(),
-                        settings.length_bonus_per_character_q16,
-                        settings.weight_scale,
-                    )
-                },
-                |metadata| metadata.score_q16,
-            ),
+            base: prepared_entry.score_q16,
             user: user_score_q16,
             octagram: octagram_score,
             boundary_penalty: segment_boundary_penalty_q16(path.edge_count, settings),
@@ -732,8 +695,7 @@ pub fn score_dictionary_entry_with_context(
         score.saturating_sub(base_score),
         candidate_attributes(
             octagram_score,
-            user_context
-                .is_some_and(|model| model.is_permanent_phrase(&entry.code(), entry.text())),
+            user_context.is_some_and(|model| model.is_permanent_phrase(entry.code(), entry.text())),
             false,
         ),
     )

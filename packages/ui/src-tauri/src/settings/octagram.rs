@@ -7,7 +7,7 @@ use crate::settings::persistence::{settings_from_runtime_config, SettingsResourc
 use crate::settings::{OctagramMetadata, SettingsState, SettingsStateStore};
 use std::path::Path;
 use tauri::State;
-use yivacy_host::{default_runtime_config, files as host_file, DataRoot};
+use yivacy_host::{files as host_file, DataRoot};
 
 #[tauri::command]
 pub(crate) async fn settings_set_octagram_model_enabled(
@@ -16,11 +16,10 @@ pub(crate) async fn settings_set_octagram_model_enabled(
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("octagram_enable_task_failed", move || {
         set_octagram_model_enabled_at(&settings, &id, enabled)
     })
-    .await
-    .map_err(|_| UiError::new("octagram_enable_task_failed"))?
+    .await?
 }
 
 pub(crate) fn set_octagram_model_enabled_at(
@@ -60,11 +59,10 @@ pub(crate) async fn settings_import_octagram_model(
     path: String,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("octagram_import_task_failed", move || {
         import_octagram_model_from_path(settings.root(), Path::new(&path))
     })
-    .await
-    .map_err(|_| UiError::new("octagram_import_task_failed"))?
+    .await?
 }
 
 pub(crate) fn import_octagram_model_from_path(
@@ -99,15 +97,10 @@ pub(crate) fn import_octagram_model_from_path(
         .map_err(|_| UiError::new("state_lock"))?;
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
-    let mut runtime_config = match root
+    let mut runtime_config = root
         .read_runtime_config()
         .map_err(|_| UiError::new("octagram_config_read_failed"))?
-    {
-        Some(config) => config,
-        None => {
-            default_runtime_config().map_err(|_| UiError::new("octagram_config_read_failed"))?
-        }
-    };
+        .unwrap_or_default();
 
     let id = host_file::next_import_id(
         &root.octagram_models_dir(),
@@ -165,9 +158,10 @@ pub(crate) async fn settings_remove_octagram_model(
     id: String,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || remove_octagram_model(settings.root(), &id))
-        .await
-        .map_err(|_| UiError::new("octagram_remove_task_failed"))?
+    super::run_blocking("octagram_remove_task_failed", move || {
+        remove_octagram_model(settings.root(), &id)
+    })
+    .await?
 }
 
 pub(crate) fn remove_octagram_model(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {

@@ -229,7 +229,7 @@ fn run(options: Options) -> ExitCode {
     let mut backend_options = BackendOptions {
         pack: options.pack,
         dictionary_ids: options.dictionary_ids,
-        ..BackendOptions::new(data_dir.clone())
+        ..BackendOptions::new(data_dir)
     };
     // The server owns persisted runtime settings; launchers only name the data root.
     if backend_options.pack.is_none() && backend_options.dictionary_ids.is_empty() {

@@ -221,7 +221,7 @@ fn execute_inner<S: Session>(
             .registered_program_dir
             .as_ref()
             .map(|root| root.join("yivacy_tsf.dll")),
-        runtime_dir.clone(),
+        runtime_dir,
     )?;
     let package = package.expect("installation package");
     let moving = package.root() != program_dir;

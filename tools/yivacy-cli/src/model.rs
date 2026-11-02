@@ -1,6 +1,6 @@
 use std::path::Path;
 use yivacy_engine::validate_octagram_file;
-use yivacy_host::{default_runtime_config, DataRoot};
+use yivacy_host::{DataRoot, RuntimeConfig};
 use yivacy_types::ErrorCode;
 
 pub(super) fn run_model_extended(args: &[String]) -> i32 {
@@ -59,13 +59,7 @@ pub(super) fn run_model_extended(args: &[String]) -> i32 {
     let mut config = if enable {
         match root.read_runtime_config() {
             Ok(Some(config)) => Some(config),
-            Ok(None) => match default_runtime_config() {
-                Ok(config) => Some(config),
-                Err(_) => {
-                    eprintln!("default runtime config could not be created");
-                    return 4;
-                }
-            },
+            Ok(None) => Some(RuntimeConfig::default()),
             Err(_) => {
                 eprintln!("runtime config could not be read");
                 return 4;

@@ -398,5 +398,31 @@ function Initialize-ServerMeasurement {
     }
     New-Item -ItemType Directory -Path $resolvedReportDirectory | Out-Null
 
-    return [pscustomobject]@{ ServerPath = $resolvedServerPath; ServerDirectory = $serverDirectory; PackPath = $packPath; ReportDirectory = $resolvedReportDirectory }
+    return [pscustomobject]@{ ServerPath = $resolvedServerPath; PackPath = $packPath; ReportDirectory = $resolvedReportDirectory }
+}
+
+function Start-MeasurementServer {
+    param([string]$ServerPath, [string[]]$Arguments, [string]$StdoutPath, [string]$StderrPath)
+    $quotedArguments = @($Arguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join " "
+    return Start-Process -FilePath $ServerPath -ArgumentList $quotedArguments -WorkingDirectory (Split-Path -Parent $ServerPath) -PassThru -WindowStyle Hidden -RedirectStandardOutput $StdoutPath -RedirectStandardError $StderrPath
+}
+
+function Stop-MeasurementServer {
+    param([System.Diagnostics.Process]$Process, [string]$PipeLeaf, [string]$ClientId)
+    $Process.Refresh()
+    if (-not $Process.HasExited) {
+        try {
+            $shutdown = Invoke-EngineHandshake -PipeLeaf $PipeLeaf -ClientId "$ClientId-shutdown" -Request @{ kind = "shutdown" }
+            if ($shutdown.kind -ne "shutdown") { throw "Expected shutdown response, received $($shutdown.kind)" }
+            [void]$Process.WaitForExit(5000)
+        }
+        catch {
+            $Process.Refresh()
+        }
+    }
+    if (-not $Process.HasExited) {
+        Stop-Process -Id $Process.Id -Force
+        [void]$Process.WaitForExit(5000)
+    }
+    $Process.Dispose()
 }

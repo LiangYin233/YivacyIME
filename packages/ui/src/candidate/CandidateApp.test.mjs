@@ -307,6 +307,51 @@ function candidateSnapshot(texts, revision, overrides = {}) {
   };
 }
 
+test('the initial snapshot merges earlier metadata and newer tail batches', async () => {
+  const harness = await candidateHarness();
+  try {
+    const { act, handlers, viewports } = harness;
+    const hidden = { visible: false, selectable: false, anchor: candidateSnapshot([], 0).anchor };
+    await act(async()=> {
+      handlers.state({ state: hidden, native_revision: 3 });
+      handlers.append({ native_revision: 4, candidates: [{ id: 2, text: '追加候选' }] });
+      handlers.append({ native_revision: 1, candidates: [{ id: 9, text: '过期候选' }] });
+      handlers.snapshot(candidateSnapshot(['初始候选'], 2));
+    });
+    assert.equal(harness.frame(), null, 'the queued hidden state takes effect before presentation');
+    await act(async()=>handlers.state({ state: { ...hidden, visible: true, selectable: true }, native_revision: 5 }));
+    assert.deepEqual(viewports.at(-1).visible_ids, [1, 2]);
+    assert.match(harness.frame().textContent, /初始候选.*追加候选/);
+    await act(async()=>handlers.snapshot(candidateSnapshot(['迟到响应'], 2)));
+    assert.deepEqual(viewports.at(-1).visible_ids, [1, 2]);
+    assert.doesNotMatch(harness.frame().textContent, /过期候选|迟到响应/);
+  } finally {
+    await harness.close();
+  }
+});
+
+test('a late entrance animation event keeps an active exit in progress', async () => {
+  const harness = await candidateHarness();
+  try {
+    const { act, handlers, exits, window } = harness;
+    await act(async()=>handlers.snapshot(candidateSnapshot(['候选'], 1)));
+    await act(async()=>handlers.hide(7, 2));
+    const endAnimation = name => {
+      const event = new window.Event('animationend', { bubbles: true });
+      Object.defineProperty(event, 'animationName', { value: name });
+      harness.frame().dispatchEvent(event);
+    };
+    await act(async()=>endAnimation('candidate-frame-enter'));
+    assert.equal(harness.frame().classList.contains('candidate-exiting'), true);
+    assert.deepEqual(exits, []);
+    await act(async()=>endAnimation('candidate-frame-exit'));
+    assert.equal(harness.frame(), null);
+    assert.deepEqual(exits, [7]);
+  } finally {
+    await harness.close();
+  }
+});
+
 test('repeating a composition reuses the widths the previous one measured', async () => {
   const harness = await candidateHarness();
   try {

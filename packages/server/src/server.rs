@@ -240,8 +240,8 @@ pub fn serve(backend: Backend, options: ServerOptions) -> Result<(), ServerError
             let _ = done_tx.send(clean);
         })?;
 
-    let accept_tx = host_tx.clone();
-    let accept_logger = logger.clone();
+    let accept_tx = host_tx;
+    let accept_logger = logger;
     let accept_refresh_control = Arc::clone(&refresh_control);
     thread::Builder::new()
         .name("yivacy-server-pipe".to_owned())

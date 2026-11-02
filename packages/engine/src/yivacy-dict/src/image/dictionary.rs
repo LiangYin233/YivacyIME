@@ -245,7 +245,7 @@ impl MemoryDictionary {
             let Some(key_id) = self.trie_terminal(cursor) else {
                 continue;
             };
-            if self.key_code(key_id as u32).chars().next() != Some(initial) {
+            if !self.key_code(key_id as u32).starts_with(initial) {
                 continue;
             }
             let syllable = self.syllable_text(usize::from(syllable_id));

@@ -235,7 +235,7 @@ impl Iterator for CodeIter<'_> {
             {
                 return None;
             }
-            if self.previous.as_deref() == Some(code) {
+            if self.previous == Some(code) {
                 continue;
             }
             self.previous = Some(code);

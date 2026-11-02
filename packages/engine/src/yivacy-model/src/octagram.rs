@@ -430,6 +430,7 @@ impl OctagramModel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn score_prepared(
         &self,
         context: &PreparedOctagramContext,

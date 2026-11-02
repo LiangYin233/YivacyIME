@@ -17,11 +17,10 @@ pub(crate) async fn settings_import_dictionary(
     path: String,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("dictionary_import_task_failed", move || {
         import_dictionary_from_path(settings.root(), Path::new(&path))
     })
-    .await
-    .map_err(|_| UiError::new("dictionary_import_task_failed"))?
+    .await?
 }
 
 pub(crate) fn import_dictionary_from_path(
@@ -94,7 +93,7 @@ pub(crate) fn import_dictionary_from_path(
         source: source_name,
     };
     let metadata_path = target.with_file_name("metadata.json");
-    runtime_config.dictionary_ids.push(id.clone());
+    runtime_config.dictionary_ids.push(id);
     let persist_result = (|| {
         yivacy_host::atomic_write_json(&metadata_path, &metadata)
             .map_err(|_| UiError::new("dictionary_metadata_write_failed"))?;
@@ -123,9 +122,10 @@ pub(crate) async fn settings_remove_dictionary(
     id: String,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || remove_dictionary(settings.root(), &id))
-        .await
-        .map_err(|_| UiError::new("dictionary_remove_task_failed"))?
+    super::run_blocking("dictionary_remove_task_failed", move || {
+        remove_dictionary(settings.root(), &id)
+    })
+    .await?
 }
 
 pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {

@@ -24,7 +24,6 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 . (Join-Path $PSScriptRoot "server-memory-common.ps1")
 $measurement = Initialize-ServerMeasurement -ServerPath $ServerPath -ReportDirectory $ReportDirectory
 $resolvedServerPath = $measurement.ServerPath
-$serverDirectory = $measurement.ServerDirectory
 $packPath = $measurement.PackPath
 $resolvedReportDirectory = $measurement.ReportDirectory
 
@@ -46,8 +45,7 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
     $stdoutPath = Join-Path $runDirectory "server.stdout.log"
     $stderrPath = Join-Path $runDirectory "server.stderr.log"
     $serverArguments = @("--pipe", $pipeFullName, "--data-dir", $dataDirectory, "--log", $logPath)
-    $quotedArguments = @($serverArguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join " "
-    $process = Start-Process -FilePath $resolvedServerPath -ArgumentList $quotedArguments -WorkingDirectory $serverDirectory -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+    $process = Start-MeasurementServer -ServerPath $resolvedServerPath -Arguments $serverArguments -StdoutPath $stdoutPath -StderrPath $stderrPath
 
     try {
         $connection = Wait-EngineReady -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId -TimeoutSeconds $StartupTimeoutSeconds
@@ -140,21 +138,7 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
         Write-Output ("{0} run {1}: samples={2}, max WorkingSetSize={3} bytes" -f $Label, $runIndex, $samples.Count, $workingSetMaximum)
     }
     finally {
-        if (-not $process.HasExited) {
-            try {
-                $shutdown = Invoke-EngineHandshake -PipeLeaf $pipeLeaf -ClientId "$clientId-shutdown" -Request @{ kind = "shutdown" }
-                if ($shutdown.kind -ne "shutdown") { throw "Expected shutdown response, received $($shutdown.kind)" }
-                [void]$process.WaitForExit(5000)
-            }
-            catch {
-                $process.Refresh()
-            }
-        }
-        if (-not $process.HasExited) {
-            Stop-Process -Id $process.Id -Force
-            [void]$process.WaitForExit(5000)
-        }
-        $process.Dispose()
+        Stop-MeasurementServer -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId
     }
 }
 

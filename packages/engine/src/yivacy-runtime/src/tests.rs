@@ -790,7 +790,7 @@ fn candidates_share_one_score_order_and_receive_fresh_ids() {
         .any(|candidate| candidate.consumed_code_len < 5));
     assert!(regular
         .windows(2)
-        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
+        .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
     assert!(candidates.windows(2).all(|pair| pair[0].id < pair[1].id));
 }
 
@@ -2336,10 +2336,9 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
         &Default::default(),
     );
     assert!(!filtered.iter().any(|candidate| candidate.text == "纠正0"));
-    let mut duplicates = corrections.clone();
+    let mut duplicates = corrections;
     duplicates.push(regular[0].clone());
-    let small_limit =
-        append_correction_candidates(regular.clone(), duplicates, 3, &Default::default());
+    let small_limit = append_correction_candidates(regular, duplicates, 3, &Default::default());
     assert_eq!(small_limit.len(), 3);
     assert_eq!(small_limit[0].text, "纠正0");
     assert_eq!(small_limit[1].text, "普通0");
@@ -2626,7 +2625,7 @@ fn composed_candidates_share_the_word_budget_and_score_order() {
         .get(1..)
         .unwrap_or_default()
         .windows(2)
-        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
+        .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
     assert!(candidates
         .iter()
         .any(|candidate| candidate.consumed_code_len == 5));
@@ -2723,14 +2722,14 @@ fn high_scoring_short_combinations_compete_in_the_global_order() {
                 && candidate.consumed_code_len == 5
                 && candidate.text.chars().count() == 2
         })
-        .collect::<Vec<_>>();
+        .count();
     let partial_words = candidates
         .iter()
         .filter(|candidate| candidate.code == "ni" && candidate.consumed_code_len < 5)
         .count();
 
     assert!(
-        short_combinations.len() >= 6,
+        short_combinations >= 6,
         "all six high-scoring short combinations should survive"
     );
     assert!(
@@ -2994,7 +2993,7 @@ fn cascade_keeps_partial_candidates_until_the_suffix_is_filled() {
             .contains(&CandidateAttribute::Correction))
         .collect::<Vec<_>>()
         .windows(2)
-        .all(|pair| candidate_order(&pair[0], &pair[1]).is_le()));
+        .all(|pair| candidate_order(pair[0], pair[1]).is_le()));
     assert!(candidates
         .iter()
         .any(|candidate| { candidate.text == "我们" && candidate.consumed_code_len == 5 }));
@@ -3562,16 +3561,14 @@ fn learned_bigram_changes_the_first_ambiguous_sentence_candidate() {
     type_code(&mut no_history, "nihao");
     let baseline_first = no_history.snapshot().candidates[0].text.clone();
 
-    let learned = baseline
-        .clone()
-        .with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
+    let learned = baseline.with_learning_sink(Arc::new(SnapshotSink(Arc::new(FixedContextScore))));
     let mut with_history = learned.new_session();
     type_code(&mut with_history, "nihao");
 
     assert_eq!(baseline_first, "你们");
     assert_eq!(with_history.snapshot().candidates[0].text, "你好");
 
-    let context_disabled = Engine::from_parameters(dictionary.clone(), {
+    let context_disabled = Engine::from_parameters(dictionary, {
         let mut parameters = EngineParameters::default();
         parameters.ranking.user_context_weight_percent = 0;
         parameters
@@ -4413,7 +4410,7 @@ fn snapshot_preference_can_promote_an_edge_outside_static_top_32_into_the_beam()
         "fixture target should begin outside top 32"
     );
 
-    let baseline = Engine::with_dictionary(dictionary.clone()).with_max_correction_edits(0);
+    let baseline = Engine::with_dictionary(dictionary).with_max_correction_edits(0);
     let mut unboosted = baseline.new_session();
     type_code(&mut unboosted, "nihao");
     assert!(!unboosted
@@ -4450,8 +4447,8 @@ fn merged_direct_word_keeps_the_beams_word_level_learning_path() {
         .candidates
         .iter()
         .filter(|candidate| candidate.text == "你好" && candidate.consumed_code_len == 5)
-        .collect::<Vec<_>>();
-    assert_eq!(matching.len(), 1, "direct and beam rows should merge");
+        .count();
+    assert_eq!(matching, 1, "direct and beam rows should merge");
     session
         .handle(Action::Commit)
         .expect("merged direct candidate should commit");

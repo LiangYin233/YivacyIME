@@ -18,7 +18,6 @@ $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 . (Join-Path $PSScriptRoot "server-memory-common.ps1")
 $measurement = Initialize-ServerMeasurement -ServerPath $ServerPath -ReportDirectory $ReportDirectory
 $resolvedServerPath = $measurement.ServerPath
-$serverDirectory = $measurement.ServerDirectory
 $packPath = $measurement.PackPath
 $resolvedReportDirectory = $measurement.ReportDirectory
 $runDirectory = Join-Path $resolvedReportDirectory "run-01"
@@ -36,12 +35,9 @@ $logPath = Join-Path $runDirectory "server.log"
 $stdoutPath = Join-Path $runDirectory "server.stdout.log"
 $stderrPath = Join-Path $runDirectory "server.stderr.log"
 $serverArguments = @("--pipe", $pipeFullName, "--data-dir", $dataDirectory, "--log", $logPath)
-$quotedArguments = @($serverArguments | ForEach-Object { '"' + $_.Replace('"', '\"') + '"' }) -join " "
-$process = Start-Process -FilePath $resolvedServerPath -ArgumentList $quotedArguments -WorkingDirectory $serverDirectory -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+$process = Start-MeasurementServer -ServerPath $resolvedServerPath -Arguments $serverArguments -StdoutPath $stdoutPath -StderrPath $stderrPath
 $pipe = $null
 $sampler = $null
-$attached = $false
-$reportWritten = $false
 
 try {
     $connection = Wait-EngineReady -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId -TimeoutSeconds $StartupTimeoutSeconds
@@ -62,7 +58,6 @@ try {
     Send-EngineFrame -Stream $pipe -Message @{ kind = "attach"; payload = @{} }
     $attachFrame = Receive-EngineFrame -Stream $pipe
     if ($attachFrame.kind -ne "update") { throw "Expected attach update, received $($attachFrame.kind)" }
-    $attached = $true
     Send-EngineFrame -Stream $pipe -Message @{ kind = "status" }
     $attachedStatusFrame = Receive-EngineFrame -Stream $pipe
     if ($attachedStatusFrame.kind -ne "status") { throw "Expected status after attach" }
@@ -151,7 +146,6 @@ try {
     Send-EngineFrame -Stream $pipe -Message @{ kind = "detach" }
     $detachFrame = Receive-EngineFrame -Stream $pipe
     if ($detachFrame.kind -ne "ack") { throw "Expected detach ack, received $($detachFrame.kind)" }
-    $attached = $false
     Send-EngineFrame -Stream $pipe -Message @{ kind = "status" }
     $detachedStatusFrame = Receive-EngineFrame -Stream $pipe
     if ($detachedStatusFrame.kind -ne "status") { throw "Expected status after detach" }
@@ -215,7 +209,6 @@ try {
         (ConvertTo-Json -InputObject $summary -Depth 50),
         (New-Object System.Text.UTF8Encoding($false))
     )
-    $reportWritten = $true
     Write-Output ("{0} first query '{1}': refresh={2} ms, candidates={3}, active max WorkingSetSize={4} bytes; report: {5}" -f $Label, $Query, [Math]::Round($refreshStopwatch.Elapsed.TotalMilliseconds, 3), $allCandidates.Count, $duringWorkingSetMaximum, $summaryPath)
 
     Send-EngineFrame -Stream $pipe -Message @{ kind = "shutdown" }
@@ -230,19 +223,5 @@ finally {
     if ($null -ne $pipe) {
         try { $pipe.Dispose() } catch { }
     }
-    $process.Refresh()
-    if (-not $process.HasExited) {
-        try {
-            [void](Invoke-EngineHandshake -PipeLeaf $pipeLeaf -ClientId "$clientId-shutdown" -Request @{ kind = "shutdown" })
-            [void]$process.WaitForExit(5000)
-        }
-        catch {
-            $process.Refresh()
-        }
-    }
-    if (-not $process.HasExited) {
-        Stop-Process -Id $process.Id -Force
-        [void]$process.WaitForExit(5000)
-    }
-    $process.Dispose()
+    Stop-MeasurementServer -Process $process -PipeLeaf $pipeLeaf -ClientId $clientId
 }

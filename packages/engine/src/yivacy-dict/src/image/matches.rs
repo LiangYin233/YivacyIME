@@ -64,8 +64,7 @@ pub(crate) struct CompactPinyinMatch {
 
 #[derive(Default)]
 pub(crate) struct PinyinGraphSearchScratch {
-    pub(crate) pending: BinaryHeap<Reverse<(Reverse<i32>, i32, u8, u8, usize, u32, TrieCursor)>>,
-    pub(crate) best_seen: HashMap<(usize, TrieCursor, u8), (i32, u8)>,
+    pub(crate) queue: PinyinGraphSearchQueue,
     pub(crate) matches: HashMap<(usize, usize, bool), (i32, u8, u8)>,
     pub(crate) graph_edge_offsets: Vec<usize>,
     pub(crate) graph_edges: Vec<IndexedGraphEdge>,
@@ -186,40 +185,56 @@ pub(crate) fn retain_graph_match(
         .or_insert((match_penalty, correction_edits, correction_syllables));
 }
 
-pub(crate) fn schedule_graph_state(
-    pending: &mut BinaryHeap<Reverse<(Reverse<i32>, i32, u8, u8, usize, u32, TrieCursor)>>,
-    best_seen: &mut HashMap<(usize, TrieCursor, u8), (i32, u8)>,
-    scheduled_states: &mut usize,
-    state: (usize, TrieCursor, u8),
-    match_penalty: i32,
-    edits: u8,
-    corrected_syllables: u8,
-    max_weight: i32,
-    logical_id: u32,
-    max_states: usize,
-) {
-    let score = (match_penalty, edits);
-    if let Some(best) = best_seen.get_mut(&state) {
-        if *best <= score {
-            return;
-        }
-        *best = score;
-    } else {
-        if *scheduled_states >= max_states {
-            return;
-        }
-        best_seen.insert(state, score);
-        *scheduled_states += 1;
+type GraphSearchState = (usize, TrieCursor, u8);
+type GraphQueueEntry = Reverse<(Reverse<i32>, i32, u8, u8, usize, u32, TrieCursor)>;
+
+#[derive(Default)]
+pub(crate) struct PinyinGraphSearchQueue {
+    pub(crate) pending: BinaryHeap<GraphQueueEntry>,
+    pub(crate) best_seen: HashMap<GraphSearchState, (i32, u8)>,
+    scheduled: usize,
+}
+
+impl PinyinGraphSearchQueue {
+    pub(crate) fn reset(&mut self, start: usize, root: TrieCursor, weight: i32, logical_id: u32) {
+        self.pending.clear();
+        self.pending
+            .push(Reverse((Reverse(weight), 0, 0, 0, start, logical_id, root)));
+        self.best_seen.clear();
+        self.best_seen.insert((start, root, 0), (0, 0));
+        self.scheduled = 1;
     }
-    pending.push(Reverse((
-        Reverse(max_weight),
-        match_penalty,
-        edits,
-        corrected_syllables,
-        state.0,
-        logical_id,
-        state.1,
-    )));
+
+    pub(crate) fn schedule(
+        &mut self,
+        state: GraphSearchState,
+        score: (i32, u8),
+        max_weight: i32,
+        logical_id: u32,
+        max_states: usize,
+    ) {
+        if let Some(best) = self.best_seen.get_mut(&state) {
+            if *best <= score {
+                return;
+            }
+            *best = score;
+        } else {
+            if self.scheduled >= max_states {
+                return;
+            }
+            self.best_seen.insert(state, score);
+            self.scheduled += 1;
+        }
+        self.pending.push(Reverse((
+            Reverse(max_weight),
+            score.0,
+            score.1,
+            state.2,
+            state.0,
+            logical_id,
+            state.1,
+        )));
+    }
 }
 
 pub(crate) fn compact_pinyin_match_order(

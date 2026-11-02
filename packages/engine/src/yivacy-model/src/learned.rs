@@ -93,6 +93,22 @@ pub(super) struct PreparedBeamEntry<'a> {
     pub(super) metadata: Arc<PreparedEntryMetadata>,
 }
 
+impl BeamEdge<'_> {
+    pub(super) fn prepared_entries(
+        &self,
+    ) -> impl Iterator<Item = (DictionaryEntryView<'_>, &PreparedEntryMetadata)> {
+        self.dictionary_entries
+            .iter()
+            .map(|row| (row.entry, row.metadata.as_ref()))
+            .chain(
+                self.learned_bucket
+                    .iter()
+                    .zip(&self.learned_metadata)
+                    .map(|(entry, metadata)| (entry, metadata.as_ref())),
+            )
+    }
+}
+
 pub(super) type PreparedBeamBucket<'a> = Arc<[PreparedBeamEntry<'a>]>;
 
 fn retain_learned_match<'a>(

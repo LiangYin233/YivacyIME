@@ -307,7 +307,6 @@ macro_rules! tests {
         #[test]
         fn runtime_config_defaults_and_validates_storage_fields() {
             let defaults = RuntimeConfig::default();
-            assert_eq!(default_runtime_config().unwrap(), defaults);
             assert!(defaults.dictionary_ids.is_empty());
             assert_eq!(defaults.protocol_version, 1);
             assert_eq!(defaults.extensions, ExtensionConfig::default());
@@ -370,7 +369,7 @@ macro_rules! tests {
 
         #[test]
         fn runtime_config_rejects_zero_cursor_move_delta() {
-            let mut invalid_config = default_runtime_config().unwrap();
+            let mut invalid_config = RuntimeConfig::default();
             invalid_config.key_mappings.push(KeyMapping {
                 key: KeyPattern {
                     when_composing: None,

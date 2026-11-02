@@ -200,10 +200,8 @@ pub(crate) fn send_candidate_message(
 
 #[cfg(windows)]
 pub(crate) fn start_candidate_server(app: AppHandle, state: CandidateState) {
-    let target = app.clone();
-    let current = state.clone();
     if let Err(error) = candidate_pipe::start_listener(UI_PIPE_NAME, move |event| {
-        route_candidate_event(&target, &current, event);
+        route_candidate_event(&app, &state, event);
     }) {
         ui_debug(&format!("candidate listener failed: {error}"));
     }

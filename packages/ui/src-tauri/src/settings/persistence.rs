@@ -3,6 +3,7 @@ use crate::error::UiError;
 use crate::settings::catalog::{discover_imported_dictionaries, discover_octagram_models};
 use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut, SettingsState};
 use crate::ui_preferences;
+use crate::ui_preferences::CandidateUiConfig;
 use yivacy_host::{DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig};
 
 #[derive(Clone, Copy)]
@@ -28,20 +29,48 @@ pub(crate) fn settings_from_runtime_config(
     config: &StoredRuntimeConfig,
     resources: SettingsResources,
 ) -> Result<SettingsState, UiError> {
+    let (engine, candidate_ui) = read_projection_inputs(root)?;
+    Ok(settings_from_parts(
+        root,
+        config,
+        &engine,
+        candidate_ui,
+        resources,
+    ))
+}
+
+pub(crate) fn read_projection_inputs(
+    root: &DataRoot,
+) -> Result<(EngineParameters, CandidateUiConfig), UiError> {
     let engine = root
         .read_engine_parameters()
         .map_err(UiError::new)?
         .unwrap_or_default();
+    let candidate_ui = read_candidate_ui(root)?;
+    Ok((engine, candidate_ui))
+}
+
+fn read_candidate_ui(root: &DataRoot) -> Result<CandidateUiConfig, UiError> {
+    Ok(ui_preferences::read(root)
+        .map_err(|_| UiError::new("ui_preferences_read_failed"))?
+        .unwrap_or_default()
+        .candidate_ui)
+}
+
+pub(crate) fn settings_from_parts(
+    root: &DataRoot,
+    config: &StoredRuntimeConfig,
+    engine: &EngineParameters,
+    candidate_ui: CandidateUiConfig,
+    resources: SettingsResources,
+) -> SettingsState {
     let selection = toggle_shortcut::detect_toggle_shortcuts(&config.key_mappings);
     let (first_letter_abbreviation, retroflex_abbreviation) =
         abbreviations::selection(&engine.pinyin.abbreviations);
     let mut settings = SettingsState {
         toggle_input_shortcuts: selection.presets,
         custom_toggle_keys: selection.custom,
-        candidate_ui: ui_preferences::read(root)
-            .map_err(|_| UiError::new("ui_preferences_read_failed"))?
-            .unwrap_or_default()
-            .candidate_ui,
+        candidate_ui,
         extensions: config.extensions,
         learning_enabled: engine.learning.enabled,
         max_correction_edits: engine.pinyin.max_correction_edits,
@@ -69,7 +98,7 @@ pub(crate) fn settings_from_runtime_config(
             config.octagram_model_id.as_deref(),
         ));
     }
-    Ok(settings)
+    settings
 }
 
 pub(crate) fn default_data_root() -> DataRoot {
@@ -99,5 +128,12 @@ pub(crate) fn update_runtime(
                 UiError::new(error)
             }
         })?;
-    settings_from_runtime_config(root, &config, resources)
+    let candidate_ui = read_candidate_ui(root)?;
+    Ok(settings_from_parts(
+        root,
+        &config,
+        &engine,
+        candidate_ui,
+        resources,
+    ))
 }

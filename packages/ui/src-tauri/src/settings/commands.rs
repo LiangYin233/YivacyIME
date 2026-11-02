@@ -25,17 +25,16 @@ pub(crate) async fn settings_get_state(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || settings.get())
-        .await
-        .map_err(|_| UiError::new("settings_state_task_failed"))?
+    super::run_blocking("settings_state_task_failed", move || settings.get()).await?
 }
 
 #[tauri::command]
 pub(crate) async fn settings_get_user_dictionary_counts(
 ) -> Result<Option<UserDictionaryCounts>, UiError> {
-    tauri::async_runtime::spawn_blocking(|| query_user_dictionary_counts().ok())
-        .await
-        .map_err(|_| UiError::new("user_dictionary_counts_task_failed"))
+    super::run_blocking("user_dictionary_counts_task_failed", || {
+        query_user_dictionary_counts().ok()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -52,7 +51,7 @@ pub(crate) async fn settings_restore_config(
     file: super::recovery::ConfigFile,
 ) -> Result<super::recovery::RestoreResult, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("config_restore_task_failed", move || {
         let mut result = super::recovery::restore(&settings, file)?;
         if matches!(file, super::recovery::ConfigFile::Ui) {
             let _ = app.emit("candidate-ui-changed", settings.candidate_ui());
@@ -61,8 +60,7 @@ pub(crate) async fn settings_restore_config(
         }
         Ok(result)
     })
-    .await
-    .map_err(|_| UiError::new("config_restore_task_failed"))?
+    .await?
 }
 
 #[tauri::command]
@@ -71,12 +69,11 @@ pub(crate) async fn settings_get_user_dictionary_page(
     offset: u64,
     page_size: u8,
 ) -> Result<UserDictionaryPageResponse, UiError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("user_dictionary_page_task_failed", move || {
         let mut stream = connect_engine("settings-ui-user-dictionary-page")?;
         exchange_user_dictionary_page(&mut stream, layer, offset, page_size)
     })
-    .await
-    .map_err(|_| UiError::new("user_dictionary_page_task_failed"))?
+    .await?
 }
 
 #[tauri::command]
@@ -104,9 +101,10 @@ pub(crate) fn settings_open_data_directory(
 
 #[tauri::command]
 pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
-    tauri::async_runtime::spawn_blocking(|| engine_status_result(query_engine_status()))
-        .await
-        .map_err(|_| UiError::new("engine_status_task_failed"))?
+    super::run_blocking("engine_status_task_failed", || {
+        engine_status_result(query_engine_status())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -114,9 +112,10 @@ pub(crate) async fn settings_reset_key_mappings(
     settings: State<'_, SettingsStateStore>,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || settings.reset_key_mappings())
-        .await
-        .map_err(|_| UiError::new("runtime_config_reset_task_failed"))?
+    super::run_blocking("runtime_config_reset_task_failed", move || {
+        settings.reset_key_mappings()
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -125,9 +124,10 @@ pub(crate) async fn settings_set_toggle_shortcuts(
     keys: Vec<String>,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || settings.set_toggle_shortcuts(keys))
-        .await
-        .map_err(|_| UiError::new("toggle_shortcut_set_task_failed"))?
+    super::run_blocking("toggle_shortcut_set_task_failed", move || {
+        settings.set_toggle_shortcuts(keys)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -137,9 +137,10 @@ pub(crate) async fn settings_set_paging_shortcut(
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || settings.set_paging_shortcut(id, enabled))
-        .await
-        .map_err(|_| UiError::new("paging_shortcut_set_task_failed"))?
+    super::run_blocking("paging_shortcut_set_task_failed", move || {
+        settings.set_paging_shortcut(id, enabled)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -153,9 +154,7 @@ pub(crate) fn settings_set_abbreviation(
 
 #[tauri::command]
 pub(crate) async fn settings_restart_engine() -> Result<EngineStatus, UiError> {
-    tauri::async_runtime::spawn_blocking(restart_engine)
-        .await
-        .map_err(|_| UiError::new("engine_restart_task_failed"))?
+    super::run_blocking("engine_restart_task_failed", restart_engine).await?
 }
 
 #[tauri::command]
@@ -237,9 +236,10 @@ pub(crate) async fn settings_set_dictionary_enabled(
     enabled: bool,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || set_dictionary_enabled(&settings, &id, enabled))
-        .await
-        .map_err(|_| UiError::new("dictionary_enable_task_failed"))?
+    super::run_blocking("dictionary_enable_task_failed", move || {
+        set_dictionary_enabled(&settings, &id, enabled)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -248,14 +248,13 @@ pub(crate) async fn settings_delete_user_entry(
     code: String,
     text: String,
 ) -> Result<bool, UiError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("user_dictionary_delete_task_failed", move || {
         exchange_user_dictionary_request(
             &EngineRequest::UserDictionaryDelete(UserDictionaryDeleteRequest { layer, code, text }),
             "settings-ui-user-dictionary-delete",
         )
     })
-    .await
-    .map_err(|_| UiError::new("user_dictionary_delete_task_failed"))??;
+    .await??;
     Ok(true)
 }
 
@@ -263,34 +262,33 @@ pub(crate) async fn settings_delete_user_entry(
 pub(crate) async fn settings_clear_user_dictionary(
     scope: UserDictionaryClearScope,
 ) -> Result<bool, UiError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("user_dictionary_clear_task_failed", move || {
         exchange_user_dictionary_request(
             &EngineRequest::UserDictionaryClear(UserDictionaryClearRequest { scope }),
             "settings-ui-user-dictionary-clear",
         )
     })
-    .await
-    .map_err(|_| UiError::new("user_dictionary_clear_task_failed"))??;
+    .await??;
     Ok(true)
 }
 
 #[tauri::command]
 pub(crate) async fn settings_reset_application_data(app: AppHandle) -> Result<bool, UiError> {
-    tauri::async_runtime::spawn_blocking(move || reset_application_data(&app))
-        .await
-        .map_err(|_| UiError::new("application_data_reset_task_failed"))??;
+    super::run_blocking("application_data_reset_task_failed", move || {
+        reset_application_data(&app)
+    })
+    .await??;
     Ok(true)
 }
 
 #[tauri::command]
 pub(crate) async fn settings_export_user_data(path: String) -> Result<bool, UiError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    super::run_blocking("user_data_export_task_failed", move || {
         exchange_user_dictionary_request(
             &EngineRequest::UserDataExport(UserDataExportRequest { path }),
             "settings-ui-user-data-export",
         )
     })
-    .await
-    .map_err(|_| UiError::new("user_data_export_task_failed"))??;
+    .await??;
     Ok(true)
 }

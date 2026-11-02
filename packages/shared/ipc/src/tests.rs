@@ -336,6 +336,21 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn shared_ui_navigation_fixture_uses_valid_protocol_messages() {
+            let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/candidate-navigation.json")).unwrap();
+            let snapshot: CandidateSnapshot = serde_json::from_value(fixture["snapshot"].clone()).unwrap();
+            let initial: CandidateViewport = serde_json::from_value(fixture["initial"].clone()).unwrap();
+            let mut messages = vec![CandidateMessage::Snapshot { snapshot }, CandidateMessage::Viewport { viewport: initial }];
+            for step in fixture["steps"].as_array().unwrap() {
+                messages.push(CandidateMessage::Intent { intent: serde_json::from_value(step["intent"].clone()).unwrap() });
+                messages.push(CandidateMessage::Viewport { viewport: serde_json::from_value(step["expected"].clone()).unwrap() });
+            }
+            for message in messages {
+                assert_eq!(decode(&encode(&message).unwrap()).unwrap(), message);
+            }
+        }
+
+        #[test]
         fn an_intent_without_movement_is_rejected() {
             let message = CandidateMessage::Intent {
                 intent: CandidateIntent::new(1, CandidateNav::Move { delta: 0 }),

@@ -344,6 +344,32 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
+        fn custom_navigation_matches_the_shared_ui_contract() {
+            #[derive(serde::Deserialize)]
+            struct Step {
+                intent: yivacy_ipc::CandidateIntent,
+                expected: CandidateViewport,
+            }
+            #[derive(serde::Deserialize)]
+            struct Fixture {
+                snapshot: CandidateSnapshot,
+                initial: CandidateViewport,
+                steps: Vec<Step>,
+            }
+            let fixture: Fixture = serde_json::from_str(include_str!("../../../../tests/fixtures/candidate-navigation.json")).unwrap();
+            let owner = state();
+            {
+                let mut model = owner.candidate_ui.model.borrow_mut();
+                model.update(fixture.snapshot);
+                model.set_pages(&fixture.initial.page_starts).unwrap();
+                assert_eq!(model.viewport(), fixture.initial);
+            }
+            for step in fixture.steps {
+                assert_eq!(owner.project_candidate_navigation(step.intent.nav, step.intent.navigation_id), step.expected);
+            }
+        }
+
+        #[test]
         fn custom_viewport_requires_complete_pages_before_marking_the_ui_shown() {
             let owner = state();
             *owner.candidate_ui.model.borrow_mut() = model();
@@ -458,13 +484,12 @@ macro_rules! yivacy_tests {
             owner.candidate_ui.custom_ui.set(true);
             owner.candidate_ui.model.borrow_mut().select(9).unwrap();
             let mut navigation = CandidateNavigation::default();
-            navigation.begin(7);
+            navigation.navigation_id = 7;
             owner.append_candidate_ui(vec![CandidateItem { id: 116, text: "tail".into(), annotation: None }]);
             let viewport = owner.candidate_ui.viewport_for_navigation(&mut navigation);
             assert_eq!(viewport.navigation_id, 7);
             assert_eq!(viewport.selected_id, Some(109));
             assert_eq!(navigation.navigation_id, 7);
-            assert!(!navigation.pending());
             let measured = CandidateViewport { navigation_id: 7, page_starts: vec![0, 3, 8], page_index: 2, visible_ids: (108..117).collect(), selected_id: Some(109) };
             assert!(owner.accept_custom_viewport(&measured));
             assert_eq!(owner.candidate_ui.viewport_for_navigation(&mut navigation).page_starts, [0, 3, 8]);
@@ -752,18 +777,16 @@ macro_rules! yivacy_tests {
                 selected_id: Some(99),
             };
             let mut navigation = crate::bridge::CandidateNavigation::default();
-            navigation.begin(2);
-            navigation.acknowledge(2);
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), (None, false));
-            navigation.begin(3);
-            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), (None, false));
+            navigation.navigation_id = 2;
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), None);
+            navigation.navigation_id = 3;
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), None);
 
             view.candidates_selectable = true;
-            let (shown, pending) = key_candidate_context(Some(&view), Some(&viewport), &navigation);
-            assert!(pending);
-            assert_eq!(shown.unwrap().selected_id, Some(99));
-            navigation.acknowledge(3);
-            assert_eq!(key_candidate_context(Some(&view), None, &navigation), (None, false));
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation), None);
+            navigation.navigation_id = 2;
+            assert_eq!(key_candidate_context(Some(&view), Some(&viewport), &navigation).unwrap().selected_id, Some(99));
+            assert_eq!(key_candidate_context(Some(&view), None, &navigation), None);
         }
     };
     (windows_tsf) => {
@@ -1325,7 +1348,7 @@ macro_rules! yivacy_tests {
             view.candidates_selectable = true;
             view.candidates = vec![row(100)];
             let mut navigation = CandidateNavigation::default();
-            navigation.begin(7);
+            navigation.navigation_id = 7;
             state.active_context.borrow_mut().replace(ContextState {
                 key,
                 layout_source: context.cast().unwrap(),
@@ -1350,7 +1373,6 @@ macro_rules! yivacy_tests {
                 let active = state.active_context.borrow();
                 let active = active.as_ref().unwrap();
                 assert_eq!(active.navigation.navigation_id, 7);
-                assert!(!active.navigation.pending());
                 assert!(active.viewport.is_none());
                 assert_eq!(active.view.as_ref().unwrap().candidates, vec![row(100), row(101)]);
                 assert_eq!(

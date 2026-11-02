@@ -1,8 +1,8 @@
 //! Desktop settings and user-dictionary commands.
 
 use crate::engine_client::{
-    connect_engine, engine_status_result, exchange_user_dictionary_page,
-    exchange_user_dictionary_request, query_engine_status, query_user_dictionary_counts,
+    connect_engine, exchange_user_dictionary_page, exchange_user_dictionary_request,
+    optional_engine_result, query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
 use crate::settings::abbreviations::AbbreviationPreset;
@@ -32,9 +32,9 @@ pub(crate) async fn settings_get_state(
 pub(crate) async fn settings_get_user_dictionary_counts(
 ) -> Result<Option<UserDictionaryCounts>, UiError> {
     super::run_blocking("user_dictionary_counts_task_failed", || {
-        query_user_dictionary_counts().ok()
+        optional_engine_result(query_user_dictionary_counts())
     })
-    .await
+    .await?
 }
 
 #[tauri::command]
@@ -102,7 +102,7 @@ pub(crate) fn settings_open_data_directory(
 #[tauri::command]
 pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>, UiError> {
     super::run_blocking("engine_status_task_failed", || {
-        engine_status_result(query_engine_status())
+        optional_engine_result(query_engine_status())
     })
     .await?
 }

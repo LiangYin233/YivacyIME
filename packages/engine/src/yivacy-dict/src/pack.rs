@@ -31,7 +31,7 @@ pub fn compile_with_manifest(
     dictionary: &MemoryDictionary,
 ) -> Result<Vec<u8>, YivacyError> {
     let bytes = encode_with_manifest(source_manifest_hash, dictionary);
-    decode(&bytes)?;
+    validate(&bytes)?;
     Ok(bytes)
 }
 
@@ -61,6 +61,12 @@ pub fn encode_with_manifest(
 pub fn decode(bytes: &[u8]) -> Result<MemoryDictionary, YivacyError> {
     let image = parse_header(bytes)?;
     MemoryDictionary::from_bytes(image.to_vec())
+}
+
+/// Validates a borrowed pack without copying its image, returning its row count.
+pub fn validate(bytes: &[u8]) -> Result<usize, YivacyError> {
+    let image = parse_header(bytes)?;
+    Ok(crate::image::ImageLayout::parse(image)?.candidate_count)
 }
 
 /// Opens a pack file through a read-only memory map and validates its image.

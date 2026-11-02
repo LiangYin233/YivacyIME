@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 semver.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 yivacy-dict.workspace = true
 yivacy-host.workspace = true
 yivacy-rules.workspace = true

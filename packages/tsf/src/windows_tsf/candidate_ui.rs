@@ -31,7 +31,6 @@ impl CandidateUi {
         let mut viewport = self.model.borrow().viewport();
         if self.custom_ui.get() {
             viewport.navigation_id = navigation.navigation_id;
-            navigation.acknowledge(viewport.navigation_id);
         } else {
             navigation.reset_view();
         }

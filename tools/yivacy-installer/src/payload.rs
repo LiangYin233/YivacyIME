@@ -1,50 +1,17 @@
 //! Verified package payload handling and installer-owned resource operations.
 
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
+pub(crate) use yivacy_host::package::REQUIRED_FILES;
+use yivacy_host::package::{PackageFile, PackageManifest, MANIFEST_FILE, PRODUCT_NAME};
 use yivacy_host::{files as host_files, DataRoot};
-
-const MANIFEST_FILE: &str = "manifest.json";
-const DEFAULT_DICTIONARY_PACK_PATH: &str = "assets/dictionaries/import-yivacyime/yivacyime.yvp";
-const DEFAULT_DICTIONARY_METADATA_PATH: &str = "assets/dictionaries/import-yivacyime/metadata.json";
-pub(crate) const REQUIRED_FILES: [&str; 14] = [
-    "installer.exe",
-    "yivacy-server.exe",
-    DEFAULT_DICTIONARY_PACK_PATH,
-    "assets/dictionaries/import-yivacyime/LICENSES",
-    DEFAULT_DICTIONARY_METADATA_PATH,
-    "yivacy_tsf.dll",
-    "yivacy-ui.exe",
-    "yivacy.exe",
-    "config.default.json",
-    "assets/logo.ico",
-    "assets/yivacy-zh.ico",
-    "assets/yivacy-en.ico",
-    "assets/extensions/emoji.json",
-    "assets/extensions/LICENSES",
-];
 
 #[derive(Clone, Debug)]
 pub struct Package {
     root: PathBuf,
     manifest_bytes: Vec<u8>,
-    files: Vec<PackageFile>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-struct PackageFile {
-    path: String,
-    bytes: u64,
-    sha256: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct PackageManifest {
-    product: String,
     files: Vec<PackageFile>,
 }
 
@@ -59,13 +26,16 @@ impl Package {
             .map_err(|error| path_error(&manifest_real, "read manifest", error))?;
         let manifest: PackageManifest = serde_json::from_slice(&manifest_bytes)
             .map_err(|error| path_error(&manifest_path, "parse manifest", error))?;
-        if manifest.product != "Yivacy IME" {
+        if manifest.product != PRODUCT_NAME {
             return Err(invalid_path(&manifest_path, "unexpected product name"));
         }
         if manifest.files.len() != REQUIRED_FILES.len() {
             return Err(invalid_path(
                 &manifest_path,
-                "manifest must contain exactly the 14 shipped payload files",
+                &format!(
+                    "manifest must contain exactly the {} shipped payload files",
+                    REQUIRED_FILES.len()
+                ),
             ));
         }
 
@@ -533,20 +503,7 @@ fn is_filesystem_root(path: &Path) -> bool {
 }
 
 fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file =
-        File::open(path).map_err(|error| path_error(path, "open file for hashing", error))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| path_error(path, "hash file", error))?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", hash.finalize()))
+    host_files::sha256_file(path).map_err(|error| path_error(path, "hash file", error))
 }
 
 fn verify_bytes(path: &Path, bytes: &[u8], expected: &PackageFile) -> io::Result<()> {

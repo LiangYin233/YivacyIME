@@ -110,26 +110,18 @@ fn key_candidate_context(
     view: Option<&yivacy_ipc::engine::SessionView>,
     viewport: Option<&yivacy_ipc::CandidateViewport>,
     navigation: &super::super::bridge::CandidateNavigation,
-) -> (Option<yivacy_ipc::engine::KeyCandidateViewport>, bool) {
+) -> Option<yivacy_ipc::engine::KeyCandidateViewport> {
     // Retained rows belong to an older input. The engine resolves a candidate-
-    // dependent key after refreshing, so neither their IDs nor their navigation
-    // wait describe the result that key will use.
+    // dependent key after refreshing, so their IDs do not describe that result.
     if !view.is_some_and(|view| view.composing && view.candidates_selectable) {
-        return (None, false);
+        return None;
     }
-    let pending = navigation.pending();
-    let viewport = if navigation.pending() {
-        viewport
-    } else {
-        navigation.current_viewport(viewport)
-    };
-    (
-        viewport.map(|viewport| yivacy_ipc::engine::KeyCandidateViewport {
+    navigation
+        .current_viewport(viewport)
+        .map(|viewport| yivacy_ipc::engine::KeyCandidateViewport {
             visible_ids: viewport.visible_ids.clone(),
             selected_id: viewport.selected_id,
-        }),
-        pending,
-    )
+        })
 }
 
 impl SharedState {
@@ -143,19 +135,18 @@ impl SharedState {
             self.fail_key_event_to_host(key, event.phase, "attach_failed");
             return false;
         }
-        let (viewport, navigation_pending) = self
+        let viewport = self
             .active_context
             .borrow()
             .as_ref()
             .filter(|state| state.key == key)
-            .map(|state| {
+            .and_then(|state| {
                 key_candidate_context(
                     state.view.as_ref(),
                     state.viewport.as_ref(),
                     &state.navigation,
                 )
-            })
-            .unwrap_or((None, false));
+            });
         let input_mode = match self.mode.mode() {
             InputMode::Chinese => IpcInputMode::Chinese,
             InputMode::English => IpcInputMode::English,
@@ -175,7 +166,7 @@ impl SharedState {
             context: KeyContext {
                 input_mode,
                 viewport,
-                navigation_pending,
+                navigation_pending: false,
             },
         });
         self.route_key_event(key, event, request)

@@ -38,6 +38,7 @@ for ($runIndex = 1; $runIndex -le $RunCount; $runIndex++) {
     $runDirectory = Join-Path $resolvedReportDirectory $runName
     $dataDirectory = Join-Path $runDirectory "data"
     New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+    Initialize-MeasurementData -ServerPath $resolvedServerPath -DataDirectory $dataDirectory
     $pipeLeaf = "YivacyIme.ServerStaticMemory.$Label.$runIndex.$([Guid]::NewGuid().ToString('N'))"
     $pipeFullName = "\\.\pipe\$pipeLeaf"
     $clientId = "server-static-memory-$Label-$runIndex"

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import {
   applyCandidateIntent,
   CandidateRowWidths,
@@ -26,6 +27,24 @@ const snapshot = {
   candidates: items,
 };
 const limits = { maxWindowWidth: 1_200, maxWindowHeight: 800 };
+
+test("candidate navigation matches the shared TSF and IPC contract", () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../../../tests/fixtures/candidate-navigation.json", import.meta.url), "utf8"));
+  const { snapshot, initial, steps } = fixture;
+  const starts = [...initial.page_starts, snapshot.candidates.length];
+  let navigation = initialCandidateNavigation(snapshot, starts);
+  for (const { intent, expected } of steps) {
+    navigation = applyCandidateIntent(navigation, starts, snapshot.candidates, intent);
+    const [start, end] = pageRange(starts, navigation.pageIndex);
+    assert.deepEqual({
+      page_starts: starts.slice(0, -1),
+      navigation_id: navigation.navigationId,
+      page_index: navigation.pageIndex,
+      visible_ids: snapshot.candidates.slice(start, end).map(({ id }) => id),
+      selected_id: navigation.selectedId,
+    }, expected);
+  }
+});
 
 test("cached limits follow the anchor display and notice a moved work area", () => {
   const current = { ...limits, displayBounds: {left:0,top:0,right:1200,bottom:800} };

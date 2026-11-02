@@ -62,11 +62,10 @@ impl CandidateRefresh {
     }
 }
 
-/// Tracks acknowledgement of the candidate viewport after navigation.
+/// Identifies the viewport for the latest locally projected navigation.
 #[derive(Default)]
 pub(crate) struct CandidateNavigation {
     pub(crate) navigation_id: u32,
-    waiting: bool,
 }
 
 impl CandidateNavigation {
@@ -74,29 +73,11 @@ impl CandidateNavigation {
         &self,
         viewport: Option<&'a CandidateViewport>,
     ) -> Option<&'a CandidateViewport> {
-        viewport.filter(|viewport| !self.pending() && viewport.navigation_id == self.navigation_id)
-    }
-
-    pub(crate) fn begin(&mut self, navigation_id: u32) {
-        self.navigation_id = navigation_id;
-        self.waiting = true;
-    }
-
-    pub(crate) fn acknowledge(&mut self, navigation_id: u32) -> bool {
-        if navigation_id != self.navigation_id {
-            return false;
-        }
-        self.waiting = false;
-        true
-    }
-
-    pub(crate) fn pending(&self) -> bool {
-        self.waiting
+        viewport.filter(|viewport| viewport.navigation_id == self.navigation_id)
     }
 
     pub(crate) fn reset_view(&mut self) {
         self.navigation_id = 0;
-        self.waiting = false;
     }
 }
 

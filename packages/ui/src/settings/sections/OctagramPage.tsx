@@ -21,7 +21,7 @@ export function OctagramPage() {
     await withBusyState("正在导入 Octagram 模型", async () => {
       await update(
         "settings_import_octagram_model",
-        path ? { path } : {},
+        { path: path ?? fileName },
         (draft) => {
           draft.octagram_models = draft.octagram_models.map((model) => ({ ...model, enabled: false }));
           draft.octagram_models.push({

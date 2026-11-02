@@ -2,7 +2,7 @@
 
 use crate::error::UiError;
 use crate::settings::catalog::imported_dictionary_is_valid;
-use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
+use crate::settings::lifecycle::{with_engine_paused, ENGINE_LIFECYCLE_LOCK};
 use crate::settings::persistence::{settings_from_runtime_config, SettingsResources};
 use crate::settings::{DictionaryMetadata, SettingsState};
 use std::io::Read;
@@ -54,7 +54,7 @@ pub(crate) fn import_dictionary_from_path(
         return Err(UiError::new("dictionary_file_too_large"));
     }
 
-    yivacy_dict::pack::decode(&contents).map_err(|_| UiError::new("invalid_dictionary_pack"))?;
+    yivacy_dict::pack::validate(&contents).map_err(|_| UiError::new("invalid_dictionary_pack"))?;
     // Pack verification is independent; configuration and store mutations
     // share the same lock as settings changes and engine restarts.
     let _operation = ENGINE_LIFECYCLE_LOCK
@@ -123,15 +123,12 @@ pub(crate) async fn settings_remove_dictionary(
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
     super::run_blocking("dictionary_remove_task_failed", move || {
-        remove_dictionary(settings.root(), &id)
+        with_engine_paused(settings.root(), |root| remove_dictionary(root, &id))
     })
     .await?
 }
 
 pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
-    let _operation = ENGINE_LIFECYCLE_LOCK
-        .lock()
-        .map_err(|_| UiError::new("state_lock"))?;
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_dictionary_id"));
     }

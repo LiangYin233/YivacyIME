@@ -86,8 +86,7 @@ impl SharedState {
             .filter(|state| state.key == key)
         {
             state.viewport = Some(viewport.clone());
-            state.navigation.begin(navigation_id);
-            state.navigation.acknowledge(navigation_id);
+            state.navigation.navigation_id = navigation_id;
         }
         if let Some(transport) = self.transport.borrow().as_ref() {
             transport.remember_selection(viewport.selected_id);
@@ -147,7 +146,6 @@ impl SharedState {
                 && state.navigation.navigation_id == viewport.navigation_id
                 && self.accept_custom_viewport(&viewport)
             {
-                state.navigation.acknowledge(viewport.navigation_id);
                 state.viewport = Some(viewport);
                 accepted = true;
             }

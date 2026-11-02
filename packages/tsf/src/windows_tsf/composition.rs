@@ -240,8 +240,6 @@ impl SharedState {
                         view.candidates.extend(tail.iter().cloned());
                         appended = Some(tail);
                         state.viewport = None;
-                        let navigation_id = state.navigation.navigation_id;
-                        let _ = state.navigation.acknowledge(navigation_id);
                     }
                     view.candidate_update = CandidateUpdateKind::Replace;
                 }

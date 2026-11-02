@@ -1,0 +1,425 @@
+//! Shared scoring policies for dictionary recall, decoded paths and final ranking.
+
+use crate::analysis::is_cancelled;
+use crate::candidate_order;
+use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::AtomicBool;
+use yivacy_dict::MemoryDictionary;
+use yivacy_types::{Candidate, CandidateAttribute, LearningToken};
+
+pub type DictionaryContextRanks =
+    BTreeMap<(bool, String), BTreeMap<String, (i32, Vec<CandidateAttribute>)>>;
+
+pub struct CandidateRankingContext<'a> {
+    pub dictionary: &'a MemoryDictionary,
+    pub analysis: &'a crate::SegmentationAnalysis,
+    pub direct_texts: &'a BTreeSet<String>,
+    pub user_context: Option<&'a dyn yivacy_types::ContextScoreSnapshot>,
+    pub flattened_code_len: usize,
+    pub best_complete_score: Option<i32>,
+}
+
+pub fn apply_dictionary_context_rank(
+    candidate: &mut Candidate,
+    dictionary: &MemoryDictionary,
+    cache: &mut DictionaryContextRanks,
+    search: crate::BeamSearchSettings,
+    octagram: Option<&crate::OctagramModel>,
+    initial_context: &[LearningToken],
+    user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
+    input_code_len: usize,
+    cancellation: Option<&AtomicBool>,
+) {
+    if initial_context.is_empty() && user_context.is_none() {
+        return;
+    }
+    let ends_input = usize::from(candidate.consumed_code_len) >= input_code_len;
+    // The same homophone bucket is visited by exact and prefix recall. Score
+    // it once instead of rescanning every row for every visible text.
+    let cache_key = (ends_input, candidate.code.clone());
+    let ranks = cache.entry(cache_key).or_insert_with(|| {
+        let mut ranks = BTreeMap::<String, (i32, Vec<CandidateAttribute>)>::new();
+        for entry in dictionary.lookup(&candidate.code, usize::MAX) {
+            if is_cancelled(cancellation) {
+                break;
+            }
+            let score = crate::score_dictionary_entry_with_context(
+                dictionary,
+                entry,
+                ends_input,
+                search,
+                octagram,
+                initial_context,
+                user_context,
+            );
+            ranks
+                .entry(entry.text().to_owned())
+                .and_modify(|current| {
+                    if score.0 > current.0 {
+                        *current = score.clone();
+                    }
+                })
+                .or_insert(score);
+        }
+        ranks
+    });
+    if let Some((context_adjustment, attributes)) = ranks.get(&candidate.text) {
+        candidate.score_q16 = candidate.score_q16.saturating_add(*context_adjustment);
+        for attribute in attributes {
+            append_attribute(&mut candidate.attributes, *attribute);
+        }
+    }
+}
+
+pub fn apply_multi_syllable_length_discount(
+    candidate: &mut Candidate,
+    parameters: &yivacy_rules::EngineParameters,
+) {
+    let extra_characters = candidate
+        .text
+        .chars()
+        .count()
+        .saturating_sub(1)
+        .min(parameters.ranking.length_bonus_character_limit) as i32;
+    let penalty =
+        extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16);
+    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
+}
+
+pub fn apply_incomplete_code_penalty(
+    candidate: &mut Candidate,
+    input_code_len: usize,
+    parameters: &yivacy_rules::EngineParameters,
+) {
+    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len)) as i32;
+    let penalty = uncovered.saturating_mul(parameters.ranking.incomplete_code_penalty_q16);
+    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
+}
+
+fn cap_completion_score(
+    candidate: &mut Candidate,
+    typed_letters: usize,
+    complete_score: Option<i32>,
+    has_learning_preference: bool,
+) {
+    if candidate.code.chars().count() > typed_letters && !has_learning_preference {
+        if let Some(score) = complete_score {
+            candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
+        }
+    }
+}
+
+pub fn candidate_has_learning_preference(
+    candidate: &Candidate,
+    token_path: Option<&[LearningToken]>,
+    context: &CandidateRankingContext<'_>,
+) -> bool {
+    let Some(model) = context.user_context else {
+        return false;
+    };
+    model.phrase_bonus_q16(&candidate.code, &candidate.text) > 0
+        || model.word_preference_q16(&candidate.text) > 0
+        || model.is_permanent_phrase(&candidate.code, &candidate.text)
+        || token_path.is_some_and(|tokens| {
+            tokens.iter().any(|token| {
+                model.word_preference_q16(&token.text) > 0
+                    || model.phrase_bonus_q16(&token.code, &token.text) > 0
+                    || model.is_permanent_phrase(&token.code, &token.text)
+            })
+        })
+}
+
+/// Caps supplemental candidates only when their current score reaches a reference.
+pub fn cap_supplemental_score(
+    candidate: &mut Candidate,
+    path: Option<&[LearningToken]>,
+    complete_score: Option<i32>,
+    full_pinyin_score: Option<i32>,
+    context: &CandidateRankingContext<'_>,
+    mut match_kind: impl FnMut(&Candidate, Option<&[LearningToken]>) -> crate::CandidateMatchKind,
+) {
+    let complete_score = complete_score.filter(|score| candidate.score_q16 >= *score);
+    let full_pinyin_score = full_pinyin_score.filter(|score| candidate.score_q16 >= *score);
+    if complete_score.is_none() && full_pinyin_score.is_none() {
+        return;
+    }
+    let limit = match match_kind(candidate, path) {
+        crate::CandidateMatchKind::PrefixCompletion => full_pinyin_score
+            .into_iter()
+            .chain(
+                complete_score
+                    .filter(|_| !candidate_has_learning_preference(candidate, path, context)),
+            )
+            .min(),
+        crate::CandidateMatchKind::Abbreviation => full_pinyin_score,
+        _ => None,
+    };
+    if let Some(score) = limit {
+        candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
+    }
+}
+
+/// Applies prefix penalties and reports whether the candidate extends the input.
+pub fn apply_prefix_penalties(
+    candidate: &mut Candidate,
+    flattened_code_len: usize,
+    complete_code_exists: bool,
+    parameters: &yivacy_rules::EngineParameters,
+) -> bool {
+    candidate.score_q16 = candidate
+        .score_q16
+        .saturating_sub(parameters.ranking.partial_prefix_penalty_q16);
+    let extends_input = candidate.code.chars().count() > flattened_code_len;
+    if complete_code_exists && extends_input {
+        candidate.score_q16 = candidate
+            .score_q16
+            .saturating_sub(parameters.ranking.complete_code_extension_penalty_q16);
+    }
+    extends_input
+}
+
+type CandidatePathKey = (u16, String);
+
+pub fn merge_decoded_beam_results(
+    decoded_sentences: Vec<crate::DecodedCandidate>,
+    context: &CandidateRankingContext<'_>,
+    exact_candidates: &mut Vec<Candidate>,
+) -> (
+    BTreeMap<CandidatePathKey, Vec<LearningToken>>,
+    Vec<Candidate>,
+) {
+    let mut decoded_paths = BTreeMap::<CandidatePathKey, Vec<LearningToken>>::new();
+    let mut supplemental = Vec::with_capacity(decoded_sentences.len());
+    for decoded in decoded_sentences {
+        if context
+            .direct_texts
+            .contains(decoded.candidate.text.as_str())
+            || decoded.token_path.len() == 1
+        {
+            let mut decoded_candidate = decoded.candidate;
+            if !decoded_candidate
+                .attributes
+                .contains(&CandidateAttribute::Correction)
+            {
+                if let [token] = decoded.token_path.as_slice() {
+                    decoded_candidate.code = token.code.clone();
+                }
+            }
+            if context.analysis.candidate_match_kind(
+                context.dictionary,
+                &decoded_candidate,
+                Some(&decoded.token_path),
+            ) == crate::CandidateMatchKind::PrefixCompletion
+            {
+                let has_learning_preference = candidate_has_learning_preference(
+                    &decoded_candidate,
+                    Some(&decoded.token_path),
+                    context,
+                );
+                cap_completion_score(
+                    &mut decoded_candidate,
+                    context.flattened_code_len,
+                    context.best_complete_score,
+                    has_learning_preference,
+                );
+            }
+            if let Some(target) = exact_candidates
+                .iter_mut()
+                .find(|candidate| same_candidate_path(candidate, &decoded_candidate))
+            {
+                let decoded_order = candidate_order(&decoded_candidate, target);
+                if decoded_order == Ordering::Less {
+                    *target = decoded_candidate.clone();
+                }
+                if decoded_order != Ordering::Greater && !decoded.token_path.is_empty() {
+                    decoded_paths.insert(candidate_path_key(target), decoded.token_path);
+                }
+            } else {
+                let key = candidate_path_key(&decoded_candidate);
+                exact_candidates.push(decoded_candidate);
+                if !decoded.token_path.is_empty() {
+                    decoded_paths.insert(key, decoded.token_path);
+                }
+            }
+        } else {
+            let candidate = decoded.candidate;
+            let key = candidate_path_key(&candidate);
+            if let Some(index) = supplemental
+                .iter()
+                .position(|existing| same_candidate_path(existing, &candidate))
+            {
+                if candidate_order(&candidate, &supplemental[index]) == Ordering::Less {
+                    supplemental[index] = candidate;
+                    if !decoded.token_path.is_empty() {
+                        decoded_paths.insert(key, decoded.token_path);
+                    }
+                }
+            } else {
+                supplemental.push(candidate);
+                if !decoded.token_path.is_empty() {
+                    decoded_paths.insert(key, decoded.token_path);
+                }
+            }
+        }
+    }
+    (decoded_paths, supplemental)
+}
+
+fn merge_candidates(candidates: Vec<Candidate>, input_code: &str, limit: usize) -> Vec<Candidate> {
+    let mut merged = BTreeMap::<(u16, String), (Candidate, bool, Option<i32>)>::new();
+    for candidate in candidates {
+        let committable = candidate.code == input_code
+            || candidate
+                .attributes
+                .contains(&CandidateAttribute::Abbreviation);
+        let identity = (candidate.consumed_code_len, candidate.text.clone());
+        match merged.entry(identity) {
+            Entry::Occupied(mut entry) => {
+                let (current, can_commit, gram_score) = entry.get_mut();
+                *can_commit |= committable;
+                if candidate.attributes.contains(&CandidateAttribute::Gram) {
+                    *gram_score = Some(
+                        gram_score
+                            .map_or(candidate.score_q16, |score| score.max(candidate.score_q16)),
+                    );
+                }
+                if candidate_order(&candidate, current) == Ordering::Less {
+                    *current = candidate;
+                }
+            }
+            Entry::Vacant(entry) => {
+                let gram_score = candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Gram)
+                    .then_some(candidate.score_q16);
+                entry.insert((candidate, committable, gram_score));
+            }
+        }
+    }
+
+    let mut result: Vec<_> = merged
+        .into_values()
+        .map(|(mut candidate, committable, gram_score)| {
+            if committable {
+                candidate.code = input_code.to_owned();
+            }
+            if gram_score.is_some_and(|score| score >= candidate.score_q16) {
+                append_attribute(&mut candidate.attributes, CandidateAttribute::Gram);
+            }
+            candidate
+        })
+        .collect();
+    result.sort_by(candidate_order);
+    crate::retain_candidate_budget(&mut result, limit);
+    result
+}
+
+pub fn candidate_path_key(candidate: &Candidate) -> CandidatePathKey {
+    (candidate.consumed_code_len, candidate.text.clone())
+}
+
+fn same_candidate_path(left: &Candidate, right: &Candidate) -> bool {
+    left.consumed_code_len == right.consumed_code_len && left.text == right.text
+}
+
+fn append_attribute(attributes: &mut Vec<CandidateAttribute>, attribute: CandidateAttribute) {
+    if !attributes.contains(&attribute) {
+        attributes.push(attribute);
+    }
+    attributes.sort_unstable();
+}
+
+fn append_correction_candidates(
+    mut ranked: Vec<Candidate>,
+    corrections: Vec<Candidate>,
+    limit: usize,
+    parameters: &yivacy_rules::EngineParameters,
+) -> Vec<Candidate> {
+    let (ordinary_floor, ordinary_best) =
+        ranked
+            .iter()
+            .fold((None, None), |(floor, best), candidate| {
+                if candidate
+                    .attributes
+                    .contains(&CandidateAttribute::Correction)
+                    || (!candidate
+                        .attributes
+                        .contains(&CandidateAttribute::Abbreviation)
+                        && usize::from(candidate.consumed_code_len)
+                            != candidate.code.chars().count())
+                {
+                    return (floor, best);
+                }
+                let score = candidate.score_q16;
+                (
+                    Some(floor.map_or(score, |floor: i32| floor.min(score))),
+                    Some(best.map_or(score, |best: i32| best.max(score))),
+                )
+            });
+    let mut corrected = Vec::new();
+    let mut corrected_words = 0;
+    for candidate in corrections {
+        let correction_can_compete = ordinary_best.is_none_or(|best| {
+            candidate
+                .score_q16
+                .saturating_add(parameters.ranking.correction_edit_penalty_q16)
+                > best
+        });
+        if !correction_can_compete
+            || ordinary_floor.is_some_and(|floor| candidate.score_q16 <= floor)
+        {
+            continue;
+        }
+        if ranked
+            .iter()
+            .chain(corrected.iter())
+            .any(|existing: &Candidate| same_candidate_path(existing, &candidate))
+        {
+            continue;
+        }
+        if candidate.text.chars().count() > 1
+            && corrected_words == parameters.decoder.max_correction_candidates
+        {
+            continue;
+        }
+        corrected_words += usize::from(candidate.text.chars().count() > 1);
+        corrected.push(candidate);
+    }
+    ranked.extend(corrected);
+    ranked.sort_by(candidate_order);
+    crate::retain_candidate_budget(&mut ranked, limit);
+    ranked
+}
+
+/// Merges each recall source with the same score cutoffs and word budgets.
+pub fn rank_final_candidates(
+    candidates: Vec<Candidate>,
+    input_code: &str,
+    parameters: &yivacy_rules::EngineParameters,
+) -> Vec<Candidate> {
+    let (corrections, regular): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
+        candidate
+            .attributes
+            .contains(&CandidateAttribute::Correction)
+    });
+    let regular = merge_candidates(regular, input_code, parameters.decoder.max_word_candidates);
+    let corrections = merge_candidates(
+        corrections,
+        input_code,
+        parameters.decoder.max_correction_candidates,
+    );
+    append_correction_candidates(
+        regular,
+        corrections,
+        parameters.decoder.max_word_candidates,
+        parameters,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    include!("tests.rs");
+    yivacy_tests!(ranking);
+}

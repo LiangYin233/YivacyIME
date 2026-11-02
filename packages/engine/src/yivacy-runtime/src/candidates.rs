@@ -2,10 +2,6 @@
 
 use yivacy_types::CandidateAttribute;
 
-use super::candidate_merge::{
-    append_attribute, append_correction_candidates, candidate_path_key, merge_candidates,
-    merge_decoded_beam_results,
-};
 use super::engine::{CandidateStageTimings, Engine};
 use super::extensions::{CandidateMetadata, LearningPolicy, ModeMatch};
 use super::selection::{selected_token_context, CandidateReadingCache};
@@ -14,15 +10,18 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use yivacy_dict::MemoryDictionary;
+use yivacy_model::ranking::{
+    apply_dictionary_context_rank, apply_incomplete_code_penalty,
+    apply_multi_syllable_length_discount, apply_prefix_penalties,
+    candidate_has_learning_preference, candidate_path_key, cap_supplemental_score,
+    merge_decoded_beam_results, rank_final_candidates, CandidateRankingContext,
+    DictionaryContextRanks,
+};
 use yivacy_pinyin::{canonicalize_code, has_multi_syllable_path};
 use yivacy_types::{
     Candidate, CandidateSource, ErrorCode, HandleResult, LearningToken, Segment, SnapshotStatus,
     YivacyError, MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
-
-type DictionaryContextRanks =
-    BTreeMap<(bool, String), BTreeMap<String, (i32, Vec<CandidateAttribute>)>>;
 
 pub(super) struct CandidateInput {
     code: String,
@@ -146,125 +145,6 @@ pub(super) struct RankedCandidates {
     pub(super) candidates: Vec<Candidate>,
     pub(super) next_candidate_id: u32,
     pub(super) candidate_paths: BTreeMap<u32, CandidateMetadata>,
-}
-
-pub(super) struct CandidateRankingContext<'a> {
-    pub(super) dictionary: &'a MemoryDictionary,
-    pub(super) analysis: &'a yivacy_model::SegmentationAnalysis,
-    pub(super) direct_texts: &'a BTreeSet<String>,
-    user_context: Option<&'a dyn yivacy_types::ContextScoreSnapshot>,
-    pub(super) flattened_code_len: usize,
-    pub(super) best_complete_score: Option<i32>,
-}
-
-fn apply_dictionary_context_rank(
-    candidate: &mut Candidate,
-    dictionary: &MemoryDictionary,
-    cache: &mut DictionaryContextRanks,
-    search: yivacy_model::BeamSearchSettings,
-    octagram: Option<&yivacy_model::OctagramModel>,
-    initial_context: &[LearningToken],
-    user_context: Option<&dyn yivacy_types::ContextScoreSnapshot>,
-    input_code_len: usize,
-    cancellation: Option<&AtomicBool>,
-) {
-    if initial_context.is_empty() && user_context.is_none() {
-        return;
-    }
-    let ends_input = usize::from(candidate.consumed_code_len) >= input_code_len;
-    // The same homophone bucket is visited by exact and prefix recall. Score
-    // it once instead of rescanning every row for every visible text.
-    let cache_key = (ends_input, candidate.code.clone());
-    let ranks = cache.entry(cache_key).or_insert_with(|| {
-        let mut ranks = BTreeMap::<String, (i32, Vec<CandidateAttribute>)>::new();
-        for entry in dictionary.lookup(&candidate.code, usize::MAX) {
-            if is_cancelled(cancellation) {
-                break;
-            }
-            let score = yivacy_model::score_dictionary_entry_with_context(
-                dictionary,
-                entry,
-                ends_input,
-                search,
-                octagram,
-                initial_context,
-                user_context,
-            );
-            ranks
-                .entry(entry.text().to_owned())
-                .and_modify(|current| {
-                    if score.0 > current.0 {
-                        *current = score.clone();
-                    }
-                })
-                .or_insert(score);
-        }
-        ranks
-    });
-    if let Some((context_adjustment, attributes)) = ranks.get(&candidate.text) {
-        candidate.score_q16 = candidate.score_q16.saturating_add(*context_adjustment);
-        for attribute in attributes {
-            append_attribute(&mut candidate.attributes, *attribute);
-        }
-    }
-}
-
-fn apply_multi_syllable_length_discount(
-    candidate: &mut Candidate,
-    parameters: &yivacy_rules::EngineParameters,
-) {
-    let extra_characters = candidate
-        .text
-        .chars()
-        .count()
-        .saturating_sub(1)
-        .min(parameters.ranking.length_bonus_character_limit) as i32;
-    let penalty =
-        extra_characters.saturating_mul(parameters.ranking.multi_syllable_length_discount_q16);
-    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
-}
-
-fn apply_incomplete_code_penalty(
-    candidate: &mut Candidate,
-    input_code_len: usize,
-    parameters: &yivacy_rules::EngineParameters,
-) {
-    let uncovered = input_code_len.saturating_sub(usize::from(candidate.consumed_code_len)) as i32;
-    let penalty = uncovered.saturating_mul(parameters.ranking.incomplete_code_penalty_q16);
-    candidate.score_q16 = candidate.score_q16.saturating_sub(penalty);
-}
-
-pub(super) fn cap_completion_score(
-    candidate: &mut Candidate,
-    typed_letters: usize,
-    complete_score: Option<i32>,
-    has_learning_preference: bool,
-) {
-    if candidate.code.chars().count() > typed_letters && !has_learning_preference {
-        if let Some(score) = complete_score {
-            candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
-        }
-    }
-}
-
-pub(super) fn candidate_has_learning_preference(
-    candidate: &Candidate,
-    token_path: Option<&[LearningToken]>,
-    context: &CandidateRankingContext<'_>,
-) -> bool {
-    let Some(model) = context.user_context else {
-        return false;
-    };
-    model.phrase_bonus_q16(&candidate.code, &candidate.text) > 0
-        || model.word_preference_q16(&candidate.text) > 0
-        || model.is_permanent_phrase(&candidate.code, &candidate.text)
-        || token_path.is_some_and(|tokens| {
-            tokens.iter().any(|token| {
-                model.word_preference_q16(&token.text) > 0
-                    || model.phrase_bonus_q16(&token.code, &token.text) > 0
-                    || model.is_permanent_phrase(&token.code, &token.text)
-            })
-        })
 }
 
 impl Engine {
@@ -583,25 +463,14 @@ impl Engine {
             |candidate: &mut Candidate,
              path: Option<&[LearningToken]>,
              complete_score: Option<i32>| {
-                let complete_score = complete_score.filter(|score| candidate.score_q16 >= *score);
-                let full_pinyin_score =
-                    best_full_pinyin_score.filter(|score| candidate.score_q16 >= *score);
-                if complete_score.is_none() && full_pinyin_score.is_none() {
-                    return;
-                }
-                let limit = match match_kind(candidate, path) {
-                    yivacy_model::CandidateMatchKind::PrefixCompletion => full_pinyin_score
-                        .into_iter()
-                        .chain(complete_score.filter(|_| {
-                            !candidate_has_learning_preference(candidate, path, &ranking_context)
-                        }))
-                        .min(),
-                    yivacy_model::CandidateMatchKind::Abbreviation => full_pinyin_score,
-                    _ => None,
-                };
-                if let Some(score) = limit {
-                    candidate.score_q16 = candidate.score_q16.min(score.saturating_sub(1));
-                }
+                cap_supplemental_score(
+                    candidate,
+                    path,
+                    complete_score,
+                    best_full_pinyin_score,
+                    &ranking_context,
+                    &mut match_kind,
+                );
             };
         for candidate in &mut supplemental_candidates {
             cap_supplemental(
@@ -660,21 +529,12 @@ impl Engine {
                         timings.prefix_rows_scored += 1;
                     }
                     rank_dictionary_candidate(candidate);
-                    candidate.score_q16 = candidate.score_q16.saturating_sub(
-                        self.dictionary
-                            .parameters()
-                            .ranking
-                            .partial_prefix_penalty_q16,
+                    let extends_input = apply_prefix_penalties(
+                        candidate,
+                        flattened_code_len,
+                        complete_code_exists,
+                        self.dictionary.parameters(),
                     );
-                    let extends_input = candidate.code.chars().count() > flattened_code_len;
-                    if complete_code_exists && extends_input {
-                        candidate.score_q16 = candidate.score_q16.saturating_sub(
-                            self.dictionary
-                                .parameters()
-                                .ranking
-                                .complete_code_extension_penalty_q16,
-                        );
-                    }
                     cap_supplemental(
                         candidate,
                         None,
@@ -748,29 +608,9 @@ impl Engine {
             let mut all_candidates = exact_candidates;
             all_candidates.extend(supplemental_candidates);
             all_candidates.extend(partial_candidates);
-            let (ranked_corrections, regular_candidates): (Vec<_>, Vec<_>) =
-                all_candidates.into_iter().partition(|candidate| {
-                    candidate
-                        .attributes
-                        .contains(&CandidateAttribute::Correction)
-                });
-            let regular = merge_candidates(
-                regular_candidates,
+            rank_final_candidates(
+                all_candidates,
                 &canonical_code,
-                self.dictionary.parameters().decoder.max_word_candidates,
-            );
-            let corrections = merge_candidates(
-                ranked_corrections,
-                &canonical_code,
-                self.dictionary
-                    .parameters()
-                    .decoder
-                    .max_correction_candidates,
-            );
-            append_correction_candidates(
-                regular,
-                corrections,
-                self.dictionary.parameters().decoder.max_word_candidates,
                 self.dictionary.parameters(),
             )
         });

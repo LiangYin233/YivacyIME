@@ -11,11 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, error_code, CandidatePageResponse,
-    CandidateUpdateKind, EngineRequest, EngineResponse, HelloRequest, ENGINE_PIPE_NAME,
+    error_code, CandidatePageResponse, CandidateUpdateKind, EngineRequest, EngineResponse,
+    ENGINE_PIPE_NAME,
 };
 use yivacy_ipc::CANDIDATES_PER_TRANSFER_PAGE;
-use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeError, PipeStream};
+use yivacy_winpipe::{engine as engine_transport, PipeError, PipeStream};
 
 use crate::debug;
 
@@ -244,8 +244,6 @@ impl EngineRequestHandle {
             client_id: self.shared.client_id.clone(),
             refresh_id,
         };
-        let bytes = encode_engine_request(&request)
-            .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
         let deadline = Instant::now() + self.request_timeout;
         let mut slot = lock_until(&self.shared.query_connection, deadline)?;
         if slot.is_none() {
@@ -256,7 +254,7 @@ impl EngineRequestHandle {
         let result = slot
             .as_mut()
             .expect("query connection opened")
-            .round_trip_engine_with_preview(&bytes, deadline, preview)
+            .round_trip_engine_with_preview(&request, deadline, preview)
             .and_then(|response| validate_response(&request, response));
         self.shared
             .query_stream
@@ -284,15 +282,13 @@ fn request_shared(
     request: &EngineRequest,
     deadline: Instant,
 ) -> Result<EngineResponse, EngineClientError> {
-    let bytes = encode_engine_request(request)
-        .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
     let mut guard = lock_connection_until(shared, deadline)?;
     let Some(connection) = guard.as_mut() else {
         return Err(EngineClientError::NotConnected);
     };
 
     let result = connection
-        .round_trip_engine(&bytes, deadline)
+        .round_trip_engine(request, deadline)
         .and_then(|response| validate_response(request, response));
     match result {
         Ok(EngineResponse::Error(error)) if error.code == error_code::HELLO_REQUIRED => {
@@ -315,21 +311,13 @@ impl Connection {
         Ok(Self { stream })
     }
 
-    fn round_trip(&mut self, body: &[u8], deadline: Instant) -> Result<Vec<u8>, EngineClientError> {
-        write_frame_timeout(&mut self.stream, body, remaining(deadline)?)
-            .map_err(map_pipe_error)?;
-        read_frame_timeout(&mut self.stream, remaining(deadline)?)
-            .map_err(map_pipe_error)?
-            .ok_or_else(closed)
-    }
-
     fn round_trip_engine(
         &mut self,
-        body: &[u8],
+        request: &EngineRequest,
         deadline: Instant,
     ) -> Result<EngineResponse, EngineClientError> {
         let mut first_batch = Vec::new();
-        let mut response = self.round_trip_engine_with_preview(body, deadline, |view| {
+        let mut response = self.round_trip_engine_with_preview(request, deadline, |view| {
             first_batch = view.candidates;
         })?;
         merge_query_preview(&mut response, &mut first_batch)?;
@@ -338,20 +326,17 @@ impl Connection {
 
     fn round_trip_engine_with_preview(
         &mut self,
-        body: &[u8],
+        request: &EngineRequest,
         deadline: Instant,
         mut preview: impl FnMut(yivacy_ipc::engine::SessionView),
     ) -> Result<EngineResponse, EngineClientError> {
-        write_frame_timeout(&mut self.stream, body, remaining(deadline)?)
-            .map_err(map_pipe_error)?;
+        engine_transport::write_request(&mut self.stream, request, deadline)
+            .map_err(map_exchange_error)?;
         let mut paged_candidates = Vec::new();
         let mut preview_sent = false;
         loop {
-            let frame = read_frame_timeout(&mut self.stream, remaining(deadline)?)
-                .map_err(map_pipe_error)?
-                .ok_or_else(closed)?;
-            let response = decode_engine_response(&frame)
-                .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
+            let response = engine_transport::read_response(&mut self.stream, deadline)
+                .map_err(map_exchange_error)?;
             match response {
                 EngineResponse::CandidatePreview(update) => {
                     if preview_sent
@@ -468,6 +453,20 @@ fn map_pipe_error(error: PipeError) -> EngineClientError {
         }
         PipeError::Io(error) => EngineClientError::Io(error),
         error => EngineClientError::Io(std::io::Error::other(error.to_string())),
+    }
+}
+
+fn map_exchange_error(error: engine_transport::ExchangeError) -> EngineClientError {
+    match error {
+        engine_transport::ExchangeError::Encode(code)
+        | engine_transport::ExchangeError::Decode(code) => {
+            EngineClientError::Contract(code.as_u32())
+        }
+        engine_transport::ExchangeError::Read(error)
+        | engine_transport::ExchangeError::Write(error) => map_pipe_error(error),
+        engine_transport::ExchangeError::Disconnected => closed(),
+        engine_transport::ExchangeError::Rejected(code) => EngineClientError::Backend(code),
+        engine_transport::ExchangeError::UnexpectedGreeting => invalid_engine_response(),
     }
 }
 
@@ -600,10 +599,6 @@ fn probe(shared: &Shared) {
         return;
     };
     let outcome = (|| {
-        let bytes = encode_engine_request(&EngineRequest::Probe {
-            client_id: shared.client_id.clone(),
-        })
-        .map_err(|error| EngineClientError::Contract(error.as_u32()))?;
         if slot.is_none() {
             *slot = Some(Connection::open(shared, remaining(deadline)?)?);
             *shared.probe_stream.lock().expect("probe stream") = Some(
@@ -613,13 +608,14 @@ fn probe(shared: &Shared) {
                     .clone(),
             );
         }
-        slot.as_mut()
-            .expect("probe connection opened")
-            .round_trip(&bytes, deadline)
-            .and_then(|frame| {
-                decode_engine_response(&frame)
-                    .map_err(|error| EngineClientError::Contract(error.as_u32()))
-            })
+        engine_transport::exchange(
+            &mut slot.as_mut().expect("probe connection opened").stream,
+            &EngineRequest::Probe {
+                client_id: shared.client_id.clone(),
+            },
+            deadline,
+        )
+        .map_err(map_exchange_error)
     })();
     if !matches!(outcome, Ok(EngineResponse::Ack)) {
         if let Some(connection) = slot.take() {
@@ -663,21 +659,11 @@ fn greet(shared: &Shared) {
         set_active_stream(shared, None);
         return;
     }
-    let hello = EngineRequest::Hello(HelloRequest {
-        client_id: shared.client_id.clone(),
-    });
-    let Ok(bytes) = encode_engine_request(&hello) else {
-        connection.stream.shutdown();
-        set_active_stream(shared, None);
-        debug::log("engine", "hello could not be encoded");
-        return;
-    };
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-    let greeting = connection.round_trip(&bytes, deadline).and_then(|frame| {
-        decode_engine_response(&frame).map_err(|error| EngineClientError::Contract(error.as_u32()))
-    });
+    let greeting = engine_transport::handshake(&mut connection.stream, &shared.client_id, deadline)
+        .map_err(map_exchange_error);
     match greeting {
-        Ok(EngineResponse::Hello(_)) => {
+        Ok(_) => {
             if shared.stop.load(Ordering::Acquire) {
                 connection.stream.shutdown();
                 set_active_stream(shared, None);
@@ -707,16 +693,6 @@ fn greet(shared: &Shared) {
                 "engine",
                 &format!("pipe connected (generation {generation})"),
             );
-        }
-        Ok(EngineResponse::Error(error)) => {
-            connection.stream.shutdown();
-            set_active_stream(shared, None);
-            debug::log("engine", &format!("greeting rejected ({})", error.code));
-        }
-        Ok(_) => {
-            connection.stream.shutdown();
-            set_active_stream(shared, None);
-            debug::log("engine", "unexpected greeting response");
         }
         Err(error) => {
             connection.stream.shutdown();

@@ -25,7 +25,7 @@ export function DictionariesPage() {
     await withBusyState("正在导入词库", async () => {
       await update(
         "settings_import_dictionary",
-        path ? { path } : {},
+        { path: path ?? fileName },
         (draft) => {
           draft.dictionaries.push({
             id: `import-${Date.now()}`,
@@ -58,12 +58,12 @@ export function DictionariesPage() {
   };
 
   const removeDictionary = async (item: DictionaryItem) => {
-    if (!window.confirm(`确定移除“${item.name}”吗？词库文件将从本机删除。重启引擎后完全生效。`)) return;
+    if (!window.confirm(`确定移除“${item.name}”吗？词库文件将从本机删除，运行中的引擎将自动重启。`)) return;
     await update(
       "settings_remove_dictionary",
       { id: item.id },
       (draft) => { draft.dictionaries = draft.dictionaries.filter((dictionary) => dictionary.id !== item.id); },
-      "词库已移除，请重启引擎后生效",
+      "词库已移除，设置已更新",
     );
   };
 

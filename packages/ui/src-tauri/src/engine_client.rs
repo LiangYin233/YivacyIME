@@ -4,41 +4,42 @@ use crate::error::UiError;
 use crate::settings::UserDictionaryCounts;
 use std::time::Duration;
 use yivacy_ipc::engine::{
-    decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, EngineStatus,
-    HelloRequest, UserDictionaryLayer, UserDictionaryPageRequest, UserDictionaryPageResponse,
-    ENGINE_PIPE_NAME,
+    EngineRequest, EngineResponse, EngineStatus, UserDictionaryLayer, UserDictionaryPageRequest,
+    UserDictionaryPageResponse, ENGINE_PIPE_NAME,
 };
-use yivacy_winpipe::{read_frame_timeout, write_frame_timeout, PipeStream};
+use yivacy_winpipe::{engine, PipeStream};
+
+fn exchange_error(error: engine::ExchangeError) -> UiError {
+    UiError::new(match error {
+        engine::ExchangeError::Encode(_) => "engine_invalid_request",
+        engine::ExchangeError::Write(_) => "engine_write_failed",
+        engine::ExchangeError::Read(_) => "engine_read_failed",
+        engine::ExchangeError::Disconnected => "engine_disconnected",
+        engine::ExchangeError::Decode(_) => "engine_invalid_response",
+        engine::ExchangeError::Rejected(_) | engine::ExchangeError::UnexpectedGreeting => {
+            "engine_handshake_failed"
+        }
+    })
+}
 
 fn engine_exchange(
     stream: &mut PipeStream,
     request: &EngineRequest,
     timeout: Duration,
 ) -> Result<EngineResponse, UiError> {
-    let payload =
-        encode_engine_request(request).map_err(|_| UiError::new("engine_invalid_request"))?;
-    let deadline = std::time::Instant::now() + timeout;
-    write_frame_timeout(stream, &payload, timeout)
-        .map_err(|_| UiError::new("engine_write_failed"))?;
-    let bytes = read_frame_timeout(
-        stream,
-        deadline.saturating_duration_since(std::time::Instant::now()),
-    )
-    .map_err(|_| UiError::new("engine_read_failed"))?
-    .ok_or_else(|| UiError::new("engine_disconnected"))?;
-    decode_engine_response(&bytes).map_err(|_| UiError::new("engine_invalid_response"))
+    engine::exchange(stream, request, std::time::Instant::now() + timeout).map_err(exchange_error)
 }
 
 pub(crate) fn connect_engine(client_id: &str) -> Result<PipeStream, UiError> {
     let mut stream = PipeStream::connect(ENGINE_PIPE_NAME, Duration::from_millis(500))
         .map_err(|_| UiError::new("engine_unavailable"))?;
-    let hello = EngineRequest::Hello(HelloRequest {
-        client_id: client_id.to_owned(),
-    });
-    match engine_exchange(&mut stream, &hello, Duration::from_secs(2))? {
-        EngineResponse::Hello(_) => Ok(stream),
-        _ => Err(UiError::new("engine_handshake_failed")),
-    }
+    engine::handshake(
+        &mut stream,
+        client_id,
+        std::time::Instant::now() + Duration::from_secs(2),
+    )
+    .map_err(exchange_error)?;
+    Ok(stream)
 }
 
 pub(crate) fn query_engine_status() -> Result<EngineStatus, UiError> {
@@ -103,9 +104,7 @@ pub(crate) fn is_engine_offline(error: &UiError) -> bool {
     )
 }
 
-pub(crate) fn engine_status_result(
-    result: Result<EngineStatus, UiError>,
-) -> Result<Option<EngineStatus>, UiError> {
+pub(crate) fn optional_engine_result<T>(result: Result<T, UiError>) -> Result<Option<T>, UiError> {
     match result {
         Ok(status) => Ok(Some(status)),
         Err(error) if is_engine_offline(&error) => Ok(None),

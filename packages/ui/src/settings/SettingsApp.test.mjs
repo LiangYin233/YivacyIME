@@ -238,6 +238,21 @@ test('settings and user counts refresh independently and preserve other state', 
     await act(async () => current().refreshUserDictionaryCounts());
     assert.equal(commands.at(-1), 'settings_get_user_dictionary_counts');
     assert.equal(current().settings.user_dictionary_counts, counts);
+    response = undefined;
+    await act(async () => current().refreshUserDictionaryCounts());
+    assert.equal(current().settings.user_dictionary_counts, counts);
+
+    const engineStatus = { engine_version: 'test' };
+    response = engineStatus;
+    await act(async () => current().refreshEngineStatus());
+    assert.equal(current().engineStatus, engineStatus);
+    response = undefined;
+    await act(async () => current().refreshEngineStatus());
+    assert.equal(current().engineStatus, engineStatus);
+    response = null;
+    await act(async () => current().refreshEngineStatus());
+    assert.equal(current().engineStatus, null);
+
     response = { learning_enabled: false };
     await act(async () => save());
     assert.equal(current().settings.learning_enabled, false);

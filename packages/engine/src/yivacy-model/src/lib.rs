@@ -6,6 +6,7 @@ mod beam_path;
 mod beam_ranking;
 mod beam_scoring;
 mod learned;
+pub mod ranking;
 mod recall;
 mod weights;
 

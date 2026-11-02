@@ -1,13 +1,12 @@
 //! Verified bundled defaults shared by installation and settings recovery.
 
+use crate::package::{
+    PackageManifest, DEFAULT_DICTIONARY_METADATA_PATH, DEFAULT_DICTIONARY_PACK_PATH,
+    DEFAULT_EMOJI_PATH, MANIFEST_FILE, PRODUCT_NAME,
+};
 use crate::{files, installed_runtime_config, DataRoot, PRESET_DICTIONARY_ID};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{io, path::Path};
-
-const PACK: &str = "assets/dictionaries/import-yivacyime/yivacyime.yvp";
-const METADATA: &str = "assets/dictionaries/import-yivacyime/metadata.json";
-const EMOJI: &str = "assets/extensions/emoji.json";
 
 pub struct InstalledResources {
     dictionary: Vec<u8>,
@@ -18,21 +17,10 @@ pub struct InstalledResources {
 impl InstalledResources {
     /// Reads every required resource before a caller clears any user data.
     pub fn prepare(program: &Path) -> io::Result<Self> {
-        #[derive(Deserialize)]
-        struct Manifest {
-            product: String,
-            files: Vec<Entry>,
-        }
-        #[derive(Deserialize)]
-        struct Entry {
-            path: String,
-            bytes: u64,
-            sha256: String,
-        }
         let program = program.canonicalize()?;
-        let manifest: Manifest =
-            serde_json::from_slice(&std::fs::read(program.join("manifest.json"))?)?;
-        if manifest.product != "Yivacy IME" {
+        let manifest: PackageManifest =
+            serde_json::from_slice(&std::fs::read(program.join(MANIFEST_FILE))?)?;
+        if manifest.product != PRODUCT_NAME {
             return Err(io::Error::other("invalid installed resource manifest"));
         }
         let read = |name: &str| -> io::Result<Vec<u8>> {
@@ -57,9 +45,9 @@ impl InstalledResources {
             Ok(bytes)
         };
         Ok(Self {
-            dictionary: read(PACK)?,
-            metadata: read(METADATA)?,
-            emoji: read(EMOJI)?,
+            dictionary: read(DEFAULT_DICTIONARY_PACK_PATH)?,
+            metadata: read(DEFAULT_DICTIONARY_METADATA_PATH)?,
+            emoji: read(DEFAULT_EMOJI_PATH)?,
         })
     }
 

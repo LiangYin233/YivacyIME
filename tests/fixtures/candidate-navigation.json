@@ -1,0 +1,27 @@
+{
+  "snapshot": {
+    "selected_id": 102,
+    "visible": true,
+    "selectable": true,
+    "anchor": { "left": 100, "top": 200, "right": 120, "bottom": 220 },
+    "candidates": [
+      { "id": 101, "text": "一", "annotation": null },
+      { "id": 102, "text": "二", "annotation": "user" },
+      { "id": 103, "text": "三", "annotation": null },
+      { "id": 104, "text": "四", "annotation": null },
+      { "id": 105, "text": "五", "annotation": null }
+    ]
+  },
+  "initial": { "page_starts": [0, 2, 4], "navigation_id": 0, "page_index": 0, "visible_ids": [101, 102], "selected_id": 102 },
+  "steps": [
+    { "intent": { "navigation_id": 1, "nav": { "move": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 1, "page_index": 1, "visible_ids": [103, 104], "selected_id": 103 } },
+    { "intent": { "navigation_id": 2, "nav": { "page": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 2, "page_index": 2, "visible_ids": [105], "selected_id": 105 } },
+    { "intent": { "navigation_id": 3, "nav": { "move": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 3, "page_index": 2, "visible_ids": [105], "selected_id": 105 } },
+    { "intent": { "navigation_id": 4, "nav": { "page": { "delta": 1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 4, "page_index": 2, "visible_ids": [105], "selected_id": 105 } },
+    { "intent": { "navigation_id": 5, "nav": { "move": { "delta": -4 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 5, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } },
+    { "intent": { "navigation_id": 6, "nav": { "page": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 6, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } },
+    { "intent": { "navigation_id": 7, "nav": { "move": { "delta": 3 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 7, "page_index": 1, "visible_ids": [103, 104], "selected_id": 104 } },
+    { "intent": { "navigation_id": 8, "nav": { "page": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 8, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } },
+    { "intent": { "navigation_id": 9, "nav": { "move": { "delta": -1 } } }, "expected": { "page_starts": [0, 2, 4], "navigation_id": 9, "page_index": 0, "visible_ids": [101, 102], "selected_id": 101 } }
+  ]
+}

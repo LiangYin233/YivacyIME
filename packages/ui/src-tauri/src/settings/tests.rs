@@ -761,10 +761,10 @@ macro_rules! yivacy_tests {
         use crate::ui_preferences;
 
         #[test]
-        fn engine_status_poll_only_maps_known_offline_errors_to_none() {
+        fn engine_management_only_maps_known_offline_errors_to_none() {
             for code in ["engine_unavailable", "engine_disconnected"] {
                 assert!(matches!(
-                    crate::engine_client::engine_status_result(Err(crate::error::UiError::new(code))),
+                    crate::engine_client::optional_engine_result::<()>(Err(crate::error::UiError::new(code))),
                     Ok(None)
                 ));
             }
@@ -776,9 +776,32 @@ macro_rules! yivacy_tests {
                 "engine_status_1",
             ] {
                 let error =
-                    crate::engine_client::engine_status_result(Err(crate::error::UiError::new(code)))
+                    crate::engine_client::optional_engine_result::<()>(Err(crate::error::UiError::new(code)))
                         .expect_err("unexpected status errors should be surfaced");
                 assert_eq!(error.code, code);
+            }
+        }
+
+        #[test]
+        fn unreadable_ui_preferences_leave_runtime_documents_unchanged() {
+            for initialized in [false, true] {
+                let temporary = TemporaryDataRoot::new();
+                if initialized {
+                    temporary.root.write_runtime_config(&StoredRuntimeConfig::default()).unwrap();
+                    temporary.root.write_engine_parameters(&yivacy_host::EngineParameters::default()).unwrap();
+                }
+                let config = std::fs::read(temporary.root.desired_config_path()).ok();
+                let engine = std::fs::read(temporary.root.engine_parameters_path()).ok();
+                let settings = dictionary_settings(&temporary.root);
+                std::fs::write(temporary.root.ui_preferences_path(), b"{").unwrap();
+                let error = settings.update_runtime(|config, engine| {
+                    config.log_level = "debug".into();
+                    engine.learning.enabled = false;
+                    Ok(())
+                }).unwrap_err();
+                assert_eq!(error.code, "ui_preferences_read_failed");
+                assert_eq!(std::fs::read(temporary.root.desired_config_path()).ok(), config);
+                assert_eq!(std::fs::read(temporary.root.engine_parameters_path()).ok(), engine);
             }
         }
 

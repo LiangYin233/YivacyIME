@@ -426,18 +426,24 @@ fn load_dictionary(
     if let Some(path) = &options.pack {
         return load_dictionary_pack(path).map_err(dictionary_error);
     }
-    if options.dictionary_ids.is_empty() {
-        return Ok(MemoryDictionary::new([]));
-    }
-    let mut entries = Vec::new();
-    for id in &options.dictionary_ids {
+    let load_installed = |id: &str| {
         let path = root
             .dictionary_pack(id)
             .map_err(|_| BackendError::Dictionary(ErrorCode::InvalidInput.as_u32()))?;
-        let dictionary = load_dictionary_pack(&path).map_err(dictionary_error)?;
-        entries.extend(dictionary.entries().map(|entry| entry.to_owned()));
+        load_dictionary_pack(&path).map_err(dictionary_error)
+    };
+    match options.dictionary_ids.as_slice() {
+        [] => Ok(MemoryDictionary::new([])),
+        [id] => load_installed(id),
+        ids => {
+            let mut entries = Vec::new();
+            for id in ids {
+                let dictionary = load_installed(id)?;
+                entries.extend(dictionary.entries().map(|entry| entry.to_owned()));
+            }
+            Ok(MemoryDictionary::new(entries))
+        }
     }
-    Ok(MemoryDictionary::new(entries))
 }
 
 fn loaded_pack_id(options: &BackendOptions) -> Option<String> {

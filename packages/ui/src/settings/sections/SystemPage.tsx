@@ -16,7 +16,7 @@ export function SystemPage() {
       showToast("请在桌面应用中打开数据目录", "error");
       return;
     }
-    const openedPath = await invokeSettings<string>(
+    const openedPath = await invokeSettings(
       "settings_open_data_directory",
       undefined,
       (message) => showToast(message, "error"),
@@ -33,7 +33,7 @@ export function SystemPage() {
     try {
       await update(
         "settings_reset_key_mappings",
-        {},
+        undefined,
         () => {},
         "默认键位已恢复，重启引擎后生效",
       );

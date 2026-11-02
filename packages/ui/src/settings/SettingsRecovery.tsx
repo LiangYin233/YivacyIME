@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { invokeSettings } from "../ipc";
-
-export type ConfigIssue = { file: "runtime" | "engine" | "ui"; name: string; kind: string; location: string };
+import type { ConfigIssue } from "../types";
 
 export function SettingsRecovery({ message, issues, retry }: { message: string; issues: ConfigIssue[]; retry: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -10,7 +9,7 @@ export function SettingsRecovery({ message, issues, retry }: { message: string; 
     if (!window.confirm(`将备份 ${issue.name}，并恢复该文件的默认设置。继续吗？`)) return;
     setBusy(true);
     try {
-      const result = await invokeSettings<{ backup_path: string | null; engine_applied: boolean }>("settings_restore_config", { file: issue.file }, setNotice);
+      const result = await invokeSettings("settings_restore_config", { file: issue.file }, setNotice);
       if (result) {
         setNotice(`已恢复 ${issue.name}${result.backup_path ? `，备份：${result.backup_path}` : ""}${result.engine_applied || issue.file === "ui" ? "" : "。修复完成后可在设置中重启引擎"}`);
         await retry();
@@ -21,7 +20,7 @@ export function SettingsRecovery({ message, issues, retry }: { message: string; 
     if (!window.confirm("将清空全部应用数据，包括用户词条、导入词典和模型，并重新安装默认词典。此操作无法撤销。继续吗？")) return;
     setBusy(true);
     try {
-      const result = await invokeSettings<boolean>("settings_reset_application_data", undefined, setNotice);
+      const result = await invokeSettings("settings_reset_application_data", undefined, setNotice);
       if (result) await retry();
     } finally { setBusy(false); }
   };

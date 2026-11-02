@@ -4,7 +4,6 @@ use crate::error::UiError;
 #[cfg(not(test))]
 use crate::settings::lifecycle::engine_server_path;
 use crate::settings::{DictionaryItem, DictionaryMetadata, OctagramMetadata, OctagramModelItem};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use yivacy_host::{DataRoot, PRESET_DICTIONARY_ID};
 
@@ -33,17 +32,14 @@ pub(crate) fn discover_imported_dictionaries(
         let Ok(pack) = root.dictionary_pack(id) else {
             continue;
         };
-        let (entries, hash) = match std::fs::read(&pack) {
-            Ok(contents) => {
-                let hash = format!("{:x}", Sha256::digest(&contents));
-                match yivacy_dict::pack::decode(&contents) {
-                    Ok(dictionary) => (
-                        u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
-                        format!("sha256: {}…", &hash[..12]),
-                    ),
-                    Err(_) => (0, "无法验证".to_owned()),
-                }
-            }
+        let (entries, hash) = match yivacy_host::files::sha256_file(&pack) {
+            Ok(hash) => match yivacy_dict::pack::load_file(&pack) {
+                Ok(dictionary) => (
+                    u64::try_from(dictionary.candidate_count()).unwrap_or(u64::MAX),
+                    format!("sha256: {}…", &hash[..12]),
+                ),
+                Err(_) => (0, "无法验证".to_owned()),
+            },
             Err(_) => (0, "文件不可用".to_owned()),
         };
         let mut item = DictionaryItem {
@@ -121,9 +117,7 @@ pub(crate) fn imported_dictionary_is_valid(root: &DataRoot, id: &str) -> bool {
     let Ok(pack) = root.dictionary_pack(id) else {
         return false;
     };
-    std::fs::read(pack)
-        .ok()
-        .is_some_and(|contents| yivacy_dict::pack::decode(&contents).is_ok())
+    yivacy_dict::pack::load_file(&pack).is_ok()
 }
 
 #[cfg(not(test))]

@@ -1,4 +1,48 @@
 macro_rules! tests {
+    (engine) => {
+        use super::*;
+
+        #[test]
+        fn response_errors_distinguish_disconnect_from_invalid_payload() {
+            assert!(matches!(decode_response(None), Err(ExchangeError::Disconnected)));
+            assert!(matches!(decode_response(Some(b"invalid".to_vec())), Err(ExchangeError::Decode(_))));
+            let error = remaining(Instant::now() - Duration::from_secs(1)).unwrap_err();
+            assert!(matches!(error, PipeError::Io(error) if error.kind() == std::io::ErrorKind::TimedOut));
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn greeting_accepts_hello_and_reports_rejection_or_wrong_response() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::thread;
+            use yivacy_ipc::engine::{decode_engine_request, encode_engine_response, ErrorResponse};
+
+            static NEXT_PIPE: AtomicU64 = AtomicU64::new(1);
+            let responses = [
+                EngineResponse::Hello(HelloResponse { started_ms: 42 }),
+                EngineResponse::Error(ErrorResponse { code: 7 }),
+                EngineResponse::Ack,
+            ];
+            for (index, response) in responses.into_iter().enumerate() {
+                let name = format!(r"\\.\pipe\YivacyIme.EngineExchange.Test.{}.{}", std::process::id(), NEXT_PIPE.fetch_add(1, Ordering::Relaxed));
+                let server_name = name.clone();
+                let server = thread::spawn(move || {
+                    let mut stream = PipeStream::server_timeout(&server_name, true, Duration::from_secs(3)).unwrap();
+                    let bytes = read_frame_timeout(&mut stream, Duration::from_secs(3)).unwrap().unwrap();
+                    assert_eq!(decode_engine_request(&bytes).unwrap(), EngineRequest::Hello(HelloRequest { client_id: "shared-client".into() }));
+                    write_frame_timeout(&mut stream, &encode_engine_response(&response).unwrap(), Duration::from_secs(3)).unwrap();
+                });
+                let mut stream = PipeStream::connect(&name, Duration::from_secs(3)).unwrap();
+                let result = handshake(&mut stream, "shared-client", Instant::now() + Duration::from_secs(3));
+                server.join().unwrap();
+                match (index, result) {
+                    (0, Ok(hello)) => assert_eq!(hello.started_ms, 42),
+                    (1, Err(ExchangeError::Rejected(7))) | (2, Err(ExchangeError::UnexpectedGreeting)) => {},
+                    (_, result) => panic!("unexpected greeting result: {result:?}"),
+                }
+            }
+        }
+    };
     (pipe_security) => {
         use super::PipeSecurity;
 

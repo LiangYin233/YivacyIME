@@ -1,4 +1,3 @@
-use crate::candidate_merge::{append_correction_candidates, candidate_order, merge_candidates};
 use crate::engine::{Engine, EngineParameters};
 use crate::extensions::{CandidateTextConverter, LearningPolicy};
 use crate::input::InputBuffer;
@@ -7,6 +6,8 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use yivacy_dict::{DictionaryEntry, MemoryDictionary};
+use yivacy_model::candidate_order;
+use yivacy_model::ranking::rank_final_candidates;
 use yivacy_rules::ENGINE_RULES;
 use yivacy_rules::{ExtensionConfig, OpenCcProfile};
 use yivacy_types::CandidateAttribute;
@@ -701,65 +702,6 @@ fn candidate_pool_keeps_all_single_characters_and_caps_words_at_32() {
         .map(|candidate| (candidate.text.as_str(), candidate.consumed_code_len))
         .collect::<BTreeSet<_>>();
     assert_eq!(identities.len(), candidates.len());
-}
-
-#[test]
-fn candidate_budget_keeps_low_ranked_characters_and_distinct_consumed_lengths() {
-    let mut candidates = (0..40)
-        .map(|index| Candidate {
-            id: index + 1,
-            text: format!("词语{index}"),
-            consumed_code_len: 5,
-            code: "abcde".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 10_000 - index as i32,
-            attributes: Vec::new(),
-            annotation: None,
-        })
-        .collect::<Vec<_>>();
-    candidates.extend((0..70).map(|index| Candidate {
-        id: 100 + index,
-        text: char::from_u32(0x4e00 + index).unwrap().to_string(),
-        consumed_code_len: 5,
-        code: "abcde".to_owned(),
-        source: CandidateSource::Dictionary,
-        score_q16: 100 - index as i32,
-        attributes: Vec::new(),
-        annotation: None,
-    }));
-    candidates.extend([1, 2].into_iter().map(|consumed_code_len| Candidate {
-        id: 200 + u32::from(consumed_code_len),
-        text: "同".to_owned(),
-        consumed_code_len,
-        code: "abcde".to_owned(),
-        source: CandidateSource::Dictionary,
-        score_q16: -(consumed_code_len as i32),
-        attributes: Vec::new(),
-        annotation: None,
-    }));
-
-    let merged = merge_candidates(candidates, "abcde", yivacy_model::MAX_WORD_CANDIDATES);
-
-    assert_eq!(
-        merged
-            .iter()
-            .filter(|candidate| candidate.text.chars().count() == 1)
-            .count(),
-        72
-    );
-    assert_eq!(
-        merged
-            .iter()
-            .filter(|candidate| candidate.text.chars().count() > 1)
-            .count(),
-        yivacy_model::MAX_WORD_CANDIDATES
-    );
-    assert!(merged
-        .iter()
-        .any(|candidate| { candidate.text == "同" && candidate.consumed_code_len == 1 }));
-    assert!(merged
-        .iter()
-        .any(|candidate| { candidate.text == "同" && candidate.consumed_code_len == 2 }));
 }
 
 #[test]
@@ -2121,68 +2063,6 @@ fn cursor_moves_reuse_candidates_and_return_independent_snapshots() {
 }
 
 #[test]
-fn candidate_merge_deduplicates_text_and_consumption_length_and_keeps_the_best_path() {
-    let exact = Candidate {
-        id: 1,
-        text: "书".to_owned(),
-        consumed_code_len: 3,
-        code: "shu".to_owned(),
-        source: CandidateSource::Dictionary,
-        score_q16: 10,
-        attributes: Vec::new(),
-        annotation: None,
-    };
-    let prefix = Candidate {
-        id: 2,
-        code: "shuru".to_owned(),
-        score_q16: 30,
-        ..exact.clone()
-    };
-    let abbreviation = Candidate {
-        id: 3,
-        code: "sh".to_owned(),
-        attributes: vec![CandidateAttribute::Abbreviation],
-        annotation: None,
-        ..exact.clone()
-    };
-    let other_prefix = Candidate {
-        id: 4,
-        text: "输入".to_owned(),
-        score_q16: 40,
-        ..prefix.clone()
-    };
-    for complete in [exact, abbreviation] {
-        for duplicate in [
-            vec![complete.clone(), prefix.clone()],
-            vec![prefix.clone(), complete.clone()],
-        ] {
-            let mut candidates = duplicate;
-            candidates.push(other_prefix.clone());
-            let merged = merge_candidates(candidates, "shu", 2);
-            assert_eq!(merged.len(), 2);
-            assert_eq!(merged[0], other_prefix);
-            assert_eq!(
-                merged[1],
-                Candidate {
-                    code: "shu".to_owned(),
-                    ..prefix.clone()
-                }
-            );
-            assert_eq!(
-                merge_candidates(merged, "shu", 1),
-                vec![
-                    other_prefix.clone(),
-                    Candidate {
-                        code: "shu".to_owned(),
-                        ..prefix.clone()
-                    },
-                ]
-            );
-        }
-    }
-}
-
-#[test]
 fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_syllables("你好", ["ni"], 100),
@@ -2229,84 +2109,25 @@ fn same_text_candidates_with_different_consumed_lengths_remain_selectable() {
 }
 
 #[test]
-fn gram_attribute_tracks_positive_score_contribution_and_preserves_other_attributes() {
-    let base = Candidate {
+fn default_commit_skips_a_higher_ranked_correction() {
+    let regular = Candidate {
         id: 1,
-        text: "甲乙".to_owned(),
-        consumed_code_len: 2,
-        code: "ab".to_owned(),
+        text: "普通0".to_owned(),
+        consumed_code_len: 5,
+        code: "input".to_owned(),
         source: CandidateSource::Dictionary,
-        score_q16: 10,
+        score_q16: 64,
         attributes: Vec::new(),
         annotation: None,
     };
-    let lower_gram = Candidate {
-        score_q16: 9,
-        attributes: vec![CandidateAttribute::Gram],
-        annotation: None,
-        ..base.clone()
+    let correction = Candidate {
+        id: 100,
+        text: "纠正0".to_owned(),
+        score_q16: 65,
+        attributes: vec![CandidateAttribute::Correction],
+        ..regular.clone()
     };
-    let merged = merge_candidates(vec![base.clone(), lower_gram], "ab", 8);
-    assert!(merged[0].attributes.is_empty());
-
-    let tied_gram = Candidate {
-        score_q16: 10,
-        attributes: vec![CandidateAttribute::Gram],
-        annotation: None,
-        ..base.clone()
-    };
-    let merged = merge_candidates(vec![base, tied_gram], "ab", 8);
-    assert_eq!(merged[0].attributes, vec![CandidateAttribute::Gram]);
-
-    let mut combined = vec![CandidateAttribute::User];
-    crate::candidate_merge::append_attribute(&mut combined, CandidateAttribute::Gram);
-    crate::candidate_merge::append_attribute(&mut combined, CandidateAttribute::Gram);
-    assert_eq!(
-        combined,
-        vec![CandidateAttribute::Gram, CandidateAttribute::User]
-    );
-    let mut abbreviation = vec![CandidateAttribute::Abbreviation];
-    crate::candidate_merge::append_attribute(&mut abbreviation, CandidateAttribute::Gram);
-    assert_eq!(
-        abbreviation,
-        vec![CandidateAttribute::Abbreviation, CandidateAttribute::Gram]
-    );
-}
-
-#[test]
-fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
-    let regular: Vec<_> = (0..64)
-        .map(|index| Candidate {
-            id: index + 1,
-            text: format!("普通{index}"),
-            consumed_code_len: 5,
-            code: "input".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 64 - index as i32,
-            attributes: Vec::new(),
-            annotation: None,
-        })
-        .collect();
-    let corrections: Vec<_> = (0..10)
-        .map(|index| Candidate {
-            id: 100 + index,
-            text: format!("纠正{index}"),
-            consumed_code_len: 5,
-            code: "input".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 65 - index as i32,
-            attributes: vec![CandidateAttribute::Correction],
-            annotation: None,
-        })
-        .collect();
-
-    let combined = append_correction_candidates(
-        regular.clone(),
-        corrections.clone(),
-        64,
-        &Default::default(),
-    );
-    assert_eq!(combined.len(), 64);
+    let combined = rank_final_candidates(vec![regular, correction], "input", &Default::default());
     assert_eq!(combined[0].text, "纠正0");
     assert_eq!(combined[1].text, "普通0");
     assert_eq!(
@@ -2314,132 +2135,6 @@ fn correction_candidates_share_score_order_and_are_limited_after_filtering() {
             .map(|candidate| candidate.text.as_str()),
         Some("普通0")
     );
-    assert_eq!(
-        combined
-            .iter()
-            .filter(|candidate| candidate
-                .attributes
-                .contains(&CandidateAttribute::Correction))
-            .count(),
-        8
-    );
-    assert_eq!(
-        append_correction_candidates(regular.clone(), Vec::new(), 64, &Default::default()),
-        regular
-    );
-    let mut outside_score_window = corrections.clone();
-    outside_score_window[0].score_q16 = -100_000;
-    let filtered = append_correction_candidates(
-        regular.clone(),
-        outside_score_window,
-        64,
-        &Default::default(),
-    );
-    assert!(!filtered.iter().any(|candidate| candidate.text == "纠正0"));
-    let mut duplicates = corrections;
-    duplicates.push(regular[0].clone());
-    let small_limit = append_correction_candidates(regular, duplicates, 3, &Default::default());
-    assert_eq!(small_limit.len(), 3);
-    assert_eq!(small_limit[0].text, "纠正0");
-    assert_eq!(small_limit[1].text, "普通0");
-    assert_eq!(small_limit[2].text, "纠正1");
-}
-
-#[test]
-fn correction_word_limit_does_not_discard_single_character_candidates() {
-    let regular = vec![
-        Candidate {
-            id: 1,
-            text: "普通甲词".to_owned(),
-            consumed_code_len: 5,
-            code: "input".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 100,
-            attributes: Vec::new(),
-            annotation: None,
-        },
-        Candidate {
-            id: 2,
-            text: "普通乙词".to_owned(),
-            consumed_code_len: 5,
-            code: "input".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 0,
-            attributes: Vec::new(),
-            annotation: None,
-        },
-    ];
-    let corrections = (0..12)
-        .map(|index| Candidate {
-            id: 10 + index,
-            text: char::from_u32(0x4e00 + index).unwrap().to_string(),
-            consumed_code_len: 5,
-            code: "input".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 12 - index as i32,
-            attributes: vec![CandidateAttribute::Correction],
-            annotation: None,
-        })
-        .collect();
-
-    let candidates = append_correction_candidates(regular, corrections, 1, &Default::default());
-
-    assert_eq!(
-        candidates
-            .iter()
-            .filter(|candidate| candidate.text.chars().count() == 1)
-            .count(),
-        12
-    );
-    assert_eq!(
-        candidates
-            .iter()
-            .filter(|candidate| candidate.text.chars().count() > 1)
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn abbreviation_scores_participate_in_correction_cutoff() {
-    let ordinary = vec![
-        Candidate {
-            id: 1,
-            text: "缩写候选".to_owned(),
-            consumed_code_len: 3,
-            code: "shurufa".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 100_000,
-            attributes: vec![CandidateAttribute::Abbreviation],
-            annotation: None,
-        },
-        Candidate {
-            id: 2,
-            text: "普通候选".to_owned(),
-            consumed_code_len: 3,
-            code: "srf".to_owned(),
-            source: CandidateSource::Dictionary,
-            score_q16: 50_000,
-            attributes: Vec::new(),
-            annotation: None,
-        },
-    ];
-    let correction = Candidate {
-        id: 3,
-        text: "纠错候选".to_owned(),
-        consumed_code_len: 3,
-        code: "srf".to_owned(),
-        source: CandidateSource::Dictionary,
-        score_q16: 60_000,
-        attributes: vec![CandidateAttribute::Correction],
-        annotation: None,
-    };
-
-    let candidates =
-        append_correction_candidates(ordinary, vec![correction], 64, &Default::default());
-    assert!(!candidates
-        .iter()
-        .any(|candidate| candidate.text == "纠错候选"));
 }
 
 #[test]
@@ -2471,46 +2166,6 @@ fn configured_correction_word_limit_reaches_the_final_candidate_list() {
                 })
                 .count(),
             limit
-        );
-    }
-}
-
-#[test]
-fn correction_cutoff_uses_the_configured_edit_penalty() {
-    let ordinary: Vec<_> = [100, 0]
-        .into_iter()
-        .enumerate()
-        .map(|(index, score)| Candidate {
-            id: index as u32 + 1,
-            text: format!("普通{index}"),
-            consumed_code_len: 5,
-            code: "input".into(),
-            source: CandidateSource::Dictionary,
-            score_q16: score,
-            attributes: Vec::new(),
-            annotation: None,
-        })
-        .collect();
-    let correction = Candidate {
-        id: 3,
-        text: "纠错候选".into(),
-        score_q16: 60,
-        attributes: vec![CandidateAttribute::Correction],
-        annotation: None,
-        ..ordinary[0].clone()
-    };
-    for (penalty, expected) in [(40, false), (41, true)] {
-        let mut parameters = yivacy_rules::EngineParameters::default();
-        parameters.ranking.correction_edit_penalty_q16 = penalty;
-        let candidates = append_correction_candidates(
-            ordinary.clone(),
-            vec![correction.clone()],
-            64,
-            &parameters,
-        );
-        assert_eq!(
-            candidates.iter().any(|candidate| candidate.id == 3),
-            expected
         );
     }
 }

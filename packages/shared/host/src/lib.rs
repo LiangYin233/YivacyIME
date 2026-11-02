@@ -12,6 +12,7 @@ pub mod files;
 mod installed_resources;
 mod key_mappings;
 pub mod log_timestamp;
+pub mod package;
 pub mod process;
 
 pub use config::{

@@ -755,7 +755,7 @@ fn owned_row_view_preserves_the_explicit_owner_and_row_identity() {
 
     };
     (pack) => {
-use super::{decode, encode, encode_with_manifest, load_file, HEADER_SIZE};
+use super::{decode, encode, encode_with_manifest, load_file, validate, HEADER_SIZE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use crate::{DictionaryEntry, MemoryDictionary};
@@ -792,6 +792,7 @@ fn encoded_pack_has_a_v1_header_and_compiled_image() {
     assert_eq!(&bytes[HEADER_SIZE..HEADER_SIZE + 4], b"YDI1");
 
     let decoded = decode(&bytes).expect("pack should decode");
+    assert_eq!(validate(&bytes).unwrap(), dictionary.candidate_count());
     assert_eq!(decoded.candidate_count(), dictionary.candidate_count());
     assert_eq!(decoded.to_image_bytes(), dictionary.to_image_bytes());
 }
@@ -811,6 +812,7 @@ fn encoded_pack_round_trips_and_rejects_corruption() {
     let bytes = encode(&test_dictionary());
     let mut corrupt_payload = bytes.clone();
     corrupt_payload[HEADER_SIZE] ^= 0x40;
+    assert_eq!(validate(&corrupt_payload).unwrap_err().code(), ErrorCode::CorruptPack);
     assert_eq!(
         decode(&corrupt_payload).err().map(|error| error.code()),
         Some(ErrorCode::CorruptPack)
@@ -871,6 +873,7 @@ fn packs_with_unsupported_versions_are_rejected_as_unsupported() {
     for version in [2u16, 3] {
         let mut unsupported = encode(&test_dictionary());
         unsupported[4..6].copy_from_slice(&version.to_le_bytes());
+        assert_eq!(validate(&unsupported).unwrap_err().code(), ErrorCode::UnsupportedPack);
         assert_eq!(
             decode(&unsupported).err().map(|error| error.code()),
             Some(ErrorCode::UnsupportedPack)

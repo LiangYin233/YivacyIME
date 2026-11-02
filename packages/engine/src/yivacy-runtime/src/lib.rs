@@ -1,6 +1,5 @@
 //! Portable engine/session composition loop.
 
-mod candidate_merge;
 mod candidate_query;
 mod candidates;
 mod engine;

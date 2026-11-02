@@ -38,13 +38,11 @@ mod windows_platform {
         SWFO_NEEDDISPATCH,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
-    use yivacy_ipc::engine::{
-        decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-        ENGINE_PIPE_NAME,
-    };
+    use yivacy_ipc::engine::{EngineRequest, EngineResponse, ENGINE_PIPE_NAME};
     use yivacy_ipc::{encode_ui_message, UiMessage, UI_PIPE_NAME};
     use yivacy_winpipe::{
-        read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream,
+        engine as engine_transport, read_frame_after_idle, read_frame_timeout, write_frame_timeout,
+        PipeStream,
     };
 
     const WORKER_TIMEOUT: Duration = Duration::from_secs(90);
@@ -764,18 +762,8 @@ mod windows_platform {
     fn engine_handshake(directory: &Path) -> io::Result<()> {
         let mut pipe = PipeStream::connect(ENGINE_PIPE_NAME, IPC_TIMEOUT).map_err(pipe_error)?;
         verify_pipe_image(&pipe, &directory.join(SERVER_EXE))?;
-        let hello = EngineRequest::Hello(HelloRequest {
-            client_id: "installer-verify".to_owned(),
-        });
-        match engine_exchange(&mut pipe, &hello)? {
-            EngineResponse::Hello(_) => {}
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "the engine returned an invalid hello response",
-                ));
-            }
-        }
+        engine_transport::handshake(&mut pipe, "installer-verify", Instant::now() + IPC_TIMEOUT)
+            .map_err(io::Error::from)?;
         match engine_exchange(&mut pipe, &EngineRequest::Status)? {
             EngineResponse::Status(_) => Ok(()),
             _ => Err(io::Error::new(
@@ -789,24 +777,8 @@ mod windows_platform {
         pipe: &mut PipeStream,
         request: &EngineRequest,
     ) -> io::Result<EngineResponse> {
-        let payload = encode_engine_request(request).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid engine request: {error:?}"),
-            )
-        })?;
-        write_frame_timeout(pipe, &payload, IPC_TIMEOUT).map_err(pipe_error)?;
-        let bytes = read_frame_timeout(pipe, IPC_TIMEOUT)
-            .map_err(pipe_error)?
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::UnexpectedEof, "the engine disconnected")
-            })?;
-        decode_engine_response(&bytes).map_err(|error| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid engine response: {error:?}"),
-            )
-        })
+        engine_transport::exchange(pipe, request, Instant::now() + IPC_TIMEOUT)
+            .map_err(io::Error::from)
     }
 
     fn ui_handshake(directory: &Path) -> io::Result<()> {
@@ -1005,13 +977,13 @@ mod windows_platform {
         }) {
             return;
         }
-        let hello = EngineRequest::Hello(HelloRequest {
-            client_id: "installer-stop-runtime".to_owned(),
-        });
-        if !matches!(
-            engine_exchange(&mut pipe, &hello),
-            Ok(EngineResponse::Hello(_))
-        ) {
+        if engine_transport::handshake(
+            &mut pipe,
+            "installer-stop-runtime",
+            Instant::now() + IPC_TIMEOUT,
+        )
+        .is_err()
+        {
             return;
         }
         let _ = engine_exchange(&mut pipe, &EngineRequest::Shutdown);

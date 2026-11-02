@@ -75,27 +75,19 @@ pub(super) fn import_user_data(database: &Path, input: &Path) -> i32 {
 
 fn merge_online(database: &Path, input: &Path) -> i32 {
     use yivacy_ipc::engine::{
-        decode_engine_response, encode_engine_request, EngineRequest, EngineResponse, HelloRequest,
-        UserDataMergeRequest, ENGINE_PIPE_NAME,
+        EngineRequest, EngineResponse, UserDataMergeRequest, ENGINE_PIPE_NAME,
     };
-    use yivacy_winpipe::{
-        read_frame_after_idle, read_frame_timeout, write_frame_timeout, PipeStream,
-    };
+    use yivacy_winpipe::{engine, PipeStream};
     let timeout = std::time::Duration::from_secs(5);
     let result = (|| -> Result<EngineResponse, String> {
         let mut pipe = PipeStream::connect(ENGINE_PIPE_NAME, timeout)
             .map_err(|_| "database is owned but its engine is unreachable".to_owned())?;
-        let hello = encode_engine_request(&EngineRequest::Hello(HelloRequest {
-            client_id: format!("cli-merge-{}", std::process::id()),
-        }))
-        .map_err(|_| "invalid greeting")?;
-        write_frame_timeout(&mut pipe, &hello, timeout).map_err(|_| "engine greeting failed")?;
-        let hello = read_frame_timeout(&mut pipe, timeout)
-            .map_err(|_| "engine greeting failed")?
-            .ok_or("engine disconnected")?;
-        if !matches!(decode_engine_response(&hello), Ok(EngineResponse::Hello(_))) {
-            return Err("engine greeting rejected".into());
-        }
+        engine::handshake(
+            &mut pipe,
+            &format!("cli-merge-{}", std::process::id()),
+            std::time::Instant::now() + timeout,
+        )
+        .map_err(|error| error.to_string())?;
         let request = EngineRequest::UserDataMerge(UserDataMergeRequest {
             database_path: yivacy_host::database_identity(database)
                 .map_err(|_| "invalid database path")?
@@ -107,13 +99,13 @@ fn merge_online(database: &Path, input: &Path) -> i32 {
                 .to_string_lossy()
                 .into_owned(),
         });
-        let bytes = encode_engine_request(&request).map_err(|_| "invalid import paths")?;
-        write_frame_timeout(&mut pipe, &bytes, timeout)
+        engine::write_request(&mut pipe, &request, std::time::Instant::now() + timeout)
             .map_err(|_| "merge request delivery is unconfirmed")?;
-        let response = read_frame_after_idle(&mut pipe, timeout)
-            .map_err(|_| "merge result is unconfirmed; reconnect and export or repeat the import")?
-            .ok_or("merge result is unconfirmed; engine disconnected")?;
-        decode_engine_response(&response).map_err(|_| "invalid merge response".into())
+        engine::read_response_after_idle(&mut pipe, timeout).map_err(|error| {
+            format!(
+                "merge result is unconfirmed: {error}; reconnect and export or repeat the import"
+            )
+        })
     })();
     match result {
         Ok(EngineResponse::UserDataMerged(report)) => {

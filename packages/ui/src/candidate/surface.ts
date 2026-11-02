@@ -20,7 +20,7 @@ export function useCandidateAppearance() {
     }).then(async (dispose) => {
       if (disposed) { dispose(); return; }
       unlisten = dispose;
-      const config = await invokeSettings<CandidateUiConfig>("candidate_get_ui_config");
+      const config = await invokeSettings("candidate_get_ui_config", undefined);
       if (config && !disposed && !receivedChange) setAppearance(config);
     }).catch((error) => console.error("候选框外观订阅失败", error));
     return () => { disposed = true; unlisten?.(); };

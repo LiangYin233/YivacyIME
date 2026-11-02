@@ -190,9 +190,8 @@ pub(crate) fn reset_application_data(app: &AppHandle) -> Result<(), UiError> {
             .ok_or_else(|| UiError::new("engine_restart_path_unavailable"))?,
     )
     .map_err(|_| UiError::new("data_reset_preflight_failed"))?;
-    let expected = yivacy_dict::pack::decode(resources.dictionary_bytes())
-        .map_err(|_| UiError::new("data_reset_preflight_failed"))?
-        .candidate_count();
+    let expected = yivacy_dict::pack::validate(resources.dictionary_bytes())
+        .map_err(|_| UiError::new("data_reset_preflight_failed"))?;
     stop_engine_for_lifecycle()?;
 
     let root = default_data_root();

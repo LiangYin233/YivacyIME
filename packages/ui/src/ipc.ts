@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { CommandArgs, CommandResult, SettingsCommand } from "./commands";
 import type {
   CandidateIntent,
   CandidateSnapshot,
@@ -22,8 +23,8 @@ function uiDebug(message: string) {
 
 /**
  * Calls a Tauri settings command and reports failures through `onError`.
- * Returns `null` outside Tauri or when the command fails, so callers keep the
- * local preview state instead.
+ * Returns `undefined` outside Tauri or on failure. A successful `null` result
+ * represents an offline engine.
  */
 function formatInvokeError(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -40,17 +41,17 @@ function formatInvokeError(error: unknown): string {
   return String(error);
 }
 
-export async function invokeSettings<T>(
-  command: string,
-  args?: Record<string, unknown>,
+export async function invokeSettings<K extends SettingsCommand>(
+  command: K,
+  args: NoInfer<CommandArgs<K>>,
   onError?: (message: string) => void,
-): Promise<T | null> {
-  if (!hasTauri) return null;
+): Promise<CommandResult<K> | undefined> {
+  if (!hasTauri) return undefined;
   try {
-    return await invoke<T>(command, args);
+    return await invoke<CommandResult<K>>(command, args);
   } catch (error) {
     onError?.(`操作失败：${formatInvokeError(error)}`);
-    return null;
+    return undefined;
   }
 }
 

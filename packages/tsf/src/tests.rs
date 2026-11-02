@@ -85,28 +85,23 @@ macro_rules! yivacy_tests {
         }
 
         #[test]
-        fn navigation_uses_only_the_acknowledged_viewport() {
+        fn navigation_uses_only_the_current_projected_viewport() {
             let old = CandidateViewport {
                 page_starts: vec![0, 2],
                 navigation_id: 0, page_index: 0,
                 visible_ids: vec![1, 2], selected_id: Some(2),
             };
             let mut navigation = CandidateNavigation::default();
-            navigation.begin(1);
-            assert!(navigation.pending());
-            assert!(!navigation.acknowledge(old.navigation_id));
+            navigation.navigation_id = 1;
             assert_eq!(navigation.current_viewport(Some(&old)), None);
             let new = CandidateViewport {
                 navigation_id: 1, page_index: 1, visible_ids: vec![10, 11],
                 selected_id: Some(11), ..old.clone()
             };
-            assert!(navigation.acknowledge(new.navigation_id));
-            assert!(!navigation.pending());
             assert_eq!(navigation.current_viewport(Some(&new)), Some(&new));
-            navigation.begin(2);
-            assert!(!navigation.acknowledge(new.navigation_id));
+            navigation.navigation_id = 2;
+            assert_eq!(navigation.current_viewport(Some(&new)), None);
             navigation.reset_view();
-            assert!(!navigation.pending());
             assert_eq!(navigation.current_viewport(Some(&old)), Some(&old));
         }
         #[test]
@@ -219,6 +214,7 @@ macro_rules! yivacy_tests {
     };
     (engine_client) => {
         use yivacy_ipc::engine::key_codes::{VK_OEM_COMMA, SC_COMMA};
+        use yivacy_winpipe::{read_frame_timeout, write_frame_timeout};
         use super::*;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::sync::mpsc;

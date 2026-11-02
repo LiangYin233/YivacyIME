@@ -1,18 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { hasTauri, invokeSettings } from "../ipc";
-import { SettingsRecovery, type ConfigIssue } from "./SettingsRecovery";
+import type { CommandArgs, SettingsUpdateCommand } from "../commands";
+import { SettingsRecovery } from "./SettingsRecovery";
 import {
   getPreviewUserDictionaryPage,
   loadPreviewSettings,
   persistPreviewSettings,
 } from "./previewData";
 import type {
+  ConfigIssue,
   EngineRuntimeStatus,
   SettingsSection,
   SettingsState,
   UserDictionaryLayer,
-  UserDictionaryCounts,
   UserDictionaryPage,
 } from "../types";
 
@@ -30,9 +31,9 @@ export type SettingsContextValue = {
   refreshEngineStatus: () => Promise<void>;
   restartEngine: () => Promise<void>;
   restartingEngine: boolean;
-  update: (
-    command: string,
-    args: Record<string, unknown>,
+  update: <K extends SettingsUpdateCommand>(
+    command: K,
+    args: CommandArgs<K>,
     localApply: (draft: SettingsState) => void,
     message?: string,
   ) => Promise<void>;
@@ -71,24 +72,24 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     if (!hasTauri) return;
     let failure = "设置读取失败";
-    const remote = await invokeSettings<Omit<SettingsState, "user_dictionary_counts">>("settings_get_state", undefined, (message) => { failure = message; });
+    const remote = await invokeSettings("settings_get_state", undefined, (message) => { failure = message; });
     if (remote) {
       setSettings((current) => ({ ...remote, user_dictionary_counts: current?.user_dictionary_counts ?? null }));
       setLoadState({ kind: "ready" });
     } else {
-      const issues = await invokeSettings<ConfigIssue[]>("settings_get_recovery_state");
+      const issues = await invokeSettings("settings_get_recovery_state", undefined);
       setLoadState({ kind: "error", message: failure, issues: issues ?? [] });
     }
   }, []);
 
   const refreshUserDictionaryCounts = useCallback(async () => {
     if (!hasTauri) return;
-    const counts = await invokeSettings<UserDictionaryCounts>(
+    const counts = await invokeSettings(
       "settings_get_user_dictionary_counts",
       undefined,
       (message) => showToast(message, "error"),
     );
-    setSettings((current) => ({ ...current!, user_dictionary_counts: counts }));
+    if (counts !== undefined) setSettings((current) => ({ ...current!, user_dictionary_counts: counts }));
   }, [showToast]);
 
   const invalidateUserDictionary = useCallback(async () => {
@@ -104,12 +105,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     if (statusInFlight.current || restartInFlight.current) return;
     statusInFlight.current = true;
     try {
-      const remote = await invokeSettings<EngineRuntimeStatus | null>(
+      const remote = await invokeSettings(
         "settings_get_engine_status",
         undefined,
         (message) => showToast(message, "error"),
       );
-      setEngineStatus(remote);
+      if (remote !== undefined) setEngineStatus(remote);
     } finally {
       statusInFlight.current = false;
     }
@@ -124,7 +125,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     restartInFlight.current = true;
     setRestartingEngine(true);
     try {
-      const status = await invokeSettings<EngineRuntimeStatus>(
+      const status = await invokeSettings(
         "settings_restart_engine",
         undefined,
         (message) => showToast(message, "error"),
@@ -142,7 +143,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const update = useCallback<SettingsContextValue["update"]>(
     async (command, args, localApply, message) => {
-      const remote = await invokeSettings<Partial<SettingsState>>(command, args, (error) => showToast(error, "error"));
+      const remote = await invokeSettings(command, args, (error) => showToast(error, "error"));
       if (hasTauri && !remote) return;
       if (remote) {
         setSettings((current) => ({ ...current!, ...remote }));
@@ -160,12 +161,12 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const getUserDictionaryPage = useCallback(async (layer: UserDictionaryLayer, offset: number) => {
     if (!hasTauri) return getPreviewUserDictionaryPage(layer, offset, USER_DICTIONARY_PAGE_SIZE);
-    const page = await invokeSettings<UserDictionaryPage>(
+    const page = await invokeSettings(
       "settings_get_user_dictionary_page",
       { layer, offset, pageSize: USER_DICTIONARY_PAGE_SIZE },
       (message) => showToast(message, "error"),
     );
-    return page;
+    return page ?? null;
   }, [showToast]);
 
   const deleteUserDictionaryEntry = useCallback(async (
@@ -173,7 +174,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     code: string,
     text: string,
   ) => {
-    const deleted = await invokeSettings<boolean>(
+    const deleted = await invokeSettings(
       "settings_delete_user_entry",
       { layer, code, text },
       (message) => showToast(message, "error"),
@@ -185,7 +186,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
   const clearUserDictionary = useCallback(async () => {
     if (!window.confirm("确定清空全部用户词条吗？此操作无法撤销。")) return;
-    const cleared = await invokeSettings<boolean>(
+    const cleared = await invokeSettings(
       "settings_clear_user_dictionary",
       { scope: "all" },
       (message) => showToast(message, "error"),
@@ -208,7 +209,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
 
     let reset = false;
     try {
-      reset = (await invokeSettings<boolean>(
+      reset = (await invokeSettings(
         "settings_reset_application_data",
         undefined,
         (message) => showToast(message, "error"),
@@ -229,7 +230,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         filters: [{ name: "JSON 文件", extensions: ["json"] }],
       });
       if (!path) return;
-      const exported = await invokeSettings<boolean>(
+      const exported = await invokeSettings(
         "settings_export_user_data",
         { path },
         (message) => showToast(message, "error"),

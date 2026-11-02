@@ -365,7 +365,9 @@ function Get-ConfigInfo {
         throw "Server did not create its runtime config at $configPath"
     }
     $config = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (@($config.dictionary_ids).Count -ne 0) { throw "The isolated runtime config selected user dictionaries" }
+    if (@($config.dictionary_ids).Count -ne 1 -or $config.dictionary_ids[0] -ne "import-yivacyime") {
+        throw "The isolated runtime config must select only the bundled dictionary"
+    }
     if ($null -ne $config.octagram_model_id) { throw "The isolated runtime config selected an Octagram model" }
     $octagramDirectory = Join-Path $DataDirectory "octagram"
     $grammarFiles = @(Get-ChildItem -LiteralPath $octagramDirectory -Recurse -File -Filter "*.gram")
@@ -399,6 +401,15 @@ function Initialize-ServerMeasurement {
     New-Item -ItemType Directory -Path $resolvedReportDirectory | Out-Null
 
     return [pscustomobject]@{ ServerPath = $resolvedServerPath; PackPath = $packPath; ReportDirectory = $resolvedReportDirectory }
+}
+
+function Initialize-MeasurementData {
+    param([string]$ServerPath, [string]$DataDirectory)
+    $programDirectory = Split-Path -Parent $ServerPath
+    $target = Join-Path $DataDirectory "dictionaries/import-yivacyime/pack.yvp"
+    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $programDirectory "assets/dictionaries/import-yivacyime/yivacyime.yvp") -Destination $target
+    Copy-Item -LiteralPath (Join-Path $programDirectory "config.default.json") -Destination (Join-Path $DataDirectory "config.json")
 }
 
 function Start-MeasurementServer {

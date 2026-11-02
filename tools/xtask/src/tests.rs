@@ -309,9 +309,11 @@ use super::{manifest_value, now_ms, utc_timestamp, ArtifactEntry};
 fn entry(part: &str, name: &str) -> ArtifactEntry {
     ArtifactEntry {
         part: part.to_owned(),
-        path: name.to_owned(),
-        bytes: 42,
-        sha256: "a".repeat(64),
+        file: yivacy_host::package::PackageFile {
+            path: name.to_owned(),
+            bytes: 42,
+            sha256: "a".repeat(64),
+        },
     }
 }
 
@@ -479,7 +481,7 @@ fn package_removes_retired_artifacts_without_changing_other_files() {
     std::fs::write(output_dir.join("preserved.txt"), b"preserve")
         .expect("unrelated package file should be written");
 
-    let active_dictionary = output_dir.join(super::DEFAULT_DICTIONARY_PACK_ASSET_PATH);
+    let active_dictionary = output_dir.join(super::DEFAULT_DICTIONARY_PACK_PATH);
     std::fs::create_dir_all(active_dictionary.parent().unwrap()).unwrap();
     std::fs::write(&active_dictionary, b"active dictionary").unwrap();
 
@@ -526,7 +528,7 @@ fn package_default_runtime_config_enables_the_preset_dictionary() {
 #[test]
 fn default_package_does_not_require_or_stage_external_grammar_models() {
     let artifacts = super::packaged_artifacts("release");
-    assert!(artifacts.iter().any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_PACK_ASSET_PATH));
+    assert!(artifacts.iter().any(|artifact| artifact.name == super::DEFAULT_DICTIONARY_PACK_PATH));
     assert!(artifacts
         .iter()
         .all(|artifact| !artifact.name.ends_with(".gram")));

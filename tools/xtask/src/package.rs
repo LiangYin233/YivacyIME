@@ -5,6 +5,11 @@ use super::{
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use yivacy_host::log_timestamp::civil_from_days;
+use yivacy_host::package::{
+    PackageFile, DEFAULT_DICTIONARY_LICENSES_PATH, DEFAULT_DICTIONARY_METADATA_PATH,
+    DEFAULT_DICTIONARY_PACK_PATH, DEFAULT_RUNTIME_CONFIG_NAME, MANIFEST_FILE, PRODUCT_NAME,
+    REQUIRED_FILES,
+};
 
 /// Folder that holds the built product. It is also the single runtime location:
 /// the registered bridge DLL, the server process, and the window all run from
@@ -19,18 +24,11 @@ const RETIRED_ARTIFACTS: [&str; 6] = [
     "assets/dictionary/yivacyime.yvp",
     "assets/dictionary/LICENSES",
 ];
-const DEFAULT_RUNTIME_CONFIG_NAME: &str = "config.default.json";
 const DEFAULT_RUNTIME_CONFIG_SOURCE: &str = "target/xtask/config.default.json";
 const DEFAULT_DICTIONARY_SOURCE_DIR: &str = "assets/dictionary";
 const DEFAULT_DICTIONARY_PACK_NAME: &str = "yivacyime.yvp";
 const DEFAULT_DICTIONARY_LICENSES_NAME: &str = "LICENSES";
 const DEFAULT_DICTIONARY_METADATA_NAME: &str = "metadata.json";
-const DEFAULT_DICTIONARY_PACK_ASSET_PATH: &str =
-    "assets/dictionaries/import-yivacyime/yivacyime.yvp";
-const DEFAULT_DICTIONARY_LICENSES_ASSET_PATH: &str =
-    "assets/dictionaries/import-yivacyime/LICENSES";
-const DEFAULT_DICTIONARY_METADATA_ASSET_PATH: &str =
-    "assets/dictionaries/import-yivacyime/metadata.json";
 /// One built file copied into [`ARTIFACTS_DIR`].
 struct Artifact {
     part: &'static str,
@@ -98,9 +96,11 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
         );
         entries.push(ArtifactEntry {
             part: artifact.part.to_owned(),
-            path: artifact.name.to_owned(),
-            bytes,
-            sha256,
+            file: PackageFile {
+                path: artifact.name.to_owned(),
+                bytes,
+                sha256,
+            },
         });
     }
 
@@ -119,7 +119,7 @@ pub(super) fn package(root: &Path, debug: bool) -> Result<i32, String> {
         git_head.as_deref(),
         git_dirty,
     );
-    let manifest_path = output_dir.join("manifest.json");
+    let manifest_path = output_dir.join(MANIFEST_FILE);
     std::fs::write(
         &manifest_path,
         serde_json::to_vec_pretty(&manifest)
@@ -335,80 +335,47 @@ fn write_default_runtime_config(root: &Path) -> Result<(), String> {
 fn packaged_artifacts(profile: &str) -> Vec<Artifact> {
     let target = Path::new("target").join(profile);
     let engine_target = Path::new(ENGINE_TARGET_DIR).join(profile);
-    let mut artifacts = vec![
-        Artifact {
-            part: "installer",
-            name: "installer.exe",
-            source: target.join("installer.exe"),
-        },
-        Artifact {
-            part: "server",
-            name: "yivacy-server.exe",
-            source: engine_target.join("yivacy-server.exe"),
-        },
-        Artifact {
-            part: "dictionary",
-            name: DEFAULT_DICTIONARY_PACK_ASSET_PATH,
-            source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_PACK_NAME),
-        },
-        Artifact {
-            part: "dictionary-license",
-            name: DEFAULT_DICTIONARY_LICENSES_ASSET_PATH,
-            source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_LICENSES_NAME),
-        },
-        Artifact {
-            part: "dictionary-metadata",
-            name: DEFAULT_DICTIONARY_METADATA_ASSET_PATH,
-            source: Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_METADATA_NAME),
-        },
-        Artifact {
-            part: "tsf",
-            name: "yivacy_tsf.dll",
-            source: target.join("yivacy_tsf.dll"),
-        },
-        Artifact {
-            part: "ui",
-            name: "yivacy-ui.exe",
-            source: Path::new(FRONTEND_DIR)
-                .join("src-tauri")
-                .join(&target)
-                .join("yivacy-ui.exe"),
-        },
-        Artifact {
-            part: "tool",
-            name: "yivacy.exe",
-            source: target.join("yivacy.exe"),
-        },
-        Artifact {
-            part: "config",
-            name: DEFAULT_RUNTIME_CONFIG_NAME,
-            source: PathBuf::from(DEFAULT_RUNTIME_CONFIG_SOURCE),
-        },
-    ];
-    artifacts.extend(
-        [
-            "assets/logo.ico",
-            "assets/yivacy-zh.ico",
-            "assets/yivacy-en.ico",
-            "assets/extensions/emoji.json",
-            "assets/extensions/LICENSES",
-        ]
+    REQUIRED_FILES
         .into_iter()
-        .map(|name| Artifact {
-            part: "asset",
-            name,
-            source: PathBuf::from(name),
-        }),
-    );
-    artifacts
+        .map(|name| {
+            let (part, source) = match name {
+                "installer.exe" => ("installer", target.join(name)),
+                "yivacy-server.exe" => ("server", engine_target.join(name)),
+                DEFAULT_DICTIONARY_PACK_PATH => (
+                    "dictionary",
+                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_PACK_NAME),
+                ),
+                DEFAULT_DICTIONARY_LICENSES_PATH => (
+                    "dictionary-license",
+                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_LICENSES_NAME),
+                ),
+                DEFAULT_DICTIONARY_METADATA_PATH => (
+                    "dictionary-metadata",
+                    Path::new(DEFAULT_DICTIONARY_SOURCE_DIR).join(DEFAULT_DICTIONARY_METADATA_NAME),
+                ),
+                "yivacy_tsf.dll" => ("tsf", target.join(name)),
+                "yivacy-ui.exe" => (
+                    "ui",
+                    Path::new(FRONTEND_DIR)
+                        .join("src-tauri")
+                        .join(&target)
+                        .join(name),
+                ),
+                "yivacy.exe" => ("tool", target.join(name)),
+                DEFAULT_RUNTIME_CONFIG_NAME => {
+                    ("config", PathBuf::from(DEFAULT_RUNTIME_CONFIG_SOURCE))
+                }
+                _ => ("asset", PathBuf::from(name)),
+            };
+            Artifact { part, name, source }
+        })
+        .collect()
 }
 
 /// One manifest row for a staged file.
 struct ArtifactEntry {
     part: String,
-    path: String,
-    bytes: u64,
-    sha256: String,
+    file: PackageFile,
 }
 
 fn manifest_value(
@@ -421,7 +388,7 @@ fn manifest_value(
     git_dirty: bool,
 ) -> serde_json::Value {
     serde_json::json!({
-        "product": "Yivacy IME",
+        "product": PRODUCT_NAME,
         "app_version": versions.app.to_string(),
         "engine_version": versions.engine.to_string(),
         "profile": profile,
@@ -433,9 +400,9 @@ fn manifest_value(
             .iter()
             .map(|entry| serde_json::json!({
                 "part": entry.part,
-                "path": entry.path,
-                "bytes": entry.bytes,
-                "sha256": entry.sha256,
+                "path": entry.file.path,
+                "bytes": entry.file.bytes,
+                "sha256": entry.file.sha256,
             }))
             .collect::<Vec<_>>(),
     })
@@ -456,10 +423,8 @@ fn utc_timestamp(epoch_ms: u64) -> String {
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    yivacy_host::files::sha256_file(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))
 }
 
 fn git_state(root: &Path) -> (Option<String>, bool) {

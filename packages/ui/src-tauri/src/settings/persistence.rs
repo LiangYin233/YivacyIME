@@ -114,12 +114,12 @@ pub(crate) fn update_runtime(
     root.ensure_layout()
         .map_err(|_| UiError::new("data_dir_unavailable"))?;
     let mut config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("runtime_config_read_failed"))?;
-    let mut engine = root
-        .read_or_create_engine_parameters()
-        .map_err(UiError::new)?;
+        .read_runtime_config()
+        .map_err(|_| UiError::new("runtime_config_read_failed"))?
+        .unwrap_or_default();
+    let (mut engine, candidate_ui) = read_projection_inputs(root)?;
     update(&mut config, &mut engine)?;
+    let next = settings_from_parts(root, &config, &engine, candidate_ui, resources);
     root.write_runtime_settings(&config, &engine)
         .map_err(|error| {
             if error.path == root.desired_config_path() {
@@ -128,12 +128,5 @@ pub(crate) fn update_runtime(
                 UiError::new(error)
             }
         })?;
-    let candidate_ui = read_candidate_ui(root)?;
-    Ok(settings_from_parts(
-        root,
-        &config,
-        &engine,
-        candidate_ui,
-        resources,
-    ))
+    Ok(next)
 }

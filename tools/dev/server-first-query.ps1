@@ -23,6 +23,7 @@ $resolvedReportDirectory = $measurement.ReportDirectory
 $runDirectory = Join-Path $resolvedReportDirectory "run-01"
 $dataDirectory = Join-Path $runDirectory "data"
 New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+Initialize-MeasurementData -ServerPath $resolvedServerPath -DataDirectory $dataDirectory
 
 $hostMetadata = Get-HostMetadata
 $repositoryMetadata = Get-RepositoryMetadata -RepositoryRoot $repositoryRoot

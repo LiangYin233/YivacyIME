@@ -2,7 +2,6 @@
 
 use super::super::bridge::ascii_from_virtual_key;
 use super::super::bridge::letter_from_virtual_key;
-use super::super::bridge::InputMode;
 use super::super::bridge::TsfKeyEvent;
 use super::{tsf_debug, tsf_error, SharedState, ViewApplyResult};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
@@ -18,7 +17,6 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::TextServices::ITfContext;
 use yivacy_ipc::engine::EngineRequest;
 use yivacy_ipc::engine::EngineResponse;
-use yivacy_ipc::engine::InputMode as IpcInputMode;
 use yivacy_ipc::engine::KeyContext;
 use yivacy_ipc::engine::KeyDecisionResponse;
 use yivacy_ipc::engine::KeyDisposition;
@@ -147,10 +145,7 @@ impl SharedState {
                     &state.navigation,
                 )
             });
-        let input_mode = match self.mode.mode() {
-            InputMode::Chinese => IpcInputMode::Chinese,
-            InputMode::English => IpcInputMode::English,
-        };
+        let input_mode = self.mode.mode();
         let stroke = KeyStrokeView {
             virtual_key: event.virtual_key,
             scan_code: event.scan_code,

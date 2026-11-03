@@ -9,6 +9,23 @@ type SettingsUpdate = Omit<SettingsSnapshot, "dictionaries" | "octagram_models">
   & Partial<Pick<SettingsSnapshot, "dictionaries" | "octagram_models">>;
 type Command<Args, Result> = { args: Args; result: Result };
 
+export type SettingsChange =
+  | { type: "candidate_ui"; config: CandidateUiConfig }
+  | { type: "learning"; enabled: boolean }
+  | { type: "extensions"; extensions: ExtensionConfig }
+  | { type: "max_correction_edits"; max_correction_edits: number }
+  | { type: "log_level"; level: string }
+  | { type: "toggle_shortcuts"; keys: ToggleShortcutKeyId[] }
+  | { type: "paging_shortcut"; id: PagingShortcutId; enabled: boolean }
+  | { type: "abbreviation"; id: AbbreviationPresetId; enabled: boolean }
+  | { type: "reset_key_mappings" }
+  | { type: "import_dictionary"; path: string }
+  | { type: "remove_dictionary"; id: string }
+  | { type: "dictionary_enabled"; id: string; enabled: boolean }
+  | { type: "import_octagram_model"; path: string }
+  | { type: "remove_octagram_model"; id: string }
+  | { type: "octagram_model_enabled"; id: string; enabled: boolean };
+
 export type SettingsCommands = {
   settings_get_state: Command<undefined, SettingsSnapshot>;
   settings_get_recovery_state: Command<undefined, ConfigIssue[]>;
@@ -23,25 +40,9 @@ export type SettingsCommands = {
   settings_reset_application_data: Command<undefined, boolean>;
   settings_open_data_directory: Command<undefined, string>;
   candidate_get_ui_config: Command<undefined, CandidateUiConfig>;
-  settings_set_candidate_ui: Command<{ config: CandidateUiConfig }, SettingsUpdate>;
-  settings_set_learning: Command<{ enabled: boolean }, SettingsUpdate>;
-  settings_set_extensions: Command<{ extensions: ExtensionConfig }, SettingsUpdate>;
-  settings_set_max_correction_edits: Command<{ maxCorrectionEdits: number }, SettingsUpdate>;
-  settings_set_log_level: Command<{ level: string }, SettingsUpdate>;
-  settings_set_toggle_shortcuts: Command<{ keys: ToggleShortcutKeyId[] }, SettingsUpdate>;
-  settings_set_paging_shortcut: Command<{ id: PagingShortcutId; enabled: boolean }, SettingsUpdate>;
-  settings_set_abbreviation: Command<{ id: AbbreviationPresetId; enabled: boolean }, SettingsUpdate>;
-  settings_reset_key_mappings: Command<undefined, SettingsUpdate>;
-  settings_import_dictionary: Command<{ path: string }, SettingsUpdate>;
-  settings_remove_dictionary: Command<{ id: string }, SettingsUpdate>;
-  settings_set_dictionary_enabled: Command<{ id: string; enabled: boolean }, SettingsUpdate>;
-  settings_import_octagram_model: Command<{ path: string }, SettingsUpdate>;
-  settings_remove_octagram_model: Command<{ id: string }, SettingsUpdate>;
-  settings_set_octagram_model_enabled: Command<{ id: string; enabled: boolean }, SettingsUpdate>;
+  settings_update: Command<{ change: SettingsChange }, SettingsUpdate>;
 };
 
 export type SettingsCommand = keyof SettingsCommands;
 export type CommandArgs<K extends SettingsCommand> = SettingsCommands[K]["args"];
 export type CommandResult<K extends SettingsCommand> = SettingsCommands[K]["result"];
-export type SettingsUpdateCommand = Extract<SettingsCommand,
-  `settings_set_${string}` | `settings_import_${string}` | `settings_remove_${string}` | "settings_reset_key_mappings">;

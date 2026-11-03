@@ -315,31 +315,37 @@ macro_rules! tests {
             }
 
             #[test]
-            fn shutdown_cancels_pending_read_and_prevents_new_operations() {
-                let (server, _client) = pipe_pair();
-                let mut pending_reader = server.clone();
-                let (done_tx, done_rx) = mpsc::channel();
-                let reader = thread::spawn(move || {
-                    let result = read_frame(&mut pending_reader);
-                    done_tx.send(result).unwrap();
-                });
-                thread::sleep(Duration::from_millis(40));
-                server.shutdown();
-                assert!(!server.is_connected());
-                let result = done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-                assert!(matches!(
-                    result,
-                    Err(PipeError::Io(error))
-                        if error.kind() == std::io::ErrorKind::ConnectionAborted
-                ));
-                reader.join().unwrap();
+            fn shutdown_cancels_pending_transfers_and_prevents_new_operations() {
+                let transfers: [fn(&mut PipeStream) -> Result<(), PipeError>; 2] = [
+                    |stream| read_frame(stream).map(|_| ()),
+                    |stream| stream.write_all(&vec![0x5a; MAX_FRAME_BYTES]).map_err(PipeError::Io),
+                ];
+                for transfer in transfers {
+                    let (server, _client) = pipe_pair();
+                    let mut pending_stream = server.clone();
+                    let (done_tx, done_rx) = mpsc::channel();
+                    let worker = thread::spawn(move || {
+                        let result = transfer(&mut pending_stream);
+                        done_tx.send(result).unwrap();
+                    });
+                    thread::sleep(Duration::from_millis(40));
+                    server.shutdown();
+                    assert!(!server.is_connected());
+                    let result = done_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+                    assert!(matches!(
+                        result,
+                        Err(PipeError::Io(error))
+                            if error.kind() == std::io::ErrorKind::ConnectionAborted
+                    ));
+                    worker.join().unwrap();
 
-                let mut after_shutdown = server.clone();
-                assert!(matches!(
-                    read_frame(&mut after_shutdown),
-                    Err(PipeError::Io(error))
-                        if error.kind() == std::io::ErrorKind::ConnectionAborted
-                ));
+                    let mut after_shutdown = server.clone();
+                    assert!(matches!(
+                        transfer(&mut after_shutdown),
+                        Err(PipeError::Io(error))
+                            if error.kind() == std::io::ErrorKind::ConnectionAborted
+                    ));
+                }
             }
 
             #[test]

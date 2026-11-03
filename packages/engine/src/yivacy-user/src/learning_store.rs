@@ -1,4 +1,4 @@
-//! Public learning store and non-blocking engine sink adapter.
+//! Shared learning store and non-blocking engine sink.
 
 use super::context::{PublishedContextSnapshot, UserContextSnapshot};
 use super::data::{
@@ -29,106 +29,13 @@ pub struct LearningStore {
     pub(super) overlay: Arc<RwLock<UserOverlay>>,
     context_snapshot: PublishedContextSnapshot,
     sender: SyncSender<WriterMessage>,
+    operation: Mutex<()>,
     writer: Option<JoinHandle<()>>,
     stats: Arc<QueueCounters>,
     available: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Adapts a mutable SQLite-backed store to the runtime's thread-safe sink trait.
-pub struct LearningSinkAdapter {
-    store: Mutex<LearningStore>,
-    sender: SyncSender<WriterMessage>,
-    context_snapshot: PublishedContextSnapshot,
-    stats: Arc<QueueCounters>,
-    available: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl LearningSinkAdapter {
-    pub fn new(store: LearningStore) -> Arc<Self> {
-        let sender = store.sender.clone();
-        let context_snapshot = Arc::clone(&store.context_snapshot);
-        let stats = Arc::clone(&store.stats);
-        let available = Arc::clone(&store.available);
-        Arc::new(Self {
-            store: Mutex::new(store),
-            sender,
-            context_snapshot,
-            stats,
-            available,
-        })
-    }
-
-    /// Waits for queued events; returns an I/O error if persistence has failed
-    /// while events remain pending.
-    pub fn flush(&self) -> Result<(), YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .flush()
-    }
-
-    pub fn stats(&self) -> QueueStats {
-        queue_stats(&self.stats)
-    }
-
-    pub fn is_available(&self) -> bool {
-        self.available.load(Ordering::Acquire)
-    }
-
-    pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .export_json()
-    }
-
-    pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .import_json(bytes)
-    }
-
-    pub fn merge_json(&self, bytes: &[u8]) -> Result<super::UserDataMergeReport, YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .merge_json(bytes)
-    }
-
-    pub fn dictionary_page(
-        &self,
-        layer: UserDictionaryLayer,
-        offset: u64,
-        page_size: u8,
-    ) -> Result<UserDictionaryPage, YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .dictionary_page(layer, offset, page_size)
-    }
-
-    pub fn delete_dictionary_entry(
-        &self,
-        layer: UserDictionaryLayer,
-        code: String,
-        text: String,
-    ) -> Result<(), YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .delete_dictionary_entry(layer, code, text)
-    }
-
-    pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
-        self.store
-            .lock()
-            .map_err(|_| YivacyError::new(ErrorCode::Internal))?
-            .clear_dictionary(scope)
-    }
-}
-
-impl LearningSink for LearningSinkAdapter {
+impl LearningSink for LearningStore {
     fn record(&self, event: LearningEvent) -> bool {
         enqueue_learning_event(&self.sender, &self.stats, event)
     }
@@ -211,6 +118,7 @@ impl LearningStore {
             overlay,
             context_snapshot,
             sender,
+            operation: Mutex::new(()),
             writer: Some(writer),
             stats,
             available,
@@ -241,7 +149,11 @@ impl LearningStore {
 
     /// Exports committed learning rows in a stable JSON document.
     pub fn export_json(&self) -> Result<Vec<u8>, YivacyError> {
-        self.flush()?;
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        send_writer_request(&self.sender, ErrorCode::Io, WriterMessage::Flush)?;
         let overlay = self.overlay();
         let export = UserDataExport {
             event_sequence: overlay.event_sequence,
@@ -256,8 +168,9 @@ impl LearningStore {
     pub fn import_json(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let export = parse_user_export(bytes)?;
         export.validate_with_parameters(&self.parameters)?;
-        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
-            WriterMessage::Replace { export, ack }
+        self.request(ErrorCode::Internal, |ack| WriterMessage::Replace {
+            export,
+            ack,
         })?;
         Ok(())
     }
@@ -266,7 +179,7 @@ impl LearningStore {
     /// while events remain pending.
     /// Intended for shutdown and tests; input callbacks should only call `record`.
     pub fn flush(&self) -> Result<(), YivacyError> {
-        send_writer_request(&self.sender, ErrorCode::Io, WriterMessage::Flush)
+        self.request(ErrorCode::Io, WriterMessage::Flush)
     }
 
     pub fn dictionary_page(
@@ -275,13 +188,11 @@ impl LearningStore {
         offset: u64,
         page_size: u8,
     ) -> Result<UserDictionaryPage, YivacyError> {
-        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
-            WriterMessage::Page {
-                layer,
-                offset,
-                page_size,
-                ack,
-            }
+        self.request(ErrorCode::Internal, |ack| WriterMessage::Page {
+            layer,
+            offset,
+            page_size,
+            ack,
         })
     }
 
@@ -291,20 +202,19 @@ impl LearningStore {
         code: String,
         text: String,
     ) -> Result<(), YivacyError> {
-        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
-            WriterMessage::Delete {
-                layer,
-                code,
-                text,
-                ack,
-            }
+        self.request(ErrorCode::Internal, |ack| WriterMessage::Delete {
+            layer,
+            code,
+            text,
+            ack,
         })?;
         Ok(())
     }
 
     pub fn clear_dictionary(&self, scope: UserDictionaryClearScope) -> Result<(), YivacyError> {
-        send_writer_request(&self.sender, ErrorCode::Internal, |ack| {
-            WriterMessage::Clear { scope, ack }
+        self.request(ErrorCode::Internal, |ack| WriterMessage::Clear {
+            scope,
+            ack,
         })?;
         Ok(())
     }
@@ -317,10 +227,19 @@ impl LearningStore {
     pub fn merge_json(&self, bytes: &[u8]) -> Result<super::UserDataMergeReport, YivacyError> {
         let export = parse_user_export(bytes)?;
         export.validate_with_parameters(&self.parameters)?;
-        send_writer_request(&self.sender, ErrorCode::Io, |ack| WriterMessage::Merge {
-            export,
-            ack,
-        })
+        self.request(ErrorCode::Io, |ack| WriterMessage::Merge { export, ack })
+    }
+
+    fn request<T>(
+        &self,
+        disconnected_code: ErrorCode,
+        build_message: impl FnOnce(SyncSender<Result<T, YivacyError>>) -> WriterMessage,
+    ) -> Result<T, YivacyError> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| YivacyError::new(ErrorCode::Internal))?;
+        send_writer_request(&self.sender, disconnected_code, build_message)
     }
 }
 

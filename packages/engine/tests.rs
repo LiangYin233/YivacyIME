@@ -8,8 +8,8 @@ use super::{
     ConfigKeyModifiers, ConfigKeyOutput, ConfigKeyPattern, EmojiTable, Engine, EngineSession,
     ErrorCode, ExtensionConfig, ExtensionResources, KeyCandidateViewport, KeyDisposition,
     KeyEffect, KeyEventPhase, KeyInputEvent, KeyRoutingContext, KeyStroke, LearningEvent,
-    LearningSelectionSignal, LearningSink, LearningSinkAdapter, LearningStore, LearningToken,
-    ModeCandidate, ModeProvider, ModeRegistry, PhysicalKeyStroke, UserDictionaryLayer, YivacyError,
+    LearningSelectionSignal, LearningSink, LearningStore, LearningToken, ModeCandidate,
+    ModeProvider, ModeRegistry, PhysicalKeyStroke, UserDictionaryLayer, YivacyError,
 };
 
 static NEXT_LEARNING_FILE: AtomicU64 = AtomicU64::new(1);
@@ -66,7 +66,7 @@ fn persisted_user_bigram_ranking_follows_commit_order() {
         store.record(train(vec![token("ni", "我"), token("hao", "们")]));
     }
     store.flush().expect("training rows should reach SQLite");
-    let learning = LearningSinkAdapter::new(store);
+    let learning = Arc::new(store);
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("你", ["ni"], 100),
         DictionaryEntry::from_syllables("我", ["ni"], 100),
@@ -116,7 +116,7 @@ fn permanent_dictionary_rows_are_recalled_by_the_engine() {
     };
     assert!(store.record(event));
     store.flush().expect("permanent entry should persist");
-    let learning = LearningSinkAdapter::new(store);
+    let learning = Arc::new(store);
     let engine = Engine::with_dictionary(MemoryDictionary::new(std::iter::empty()))
         .with_learning_sink(learning.clone());
     let mut session = engine.new_session();
@@ -147,7 +147,7 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
             || MemoryDictionary::new([DictionaryEntry::from_syllables("啊", ["a"], 100)]);
         let code = "a".repeat(token_count);
         let text = "啊".repeat(token_count);
-        let learning = LearningSinkAdapter::new(LearningStore::open(&db_path).unwrap());
+        let learning = Arc::new(LearningStore::open(&db_path).unwrap());
         let engine = Engine::with_dictionary(dictionary()).with_learning_sink(learning.clone());
         let mut session = engine.new_session();
         for ch in code.chars() {
@@ -189,8 +189,7 @@ fn long_decoded_paths_keep_complete_readings_after_restart() {
         let shorter_code = "a".repeat(token_count - 1);
         assert_eq!(store.overlay().frequency(&code, &text), 1);
         assert_eq!(store.overlay().frequency(&shorter_code, &text), 0);
-        let engine = Engine::with_dictionary(dictionary())
-            .with_learning_sink(LearningSinkAdapter::new(store));
+        let engine = Engine::with_dictionary(dictionary()).with_learning_sink(Arc::new(store));
         let mut session = engine.new_session();
         session.handle(Action::InsertText(code)).unwrap();
         assert!(session.snapshot().candidates.iter().any(|candidate| {
@@ -509,9 +508,7 @@ fn shifted_symbol_mapping_commits_and_does_not_toggle_mode() {
 #[test]
 fn standalone_symbol_does_not_enter_frequency_learning() {
     let db_path = learning_database_path("symbol");
-    let learning = LearningSinkAdapter::new(
-        LearningStore::open(&db_path).expect("learning store should open"),
-    );
+    let learning = Arc::new(LearningStore::open(&db_path).expect("learning store should open"));
     let mapping = ConfigKeyMapping {
         key: ConfigKeyPattern {
             when_composing: None,
@@ -1894,9 +1891,8 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
         DictionaryEntry::from_syllables("吃", ["chi"], 1_000),
         DictionaryEntry::from_syllables("持", ["chi"], 1),
     ]);
-    let learning = LearningSinkAdapter::new(
-        LearningStore::open(&db_path).expect("learning evaluation store should open"),
-    );
+    let learning =
+        Arc::new(LearningStore::open(&db_path).expect("learning evaluation store should open"));
     let engine = Engine::with_dictionary(dictionary.clone())
         .with_max_correction_edits(0)
         .with_learning_sink(learning.clone())
@@ -2081,9 +2077,8 @@ fn dynamic_learning_evaluation_covers_selection_curve_holdout_and_restart_decay(
     drop(misselection_session);
     drop(engine);
     drop(learning);
-    let reopened = LearningSinkAdapter::new(
-        LearningStore::open(&db_path).expect("persisted learning store should reopen"),
-    );
+    let reopened =
+        Arc::new(LearningStore::open(&db_path).expect("persisted learning store should reopen"));
     let restarted_engine = Engine::with_dictionary(dictionary)
         .with_max_correction_edits(0)
         .with_learning_sink(reopened.clone())

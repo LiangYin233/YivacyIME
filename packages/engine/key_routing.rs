@@ -10,16 +10,7 @@ use crate::{
 };
 use yivacy_types::key_codes::*;
 use yivacy_types::virtual_key_matches;
-
-/// Which edge of a physical key press is being routed.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum KeyEventPhase {
-    /// The key was pressed.
-    #[default]
-    Down,
-    /// The key was released.
-    Up,
-}
+pub use yivacy_types::KeyEventPhase;
 
 /// A normalized physical key stroke, without any operating-system types.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

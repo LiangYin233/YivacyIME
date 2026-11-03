@@ -490,8 +490,8 @@ pub struct HandleResult {
 }
 
 pub use yivacy_rules::{
-    key_codes, virtual_key_matches, CandidateNav, InputMode, KeyMapping, KeyMappingTrigger,
-    KeyModifiers, KeyOutput, KeyPattern,
+    key_codes, virtual_key_matches, CandidateNav, InputMode, KeyEventPhase, KeyMapping,
+    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern,
 };
 
 #[cfg(test)]

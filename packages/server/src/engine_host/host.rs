@@ -433,11 +433,11 @@ impl EngineHost {
 fn key_routing_input(route: &KeyRouteRequest) -> (KeyInputEvent, KeyRoutingContext) {
     (
         KeyInputEvent {
-            phase: view::to_engine_key_event_phase(route.phase),
+            phase: route.phase,
             stroke: view::to_engine_physical_key_stroke(route.stroke),
         },
         KeyRoutingContext {
-            input_mode: view::to_engine_input_mode(route.context.input_mode),
+            input_mode: route.context.input_mode,
             viewport: route
                 .context
                 .viewport

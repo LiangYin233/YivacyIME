@@ -68,6 +68,58 @@ pub(crate) struct UserDictionaryCounts {
     pub(crate) permanent_count: u64,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum SettingsChange {
+    CandidateUi {
+        config: CandidateUiConfig,
+    },
+    Learning {
+        enabled: bool,
+    },
+    Extensions {
+        extensions: ExtensionConfig,
+    },
+    MaxCorrectionEdits {
+        max_correction_edits: u8,
+    },
+    LogLevel {
+        level: String,
+    },
+    ToggleShortcuts {
+        keys: Vec<String>,
+    },
+    PagingShortcut {
+        id: PagingShortcut,
+        enabled: bool,
+    },
+    Abbreviation {
+        id: AbbreviationPreset,
+        enabled: bool,
+    },
+    ResetKeyMappings,
+    ImportDictionary {
+        path: String,
+    },
+    RemoveDictionary {
+        id: String,
+    },
+    DictionaryEnabled {
+        id: String,
+        enabled: bool,
+    },
+    ImportOctagramModel {
+        path: String,
+    },
+    RemoveOctagramModel {
+        id: String,
+    },
+    OctagramModelEnabled {
+        id: String,
+        enabled: bool,
+    },
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SettingsState {
     pub(crate) candidate_ui: CandidateUiConfig,
@@ -110,6 +162,59 @@ impl Default for SettingsStateStore {
 }
 
 impl SettingsStateStore {
+    pub(crate) fn apply(&self, change: SettingsChange) -> Result<SettingsState, UiError> {
+        use SettingsChange::*;
+        match change {
+            CandidateUi { config } => {
+                if !config.is_valid() {
+                    return Err(UiError::new("invalid_candidate_ui"));
+                }
+                self.update_ui_preferences(config)
+            }
+            Learning { enabled } => self.update_runtime(|_, engine| {
+                engine.learning.enabled = enabled;
+                Ok(())
+            }),
+            Extensions { extensions } => self.set_extensions(extensions),
+            MaxCorrectionEdits {
+                max_correction_edits,
+            } => self.update_runtime(|_, engine| {
+                if max_correction_edits > 2 {
+                    return Err(UiError::new("invalid_max_correction_edits"));
+                }
+                engine.pinyin.max_correction_edits = max_correction_edits;
+                Ok(())
+            }),
+            LogLevel { level } => self.update_runtime(|config, _| {
+                if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
+                    return Err(UiError::new("invalid_log_level"));
+                }
+                config.log_level = level;
+                Ok(())
+            }),
+            ToggleShortcuts { keys } => self.set_toggle_shortcuts(keys),
+            PagingShortcut { id, enabled } => self.set_paging_shortcut(id, enabled),
+            Abbreviation { id, enabled } => self.set_abbreviation(id, enabled),
+            ResetKeyMappings => self.reset_key_mappings(),
+            ImportDictionary { path } => {
+                dictionaries::import_dictionary_from_path(self.root(), std::path::Path::new(&path))
+            }
+            RemoveDictionary { id } => lifecycle::with_engine_paused(self.root(), |root| {
+                dictionaries::remove_dictionary(root, &id)
+            }),
+            DictionaryEnabled { id, enabled } => {
+                dictionaries::set_dictionary_enabled(self, &id, enabled)
+            }
+            ImportOctagramModel { path } => {
+                octagram::import_octagram_model_from_path(self.root(), std::path::Path::new(&path))
+            }
+            RemoveOctagramModel { id } => octagram::remove_octagram_model(self.root(), &id),
+            OctagramModelEnabled { id, enabled } => {
+                octagram::set_octagram_model_enabled_at(self, &id, enabled)
+            }
+        }
+    }
+
     pub(crate) fn for_root(root: DataRoot) -> Self {
         let candidate_ui = std::sync::Arc::new(std::sync::RwLock::new(
             ui_preferences::load(&root).candidate_ui,

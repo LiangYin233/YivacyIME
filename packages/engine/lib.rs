@@ -25,9 +25,7 @@ pub use yivacy_types::{
     LearningSink, LearningToken, Modifiers, Segment, Snapshot, SnapshotStatus, YivacyError,
     MAX_COMMIT_UTF16, MAX_PREEDIT_UTF16,
 };
-pub use yivacy_user::{
-    LearningSinkAdapter, LearningStore, MergeCounts, UserDataMergeReport, UserOverlay,
-};
+pub use yivacy_user::{LearningStore, MergeCounts, UserDataMergeReport, UserOverlay};
 pub use yivacy_user::{UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage};
 
 mod key_routing;

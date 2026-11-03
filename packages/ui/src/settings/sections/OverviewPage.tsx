@@ -31,12 +31,12 @@ export function OverviewPage() {
   const saveExtensions = (
     extensions: typeof settings.extensions,
     message: string,
-  ) => saveInputPreference("settings_set_extensions", { extensions }, (draft) => {
+  ) => saveInputPreference({ type: "extensions", extensions }, (draft) => {
     draft.extensions = extensions;
   }, message);
 
   const setPagingShortcut = async (id: PagingShortcutId, enabled: boolean) => {
-    await saveInputPreference("settings_set_paging_shortcut", { id, enabled }, (draft) => {
+    await saveInputPreference({ type: "paging_shortcut", id, enabled }, (draft) => {
       draft.paging_shortcuts = PAGING_SHORTCUTS
         .filter((shortcut) => shortcut.id === id ? enabled : draft.paging_shortcuts.includes(shortcut.id))
         .map((shortcut) => shortcut.id);
@@ -44,7 +44,7 @@ export function OverviewPage() {
   };
 
   const setAbbreviation = async (id: AbbreviationPresetId, enabled: boolean) => {
-    await saveInputPreference("settings_set_abbreviation", { id, enabled }, (draft) => {
+    await saveInputPreference({ type: "abbreviation", id, enabled }, (draft) => {
       if (id === "first_letter") draft.first_letter_abbreviation = enabled;
       else draft.retroflex_abbreviation = enabled;
     }, "简拼设置已保存，重启引擎后生效");
@@ -54,7 +54,7 @@ export function OverviewPage() {
     const keys = TOGGLE_SHORTCUTS
       .filter((shortcut) => (shortcut.id === id ? enabled : settings.toggle_input_shortcuts.includes(shortcut.id)))
       .map((shortcut) => shortcut.id);
-    await saveInputPreference("settings_set_toggle_shortcuts", { keys }, (draft) => {
+    await saveInputPreference({ type: "toggle_shortcuts", keys }, (draft) => {
       draft.toggle_input_shortcuts = keys;
     }, "切换快捷键已保存，重启引擎后生效");
   };
@@ -108,7 +108,7 @@ export function OverviewPage() {
           <div className="setting-list">
             <div className="setting-line">
               <span><strong>个性化学习</strong></span>
-              <Toggle id="learning-toggle" ariaLabel="个性化学习" checked={settings.learning_enabled} onChange={(enabled) => void update("settings_set_learning", { enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
+              <Toggle id="learning-toggle" ariaLabel="个性化学习" checked={settings.learning_enabled} onChange={(enabled) => void update({ type: "learning", enabled }, (draft) => { draft.learning_enabled = enabled; }, enabled ? "个性化学习已开启，重启引擎后生效" : "个性化学习已关闭，重启引擎后生效")} />
             </div>
             <label className="setting-line correction-setting" htmlFor="max-correction-edits">
               <span><strong>拼音错拼纠正</strong><small>允许的纠错次数，包括邻键、错拼和漏字；重启引擎后生效</small></span>
@@ -126,7 +126,7 @@ export function OverviewPage() {
                     aria-valuetext={settings.max_correction_edits === 0 ? "关闭" : `最多纠正 ${settings.max_correction_edits} 处`}
                     onChange={(event) => {
                       const maxCorrectionEdits = event.currentTarget.valueAsNumber;
-                      void update("settings_set_max_correction_edits", { maxCorrectionEdits }, (draft) => {
+                      void update({ type: "max_correction_edits", max_correction_edits: maxCorrectionEdits }, (draft) => {
                         draft.max_correction_edits = maxCorrectionEdits;
                       }, "拼音错拼纠正设置已保存，重启引擎后生效");
                     }}

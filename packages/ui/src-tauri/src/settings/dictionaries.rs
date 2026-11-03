@@ -1,9 +1,11 @@
 //! Dictionary import, activation metadata, and removal.
 
 use crate::error::UiError;
-use crate::settings::catalog::imported_dictionary_is_valid;
-use crate::settings::lifecycle::{with_engine_paused, ENGINE_LIFECYCLE_LOCK};
-use crate::settings::persistence::{settings_from_runtime_config, SettingsResources};
+use crate::settings::catalog::{import_file_name, imported_dictionary_is_valid};
+use crate::settings::lifecycle::ENGINE_LIFECYCLE_LOCK;
+use crate::settings::persistence::{
+    remove_resource_directory, settings_from_runtime_config, SettingsResources,
+};
 use crate::settings::{DictionaryMetadata, SettingsState};
 use std::io::Read;
 use std::path::Path;
@@ -11,33 +13,11 @@ use yivacy_host::{files as host_file, DataRoot, MAX_DICTIONARY_IDS};
 
 pub(crate) const MAX_DICTIONARY_PACK_BYTES: u64 = 64 * 1024 * 1024;
 
-#[tauri::command]
-pub(crate) async fn settings_import_dictionary(
-    settings: tauri::State<'_, super::SettingsStateStore>,
-    path: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("dictionary_import_task_failed", move || {
-        import_dictionary_from_path(settings.root(), Path::new(&path))
-    })
-    .await?
-}
-
 pub(crate) fn import_dictionary_from_path(
     root: &DataRoot,
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
-    let source_name = source_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|_| {
-            source_path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("yvp"))
-        })
-        .ok_or_else(|| UiError::new("invalid_dictionary_file"))?
-        .to_owned();
+    let source_name = import_file_name(source_path, "yvp", "invalid_dictionary_file")?;
 
     let metadata =
         std::fs::metadata(source_path).map_err(|_| UiError::new("dictionary_file_unavailable"))?;
@@ -90,7 +70,7 @@ pub(crate) fn import_dictionary_from_path(
             .and_then(|name| name.to_str())
             .unwrap_or("导入词库")
             .to_owned(),
-        source: source_name,
+        source: source_name.to_owned(),
     };
     let metadata_path = target.with_file_name("metadata.json");
     runtime_config.dictionary_ids.push(id);
@@ -116,18 +96,6 @@ pub(crate) fn import_dictionary_from_path(
     }
 }
 
-#[tauri::command]
-pub(crate) async fn settings_remove_dictionary(
-    settings: tauri::State<'_, super::SettingsStateStore>,
-    id: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("dictionary_remove_task_failed", move || {
-        with_engine_paused(settings.root(), |root| remove_dictionary(root, &id))
-    })
-    .await?
-}
-
 pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_dictionary_id"));
@@ -141,27 +109,17 @@ pub(crate) fn remove_dictionary(root: &DataRoot, id: &str) -> Result<SettingsSta
     if !directory.is_dir() {
         return Err(UiError::new("dictionary_not_found"));
     }
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("dictionary_config_read_failed"))?;
-    settings_from_runtime_config(root, &runtime_config, SettingsResources::None)?;
-    let original_config = runtime_config.clone();
-    runtime_config
-        .dictionary_ids
-        .retain(|dictionary_id| dictionary_id != id);
-    if runtime_config != original_config {
-        root.write_runtime_config(&runtime_config)
-            .map_err(|_| UiError::new("dictionary_config_write_failed"))?;
-    }
-
-    if std::fs::remove_dir_all(directory).is_err() {
-        if runtime_config != original_config {
-            let _ = root.write_runtime_config(&original_config);
-        }
-        return Err(UiError::new("dictionary_remove_failed"));
-    }
-
-    settings_from_runtime_config(root, &runtime_config, SettingsResources::Dictionaries)
+    remove_resource_directory(
+        root,
+        directory,
+        SettingsResources::Dictionaries,
+        "dictionary",
+        |config| {
+            settings_from_runtime_config(root, config, SettingsResources::None)?;
+            config.dictionary_ids.retain(|current| current != id);
+            Ok(())
+        },
+    )
 }
 
 pub(crate) fn set_dictionary_enabled(

@@ -1,24 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installReactDom, mountReactModule } from '../test-support.mjs';
+import { installReactDom, mountReactModule, mockModules } from '../test-support.mjs';
 
 test('candidate page limit previews, saves with appearance, and restores the default', async () => {
   const { window, restore } = installReactDom();
   const pending = [];
   globalThis.appearanceTest = {
     settings: { candidate_ui: { candidates_per_page: 7, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 } },
-    update: (command, args) => new Promise(resolve => pending.push({ command, args, resolve })),
+    update: (change) => new Promise(resolve => pending.push({ change, resolve })),
   };
   let fixture;
   try {
     fixture = await mountReactModule({
       entryPoints: ['src/settings/sections/AppearancePage.tsx'],
-      plugins: [{ name: 'settings-state', setup(builder) {
-        builder.onResolve({ filter: /^\.\.\/store$/ }, () => ({ path: 'store', namespace: 'appearance-test' }));
-        builder.onLoad({ filter: /.*/, namespace: 'appearance-test' }, () => ({
-          contents: 'export function useSettings(){return globalThis.appearanceTest;}',
-        }));
-      }}],
+      plugins: [mockModules([
+        [/^\.\.\/store$/, 'export const useSettings = () => globalThis.appearanceTest;'],
+      ])],
     }, import.meta.url);
     const { root, act, createElement, module: { AppearancePage } } = fixture;
     const render = () => root.render(createElement(AppearancePage));
@@ -37,8 +34,8 @@ test('candidate page limit previews, saves with appearance, and restores the def
     assert.equal(document.querySelector('.page-indicator').textContent, '1 / 3');
     assert.equal(pending.length, 0);
     await act(async () => save().click());
-    assert.equal(pending[0].command, 'settings_set_candidate_ui');
-    assert.deepEqual(pending[0].args.config, { candidates_per_page: 1, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 });
+    assert.equal(pending[0].change.type, 'candidate_ui');
+    assert.deepEqual(pending[0].change.config, { candidates_per_page: 1, theme: 'blue', enter_ms: 0, exit_ms: 200, highlight_ms: 100 });
     assert.equal(document.querySelector('fieldset').disabled, true);
     // A failed save retains the edited limit for retry.
     await act(async () => pending.shift().resolve());
@@ -47,9 +44,9 @@ test('candidate page limit previews, saves with appearance, and restores the def
     await act(async () => change(9));
     await act(async () => save().click());
     const saved = pending.shift();
-    assert.equal(saved.args.config.candidates_per_page, 9);
+    assert.equal(saved.change.config.candidates_per_page, 9);
     await act(async () => {
-      globalThis.appearanceTest.settings = { candidate_ui: saved.args.config };
+      globalThis.appearanceTest.settings = { candidate_ui: saved.change.config };
       saved.resolve();
       render();
     });

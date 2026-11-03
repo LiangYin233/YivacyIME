@@ -20,7 +20,7 @@ export function AppearancePage() {
   const save = async () => {
     setSaving(true);
     try {
-      await update("settings_set_candidate_ui", { config: draft }, (state) => {
+      await update({ type: "candidate_ui", config: draft }, (state) => {
         state.candidate_ui = draft;
       }, "候选框外观已保存并生效");
     } finally { setSaving(false); }

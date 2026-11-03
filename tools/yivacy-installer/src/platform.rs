@@ -255,12 +255,7 @@ mod windows_platform {
         }
 
         pub fn running_runtime(&mut self, roots: &[PathBuf]) -> io::Result<Option<PathBuf>> {
-            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
-            let processes = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
-                roots
-                    .iter()
-                    .any(|root| same_path(path.parent().unwrap_or(path), root))
-            })?;
+            let processes = runtime_processes(roots)?;
             Ok(processes
                 .first()
                 .and_then(|process| process.image.parent().map(Path::to_path_buf)))
@@ -321,11 +316,8 @@ mod windows_platform {
 
         /// Stops only this session's Yivacy runtime processes inside `roots`.
         pub fn stop_runtime(&mut self, roots: &[PathBuf]) -> io::Result<()> {
-            let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
             let roots = canonical_roots(roots)?;
-            let processes = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
-                runtime_image_in_roots(path, &roots)
-            })?;
+            let processes = runtime_processes(&roots)?;
 
             if processes
                 .iter()
@@ -678,11 +670,8 @@ mod windows_platform {
     }
 
     fn start_runtime(directory: &Path) -> io::Result<()> {
-        let current_session = process_session_id(unsafe { GetCurrentProcessId() })?;
         let roots = canonical_roots(&[directory.to_path_buf()])?;
-        let existing = matching_processes(current_session, &[SERVER_EXE, UI_EXE], |path| {
-            runtime_image_in_roots(path, &roots)
-        })?;
+        let existing = runtime_processes(&roots)?;
         for name in [SERVER_EXE, UI_EXE] {
             if existing
                 .iter()
@@ -817,6 +806,13 @@ mod windows_platform {
     struct ProcessEntry {
         handle: OwnedHandle,
         image: PathBuf,
+    }
+
+    fn runtime_processes(roots: &[PathBuf]) -> io::Result<Vec<ProcessEntry>> {
+        let session = process_session_id(unsafe { GetCurrentProcessId() })?;
+        matching_processes(session, &[SERVER_EXE, UI_EXE], |path| {
+            runtime_image_in_roots(path, roots)
+        })
     }
 
     fn canonical_roots(roots: &[PathBuf]) -> io::Result<Vec<PathBuf>> {

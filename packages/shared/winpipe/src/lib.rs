@@ -496,21 +496,16 @@ mod windows_pipe {
                 .map_err(io_error)?;
             return Ok(transferred);
         }
-        if wait == WAIT_TIMEOUT {
-            // Cancellation is asynchronous. Keep the OVERLAPPED and caller's
-            // buffer alive until Windows reports completion, even when the
-            // operation races with the deadline or cancellation.
-            let _ = unsafe { CancelIoEx(raw, Some(operation)) };
-            let mut transferred = 0;
-            let _ = unsafe { GetOverlappedResult(raw, operation, &mut transferred, true) };
-            return Err(timeout_error());
-        }
-
-        let wait_error = if wait == WAIT_FAILED {
+        let wait_error = if wait == WAIT_TIMEOUT {
+            timeout_error()
+        } else if wait == WAIT_FAILED {
             io::Error::last_os_error()
         } else {
             io::Error::other("unexpected named pipe wait result")
         };
+        // Cancellation is asynchronous. Keep the OVERLAPPED and caller's
+        // buffer alive until Windows reports completion, even when the
+        // operation races with the deadline or cancellation.
         let _ = unsafe { CancelIoEx(raw, Some(operation)) };
         let mut transferred = 0;
         let _ = unsafe { GetOverlappedResult(raw, operation, &mut transferred, true) };
@@ -702,32 +697,9 @@ mod windows_pipe {
             buffer: &mut [u8],
             deadline: InstantDeadline,
         ) -> io::Result<usize> {
-            if buffer.is_empty() {
-                return Ok(0);
-            }
-            if deadline.expired() {
-                return Err(timeout_error());
-            }
-            let event = event_handle()?;
-            let mut operation = overlapped(&event);
-            let result = {
-                let _guard = operation_start_lock(&self.handle)?;
-                unsafe {
-                    ReadFile(
-                        raw_handle(&self.handle.raw),
-                        Some(buffer),
-                        None,
-                        Some(&mut operation),
-                    )
-                }
-            };
-            match result {
-                Ok(()) => {}
-                Err(error) if error.code().0 as u32 & 0xffff == ERROR_IO_PENDING.0 => {}
-                Err(error) => return Err(io_error(error)),
-            }
-            let transferred = wait_for_io(&self.handle, &event, &mut operation, deadline)?;
-            Ok(transferred as usize)
+            self.transfer_until(buffer.len(), deadline, |handle, operation| unsafe {
+                ReadFile(handle, Some(buffer), None, Some(operation))
+            })
         }
 
         pub(super) fn write_until(
@@ -735,7 +707,18 @@ mod windows_pipe {
             buffer: &[u8],
             deadline: InstantDeadline,
         ) -> io::Result<usize> {
-            if buffer.is_empty() {
+            self.transfer_until(buffer.len(), deadline, |handle, operation| unsafe {
+                WriteFile(handle, Some(buffer), None, Some(operation))
+            })
+        }
+
+        fn transfer_until(
+            &self,
+            length: usize,
+            deadline: InstantDeadline,
+            start: impl FnOnce(HANDLE, &mut OVERLAPPED) -> windows::core::Result<()>,
+        ) -> io::Result<usize> {
+            if length == 0 {
                 return Ok(0);
             }
             if deadline.expired() {
@@ -745,14 +728,7 @@ mod windows_pipe {
             let mut operation = overlapped(&event);
             let result = {
                 let _guard = operation_start_lock(&self.handle)?;
-                unsafe {
-                    WriteFile(
-                        raw_handle(&self.handle.raw),
-                        Some(buffer),
-                        None,
-                        Some(&mut operation),
-                    )
-                }
+                start(raw_handle(&self.handle.raw), &mut operation)
             };
             match result {
                 Ok(()) => {}

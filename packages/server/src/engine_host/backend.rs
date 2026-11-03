@@ -16,9 +16,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use yivacy_engine::{
-    load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode, ExtensionResources,
-    LearningSinkAdapter, LearningStore, MemoryDictionary, OctagramModel, UserDictionaryClearScope,
-    UserDictionaryLayer, YivacyError,
+    load_dictionary_pack, ConfigKeyMapping, Engine, ErrorCode, ExtensionResources, LearningStore,
+    MemoryDictionary, OctagramModel, UserDictionaryClearScope, UserDictionaryLayer, YivacyError,
 };
 use yivacy_ipc::engine::{
     error_code, EngineRequest, EngineResponse, EngineStatus, ErrorResponse, KeyRouteRequest,
@@ -107,7 +106,7 @@ impl std::error::Error for BackendError {}
 /// the request loop, exactly as the internal host requires.
 pub struct Backend {
     host: EngineHost,
-    learning: Option<Arc<LearningSinkAdapter>>,
+    learning: Option<Arc<LearningStore>>,
     learning_enabled: bool,
     database_owner: yivacy_host::DatabaseOwner,
 }
@@ -307,7 +306,7 @@ impl Backend {
         &self,
         connection: ConnectionId,
         request: &yivacy_ipc::engine::UserDataMergeRequest,
-    ) -> Result<Arc<LearningSinkAdapter>, EngineResponse> {
+    ) -> Result<Arc<LearningStore>, EngineResponse> {
         if !self.host.has_client(connection) {
             return Err(failure(error_code::HELLO_REQUIRED));
         }
@@ -374,7 +373,7 @@ fn build_engine(
     options: &BackendOptions,
     dictionary: MemoryDictionary,
     octagram_model: Option<OctagramModel>,
-    learning: Option<&Arc<LearningSinkAdapter>>,
+    learning: Option<&Arc<LearningStore>>,
 ) -> Result<Engine, YivacyError> {
     let mut engine = Engine::from_parameters(dictionary, (*options.parameters).clone())?;
     engine = engine
@@ -481,8 +480,8 @@ fn load_octagram_model(
 fn open_learning(
     root: &DataRoot,
     parameters: &yivacy_engine::EngineParameters,
-) -> Option<Arc<LearningSinkAdapter>> {
+) -> Option<Arc<LearningStore>> {
     let store =
         LearningStore::open_with_parameters(root.user_db(), parameters.learning.clone()).ok()?;
-    Some(LearningSinkAdapter::new(store))
+    Some(Arc::new(store))
 }

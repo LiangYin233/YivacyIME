@@ -11,6 +11,15 @@ pub enum InputMode {
     English,
 }
 
+/// Which edge of a physical key press is being routed.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyEventPhase {
+    #[default]
+    Down,
+    Up,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct KeyModifiers(pub u16);

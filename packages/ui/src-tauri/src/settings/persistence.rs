@@ -4,7 +4,36 @@ use crate::settings::catalog::{discover_imported_dictionaries, discover_octagram
 use crate::settings::{abbreviations, paging_shortcut, toggle_shortcut, SettingsState};
 use crate::ui_preferences;
 use crate::ui_preferences::CandidateUiConfig;
+use std::path::Path;
 use yivacy_host::{DataRoot, EngineParameters, RuntimeConfig as StoredRuntimeConfig};
+
+pub(crate) fn remove_resource_directory(
+    root: &DataRoot,
+    directory: &Path,
+    resources: SettingsResources,
+    error_prefix: &str,
+    update: impl FnOnce(&mut StoredRuntimeConfig) -> Result<(), UiError>,
+) -> Result<SettingsState, UiError> {
+    let mut config = root
+        .read_or_create_runtime_config()
+        .map_err(|_| UiError::new(format!("{error_prefix}_config_read_failed")))?;
+    let original = config.clone();
+    update(&mut config)?;
+    let write = |config: &StoredRuntimeConfig| {
+        root.write_runtime_config(config)
+            .map_err(|_| UiError::new(format!("{error_prefix}_config_write_failed")))
+    };
+    if config != original {
+        write(&config)?;
+    }
+    if std::fs::remove_dir_all(directory).is_err() {
+        if config != original {
+            let _ = write(&original);
+        }
+        return Err(UiError::new(format!("{error_prefix}_remove_failed")));
+    }
+    settings_from_runtime_config(root, &config, resources)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum SettingsResources {

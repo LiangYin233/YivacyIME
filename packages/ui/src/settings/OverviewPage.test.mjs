@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installReactDom, mountReactModule } from '../test-support.mjs';
+import { installReactDom, mountReactModule, mockModules } from '../test-support.mjs';
 
 test('input preference switches serialize saves, preserve failed values, and surface custom keys', async () => {
   const { window, restore } = installReactDom();
@@ -16,7 +16,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
       custom_toggle_keys: [],
       paging_shortcuts: ['page_up_down'],
     },
-    update: (command, args, localApply) => new Promise(resolve => pending.push({ command, args, localApply, resolve })),
+    update: (change, localApply) => new Promise(resolve => pending.push({ change, localApply, resolve })),
     refresh: () => Promise.resolve(),
     refreshEngineStatus: () => Promise.resolve(),
     setActiveSection: () => {},
@@ -25,12 +25,9 @@ test('input preference switches serialize saves, preserve failed values, and sur
   try {
     fixture = await mountReactModule({
       entryPoints: ['src/settings/sections/OverviewPage.tsx'],
-      plugins: [{ name: 'settings-state', setup(builder) {
-        builder.onResolve({ filter: /^\.\.\/store$/ }, () => ({ path: 'store', namespace: 'overview-test' }));
-        builder.onLoad({ filter: /.*/, namespace: 'overview-test' }, () => ({
-          contents: 'export function useSettings(){return globalThis.overviewTest;}',
-        }));
-      }}],
+      plugins: [mockModules([
+        [/^\.\.\/store$/, 'export const useSettings = () => globalThis.overviewTest;'],
+      ])],
     }, import.meta.url);
     const { root, act, createElement, module: { OverviewPage } } = fixture;
     const render = () => root.render(createElement(OverviewPage));
@@ -45,8 +42,8 @@ test('input preference switches serialize saves, preserve failed values, and sur
 
     await act(async () => toggle('left_shift').click());
     assert.equal(pending.length, 1);
-    assert.equal(pending[0].command, 'settings_set_toggle_shortcuts');
-    assert.deepEqual(pending[0].args, { keys: ['right_shift'] });
+    assert.equal(pending[0].change.type, 'toggle_shortcuts');
+    assert.deepEqual(pending[0].change, { type: 'toggle_shortcuts', keys: ['right_shift'] });
     for (const id of ['left_shift', 'right_shift']) {
       assert.equal(toggle(id).disabled, true);
     }
@@ -66,7 +63,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
 
     await act(async () => toggle('right_shift').click());
     assert.equal(pending.length, 1);
-    assert.deepEqual(pending[0].args, { keys: [] });
+    assert.deepEqual(pending[0].change, { type: 'toggle_shortcuts', keys: [] });
     await act(async () => toggle('left_shift').click());
     assert.equal(pending.length, 1);
     await act(async () => {
@@ -78,13 +75,13 @@ test('input preference switches serialize saves, preserve failed values, and sur
       render();
     });
     await act(async () => toggle('left_shift').click());
-    assert.deepEqual(pending[0].args, { keys: ['left_shift'] });
+    assert.deepEqual(pending[0].change, { type: 'toggle_shortcuts', keys: ['left_shift'] });
     // A failed save leaves the persisted selection available for another attempt.
     await act(async () => pending.shift().resolve());
     assert.equal(document.getElementById('paging-shortcut-page_up_down').checked, true);
     await act(async () => document.getElementById('paging-shortcut-minus_equals').click());
-    assert.equal(pending[0].command, 'settings_set_paging_shortcut');
-    assert.deepEqual(pending[0].args, { id: 'minus_equals', enabled: true });
+    assert.equal(pending[0].change.type, 'paging_shortcut');
+    assert.deepEqual(pending[0].change, { type: 'paging_shortcut', id: 'minus_equals', enabled: true });
     assert.equal(toggle('left_shift').disabled, true);
     await act(async () => document.getElementById('paging-shortcut-page_up_down').click());
     assert.equal(pending.length, 1);
@@ -97,13 +94,13 @@ test('input preference switches serialize saves, preserve failed values, and sur
     });
     assert.equal(document.getElementById('paging-shortcut-minus_equals').checked, true);
     await act(async () => document.getElementById('first-letter-abbreviation').click());
-    assert.equal(pending[0].command, 'settings_set_abbreviation');
-    assert.deepEqual(pending[0].args, { id: 'first_letter', enabled: false });
+    assert.equal(pending[0].change.type, 'abbreviation');
+    assert.deepEqual(pending[0].change, { type: 'abbreviation', id: 'first_letter', enabled: false });
     assert.equal(document.getElementById('retroflex-abbreviation').disabled, true);
     await act(async () => pending.shift().resolve());
     assert.equal(document.getElementById('first-letter-abbreviation').checked, true);
     await act(async () => document.getElementById('retroflex-abbreviation').click());
-    assert.deepEqual(pending[0].args, { id: 'retroflex', enabled: false });
+    assert.deepEqual(pending[0].change, { type: 'abbreviation', id: 'retroflex', enabled: false });
     await act(async () => {
       globalThis.overviewTest.settings = { ...globalThis.overviewTest.settings, retroflex_abbreviation: false };
       pending.shift().resolve();
@@ -114,7 +111,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
     assert.equal(toggle('right_shift').checked, false);
     assert.equal(toggle('right_shift').disabled, false);
     await act(async () => toggle('right_shift').click());
-    assert.deepEqual(pending[0].args, { keys: ['right_shift'] });
+    assert.deepEqual(pending[0].change, { type: 'toggle_shortcuts', keys: ['right_shift'] });
     await act(async () => pending.shift().resolve());
 
     const finishExtensionSave = async () => {
@@ -128,9 +125,8 @@ test('input preference switches serialize saves, preserve failed values, and sur
     const profile = document.getElementById('opencc-profile');
     await act(async () => emoji.click());
     assert.equal(pending.length, 1);
-    assert.deepEqual({ command: pending[0].command, args: pending[0].args }, {
-      command: 'settings_set_extensions',
-      args: { extensions: { emoji_enabled: false, opencc_profile: 'unchanged' } },
+    assert.deepEqual(pending[0].change, {
+      type: 'extensions', extensions: { emoji_enabled: false, opencc_profile: 'unchanged' },
     });
     assert.equal(emoji.disabled, true);
     assert.equal(profile.disabled, true);
@@ -141,7 +137,7 @@ test('input preference switches serialize saves, preserve failed values, and sur
       profile.value = value;
       await act(async () => profile.dispatchEvent(new window.Event('change', { bubbles: true })));
       assert.equal(pending.length, 1);
-      assert.deepEqual(pending[0].args, { extensions: { emoji_enabled: false, opencc_profile: value } });
+      assert.deepEqual(pending[0].change, { type: 'extensions', extensions: { emoji_enabled: false, opencc_profile: value } });
       assert.equal(emoji.disabled, true);
       assert.equal(profile.disabled, true);
       assert.equal(profile.querySelector(`option[value="${value}"]`).textContent, label);

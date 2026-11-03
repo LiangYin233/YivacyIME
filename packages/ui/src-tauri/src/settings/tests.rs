@@ -728,6 +728,38 @@ macro_rules! yivacy_tests {
     };
     (system_settings) => {
         #[test]
+        fn settings_changes_persist_wire_values_and_reject_invalid_updates() {
+            let temporary = TemporaryDataRoot::new();
+            let settings = dictionary_settings(&temporary.root);
+            let appearance = CandidateUiConfig { candidates_per_page: 3, ..Default::default() };
+            for change in [
+                serde_json::json!({"type": "learning", "enabled": false}),
+                serde_json::json!({"type": "max_correction_edits", "max_correction_edits": 2}),
+                serde_json::json!({"type": "log_level", "level": "debug"}),
+                serde_json::json!({"type": "candidate_ui", "config": appearance}),
+            ] {
+                settings.apply(serde_json::from_value(change).unwrap()).unwrap();
+            }
+            let saved = serde_json::to_value(settings.get().unwrap()).unwrap();
+            assert_eq!(saved["learning_enabled"], false);
+            assert_eq!(saved["max_correction_edits"], 2);
+            assert_eq!(saved["log_level"], "debug");
+            assert_eq!(settings.candidate_ui(), appearance);
+            let paths = [temporary.root.desired_config_path(), temporary.root.engine_parameters_path(), temporary.root.ui_preferences_path()];
+            let original = paths.each_ref().map(|path| std::fs::read(path).unwrap());
+            for (change, code) in [
+                (serde_json::json!({"type": "max_correction_edits", "max_correction_edits": 3}), "invalid_max_correction_edits"),
+                (serde_json::json!({"type": "log_level", "level": "verbose"}), "invalid_log_level"),
+                (serde_json::json!({"type": "candidate_ui", "config": CandidateUiConfig { candidates_per_page: 0, ..Default::default() }}), "invalid_candidate_ui"),
+            ] {
+                let error = settings.apply(serde_json::from_value(change).unwrap()).unwrap_err();
+                assert_eq!(error.code, code);
+                assert_eq!(paths.each_ref().map(|path| std::fs::read(path).unwrap()), original);
+                assert_eq!(settings.candidate_ui(), appearance);
+            }
+        }
+
+        #[test]
         fn saving_settings_keeps_expert_parameters_and_invalid_file_is_not_replaced() {
             let temporary = TemporaryDataRoot::new();
             let settings = dictionary_settings(&temporary.root);

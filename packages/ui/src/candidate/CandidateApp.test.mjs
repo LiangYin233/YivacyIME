@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { build } from 'esbuild';
-import { installReactDom, mountReactModule } from '../test-support.mjs';
+import { installReactDom, mountReactModule, loadTestModule, mockModules } from '../test-support.mjs';
 
 test('candidate event subscriptions release listeners before or after setup completes', async () => {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -11,16 +10,13 @@ test('candidate event subscriptions release listeners before or after setup comp
     listen: (name, handler) => new Promise(resolve => pending.push({ name, handler, resolve })),
   };
   try {
-    const bundled = await build({
-      entryPoints: ['src/ipc.ts'], bundle: true, write: false, format: 'esm', platform: 'node',
-      plugins: [{ name: 'ipc-native', setup(builder) {
-        builder.onResolve({ filter: /^@tauri-apps\/api\// }, args => ({ path: args.path, namespace: 'ipc-test' }));
-        builder.onLoad({ filter: /.*/, namespace: 'ipc-test' }, args => ({ contents: args.path.endsWith('/event')
-          ? 'export const listen=globalThis.ipcTest.listen;'
-          : 'export const invoke=async()=>null;' }));
-      } }],
-    });
-    const ipc = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
+    const ipc = await loadTestModule({
+      entryPoints: ['src/ipc.ts'],
+      plugins: [mockModules([
+        [/^@tauri-apps\/api\/event$/, 'export const listen = globalThis.ipcTest.listen;'],
+        [/^@tauri-apps\/api\/core$/, 'export const invoke = async () => null;'],
+      ])],
+    }, import.meta.url);
     for (const [name, subscribe] of [
       ['candidate-intent', ipc.subscribeCandidateIntent],
       ['candidate-hide-request', ipc.subscribeCandidateHide],
@@ -271,13 +267,10 @@ async function candidateHarness({ rowWidth = 70, maxWindowWidth = 300 } = {}) {
   };
   const fixture = await mountReactModule({
     entryPoints: ['src/candidate/CandidateApp.tsx'],
-    plugins:[{name:'candidate-native',setup(builder){
-      builder.onResolve({filter:/^\.\.\/ipc$/},()=>({path:'ipc',namespace:'candidate-test'}));
-      builder.onResolve({filter:/^@tauri-apps\/api\/event$/},()=>({path:'event',namespace:'candidate-test'}));
-      builder.onLoad({filter:/.*/,namespace:'candidate-test'},args=>({contents:args.path==='event'
-        ? 'export const listen=globalThis.candidateTest.listen;'
-        : 'export const {hasTauri,invokeSettings,watchCandidateTiming,sendCandidateTimingMark,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateState,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'}));
-    }}],
+    plugins: [mockModules([
+      [/^\.\.\/ipc$/, 'export const {hasTauri,invokeSettings,watchCandidateTiming,sendCandidateTimingMark,getCandidateWindowLimits,syncCandidateContentSize,finishCandidateExit,sendCandidate,sendViewport,subscribeCandidate,subscribeCandidateAppend,subscribeCandidateState,subscribeCandidateAnchor,subscribeCandidateDisplayChanged,subscribeCandidateHide,subscribeCandidateIntent}=globalThis.candidateTest;'],
+      [/^@tauri-apps\/api\/event$/, 'export const listen = globalThis.candidateTest.listen;'],
+    ])],
   }, import.meta.url);
   const { root, act, createElement, module: { CandidateApp } } = fixture;
   await act(async()=>root.render(createElement(CandidateApp)));

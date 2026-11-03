@@ -5,15 +5,11 @@ use crate::engine_client::{
     optional_engine_result, query_engine_status, query_user_dictionary_counts,
 };
 use crate::error::UiError;
-use crate::settings::abbreviations::AbbreviationPreset;
-use crate::settings::dictionaries::set_dictionary_enabled;
 use crate::settings::lifecycle::{reset_application_data, restart_engine};
-use crate::settings::paging_shortcut::PagingShortcut;
-use crate::settings::{SettingsState, SettingsStateStore, UserDictionaryCounts};
+use crate::settings::{SettingsChange, SettingsState, SettingsStateStore, UserDictionaryCounts};
 use crate::ui_preferences::CandidateUiConfig;
 use std::process::Command;
 use tauri::{AppHandle, Emitter, State};
-use yivacy_host::ExtensionConfig;
 use yivacy_ipc::engine::{
     EngineRequest, EngineStatus, UserDataExportRequest, UserDictionaryClearRequest,
     UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
@@ -108,48 +104,25 @@ pub(crate) async fn settings_get_engine_status() -> Result<Option<EngineStatus>,
 }
 
 #[tauri::command]
-pub(crate) async fn settings_reset_key_mappings(
+pub(crate) async fn settings_update(
+    app: AppHandle,
     settings: State<'_, SettingsStateStore>,
+    change: SettingsChange,
 ) -> Result<SettingsState, UiError> {
     let settings = settings.inner().clone();
-    super::run_blocking("runtime_config_reset_task_failed", move || {
-        settings.reset_key_mappings()
+    super::run_blocking("settings_update_task_failed", move || {
+        let appearance_changed = matches!(change, SettingsChange::CandidateUi { .. });
+        let next = settings.apply(change)?;
+        if appearance_changed {
+            if let Err(error) = app.emit("candidate-ui-changed", &next.candidate_ui) {
+                crate::diagnostics::ui_debug(&format!(
+                    "candidate UI preferences saved; event failed: {error}"
+                ));
+            }
+        }
+        Ok(next)
     })
     .await?
-}
-
-#[tauri::command]
-pub(crate) async fn settings_set_toggle_shortcuts(
-    settings: State<'_, SettingsStateStore>,
-    keys: Vec<String>,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("toggle_shortcut_set_task_failed", move || {
-        settings.set_toggle_shortcuts(keys)
-    })
-    .await?
-}
-
-#[tauri::command]
-pub(crate) async fn settings_set_paging_shortcut(
-    settings: State<'_, SettingsStateStore>,
-    id: PagingShortcut,
-    enabled: bool,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("paging_shortcut_set_task_failed", move || {
-        settings.set_paging_shortcut(id, enabled)
-    })
-    .await?
-}
-
-#[tauri::command]
-pub(crate) fn settings_set_abbreviation(
-    settings: State<'_, SettingsStateStore>,
-    id: AbbreviationPreset,
-    enabled: bool,
-) -> Result<SettingsState, UiError> {
-    settings.set_abbreviation(id, enabled)
 }
 
 #[tauri::command]
@@ -162,84 +135,6 @@ pub(crate) fn candidate_get_ui_config(
     settings: State<'_, SettingsStateStore>,
 ) -> CandidateUiConfig {
     settings.candidate_ui()
-}
-
-#[tauri::command]
-pub(crate) fn settings_set_candidate_ui(
-    app: AppHandle,
-    settings: State<'_, SettingsStateStore>,
-    config: CandidateUiConfig,
-) -> Result<SettingsState, UiError> {
-    if !config.is_valid() {
-        return Err(UiError::new("invalid_candidate_ui"));
-    }
-    let next = settings.update_ui_preferences(config)?;
-    if let Err(error) = app.emit("candidate-ui-changed", &next.candidate_ui) {
-        crate::diagnostics::ui_debug(&format!(
-            "candidate UI preferences saved; event failed: {error}"
-        ));
-    }
-    Ok(next)
-}
-
-#[tauri::command]
-pub(crate) fn settings_set_learning(
-    settings: State<'_, SettingsStateStore>,
-    enabled: bool,
-) -> Result<SettingsState, UiError> {
-    settings.update_runtime(|_, engine| {
-        engine.learning.enabled = enabled;
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub(crate) fn settings_set_extensions(
-    settings: State<'_, SettingsStateStore>,
-    extensions: ExtensionConfig,
-) -> Result<SettingsState, UiError> {
-    settings.set_extensions(extensions)
-}
-
-#[tauri::command]
-pub(crate) fn settings_set_max_correction_edits(
-    settings: State<'_, SettingsStateStore>,
-    max_correction_edits: u8,
-) -> Result<SettingsState, UiError> {
-    settings.update_runtime(|_, engine| {
-        if max_correction_edits > 2 {
-            return Err(UiError::new("invalid_max_correction_edits"));
-        }
-        engine.pinyin.max_correction_edits = max_correction_edits;
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub(crate) fn settings_set_log_level(
-    settings: State<'_, SettingsStateStore>,
-    level: String,
-) -> Result<SettingsState, UiError> {
-    settings.update_runtime(|config, _| {
-        if !matches!(level.as_str(), "error" | "warn" | "info" | "debug") {
-            return Err(UiError::new("invalid_log_level"));
-        }
-        config.log_level = level;
-        Ok(())
-    })
-}
-
-#[tauri::command]
-pub(crate) async fn settings_set_dictionary_enabled(
-    settings: State<'_, SettingsStateStore>,
-    id: String,
-    enabled: bool,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("dictionary_enable_task_failed", move || {
-        set_dictionary_enabled(&settings, &id, enabled)
-    })
-    .await?
 }
 
 #[tauri::command]

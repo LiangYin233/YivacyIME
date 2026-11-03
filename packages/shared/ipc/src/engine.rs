@@ -53,8 +53,8 @@ pub mod error_code {
 }
 
 pub use yivacy_rules::{
-    key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyMapping, KeyMappingTrigger,
-    KeyModifiers, KeyOutput, KeyPattern, TeardownPolicy,
+    key_codes, with_virtual_keys, ExtensionConfig, InputMode, KeyEventPhase, KeyMapping,
+    KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, TeardownPolicy,
 };
 
 /// One normalized platform key-down event. Key-up remains with the host.
@@ -126,17 +126,6 @@ pub struct KeyContext {
     #[serde(default)]
     pub viewport: Option<KeyCandidateViewport>,
     pub navigation_pending: bool,
-}
-
-/// Which edge of a physical key press this request reports.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum KeyEventPhase {
-    /// The key was pressed.
-    #[default]
-    Down,
-    /// The key was released.
-    Up,
 }
 
 /// One synchronous physical key event routing request from the TSF callback.

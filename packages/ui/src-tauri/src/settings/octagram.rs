@@ -1,26 +1,14 @@
 //! Octagram model import, selection, and removal.
 
 use crate::error::UiError;
-use crate::settings::catalog::validate_octagram_file;
+use crate::settings::catalog::{import_file_name, validate_octagram_file};
 use crate::settings::lifecycle::{with_engine_paused, ENGINE_LIFECYCLE_LOCK};
-use crate::settings::persistence::{settings_from_runtime_config, SettingsResources};
+use crate::settings::persistence::{
+    remove_resource_directory, settings_from_runtime_config, SettingsResources,
+};
 use crate::settings::{OctagramMetadata, SettingsState, SettingsStateStore};
 use std::path::Path;
-use tauri::State;
 use yivacy_host::{files as host_file, DataRoot};
-
-#[tauri::command]
-pub(crate) async fn settings_set_octagram_model_enabled(
-    settings: State<'_, SettingsStateStore>,
-    id: String,
-    enabled: bool,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("octagram_enable_task_failed", move || {
-        set_octagram_model_enabled_at(&settings, &id, enabled)
-    })
-    .await?
-}
 
 pub(crate) fn set_octagram_model_enabled_at(
     settings: &SettingsStateStore,
@@ -53,39 +41,17 @@ pub(crate) fn set_octagram_model_enabled_at(
 
 const MAX_OCTAGRAM_GRAM_BYTES: u64 = u32::MAX as u64;
 
-#[tauri::command]
-pub(crate) async fn settings_import_octagram_model(
-    settings: State<'_, SettingsStateStore>,
-    path: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("octagram_import_task_failed", move || {
-        import_octagram_model_from_path(settings.root(), Path::new(&path))
-    })
-    .await?
-}
-
 pub(crate) fn import_octagram_model_from_path(
     root: &DataRoot,
     source_path: &Path,
 ) -> Result<SettingsState, UiError> {
-    let source_file_name = source_path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|_| {
-            source_path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("gram"))
-        })
-        .ok_or_else(|| UiError::new("invalid_octagram_file"))?
-        .to_owned();
+    let source_file_name = import_file_name(source_path, "gram", "invalid_octagram_file")?;
     let metadata =
         std::fs::metadata(source_path).map_err(|_| UiError::new("octagram_file_unavailable"))?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_OCTAGRAM_GRAM_BYTES {
         return Err(UiError::new("octagram_file_too_large"));
     }
-    let name = Path::new(&source_file_name)
+    let name = Path::new(source_file_name)
         .file_stem()
         .and_then(|name| name.to_str())
         .filter(|name| !name.trim().is_empty())
@@ -152,18 +118,6 @@ pub(crate) fn import_octagram_model_from_path(
     }
 }
 
-#[tauri::command]
-pub(crate) async fn settings_remove_octagram_model(
-    settings: State<'_, SettingsStateStore>,
-    id: String,
-) -> Result<SettingsState, UiError> {
-    let settings = settings.inner().clone();
-    super::run_blocking("octagram_remove_task_failed", move || {
-        remove_octagram_model(settings.root(), &id)
-    })
-    .await?
-}
-
 pub(crate) fn remove_octagram_model(root: &DataRoot, id: &str) -> Result<SettingsState, UiError> {
     if !id.starts_with("import-") {
         return Err(UiError::new("invalid_octagram_model_id"));
@@ -181,23 +135,18 @@ fn remove_octagram_model_paused(root: &DataRoot, id: &str) -> Result<SettingsSta
     if !directory.is_dir() {
         return Err(UiError::new("octagram_model_not_found"));
     }
-    let mut runtime_config = root
-        .read_or_create_runtime_config()
-        .map_err(|_| UiError::new("octagram_config_read_failed"))?;
-    let original_config = runtime_config.clone();
-    if runtime_config.octagram_model_id.as_deref() == Some(id) {
-        runtime_config.octagram_model_id = None;
-        root.write_runtime_config(&runtime_config)
-            .map_err(|_| UiError::new("octagram_config_write_failed"))?;
-    }
-
-    if std::fs::remove_dir_all(directory).is_err() {
-        if runtime_config != original_config {
-            let _ = root.write_runtime_config(&original_config);
-        }
-        return Err(UiError::new("octagram_remove_failed"));
-    }
-    settings_from_runtime_config(root, &runtime_config, SettingsResources::Octagram)
+    remove_resource_directory(
+        root,
+        directory,
+        SettingsResources::Octagram,
+        "octagram",
+        |config| {
+            if config.octagram_model_id.as_deref() == Some(id) {
+                config.octagram_model_id = None;
+            }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]

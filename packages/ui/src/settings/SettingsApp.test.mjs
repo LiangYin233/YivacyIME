@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installReactDom, mountReactModule, loadTestModule } from '../test-support.mjs';
+import { installReactDom, mountReactModule, loadTestModule, mockModules } from '../test-support.mjs';
 import * as keys from '../keyCodes.ts';
 
 test('resource imports show busy dialogs and restore focus after completion', async () => {
-  for (const [component, title, command, path] of [
-    ['DictionariesPage', '正在导入词库', 'settings_import_dictionary', 'C:/词库.yvp'],
-    ['OctagramPage', '正在导入 Octagram 模型', 'settings_import_octagram_model', 'C:/模型.gram'],
+  for (const [component, title, kind, path] of [
+    ['DictionariesPage', '正在导入词库', 'import_dictionary', 'C:/词库.yvp'],
+    ['OctagramPage', '正在导入 Octagram 模型', 'import_octagram_model', 'C:/模型.gram'],
   ]) {
     const dom = installReactDom();
     const pending = [];
@@ -14,7 +14,7 @@ test('resource imports show busy dialogs and restore focus after completion', as
     let selected = path;
     globalThis.resourceImportTest = {
       settings: { dictionaries: [], octagram_models: [] },
-      update: (command, args) => new Promise(resolve => pending.push({ command, args, resolve })),
+      update: (change) => new Promise(resolve => pending.push({ change, resolve })),
       showToast: message => errors.push(message),
       open: async () => {
         if (selected instanceof Error) throw selected;
@@ -25,22 +25,18 @@ test('resource imports show busy dialogs and restore focus after completion', as
     try {
       fixture = await mountReactModule({
         entryPoints: [`src/settings/sections/${component}.tsx`],
-        plugins: [{ name: 'resource-import', setup(builder) {
-          builder.onResolve({ filter: /^(\.\.\/store|@tauri-apps\/plugin-dialog)$/ }, ({ path }) => ({ path, namespace: 'resource-import' }));
-          builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'resource-import' }));
-          builder.onLoad({ filter: /.*/, namespace: 'resource-import' }, ({ path }) => ({ contents:
-            path === 'ipc' ? 'export const hasTauri = true;' : path === '../store'
-              ? 'export const useSettings = () => globalThis.resourceImportTest;'
-              : 'export const open = (...args) => globalThis.resourceImportTest.open(...args);',
-          }));
-        }}],
+        plugins: [mockModules([
+          [/^\.\.\/store$/, 'export const useSettings = () => globalThis.resourceImportTest;'],
+          [/^@tauri-apps\/plugin-dialog$/, 'export const open = (...args) => globalThis.resourceImportTest.open(...args);'],
+          [/\/ipc$/, 'export const hasTauri = true;'],
+        ])],
       }, import.meta.url);
       const { root, act, createElement, module } = fixture;
       await act(async () => root.render(createElement(module[component])));
       const button = document.querySelector('.file-picker-button');
       button.focus();
       await act(async () => button.click());
-      assert.deepEqual(pending.map(({ command, args }) => [command, args]), [[command, { path }]]);
+      assert.deepEqual(pending.map(({ change }) => change), [{ type: kind, path }]);
       const dialog = document.querySelector('[role="dialog"]');
       assert.match(dialog.textContent, new RegExp(title));
       assert.equal(document.activeElement, dialog);
@@ -123,12 +119,9 @@ test('user dictionary actions refresh counts and pages without loading resource 
         contents: 'import { UserPage } from "./src/settings/sections/UserPage"; export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; import { createElement } from "react"; export function Probe() { const view = useSettings(); globalThis.userDictionaryView = view; return view.activeSection === "user" ? createElement(UserPage) : null; }',
         resolveDir: process.cwd(),
       },
-      plugins: [{ name: 'user-dictionary', setup(builder) {
-        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'user-dictionary' }));
-        builder.onLoad({ filter: /.*/, namespace: 'user-dictionary' }, () => ({
-          contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.userDictionaryTest(...args);',
-        }));
-      }}],
+      plugins: [mockModules([
+        [/\/ipc$/, 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.userDictionaryTest(...args);'],
+      ])],
     }, import.meta.url);
     const { root, act, createElement, module: { SettingsProvider, Probe } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement(Probe))));
@@ -220,17 +213,14 @@ test('settings and user counts refresh independently and preserve other state', 
         contents: 'export { SettingsProvider } from "./src/settings/store"; import { useSettings } from "./src/settings/store"; export function SettingsProbe() { globalThis.settingsPatchView = useSettings(); return null; }',
         resolveDir: process.cwd(),
       },
-      plugins: [{ name: 'settings-patch', setup(builder) {
-        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'settings-patch' }));
-        builder.onLoad({ filter: /.*/, namespace: 'settings-patch' }, () => ({
-          contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsPatchTest(...args);',
-        }));
-      }}],
+      plugins: [mockModules([
+        [/\/ipc$/, 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsPatchTest(...args);'],
+      ])],
     }, import.meta.url);
     const { root, act, createElement, module: { SettingsProvider, SettingsProbe } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsProbe))));
     const current = () => globalThis.settingsPatchView;
-    const save = () => current().update('settings_set_learning', { enabled: false }, () => assert.fail('desktop saves use the server response'));
+    const save = () => current().update({ type: 'learning', enabled: false }, () => assert.fail('desktop saves use the server response'));
 
     assert.deepEqual(commands, ['settings_get_state']);
     assert.equal(current().settings.user_dictionary_counts, null);
@@ -255,13 +245,14 @@ test('settings and user counts refresh independently and preserve other state', 
 
     response = { learning_enabled: false };
     await act(async () => save());
+    assert.equal(commands.at(-1), 'settings_update');
     assert.equal(current().settings.learning_enabled, false);
     assert.equal(current().settings.dictionaries, dictionaries);
     assert.equal(current().settings.octagram_models, models);
     assert.equal(current().settings.user_dictionary_counts, counts);
 
     response = { dictionaries: [], octagram_models: [] };
-    await act(async () => current().update('settings_remove_dictionary', { id: 'import-1' }, () => assert.fail('desktop saves use the server response')));
+    await act(async () => current().update({ type: 'remove_dictionary', id: 'import-1' }, () => assert.fail('desktop saves use the server response')));
     assert.deepEqual(current().settings.dictionaries, []);
     assert.deepEqual(current().settings.octagram_models, []);
     assert.equal(current().settings.learning_enabled, false);
@@ -308,20 +299,11 @@ test('engine restart shows the import modal, disables settings, and restores foc
         contents: 'export { SettingsApp } from "./src/settings/SettingsApp"; export { SettingsProvider } from "./src/settings/store";',
         resolveDir: process.cwd(),
       },
-      plugins: [{ name: 'settings-restart', setup(builder) {
-        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'restart-test' }));
-        builder.onResolve({ filter: /\.svg\?no-inline$/ }, () => ({ path: 'asset', namespace: 'restart-test' }));
-        builder.onLoad({ filter: /.*/, namespace: 'restart-test' }, ({ path }) => ({
-          contents: path === 'asset' ? 'export default "logo.svg";' :
-            'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsRestartTest(...args);',
-        }));
-        builder.onResolve({ filter: /^\.\/sections\// }, ({ path }) => ({
-          path: path.split('/').pop(), namespace: 'restart-page',
-        }));
-        builder.onLoad({ filter: /.*/, namespace: 'restart-page' }, ({ path }) => ({
-          contents: `export function ${path}() { return null; }`,
-        }));
-      }}],
+      plugins: [mockModules([
+        [/\/ipc$/, 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsRestartTest(...args);'],
+        [/\.svg\?no-inline$/, 'export default "logo.svg";'],
+        [/^\.\/sections\//, path => `export function ${path.split('/').pop()}() { return null; }`],
+      ])],
     }, import.meta.url);
     const { root, act, createElement, module: { SettingsApp, SettingsProvider } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement(SettingsApp))));
@@ -389,10 +371,9 @@ test('configuration recovery stays usable while settings fail and repairs files 
   try {
     fixture = await mountReactModule({
       entryPoints: ['src/settings/store.tsx'],
-      plugins: [{ name: 'settings-recovery', setup(builder) {
-        builder.onResolve({ filter: /\/ipc$/ }, () => ({ path: 'ipc', namespace: 'settings-recovery' }));
-        builder.onLoad({ filter: /.*/, namespace: 'settings-recovery' }, () => ({ contents: 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsRecoveryTest(...args);' }));
-      }}],
+      plugins: [mockModules([
+        [/\/ipc$/, 'export const hasTauri = true; export const invokeSettings = (...args) => globalThis.settingsRecoveryTest(...args);'],
+      ])],
     }, import.meta.url);
     const { root, act, createElement, module: { SettingsProvider } } = fixture;
     await act(async () => root.render(createElement(SettingsProvider, null, createElement('p', null, '正常设置'))));

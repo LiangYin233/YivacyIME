@@ -7,6 +7,21 @@ use crate::settings::{DictionaryItem, DictionaryMetadata, OctagramMetadata, Octa
 use std::path::Path;
 use yivacy_host::{DataRoot, PRESET_DICTIONARY_ID};
 
+pub(crate) fn import_file_name<'a>(
+    path: &'a Path,
+    extension: &str,
+    error: &str,
+) -> Result<&'a str, UiError> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|_| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case(extension))
+        })
+        .ok_or_else(|| UiError::new(error))
+}
+
 pub(crate) fn discover_imported_dictionaries(
     root: &DataRoot,
     enabled_ids: &[String],

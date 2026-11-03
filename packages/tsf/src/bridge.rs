@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use yivacy_ipc::engine::key_codes::{VK_0, VK_9, VK_A, VK_Z};
+pub use yivacy_ipc::engine::InputMode;
 use yivacy_ipc::engine::{CandidateUpdateKind, KeyEventPhase, KeyModifiers, SessionView};
 use yivacy_ipc::{CandidateSnapshot, CandidateViewport, ScreenRect};
 
@@ -157,14 +158,6 @@ impl TsfKeyEvent {
             caps_lock: false,
         }
     }
-}
-
-/// Current text-input mode projected by the Windows language bar.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum InputMode {
-    #[default]
-    Chinese,
-    English,
 }
 
 /// Returns the ASCII character a virtual key types when the mapping is

@@ -25,6 +25,18 @@ export function installReactDom() {
 
 let moduleSerial = 0;
 
+export function mockModules(modules) {
+  return { name: 'test-modules', setup(builder) {
+    for (const [index, [filter, contents]] of modules.entries()) {
+      const namespace = `test-module-${index}`;
+      builder.onResolve({ filter }, ({ path }) => ({ path, namespace }));
+      builder.onLoad({ filter: /.*/, namespace }, ({ path }) => ({
+        contents: typeof contents === 'function' ? contents(path) : contents,
+      }));
+    }
+  } };
+}
+
 export async function loadTestModule(options, baseUrl) {
   const bundled = await build({ bundle: true, write: false, format: 'esm', platform: 'node', jsx: 'automatic', packages: 'external', define: { __YIVACY_DEFAULT_KEY_MAPPINGS__: JSON.stringify(defaultRuntimeConfig.key_mappings) }, ...options });
   const modulePath = new URL(`./.react-test-${process.pid}-${moduleSerial++}.mjs`, baseUrl);

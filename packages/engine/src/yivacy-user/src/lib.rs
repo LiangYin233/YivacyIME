@@ -21,7 +21,7 @@ pub use data::{
     UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
     UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
-pub use learning_store::{LearningSinkAdapter, LearningStore, QueueStats};
+pub use learning_store::{LearningStore, QueueStats};
 pub use merge::{MergeCounts, UserDataMergeReport};
 pub use overlay::UserOverlay;
 

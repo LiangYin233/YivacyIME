@@ -4,13 +4,9 @@
 //! lengths or visibility from internal structures.
 
 use yivacy_engine::{
-    Action, Candidate, CandidateAttribute, ConfigInputMode, KeyEventPhase as EngineKeyEventPhase,
-    KeyStroke, PhysicalKeyStroke, Snapshot, SnapshotStatus,
+    Action, Candidate, CandidateAttribute, KeyStroke, PhysicalKeyStroke, Snapshot, SnapshotStatus,
 };
-use yivacy_ipc::engine::{
-    CandidateUpdateKind, EditAction, InputMode as IpcInputMode, KeyEventPhase as IpcKeyEventPhase,
-    KeyStrokeView, SessionView,
-};
+use yivacy_ipc::engine::{CandidateUpdateKind, EditAction, KeyStrokeView, SessionView};
 
 /// Immutable view of one internal snapshot.
 pub fn session_view(
@@ -98,19 +94,5 @@ pub(super) fn to_engine_physical_key_stroke(stroke: KeyStrokeView) -> PhysicalKe
         caps_lock: stroke.caps_lock,
         unicode: stroke.unicode,
         modifiers: stroke.modifiers.0,
-    }
-}
-
-pub(super) fn to_engine_input_mode(mode: IpcInputMode) -> ConfigInputMode {
-    match mode {
-        IpcInputMode::Chinese => ConfigInputMode::Chinese,
-        IpcInputMode::English => ConfigInputMode::English,
-    }
-}
-
-pub(super) fn to_engine_key_event_phase(phase: IpcKeyEventPhase) -> EngineKeyEventPhase {
-    match phase {
-        IpcKeyEventPhase::Down => EngineKeyEventPhase::Down,
-        IpcKeyEventPhase::Up => EngineKeyEventPhase::Up,
     }
 }

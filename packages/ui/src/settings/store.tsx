@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { save as saveFileDialog } from "@tauri-apps/plugin-dialog";
 import { hasTauri, invokeSettings } from "../ipc";
-import type { CommandArgs, SettingsUpdateCommand } from "../commands";
+import type { SettingsChange } from "../commands";
 import { SettingsRecovery } from "./SettingsRecovery";
 import {
   getPreviewUserDictionaryPage,
@@ -31,9 +31,8 @@ export type SettingsContextValue = {
   refreshEngineStatus: () => Promise<void>;
   restartEngine: () => Promise<void>;
   restartingEngine: boolean;
-  update: <K extends SettingsUpdateCommand>(
-    command: K,
-    args: CommandArgs<K>,
+  update: (
+    change: SettingsChange,
     localApply: (draft: SettingsState) => void,
     message?: string,
   ) => Promise<void>;
@@ -142,8 +141,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [refresh, invalidateUserDictionary, showToast]);
 
   const update = useCallback<SettingsContextValue["update"]>(
-    async (command, args, localApply, message) => {
-      const remote = await invokeSettings(command, args, (error) => showToast(error, "error"));
+    async (change, localApply, message) => {
+      const remote = await invokeSettings("settings_update", { change }, (error) => showToast(error, "error"));
       if (hasTauri && !remote) return;
       if (remote) {
         setSettings((current) => ({ ...current!, ...remote }));

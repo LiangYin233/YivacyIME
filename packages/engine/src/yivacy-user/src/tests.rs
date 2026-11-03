@@ -1,6 +1,6 @@
 use crate::context::UserContextSnapshot;
 use crate::data::{UserDataExport, UserDictionaryClearScope, UserDictionaryLayer};
-use crate::learning_store::{LearningSinkAdapter, LearningStore};
+use crate::learning_store::LearningStore;
 use crate::overlay::{ContextCount, UserOverlay, MAX_CONTEXT_ENTRIES};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -355,7 +355,7 @@ fn healthy_burst_of_events_is_accepted_and_persisted() {
 #[test]
 fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
     let path = path("retry");
-    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = Arc::new(LearningStore::open(&path).expect("store should open"));
     let connection = rusqlite::Connection::open(&path).expect("test connection should open");
     connection
         .execute_batch(
@@ -438,7 +438,7 @@ fn writer_retries_transient_sqlite_failure_and_flush_is_a_barrier() {
 #[test]
 fn writer_recovers_multiple_failed_events_in_fifo_order() {
     let path = path("fifo-recovery");
-    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = Arc::new(LearningStore::open(&path).expect("store should open"));
     let connection = rusqlite::Connection::open(&path).expect("test connection should open");
     connection
         .execute_batch(
@@ -513,7 +513,7 @@ fn writer_recovers_multiple_failed_events_in_fifo_order() {
 #[test]
 fn failed_writes_have_bounded_admission_and_shutdown() {
     let path = path("bounded-failure");
-    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = Arc::new(LearningStore::open(&path).expect("store should open"));
     let connection = rusqlite::Connection::open(&path).expect("test connection should open");
     connection
         .execute_batch(
@@ -595,9 +595,9 @@ fn clear_removes_all_full_pinyin_learning_rows() {
 }
 
 #[test]
-fn runtime_sink_adapter_records_flushes_and_reports_stats() {
+fn runtime_learning_sink_records_flushes_and_reports_stats() {
     let path = path("adapter");
-    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = Arc::new(LearningStore::open(&path).expect("store should open"));
     assert!(yivacy_types::LearningSink::record(
         adapter.as_ref(),
         event()
@@ -1120,7 +1120,7 @@ fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
     let path = path("context-cache");
     let store = LearningStore::open(&path).expect("store should open");
     let overlay = Arc::clone(&store.overlay);
-    let adapter = LearningSinkAdapter::new(store);
+    let adapter = Arc::new(store);
     let first = adapter
         .context_score_snapshot()
         .expect("empty context snapshot should be available");
@@ -1193,7 +1193,7 @@ fn context_snapshot_publication_reuses_and_replaces_after_learning_changes() {
 #[test]
 fn writer_publishes_queued_batches_before_following_flush() {
     let path = path("snapshot-batch-barrier");
-    let adapter = LearningSinkAdapter::new(LearningStore::open(&path).expect("store should open"));
+    let adapter = Arc::new(LearningStore::open(&path).expect("store should open"));
     let mut expected_overlay = crate::overlay::UserOverlay::default();
     let queued_event_count = crate::writer::MAX_EVENT_PUBLICATION_BATCH * 2 + 7;
     for _ in 0..queued_event_count {
@@ -1226,9 +1226,8 @@ fn current_schema_keeps_learning_data_across_reopen() {
     assert_eq!(store.overlay().frequency("shu", "数"), 1);
     drop(store);
 
-    let reopened = LearningSinkAdapter::new(
-        LearningStore::open(&database_path).expect("current database should reopen"),
-    );
+    let reopened =
+        Arc::new(LearningStore::open(&database_path).expect("current database should reopen"));
     let startup_snapshot = reopened
         .context_score_snapshot()
         .expect("reopened store should publish its loaded snapshot before returning");
@@ -1251,9 +1250,8 @@ fn published_snapshot_uses_loaded_sequence_and_management_ack_publishes_changes(
         .expect("sequence fixture should be seeded");
     drop(connection);
 
-    let adapter = LearningSinkAdapter::new(
-        LearningStore::open(&database_path).expect("seeded database should open"),
-    );
+    let adapter =
+        Arc::new(LearningStore::open(&database_path).expect("seeded database should open"));
     let loaded = adapter
         .context_score_snapshot()
         .expect("loaded snapshot should be present at startup");

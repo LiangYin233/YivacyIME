@@ -24,8 +24,7 @@ export function DictionariesPage() {
   const applyImportedDictionary = async (fileName: string, path?: string) => {
     await withBusyState("正在导入词库", async () => {
       await update(
-        "settings_import_dictionary",
-        { path: path ?? fileName },
+        { type: "import_dictionary", path: path ?? fileName },
         (draft) => {
           draft.dictionaries.push({
             id: `import-${Date.now()}`,
@@ -60,8 +59,7 @@ export function DictionariesPage() {
   const removeDictionary = async (item: DictionaryItem) => {
     if (!window.confirm(`确定移除“${item.name}”吗？词库文件将从本机删除，运行中的引擎将自动重启。`)) return;
     await update(
-      "settings_remove_dictionary",
-      { id: item.id },
+      { type: "remove_dictionary", id: item.id },
       (draft) => { draft.dictionaries = draft.dictionaries.filter((dictionary) => dictionary.id !== item.id); },
       "词库已移除，设置已更新",
     );
@@ -90,7 +88,7 @@ export function DictionariesPage() {
               <DictionaryRow
                 key={item.id}
                 item={item}
-                onToggle={(enabled) => void update("settings_set_dictionary_enabled", { id: item.id, enabled }, (draft) => {
+                onToggle={(enabled) => void update({ type: "dictionary_enabled", id: item.id, enabled }, (draft) => {
                   const target = draft.dictionaries.find((dictionary) => dictionary.id === item.id);
                   if (target) target.enabled = enabled;
                 }, enabled ? "词库已启用，请重启引擎后生效" : "词库已停用，请重启引擎后生效")}

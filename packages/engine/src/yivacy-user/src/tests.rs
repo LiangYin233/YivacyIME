@@ -618,13 +618,20 @@ fn export_import_round_trip_replaces_rows_transactionally() {
     let source = LearningStore::open(&source_path).expect("source should open");
     let mut source_event = event_with_path(&[("jia", "甲"), ("yi", "乙")]);
     source_event.code = "jiayi".to_owned();
-    source_event.text = "甲乙".to_owned();
+    source_event.text = "甲乙".repeat(128);
     source_event.permanent = true;
-    source.record(source_event);
+    let mut oversized = source_event.clone();
+    oversized.text.push('丙');
+    assert!(!source.record(oversized));
+    assert!(source.record(source_event.clone()));
     source.flush().expect("source should flush");
     let bytes = source.export_json().expect("export should work");
     let exported: UserDataExport = serde_json::from_slice(&bytes).expect("export is JSON");
     assert_eq!(exported.entries.len(), 2);
+    assert!(exported
+        .entries
+        .iter()
+        .all(|entry| entry.text == source_event.text));
     assert_eq!(exported.context_unigrams.len(), 2);
     assert_eq!(exported.context_bigrams.len(), 1);
 
@@ -646,6 +653,31 @@ fn export_import_round_trip_replaces_rows_transactionally() {
     drop(target);
     remove_database(&source_path);
     remove_database(&target_path);
+}
+
+#[test]
+fn opening_a_database_excludes_oversized_rows_from_recall_and_export() {
+    let database = path("oversized-stored-word");
+    let text = "字".repeat(257);
+    let connection = crate::storage::open_connection(&Default::default(), &database).unwrap();
+    connection
+        .execute(
+            "INSERT INTO user_permanent_entry(code, text, reading_json) VALUES ('zi', ?1, '[\"zi\"]')",
+            [&text],
+        )
+        .unwrap();
+    drop(connection);
+
+    let store = LearningStore::open(&database).unwrap();
+    assert!(store.overlay().is_empty());
+    let backup: UserDataExport = serde_json::from_slice(&store.export_json().unwrap()).unwrap();
+    assert!(backup.entries.is_empty());
+    let page = store
+        .dictionary_page(UserDictionaryLayer::Permanent, 0, 8)
+        .unwrap();
+    assert_eq!(page.entries[0].text, text);
+    drop(store);
+    remove_database(&database);
 }
 
 #[test]

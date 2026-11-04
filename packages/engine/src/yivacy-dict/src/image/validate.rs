@@ -71,7 +71,7 @@ impl ImageLayout {
             let Ok(text) = std::str::from_utf8(&text_pool[start..end]) else {
                 return Err(corrupt());
             };
-            if start == end || text.encode_utf16().count() > yivacy_types::MAX_COMMIT_UTF16 {
+            if !yivacy_types::is_valid_entry_text(text) {
                 return Err(corrupt());
             }
             let weight = self.i32_at(bytes, section::ROW_WEIGHTS, row);
@@ -280,27 +280,14 @@ impl ImageLayout {
             if (self.node_logical_id(bytes, node) as usize) < label_len.saturating_sub(1) {
                 return Err(corrupt());
             }
-            let mut previous_symbol = None;
-            for child in child_start..child_start + child_count {
-                if self.node_label_len(bytes, child) == 0 {
-                    return Err(corrupt());
-                }
-                let symbol = self.trie_symbol(bytes, child, 0);
-                if symbol as usize >= self.syllable_count
-                    || previous_symbol.is_some_and(|previous| previous >= symbol)
-                {
-                    return Err(corrupt());
-                }
-                previous_symbol = Some(symbol);
-            }
         }
         if reading_terminals.iter().any(|seen| !seen) {
             return Err(corrupt());
         }
-        self.validate_trie_weights(bytes)
+        self.validate_trie_children_and_weights(bytes)
     }
 
-    fn validate_trie_weights(&self, bytes: &[u8]) -> Result<(), YivacyError> {
+    fn validate_trie_children_and_weights(&self, bytes: &[u8]) -> Result<(), YivacyError> {
         let mut maximum = 0i32;
         for key in 0..self.reading_count {
             maximum = maximum.max(self.key_max_weight(bytes, key));
@@ -316,10 +303,18 @@ impl ImageLayout {
             }
             let child_start = self.node_child_start(bytes, node);
             let child_count = self.node_child_count(bytes, node);
+            let mut previous_symbol = None;
             for child in child_start..child_start + child_count {
-                if weight < self.node_max_weight(bytes, child) {
+                if self.node_label_len(bytes, child) == 0
+                    || weight < self.node_max_weight(bytes, child)
+                {
                     return Err(corrupt());
                 }
+                let symbol = self.trie_symbol(bytes, child, 0);
+                if previous_symbol.is_some_and(|previous| previous >= symbol) {
+                    return Err(corrupt());
+                }
+                previous_symbol = Some(symbol);
             }
         }
         Ok(())

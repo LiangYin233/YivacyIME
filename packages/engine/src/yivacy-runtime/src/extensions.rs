@@ -8,7 +8,7 @@ use std::sync::Arc;
 use yivacy_pinyin::flatten_code;
 use yivacy_rules::OpenCcProfile;
 pub use yivacy_rules::TeardownPolicy;
-use yivacy_types::{ErrorCode, YivacyError, MAX_COMMIT_UTF16};
+use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EmojiValue {
@@ -65,10 +65,7 @@ impl EmojiTable {
         let mut source_codes = BTreeMap::<String, Vec<EmojiValue>>::new();
         let mut source_pairs = BTreeSet::new();
         for entry in entries {
-            if entry.codes.is_empty()
-                || entry.emoji.is_empty()
-                || entry.emoji.encode_utf16().count() > MAX_COMMIT_UTF16
-            {
+            if entry.codes.is_empty() || !is_valid_entry_text(&entry.emoji) {
                 return Err(YivacyError::new(ErrorCode::Parse));
             }
             for raw_code in entry.codes {

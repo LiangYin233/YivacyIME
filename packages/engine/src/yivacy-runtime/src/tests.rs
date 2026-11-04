@@ -18,15 +18,18 @@ use yivacy_types::{
 
 #[test]
 fn full_candidates_respect_the_accumulated_commit_budget() {
-    for suffix_len in [770, 771, 772] {
-        let prefix = "x".repeat(253);
-        let suffix = "y".repeat(suffix_len);
+    for extra_chars in 0..=2 {
+        let prefix = "x".repeat(251);
+        let first = "😀".repeat(256);
+        let second = format!("{}{}", "😃".repeat(130), "y".repeat(extra_chars));
+        let suffix = format!("{first}{second}");
         let engine = Engine::with_dictionary(MemoryDictionary::new([
             DictionaryEntry::from_literal_code(&prefix, "ni", 100),
-            DictionaryEntry::from_literal_code(&suffix, "hao", 100),
+            DictionaryEntry::from_syllables(&first, ["hao"], 100),
+            DictionaryEntry::from_syllables(&second, ["ma"], 100),
         ]));
         let mut session = engine.new_session();
-        type_code(&mut session, "nihao");
+        type_code(&mut session, "nihaoma");
         let id = session
             .snapshot()
             .candidates
@@ -41,7 +44,7 @@ fn full_candidates_respect_the_accumulated_commit_budget() {
             .candidates
             .iter()
             .find(|candidate| candidate.text == suffix);
-        if suffix_len <= 771 {
+        if extra_chars <= 1 {
             let id = candidate.unwrap().id;
             let result = session.commit_candidate(id).unwrap();
             assert_eq!(result.committed.unwrap().text, format!("{prefix}{suffix}"));
@@ -348,7 +351,8 @@ fn cancelled_background_queries_preserve_candidates_cache_and_ids() {
 fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
     let sink = Arc::new(RecordingSink::default());
     let prefix = "x".repeat(253);
-    let suffix = "y".repeat(771);
+    let suffix = "😀".repeat(256);
+    let mapped_text = "😀".repeat(130);
     let engine = Engine::with_dictionary(MemoryDictionary::new([
         DictionaryEntry::from_literal_code(&prefix, "ni", 100),
         DictionaryEntry::from_literal_code(&suffix, "hao", 90),
@@ -378,7 +382,7 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
 
     assert_eq!(
         session
-            .apply_candidate_query_with_suffix(result, "，")
+            .apply_candidate_query_with_suffix(result, &mapped_text)
             .unwrap_err()
             .code(),
         ErrorCode::ResourceLimit
@@ -407,7 +411,7 @@ fn failed_query_suffix_commit_preserves_live_candidates_and_candidate_ids() {
         .committed
         .unwrap();
     assert_eq!(committed.text, format!("{prefix}{suffix}"));
-    assert_eq!(committed.text.encode_utf16().count(), 1024);
+    assert_eq!(committed.text.encode_utf16().count(), 765);
     assert_eq!(sink.0.lock().unwrap().len(), 1);
 }
 
@@ -4245,7 +4249,7 @@ fn emoji_resource_overrides_code_groups_and_rejects_invalid_entries() {
         r#"[{"codes":[""],"emoji":"🙂"}]"#,
         r#"[{"codes":["开心"],"emoji":"🙂"}]"#,
         r#"[{"codes":["kaixin"],"emoji":""}]"#,
-        &format!(r#"[{{"codes":["kaixin"],"emoji":"{}"}}]"#, "🙂".repeat(513)),
+        &format!(r#"[{{"codes":["kaixin"],"emoji":"{}"}}]"#, "🙂".repeat(257)),
         r#"[{"words":["kaixin"],"emoji":"🙂"}]"#,
     ] {
         assert_eq!(
@@ -4872,8 +4876,9 @@ fn emoji_lookup_uses_only_the_current_input_code() {
 }
 
 #[test]
-fn emoji_candidates_respect_the_accumulated_commit_limit_after_a_partial_selection() {
-    let table = format!(r#"[{{"codes":["kaixin"],"emoji":"{}"}}]"#, "🙂".repeat(512));
+fn emoji_entry_at_the_character_limit_can_follow_a_partial_selection() {
+    let emoji = "🙂".repeat(256);
+    let table = format!(r#"[{{"codes":["kaixin"],"emoji":"{emoji}"}}]"#);
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables("我", ["wo"], 10_000),
         DictionaryEntry::from_syllables("开心", ["kai", "xin"], 10_000),
@@ -4889,7 +4894,9 @@ fn emoji_candidates_respect_the_accumulated_commit_limit_after_a_partial_selecti
         .unwrap()
         .id;
     session.commit_candidate(prefix_id).unwrap();
-    assert!(emoji_candidate(&session).is_none());
+    let id = emoji_candidate(&session).unwrap().id;
+    let committed = session.commit_candidate(id).unwrap().committed.unwrap();
+    assert_eq!(committed.text, format!("我{emoji}"));
 }
 
 #[test]

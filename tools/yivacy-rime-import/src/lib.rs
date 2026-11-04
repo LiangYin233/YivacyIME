@@ -12,7 +12,7 @@ use yivacy_pinyin::{
     contains_code_char, flatten_code, infer_reading, is_pinyin_syllable, normalize_code_char,
     MAX_CODE_LENGTH,
 };
-use yivacy_types::{ErrorCode, YivacyError, MAX_COMMIT_UTF16};
+use yivacy_types::{is_valid_entry_text, ErrorCode, YivacyError};
 
 /// Severity of one build-time import diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -229,7 +229,7 @@ fn parse_rime_file(
             .map(flatten_code)
             .collect();
         let code = raw_syllables.concat();
-        if text.is_empty() || text.encode_utf16().count() > MAX_COMMIT_UTF16 {
+        if !is_valid_entry_text(text) {
             diagnostics.push(ImportDiagnostic {
                 file: file.clone(),
                 line: line_number as u32,

@@ -23,10 +23,16 @@ fn duplicate_entries_merge_by_max_and_sort_deterministically() {
 }
 
 #[test]
-fn dictionary_compilation_rejects_text_over_the_utf16_commit_limit() {
+fn dictionary_compilation_counts_unicode_characters_in_each_entry() {
+    assert!(MemoryDictionary::try_new([DictionaryEntry::from_literal_code(
+        "😀".repeat(256),
+        "ci",
+        1,
+    )])
+    .is_ok());
     assert_eq!(
         MemoryDictionary::try_new([DictionaryEntry::from_literal_code(
-            "a".repeat(yivacy_types::MAX_COMMIT_UTF16 + 1),
+            "a".repeat(257),
             "ci",
             1,
         )])
@@ -672,6 +678,21 @@ fn image_rejects_valid_crc_trie_weight_and_code_order_mismatches() {
 }
 
 #[test]
+fn image_rejects_invalid_child_label_offset_with_valid_crc() {
+    use super::image::section;
+
+    let dictionary = MemoryDictionary::new([DictionaryEntry::from_syllables("你", ["ni"], 1)]);
+    let mut invalid = dictionary.to_image_bytes().to_vec();
+    let (nodes, _) = section_range(&invalid, section::SPELLING_NODES);
+    let first_child = (read_u32(&invalid, nodes) & 0x00ff_ffff) as usize;
+    let label_offset = nodes + first_child * 16 + 5;
+    invalid[label_offset..label_offset + 3].fill(0xff);
+    refresh_payload_crc(&mut invalid);
+
+    assert_corrupt_image(invalid);
+}
+
+#[test]
 fn image_rejects_duplicate_canonical_rows_even_with_valid_section_crc() {
     use super::image::section;
 
@@ -693,40 +714,15 @@ fn image_validation_rejects_overlong_text_when_import_is_bypassed() {
     use super::image::section;
 
     let dictionary = MemoryDictionary::new([DictionaryEntry::from_literal_code(
-        "a".repeat(yivacy_types::MAX_COMMIT_UTF16),
+        format!("{}😀", "a".repeat(255)),
         "ci",
         1,
     )]);
-    let original = dictionary.to_image_bytes();
-    let (text_start, text_length) = section_range(original, section::TEXT_POOL);
-    let replacement = format!("{}😀", "a".repeat(yivacy_types::MAX_COMMIT_UTF16 - 1));
-    assert_eq!(
-        replacement.encode_utf16().count(),
-        yivacy_types::MAX_COMMIT_UTF16 + 1
-    );
-    assert_eq!(replacement.len(), text_length + 3);
-
+    let mut invalid = dictionary.to_image_bytes().to_vec();
+    let (text_start, text_length) = section_range(&invalid, section::TEXT_POOL);
     let text_end = text_start + text_length;
-    let mut invalid = Vec::with_capacity(original.len() + 8);
-    invalid.extend_from_slice(&original[..text_start]);
-    invalid.extend_from_slice(replacement.as_bytes());
-    invalid.extend_from_slice(&[0; 5]);
-    invalid.extend_from_slice(&original[text_end..]);
-
-    const DIRECTORY_START: usize = 64;
-    const DIRECTORY_ENTRY_SIZE: usize = 16;
-    let text_entry = DIRECTORY_START + section::TEXT_POOL * DIRECTORY_ENTRY_SIZE;
-    write_u32(&mut invalid, text_entry + 8, (text_length + 3) as u32);
-    write_u32(&mut invalid, text_entry + 12, (text_length + 3) as u32);
-    for index in section::TEXT_POOL + 1..14 {
-        let entry = DIRECTORY_START + index * DIRECTORY_ENTRY_SIZE;
-        let offset = read_u32(&invalid, entry + 4) as usize;
-        write_u32(&mut invalid, entry + 4, (offset + 8) as u32);
-    }
-    let (row_offsets, _) = section_range(&invalid, section::ROW_TEXT_OFFSETS);
-    write_u32(&mut invalid, row_offsets + 4, replacement.len() as u32);
-    let image_length = read_u32(&invalid, 56) as usize;
-    write_u32(&mut invalid, 56, (image_length + 8) as u32);
+    // Replace one four-byte character with two two-byte characters.
+    invalid[text_end - 4..text_end].copy_from_slice("éé".as_bytes());
     refresh_payload_crc(&mut invalid);
 
     assert_corrupt_image(invalid);

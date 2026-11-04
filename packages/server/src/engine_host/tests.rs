@@ -19,8 +19,8 @@ use yivacy_host::{DataRoot, RuntimeConfig as StoredConfig};
 use yivacy_ipc::engine::key_codes::*;
 use yivacy_ipc::engine::{
     error_code, AttachRequest, EditAction, EditRequest, EngineAction, EngineRequest,
-    EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyContext,
-    KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyModifiers, KeyRouteRequest,
+    EngineResponse, ErrorResponse, HelloRequest, InputMode, InputRequest, KeyCandidateViewport,
+    KeyContext, KeyDecisionResponse, KeyDisposition, KeyEventPhase, KeyModifiers, KeyRouteRequest,
     KeyStrokeView, SessionView, UserDataExportRequest, UserDictionaryClearRequest,
     UserDictionaryClearScope, UserDictionaryDeleteRequest, UserDictionaryLayer,
     UserDictionaryPageRequest,
@@ -916,7 +916,7 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
 
     let root = temp_root("backend-max-commit");
     let pack_path = root.join("dictionary.yvp");
-    let text = "a".repeat(MAX_COMMIT_UTF16);
+    let text = "😀".repeat(256);
     write_pack_with_entries(
         &pack_path,
         [DictionaryEntry::from_syllables(text.clone(), ["ni"], 100)],
@@ -933,7 +933,7 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
         },
         trigger: ConfigKeyMappingTrigger::Down,
         output: ConfigKeyOutput::CommitTextAfterComposition {
-            text: "😀".repeat(256),
+            text: "😃".repeat(256),
         },
     };
     let mut backend = Backend::open(BackendOptions {
@@ -955,17 +955,26 @@ fn backend_text_limits_match_ipc_and_bound_full_candidate_commits() {
         .expect("the full-span maximum-sized candidate should be available")
         .id;
 
-    assert_eq!(
-        code_of(backend.handle(1, routed_key(VK_F13, None, KeyModifiers(0), None),)),
-        error_code::RESOURCE_LIMIT
+    let response = backend.handle(
+        1,
+        routed_key(
+            VK_F13,
+            None,
+            KeyModifiers(0),
+            Some(KeyCandidateViewport {
+                visible_ids: vec![candidate_id],
+                selected_id: Some(candidate_id),
+            }),
+        ),
     );
-
-    let response = backend.handle(1, input(EngineAction::CommitCandidateId { candidate_id }));
     let payload = yivacy_ipc::engine::encode_engine_response(&response)
         .expect("the maximum-sized commit should satisfy the wire contract");
     let decoded = yivacy_ipc::engine::decode_engine_response(&payload)
         .expect("the maximum-sized commit should round-trip through IPC");
-    let view = update(decoded);
+    let EngineResponse::KeyDecision(decision) = decoded else {
+        panic!("expected a key decision for the mapped commit");
+    };
+    let view = decision.view.unwrap();
     assert_eq!(view.commit_utf16.as_ref().unwrap().len(), MAX_COMMIT_UTF16);
     assert!(view.validate().is_ok());
     drop(backend);

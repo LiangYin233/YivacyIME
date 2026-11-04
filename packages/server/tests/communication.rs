@@ -14,7 +14,8 @@ struct Server(Child);
 #[test]
 fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() {
     use yivacy_ipc::engine::{
-        EditAction, EditRequest, InputMode, KeyContext, KeyEventPhase, KeyRouteRequest,
+        key_codes::VK_F13, EditAction, EditRequest, InputMode, KeyContext, KeyEventPhase,
+        KeyMapping, KeyMappingTrigger, KeyModifiers, KeyOutput, KeyPattern, KeyRouteRequest,
     };
     let serial = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -30,6 +31,21 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     parameters.learning.enabled = false;
     root.write_engine_parameters(&parameters).unwrap();
     config.dictionary_ids = vec!["flow".into()];
+    config.key_mappings.push(KeyMapping {
+        key: KeyPattern {
+            virtual_key: VK_F13,
+            scan_code: None,
+            extended: None,
+            unicode: None,
+            modifiers: KeyModifiers(0),
+            when_composing: Some(true),
+            input_mode: Some(InputMode::Chinese),
+        },
+        trigger: KeyMappingTrigger::Down,
+        output: KeyOutput::CommitTextAfterComposition {
+            text: "😃".repeat(130),
+        },
+    });
     let pack_path = root.dictionary_pack("flow").unwrap();
     std::fs::create_dir_all(pack_path.parent().unwrap()).unwrap();
     let dictionary = yivacy_engine::MemoryDictionary::new([
@@ -37,7 +53,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         yivacy_engine::DictionaryEntry::from_syllables("我们", ["wo", "men"], 100),
         yivacy_engine::DictionaryEntry::from_syllables("你", ["ni"], 100),
         yivacy_engine::DictionaryEntry::from_syllables("你".repeat(253), ["ma"], 100),
-        yivacy_engine::DictionaryEntry::from_syllables("好".repeat(771), ["hao"], 100),
+        yivacy_engine::DictionaryEntry::from_syllables("😀".repeat(256), ["hao"], 100),
     ]);
     std::fs::write(pack_path, yivacy_dict::pack::encode(&dictionary)).unwrap();
     root.write_runtime_config(&config).unwrap();
@@ -200,7 +216,7 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     }
 
     let prefix = "你".repeat(253);
-    let suffix = "好".repeat(771);
+    let suffix = "😀".repeat(256);
     edit_code(&mut main, "mahao");
     let EngineResponse::Update(ready) = exchange(
         &mut main,
@@ -215,16 +231,16 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         .find(|candidate| candidate.text == prefix)
         .unwrap()
         .id;
-    let EngineRequest::RouteKeyEvent(mut comma) = request(188, Some(','), KeyEventPhase::Down)
+    let EngineRequest::RouteKeyEvent(mut mapped_key) = request(VK_F13, None, KeyEventPhase::Down)
     else {
         unreachable!();
     };
-    comma.context.viewport = Some(yivacy_ipc::engine::KeyCandidateViewport {
+    mapped_key.context.viewport = Some(yivacy_ipc::engine::KeyCandidateViewport {
         visible_ids: vec![prefix_id],
         selected_id: Some(prefix_id),
     });
     let EngineResponse::KeyDecision(partial) =
-        exchange(&mut main, EngineRequest::RouteKeyEvent(comma))
+        exchange(&mut main, EngineRequest::RouteKeyEvent(mapped_key))
     else {
         panic!("oversized mapped suffix should retain the partial decision");
     };
@@ -241,9 +257,9 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
     assert!(!partial_view.candidates_selectable);
 
     let EngineResponse::KeyDecision(released) =
-        exchange(&mut main, request(188, Some(','), KeyEventPhase::Up))
+        exchange(&mut main, request(VK_F13, None, KeyEventPhase::Up))
     else {
-        panic!("comma key-up");
+        panic!("mapped key release");
     };
     assert_eq!(
         released.disposition,
@@ -267,7 +283,6 @@ fn independent_queries_keep_the_owner_and_immediate_confirmation_commits_once() 
         committed.view.unwrap().commit_utf16,
         Some(format!("{prefix}{suffix}").encode_utf16().collect())
     );
-    assert_eq!(format!("{prefix}{suffix}").encode_utf16().count(), 1024);
 
     assert_eq!(
         exchange(&mut main, EngineRequest::Shutdown),

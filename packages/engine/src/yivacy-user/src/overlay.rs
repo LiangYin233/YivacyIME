@@ -2,7 +2,8 @@
 
 use super::context::{context_score_q16_from_counts, UserContextSnapshot};
 use super::data::{
-    valid_reading, UserContextBigram, UserContextUnigram, UserDataEntry, UserDictionaryLayer,
+    valid_entry, valid_entry_code, valid_reading, UserContextBigram, UserContextUnigram,
+    UserDataEntry, UserDictionaryLayer,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -76,6 +77,9 @@ impl UserOverlay {
     }
 
     pub fn increment(&mut self, event: &LearningEvent) {
+        if !valid_entry(&event.code, &event.text) {
+            return;
+        }
         self.event_sequence = self.event_sequence.saturating_add(1);
         let sequence = self.event_sequence;
         let observation_weight = event_observation_weight(&self.parameters, event);
@@ -468,12 +472,7 @@ pub(super) fn learning_tokens(event: &LearningEvent) -> Vec<&LearningToken> {
     event
         .token_path
         .iter()
-        .filter(|token| {
-            !token.code.is_empty()
-                && token.code.len() <= 256
-                && !token.text.is_empty()
-                && token.text.chars().count() <= 256
-        })
+        .filter(|token| valid_entry(&token.code, &token.text))
         .collect()
 }
 
@@ -494,7 +493,7 @@ pub(super) fn authoritative_reading(tokens: &[&LearningToken]) -> Vec<String> {
 
 pub(super) fn learning_phrase_code(raw_code: &str, reading: &[String]) -> String {
     let canonical_code = reading.concat();
-    if !canonical_code.is_empty() && canonical_code.len() <= 256 {
+    if valid_entry_code(&canonical_code) {
         canonical_code
     } else {
         raw_code.to_owned()

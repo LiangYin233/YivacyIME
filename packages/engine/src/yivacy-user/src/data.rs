@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use yivacy_types::{CandidateSource, ErrorCode, YivacyError};
+use yivacy_types::{is_valid_entry_text, CandidateSource, ErrorCode, YivacyError};
 
 /// An explicit user-data export. Export is opt-in and may contain
 /// committed text; the runtime never writes this structure to its diagnostics.
@@ -99,10 +99,7 @@ impl UserDataExport {
         }
         let mut keys = std::collections::HashSet::with_capacity(self.entries.len());
         for entry in &self.entries {
-            if entry.code.is_empty()
-                || entry.code.len() > 256
-                || entry.text.is_empty()
-                || entry.text.chars().count() > 256
+            if !valid_entry(&entry.code, &entry.text)
                 || !valid_reading(&entry.reading)
                 || match entry.layer {
                     UserDictionaryLayer::Frequency => {
@@ -132,8 +129,7 @@ impl UserDataExport {
         }
         let mut unigram_keys = BTreeSet::new();
         for entry in &self.context_unigrams {
-            if entry.word.is_empty()
-                || entry.word.chars().count() > 256
+            if !is_valid_entry_text(&entry.word)
                 || !(0..=parameters.count_limit).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
                 || !valid_effective_frequency(parameters, entry.effective_frequency)
@@ -144,10 +140,8 @@ impl UserDataExport {
         }
         let mut bigram_keys = BTreeSet::new();
         for entry in &self.context_bigrams {
-            if entry.previous_word.is_empty()
-                || entry.previous_word.chars().count() > 256
-                || entry.next_word.is_empty()
-                || entry.next_word.chars().count() > 256
+            if !is_valid_entry_text(&entry.previous_word)
+                || !is_valid_entry_text(&entry.next_word)
                 || !(0..=parameters.count_limit).contains(&entry.frequency)
                 || !(0..=self.event_sequence).contains(&entry.last_sequence)
                 || !valid_effective_frequency(parameters, entry.effective_frequency)
@@ -170,4 +164,12 @@ pub(super) fn valid_reading(reading: &[String]) -> bool {
         && reading
             .iter()
             .all(|syllable| !syllable.is_empty() && syllable.len() <= 64)
+}
+
+pub(super) fn valid_entry_code(code: &str) -> bool {
+    !code.is_empty() && code.len() <= 256
+}
+
+pub(super) fn valid_entry(code: &str, text: &str) -> bool {
+    valid_entry_code(code) && is_valid_entry_text(text)
 }

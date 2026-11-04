@@ -2,7 +2,7 @@
 
 use super::context::{PublishedContextSnapshot, UserContextSnapshot};
 use super::data::{
-    UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
+    valid_entry, UserDataExport, UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage,
 };
 use super::learning_store::QueueCounters;
 use super::overlay::UserOverlay;
@@ -286,6 +286,9 @@ pub(super) fn enqueue_learning_event(
     stats: &QueueCounters,
     event: LearningEvent,
 ) -> bool {
+    if !valid_entry(&event.code, &event.text) {
+        return false;
+    }
     if stats
         .pending
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |pending| {

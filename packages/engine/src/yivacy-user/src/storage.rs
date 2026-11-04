@@ -1,8 +1,8 @@
 //! SQLite schema, dictionary management, and learning transactions.
 
 use super::data::{
-    UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport, UserDictionaryClearScope,
-    UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
+    valid_entry, UserContextBigram, UserContextUnigram, UserDataEntry, UserDataExport,
+    UserDictionaryClearScope, UserDictionaryLayer, UserDictionaryPage, UserDictionaryRow,
 };
 use super::overlay::{
     authoritative_reading, event_observation_weight, learning_phrase_code, learning_tokens,
@@ -75,10 +75,13 @@ pub(super) fn load_overlay(
     parameters: std::sync::Arc<yivacy_rules::LearningParameters>,
 ) -> Result<UserOverlay, YivacyError> {
     let connection = open_connection(&parameters, path)?;
+    let mut entries = read_entries(&connection)?;
+    // Apply the entry limit to recall and export while keeping stored rows available for deletion.
+    entries.retain(|entry| valid_entry(&entry.code, &entry.text));
     Ok(overlay_from_export(
         &UserDataExport {
             event_sequence: read_event_sequence(&connection)?,
-            entries: read_entries(&connection)?,
+            entries,
             context_unigrams: read_context_unigrams(&connection)?,
             context_bigrams: read_context_bigrams(&connection)?,
         },

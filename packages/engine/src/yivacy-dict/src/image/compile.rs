@@ -182,11 +182,11 @@ fn canonicalize(
     let mut readings = BTreeMap::<Vec<String>, BTreeMap<String, i32>>::new();
     let mut literals = BTreeMap::<String, BTreeMap<String, i32>>::new();
     for mut entry in entries {
-        if entry.text.encode_utf16().count() > yivacy_types::MAX_COMMIT_UTF16 {
-            return Err(YivacyError::new(ErrorCode::Parse));
-        }
         if entry.text.is_empty() {
             continue;
+        }
+        if !yivacy_types::is_valid_entry_text(&entry.text) {
+            return Err(YivacyError::new(ErrorCode::Parse));
         }
         entry.weight = entry.weight.max(0);
         if entry.reading_is_authoritative {

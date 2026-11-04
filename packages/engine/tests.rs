@@ -576,81 +576,58 @@ fn standalone_symbol_does_not_enter_frequency_learning() {
 
 #[test]
 fn mapped_punctuation_obeys_commit_limit_and_only_learns_dictionary_text() {
-    for (word_length, expected_commit_length) in [(1023, 1024), (1024, 1025)] {
-        let word = "你".repeat(word_length);
-        let learning = Arc::new(SignalRecordingSink::default());
-        let engine =
-            Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
-                word.clone(),
-                ["ni"],
-                100,
-            )]))
-            .with_learning_sink(learning.clone());
-        let mut session = EngineSession::new(
-            engine.new_session(),
-            vec![key_mapping(
-                VK_OEM_COMMA,
-                ConfigKeyMappingTrigger::Down,
-                ConfigKeyOutput::CommitTextAfterComposition {
-                    text: "，".to_owned(),
-                },
-            )],
-        );
-        session.handle(Action::InsertText("ni".to_owned())).unwrap();
-        let selected_id = session
-            .snapshot()
-            .candidates
-            .iter()
-            .find(|candidate| candidate.text == word)
-            .expect("the complete word should be selectable")
-            .id;
-        let context = KeyRoutingContext {
-            viewport: Some(KeyCandidateViewport {
-                visible_ids: vec![selected_id],
-                selected_id: Some(selected_id),
-            }),
-            ..routing_context()
-        };
-        let before = session.snapshot().clone();
-
-        let result = session.route_key_event(
-            key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
-            &context,
-        );
-        if word_length == 1023 {
-            let committed = result.unwrap().snapshot.unwrap().committed.unwrap();
-            assert_eq!(committed.text, format!("{word}，"));
-            assert_eq!(
-                committed.text.encode_utf16().count(),
-                expected_commit_length
-            );
-            let events = learning.0.lock().unwrap();
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].code, "ni");
-            assert_eq!(events[0].text, word);
-        } else {
-            let error = result.unwrap_err();
-            assert_eq!(error.code(), ErrorCode::ResourceLimit);
-            assert_eq!(session.snapshot(), &before);
-            let released = session
-                .route_key_event(
-                    key_event(KeyEventPhase::Up, VK_OEM_COMMA, Some(','), 0),
-                    &context,
-                )
-                .unwrap();
-            assert_eq!(released.disposition, KeyDisposition::Consume);
-            assert!(released.snapshot.is_none());
-            assert_eq!(session.snapshot(), &before);
-            assert!(learning.0.lock().unwrap().is_empty());
-        }
-    }
+    let word = "😀".repeat(256);
+    let mapped_text = "😃".repeat(256);
+    let learning = Arc::new(SignalRecordingSink::default());
+    let engine = Engine::with_dictionary(MemoryDictionary::new([DictionaryEntry::from_syllables(
+        word.clone(),
+        ["ni"],
+        100,
+    )]))
+    .with_learning_sink(learning.clone());
+    let mut session = EngineSession::new(
+        engine.new_session(),
+        vec![key_mapping(
+            VK_OEM_COMMA,
+            ConfigKeyMappingTrigger::Down,
+            ConfigKeyOutput::CommitTextAfterComposition {
+                text: mapped_text.clone(),
+            },
+        )],
+    );
+    session.handle(Action::InsertText("ni".to_owned())).unwrap();
+    let selected_id = session
+        .snapshot()
+        .candidates
+        .iter()
+        .find(|candidate| candidate.text == word)
+        .expect("the complete word should be selectable")
+        .id;
+    let context = KeyRoutingContext {
+        viewport: Some(KeyCandidateViewport {
+            visible_ids: vec![selected_id],
+            selected_id: Some(selected_id),
+        }),
+        ..routing_context()
+    };
+    let result = session.route_key_event(
+        key_event(KeyEventPhase::Down, VK_OEM_COMMA, Some(','), 0),
+        &context,
+    );
+    let committed = result.unwrap().snapshot.unwrap().committed.unwrap();
+    assert_eq!(committed.text, format!("{word}{mapped_text}"));
+    assert_eq!(committed.text.encode_utf16().count(), 1024);
+    let events = learning.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].code, "ni");
+    assert_eq!(events[0].text, word);
 }
 
 fn deferred_mapped_commit(
-    suffix_length: usize,
+    mapped_text: &str,
 ) -> (EngineSession, Arc<SignalRecordingSink>, String, String) {
     let prefix = "你".repeat(253);
-    let suffix = "好".repeat(suffix_length);
+    let suffix = "😀".repeat(256);
     let dictionary = MemoryDictionary::new([
         DictionaryEntry::from_syllables(prefix.clone(), ["ni"], 100),
         DictionaryEntry::from_syllables(suffix.clone(), ["hao"], 90),
@@ -663,7 +640,7 @@ fn deferred_mapped_commit(
             VK_OEM_COMMA,
             ConfigKeyMappingTrigger::Down,
             ConfigKeyOutput::CommitTextAfterComposition {
-                text: "，".to_owned(),
+                text: mapped_text.to_owned(),
             },
         )],
     );
@@ -700,8 +677,11 @@ fn deferred_mapped_commit(
 
 #[test]
 fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
-    for (suffix_length, expected_commit_length) in [(770, 1024), (771, 1025)] {
-        let (mut session, learning, prefix, suffix) = deferred_mapped_commit(suffix_length);
+    for (mapped_text, expected_commit_length) in [
+        (format!("{}，", "😃".repeat(129)), 1024),
+        ("😃".repeat(130), 1025),
+    ] {
+        let (mut session, learning, prefix, suffix) = deferred_mapped_commit(&mapped_text);
         let query = session
             .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
             .unwrap();
@@ -711,9 +691,9 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
         let before_completion = session.snapshot().clone();
 
         let result = session.complete_candidate_query(result);
-        if suffix_length == 770 {
+        if expected_commit_length == 1024 {
             let committed = result.unwrap().unwrap().committed.unwrap();
-            assert_eq!(committed.text, format!("{prefix}{suffix}，"));
+            assert_eq!(committed.text, format!("{prefix}{suffix}{mapped_text}"));
             assert_eq!(
                 committed.text.encode_utf16().count(),
                 expected_commit_length
@@ -722,7 +702,6 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].code, "nihao");
             assert_eq!(events[0].text, format!("{prefix}{suffix}"));
-            assert_eq!(events[0].text.encode_utf16().count(), 1023);
             assert!(!session.pending_text());
         } else {
             let error = result.unwrap_err();
@@ -747,7 +726,7 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
             assert!(session.candidates_current());
             let committed = session.handle(Action::Commit).unwrap().committed.unwrap();
             assert_eq!(committed.text, format!("{prefix}{suffix}"));
-            assert_eq!(committed.text.encode_utf16().count(), 1024);
+            assert_eq!(committed.text.encode_utf16().count(), 765);
             let events = learning.0.lock().unwrap();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].code, "nihao");
@@ -758,7 +737,7 @@ fn deferred_mapped_punctuation_obeys_commit_limit_and_learning_boundary() {
 
 #[test]
 fn stale_candidate_query_does_not_consume_pending_mapped_text() {
-    let (mut session, _, _, _) = deferred_mapped_commit(770);
+    let (mut session, _, _, _) = deferred_mapped_commit("，");
     let query = session
         .prepare_candidate_query(Arc::new(std::sync::atomic::AtomicBool::new(false)))
         .unwrap();

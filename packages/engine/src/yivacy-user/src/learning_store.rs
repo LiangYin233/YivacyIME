@@ -37,7 +37,7 @@ pub struct LearningStore {
 
 impl LearningSink for LearningStore {
     fn record(&self, event: LearningEvent) -> bool {
-        enqueue_learning_event(&self.sender, &self.stats, event)
+        Self::record(self, event)
     }
 
     fn context_score_snapshot(&self) -> Option<Arc<dyn ContextScoreSnapshot>> {
@@ -133,7 +133,7 @@ impl LearningStore {
     }
 
     /// Tries to admit an event to the in-memory queue without waiting for SQLite.
-    /// Returns false at the configured pending-event limit or if the writer channel is full or closed.
+    /// Returns false for an invalid entry, at the pending-event limit, or if the channel is full or closed.
     /// Success confirms admission, not persistence.
     pub fn record(&self, event: LearningEvent) -> bool {
         enqueue_learning_event(&self.sender, &self.stats, event)

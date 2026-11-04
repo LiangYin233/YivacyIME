@@ -11,8 +11,15 @@ use std::sync::Arc;
 
 /// Maximum UTF-16 length of one pre-edit string.
 pub const MAX_PREEDIT_UTF16: usize = 256;
-/// Maximum UTF-16 length of one committed or dictionary candidate string.
+/// Maximum UTF-16 length of one committed string.
 pub const MAX_COMMIT_UTF16: usize = 1024;
+/// Maximum number of Unicode scalar values in a dictionary entry.
+pub const MAX_ENTRY_CHARS: usize = 256;
+
+/// Checks the text shared by dictionary and user-learning entries.
+pub fn is_valid_entry_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().nth(MAX_ENTRY_CHARS).is_none()
+}
 
 /// Stable, machine-readable error codes. Values are part of the C ABI contract.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -301,13 +308,12 @@ impl LearnedWordIndex {
     /// Groups rows by their complete reading and sorts each group using the
     /// same deterministic preference order used by learned phrase ranking.
     ///
-    /// Rows with a blank code or text are dropped: they can never surface as
-    /// candidates, so keeping them would only pad the decoder's search budget.
+    /// Rows with a blank code, empty text, or text over the entry limit are skipped.
     pub fn new(words: Vec<LearnedWord>) -> Self {
         let mut grouped = BTreeMap::<Vec<String>, Vec<LearnedWord>>::new();
         let mut permanent_phrases = BTreeMap::<String, BTreeSet<String>>::new();
         for word in words {
-            if word.code.is_empty() || word.text.is_empty() {
+            if word.code.is_empty() || !is_valid_entry_text(&word.text) {
                 continue;
             }
             if word.permanent {

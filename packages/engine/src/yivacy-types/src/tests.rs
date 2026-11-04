@@ -54,6 +54,27 @@ fn learned_word_index_groups_readings_and_sorts_each_bucket() {
     assert!(index.is_permanent_phrase("legacy", "旧词"));
 }
 
+#[test]
+fn learned_word_index_enforces_the_entry_text_limit() {
+    let allowed = "😀".repeat(256);
+    let oversized = "😀".repeat(257);
+    let index = LearnedWordIndex::new(
+        [&allowed, &oversized]
+            .map(|text| LearnedWord {
+                code: "ci".into(),
+                text: text.clone(),
+                reading: vec!["ci".into()],
+                preference_q16: 1,
+                permanent: true,
+            })
+            .into(),
+    );
+
+    assert_eq!(index.groups()[0].words.len(), 1);
+    assert!(index.is_permanent_phrase("ci", &allowed));
+    assert!(!index.is_permanent_phrase("ci", &oversized));
+}
+
 struct CustomContextScorer;
 
 impl ContextScoreSnapshot for CustomContextScorer {
